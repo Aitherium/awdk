@@ -207,6 +207,7 @@ public class MainActivity extends Activity implements Shell.Host {
             @Override
             public void onPageStarted(WebView v, String url, android.graphics.Bitmap icon) {
                 PageTools.inject(v, url); // document.modelContext, on aitherium.com pages only
+                shell.pageStarted(v, url);
             }
 
             @Override
@@ -317,14 +318,18 @@ public class MainActivity extends Activity implements Shell.Host {
      */
     @Override
     public void edgeToEdge() {
-        if (android.os.Build.VERSION.SDK_INT < 30) return; // edge to edge needs Android 11+
         android.view.Window w = getWindow();
-        w.setDecorFitsSystemWindows(false);
-        w.setStatusBarColor(android.graphics.Color.TRANSPARENT);
-        w.setNavigationBarColor(android.graphics.Color.TRANSPARENT);
-        w.setNavigationBarContrastEnforced(false);
-        w.setStatusBarContrastEnforced(false);
-        w.getDecorView().requestApplyInsets();
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            w.setDecorFitsSystemWindows(false);
+            w.setStatusBarColor(android.graphics.Color.TRANSPARENT);
+            w.setNavigationBarColor(android.graphics.Color.TRANSPARENT);
+            w.setNavigationBarContrastEnforced(false);
+            w.setStatusBarContrastEnforced(false);
+            Edge.darkBars(this);
+            w.getDecorView().requestApplyInsets();
+        } else {
+            Edge.darkBars(this);
+        }
     }
 
     /**

@@ -1,0 +1,42 @@
+id: agentic_web
+name: Agentic Web — publish a domain for AI agents, from one site profile
+version: 1.0.0
+description: >-
+  The engine behind "make this business agent-ready". One SiteProfile drives a
+  generator per readiness check (A2A agent card with the AP2 extension, MCP
+  server card, agent-skills index, OAuth authorization-server and
+  protected-resource metadata, WebMCP, the Web Bot Auth key directory, DNS-AID
+  SVCB records, ACP, UCP, x402 test requirements and MPP OpenAPI payment info),
+  an RFC 9421 Ed25519 signer for outbound requests (Signature-Agent), a scanner
+  (isitagentready.com, or fully offline reusing agent_ready), and plan/apply
+  deployers for a static directory, a Pages repo pull request, a Cloudflare
+  Worker or Cloudflare DNS. DNSSEC, registrar DS, live payments and customer
+  domains are hard gates: they raise a decision card, and DNSSEC/DS are never
+  executed by the pack.
+category: tool_packs
+tier: free
+author: Aitherium
+icon: globe
+tags: [agents, a2a, ap2, acp, ucp, x402, mpp, dns-aid, web-bot-auth, rfc9421, mcp, well-known]
+
+mcp_tools:
+  - agentic_web_scan
+  - agentic_web_plan
+  - agentic_web_apply
+  - agentic_web_verify
+  - agentic_web_generate
+
+tool_modules: []
+
+entitlements: []
+
+skills:
+  - SKILL.md
+
+agents:
+  - agents/web-readiness.yaml
+
+persona_fragments:
+  - "Agentic web: scan BEFORE and AFTER every change (agentic_web_scan) and quote the per-check verdicts; a change you did not re-scan is not done."
+  - "Plan, show the diff, then apply. agentic_web_apply refuses a gated plan without an approved decision_id; never work around it. DNSSEC and the registrar DS record are instructions for a human, never an API call."
+  - "Never advertise a door that is not there: no A2A card without a live A2A endpoint, no commerce document without a real checkout, no live x402 without an owner-approved wallet and facilitator. An honest fail beats a fake pass."

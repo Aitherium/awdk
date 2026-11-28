@@ -130,8 +130,12 @@ public class AppTabsCheck {
         }
         eq("is os page", AppTabs.isOsPage(H + "&app=hearth"), true);
         eq("is os page bare", AppTabs.isOsPage(O + "/"), true);
+        eq("is os page /os", AppTabs.isOsPage(O + "/os?host=android-os"), true);
+        eq("is os page /os/", AppTabs.isOsPage(O + "/os/?app=aeon"), true);
+        eq("not os page /os/sub", AppTabs.isOsPage(O + "/os/sub"), false);
         eq("not os page", AppTabs.isOsPage(O + "/hearth#room"), false);
         eq("not os page apex", AppTabs.isOsPage("https://aitherium.com/"), false);
+        eq("not os page apex /os", AppTabs.isOsPage("https://aitherium.com/os?host=android-os"), false);
         eq("not os page null", AppTabs.isOsPage(null), false);
 
         // Back on the OS: only a literal true is handled; false, null, a timeout leave from
@@ -147,6 +151,7 @@ public class AppTabsCheck {
         eq("os back handled", AppTabs.osBack("true", H, true), AppTabs.OsBack.HANDLED);
         eq("os back handled off-os", AppTabs.osBack("true", O + "/hearth#room", true), AppTabs.OsBack.HANDLED);
         eq("os back exits at home", AppTabs.osBack("false", H, true), AppTabs.OsBack.EXIT);
+        eq("os back exits at /os", AppTabs.osBack("false", O + "/os?host=android-os", false), AppTabs.OsBack.EXIT);
         eq("os back timeout exits", AppTabs.osBack(null, H + "&app=hearth", false), AppTabs.OsBack.EXIT);
         eq("os back null exits", AppTabs.osBack("null", O + "/", true), AppTabs.OsBack.EXIT);
         eq("off-os page history", AppTabs.osBack("false", O + "/hearth#room", true), AppTabs.OsBack.WEB_BACK);
@@ -172,9 +177,26 @@ public class AppTabsCheck {
         // the safe areas reach the page as CSS px, under the web's own variable names
         String js = AppTabs.insetsJs(24, 0, 48, 0);
         for (String want : new String[] {"--sat", "--sar", "--sab", "--sal", "--aither-inset-",
-                "env(safe-area-inset-top", "aither:insets", "[24,0,48,0]"}) {
+                "env(safe-area-inset-top", "aither:insets", "[24,0,48,0]",
+                "DOMContentLoaded", "removeProperty", "setProperty", "parseFloat(v)||0"}) {
             if (!js.contains(want)) { System.out.println("FAIL insets js lacks " + want); bad++; }
         }
+        String imeJs = AppTabs.insetsJs(24, 0, 0, 0);
+        if (!imeJs.contains("[24,0,0,0]")) { System.out.println("FAIL ime insets js"); bad++; }
+        String landJs = AppTabs.insetsJs(0, 32, 24, 48);
+        if (!landJs.contains("[0,32,24,48]")) { System.out.println("FAIL landscape insets js"); bad++; }
+
+        // inset URL guard (onPageStarted / onPageFinished): HTTPS aitherium.com only
+        eq("push insets os home", AppTabs.shouldPushInsets("https://app.aitherium.com/?host=android-os"), true);
+        eq("push insets apex", AppTabs.shouldPushInsets("https://aitherium.com/"), true);
+        eq("push insets sub", AppTabs.shouldPushInsets("https://sub.aitherium.com/x"), true);
+        eq("push insets null", AppTabs.shouldPushInsets(null), false);
+        eq("push insets empty", AppTabs.shouldPushInsets(""), false);
+        eq("push insets null str", AppTabs.shouldPushInsets("null"), false);
+        eq("push insets blank", AppTabs.shouldPushInsets("about:blank"), false);
+        eq("push insets http", AppTabs.shouldPushInsets("http://app.aitherium.com/"), false);
+        eq("push insets evil", AppTabs.shouldPushInsets("https://evil.example/"), false);
+        eq("push insets lookalike", AppTabs.shouldPushInsets("https://aitherium.com.evil.example/"), false);
 
         // links: child (the launcher's child set and the PWA's ?app= ids). Every one loads in
         // the OS; the page's child profile picks the kid-safe app (Veil kid-os-profile.ts),

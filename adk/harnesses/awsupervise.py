@@ -158,6 +158,10 @@ CONFIG: dict = {
     # --- adk daemon sessions (--awdk-sessions): where their logs live and how much to read
     "awdk_root": "",               # "" -> AITHER_HARNESS_ROOT, then ~/.aither/harness-sessions
     "awdk_tail_events": 2000,      # trailing events judged per session (0 = everything read)
+    # --- h. Antigravity silent background task / hung session (--antigravity)
+    "antigravity_dir": "",
+    "silent_task_minutes": 10,
+    "silent_task_nudge": os.environ.get("AWSUPERVISE_NUDGE_SILENT", "1") == "1",
     # --- the ladder
     "climb_minutes": 10,
     "start_level": {},                 # detector -> first rung (default 1)
@@ -185,7 +189,7 @@ CONFIG: dict = {
 
 DETECTOR_CODE = {"repeat_call": "a", "repeat_error": "b", "no_progress": "c",
                  "oscillation": "d", "upstream_streak": "e", "wall_budget": "f",
-                 "stalled_on_thread": "g"}
+                 "stalled_on_thread": "g", "silent_task": "h"}
 
 #: A session id reaches the filesystem as a directory name (same rule as the drain hook).
 SESSION_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -1682,6 +1686,30 @@ def _run_session_pass(sessions_mod, cfg: dict, **kw) -> Optional[dict]:
         return None
 
 
+def _antigravity_module():
+    """The Antigravity session/task reader (``awsupervise_antigravity``), imported on demand."""
+    here = Path(__file__).resolve().parent
+    try:
+        from adk.harnesses import awsupervise_antigravity as mod
+    except ImportError:
+        mod = None
+    if mod is not None:
+        found = Path(getattr(mod, "__file__", "") or "").resolve().parent
+        if found == here:
+            return mod
+    return _load_by_path("_awsupervise_antigravity_sibling", here / "awsupervise_antigravity.py")
+
+
+def _run_antigravity_pass(ag_mod, cfg: dict, **kw) -> Optional[dict]:
+    """The Antigravity pass, isolated so errors never sink other passes."""
+    try:
+        return ag_mod.scan_antigravity_once(cfg, **kw)
+    except Exception as exc:
+        sys.stderr.write(f"awsupervise: antigravity pass failed: {type(exc).__name__}: "
+                         f"{exc}\n")
+        return None
+
+
 def main(argv: Optional[list] = None) -> int:
     _utf8_stdio()
     ap = argparse.ArgumentParser(prog="awsupervise", description=__doc__.splitlines()[0])
@@ -1703,13 +1731,21 @@ def main(argv: Optional[list] = None) -> int:
     ap.add_argument("--awdk-root", default="",
                     help="harness session root (default AITHER_HARNESS_ROOT, then "
                          "~/.aither/harness-sessions)")
+    ap.add_argument("--antigravity", action="store_true",
+                    help="also judge Antigravity sessions and silent background task logs")
+    ap.add_argument("--antigravity-dir", default="",
+                    help="override Antigravity sessions presence dir")
+    ap.add_argument("--silent-task-minutes", type=float, default=None,
+                    help=f"minutes of zero output before silent_task triggers (default {CONFIG['silent_task_minutes']})")
+    ap.add_argument("--no-nudge-silent", action="store_true",
+                    help="detect silent background tasks and write steer notes without SIGTERMing wedged child PIDs")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("-v", "--verbose", action="store_true", help="evidence and message text")
     a = ap.parse_args(argv)
     if a.self_test:
         return _self_test()
     claude_pass = bool(a.once or a.watch or a.dry_run)
-    if not (claude_pass or a.awdk_sessions):
+    if not (claude_pass or a.awdk_sessions or a.antigravity):
         ap.print_help()
         return 2
     cfg = dict(CONFIG)
@@ -1717,13 +1753,20 @@ def main(argv: Optional[list] = None) -> int:
         cfg["active_minutes"] = a.active_minutes
     if a.awdk_root:
         cfg["awdk_root"] = a.awdk_root
+    if a.antigravity_dir:
+        cfg["antigravity_dir"] = a.antigravity_dir
+    if a.silent_task_minutes is not None:
+        cfg["silent_task_minutes"] = a.silent_task_minutes
+    if a.no_nudge_silent:
+        cfg["silent_task_nudge"] = False
     paths = Paths.default()
     sessions_mod = _sessions_module() if a.awdk_sessions else None
+    ag_mod = _antigravity_module() if a.antigravity else None
     if claude_pass and not paths.projects.is_dir():
-        if not a.awdk_sessions:
+        if not (a.awdk_sessions or a.antigravity):
             print(f"awsupervise: no transcripts at {paths.projects}", file=sys.stderr)
             return 2
-        print(f"awsupervise: no transcripts at {paths.projects}; judging adk sessions only",
+        print(f"awsupervise: no transcripts at {paths.projects}; judging enabled non-Claude passes only",
               file=sys.stderr)
         claude_pass = False
     while True:
@@ -1737,9 +1780,16 @@ def main(argv: Optional[list] = None) -> int:
                 got = _run_session_pass(sessions_mod, cfg, dry=True, paths=paths,
                                         include_finished=a.include_finished,
                                         root=cfg["awdk_root"] or None)
-                failed = got is None
+                failed = failed or (got is None)
                 if got is not None:
                     results.append(("awdk", got))
+            if a.antigravity:
+                got = _run_antigravity_pass(ag_mod, cfg, dry=True, paths=paths,
+                                            include_finished=a.include_finished,
+                                            extra_dir=Path(cfg["antigravity_dir"]) if cfg["antigravity_dir"] else None)
+                failed = failed or (got is None)
+                if got is not None:
+                    results.append(("antigravity", got))
         else:
             with _Lock(paths.home / "awsupervise.lock") as got_lock:
                 if got_lock and claude_pass:
@@ -1747,20 +1797,33 @@ def main(argv: Optional[list] = None) -> int:
                 if got_lock and a.awdk_sessions:
                     got = _run_session_pass(sessions_mod, cfg, paths=paths,
                                             root=cfg["awdk_root"] or None)
-                    failed = got is None
+                    failed = failed or (got is None)
                     if got is not None:
                         results.append(("awdk", got))
+                if got_lock and a.antigravity:
+                    got = _run_antigravity_pass(ag_mod, cfg, paths=paths,
+                                                extra_dir=Path(cfg["antigravity_dir"]) if cfg["antigravity_dir"] else None)
+                    failed = failed or (got is None)
+                    if got is not None:
+                        results.append(("antigravity", got))
             if not results:
                 print("awsupervise: another instance holds the lock; skipping this pass")
         for name, result in results:
             if a.json:
-                payload = (as_json(result) if name == "code"
-                           else sessions_mod.as_json_sessions(result))
+                if name == "code":
+                    payload = as_json(result)
+                elif name == "awdk":
+                    payload = sessions_mod.as_json_sessions(result)
+                else:
+                    payload = ag_mod.as_json_antigravity(result)
                 print(json.dumps(payload, indent=1, default=str))
             else:
-                text = (render(result, verbose=a.verbose or a.dry_run) if name == "code"
-                        else sessions_mod.render_sessions(result,
-                                                          verbose=a.verbose or a.dry_run))
+                if name == "code":
+                    text = render(result, verbose=a.verbose or a.dry_run)
+                elif name == "awdk":
+                    text = sessions_mod.render_sessions(result, verbose=a.verbose or a.dry_run)
+                else:
+                    text = ag_mod.render_antigravity(result, verbose=a.verbose or a.dry_run)
                 print(text)
             sys.stdout.flush()
         if not a.watch:

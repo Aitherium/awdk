@@ -81,11 +81,12 @@ final class Shell {
         int[] next = {top, right, bottom, left};
         if (java.util.Arrays.equals(next, insets)) return;
         insets = next;
-        if (os != null) pushInsets(os);
+        if (os != null) pushInsets(os, null);
     }
 
-    private void pushInsets(WebView w) {
-        if (!MainActivity.ours(android.net.Uri.parse(String.valueOf(w.getUrl())))) return;
+    private void pushInsets(WebView w, String url) {
+        String target = (url != null && !url.isEmpty()) ? url : w.getUrl();
+        if (!AppTabs.shouldPushInsets(target)) return;
         w.evaluateJavascript(AppTabs.insetsJs(insets[0], insets[1], insets[2], insets[3]),
                 v -> android.util.Log.i("AitherInsets", String.valueOf(v)));
     }
@@ -164,13 +165,20 @@ final class Shell {
     }
 
     /**
+     * A page started loading on the OS: push safe areas early before first paint.
+     */
+    void pageStarted(WebView v, String url) {
+        if (v == os) pushInsets(v, url);
+    }
+
+    /**
      * A page loaded or its history moved (MainActivity's WebViewClient tells us): forget the
      * history behind a page that was sent home. A finished load on the OS hands the page the
      * phone's safe areas again (a new document forgets them).
      */
     void pageFinished(WebView v) {
         pageChanged(v);
-        if (v == os) pushInsets(v);
+        if (v == os) pushInsets(v, null);
     }
 
     void pageChanged(WebView v) {

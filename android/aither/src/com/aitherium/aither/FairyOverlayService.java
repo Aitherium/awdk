@@ -690,6 +690,10 @@ public class FairyOverlayService extends Service {
         try {
             String url = item.launchUrl(AppTabs.ORIGIN);
             Intent intent = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));
+            if ("app".equals(item.kind) || AppTabs.shouldPushInsets(url)) {
+                intent.setClass(this, MainActivity.class);
+                intent.setPackage(getPackageName());
+            }
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(intent);
             closePanel();

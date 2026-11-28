@@ -208,32 +208,32 @@ public final class FairyOverlayState {
         boolean attention = false;
         List<DecisionItem> items = new ArrayList<>();
         if (json != null) {
-            int key = json.indexOf("\"decisions\"");
-            if (key >= 0) {
-                int start = json.indexOf('[', key);
-                if (start >= 0) {
-                    int end = matchEnd(json, start, '[', ']');
-                    String body = json.substring(start + 1, end < 0 ? json.length() : end);
-                    for (String obj : topLevelObjects(body)) {
-                        String status = field(obj, "status");
-                        if (status == null || status.isEmpty() || status.equals("open")) {
-                            cards++;
-                            String urgency = field(obj, "urgency");
-                            if ("critical".equals(urgency) || "high".equals(urgency)) attention = true;
-                            if (items.size() < 12) {
-                                String id = field(obj, "id");
-                                String title = field(obj, "title");
-                                String summary = field(obj, "summary");
-                                String agent = field(obj, "agent");
-                                List<OptionItem> opts = parseOptions(obj);
-                                items.add(new DecisionItem(
-                                        id == null ? "" : id,
-                                        title == null || title.isEmpty() ? "Decision waiting" : title,
-                                        summary == null ? "" : summary,
-                                        urgency == null ? "normal" : urgency,
-                                        agent == null ? "" : agent,
-                                        opts));
+            String arr = arrayField(json, "decisions");
+            if (arr != null) {
+                String body = arr.substring(1, arr.length() - 1);
+                for (String obj : topLevelObjects(body)) {
+                    String status = field(obj, "status");
+                    if (status == null || status.isEmpty() || status.equals("open")) {
+                        cards++;
+                        String urgency = field(obj, "urgency");
+                        if ("critical".equals(urgency) || "high".equals(urgency)) attention = true;
+                        if (items.size() < 12) {
+                            String id = field(obj, "id");
+                            String title = field(obj, "title");
+                            String summary = field(obj, "summary");
+                            String agent = field(obj, "agent");
+                            if (agent == null || agent.isEmpty()) {
+                                String srcObj = objectField(obj, "source");
+                                if (srcObj != null) agent = field(srcObj, "agent");
                             }
+                            List<OptionItem> opts = parseOptions(obj);
+                            items.add(new DecisionItem(
+                                    id == null ? "" : id,
+                                    title == null || title.isEmpty() ? "Decision waiting" : title,
+                                    summary == null ? "" : summary,
+                                    urgency == null ? "normal" : urgency,
+                                    agent == null ? "" : agent,
+                                    opts));
                         }
                     }
                 }
@@ -244,12 +244,9 @@ public final class FairyOverlayState {
 
     private static List<OptionItem> parseOptions(String obj) {
         List<OptionItem> out = new ArrayList<>();
-        int k = obj.indexOf("\"options\"");
-        if (k < 0) return out;
-        int start = obj.indexOf('[', k);
-        if (start < 0) return out;
-        int end = matchEnd(obj, start, '[', ']');
-        String body = obj.substring(start + 1, end < 0 ? obj.length() : end);
+        String arr = arrayField(obj, "options");
+        if (arr == null) return out;
+        String body = arr.substring(1, arr.length() - 1);
         for (String optObj : topLevelObjects(body)) {
             String key = field(optObj, "key");
             String label = field(optObj, "label");
@@ -270,12 +267,9 @@ public final class FairyOverlayState {
         List<SessionItem> working = new ArrayList<>();
         List<SessionItem> idle = new ArrayList<>();
         if (json == null) return Collections.emptyList();
-        int key = json.indexOf("\"sessions\"");
-        if (key < 0) return Collections.emptyList();
-        int start = json.indexOf('[', key);
-        if (start < 0) return Collections.emptyList();
-        int end = matchEnd(json, start, '[', ']');
-        String body = json.substring(start + 1, end < 0 ? json.length() : end);
+        String arr = arrayField(json, "sessions");
+        if (arr == null) return Collections.emptyList();
+        String body = arr.substring(1, arr.length() - 1);
         for (String obj : topLevelObjects(body)) {
             String id = field(obj, "id");
             if (id == null || id.isEmpty()) continue;
@@ -308,13 +302,13 @@ public final class FairyOverlayState {
     /** Parse favorites from {@code GET /api/settings/preferences} ({@code preferences.rolodex}). */
     public static List<RolodexItem> parseRolodex(String json) {
         if (json == null || json.isEmpty()) return defaultRolodex();
-        int key = json.indexOf("\"rolodex\"");
-        if (key < 0) return defaultRolodex();
-        int arrStart = json.indexOf('[', key + 9);
-        if (arrStart < 0) return defaultRolodex();
-        int arrEnd = matchEnd(json, arrStart, '[', ']');
-        if (arrEnd < 0) return defaultRolodex();
-        List<String> objs = topLevelObjects(json.substring(arrStart + 1, arrEnd));
+        String arr = arrayField(json, "rolodex");
+        if (arr == null) {
+            String prefs = objectField(json, "preferences");
+            if (prefs != null) arr = arrayField(prefs, "rolodex");
+        }
+        if (arr == null) return defaultRolodex();
+        List<String> objs = topLevelObjects(arr.substring(1, arr.length() - 1));
         List<RolodexItem> favs = new ArrayList<>();
         List<RolodexItem> rest = new ArrayList<>();
         for (String obj : objs) {
@@ -324,7 +318,7 @@ public final class FairyOverlayState {
             String kind = field(obj, "kind");
             String id = field(obj, "id");
             String deck = field(obj, "deck");
-            boolean fav = obj.contains("\"favorite\":true") || obj.contains("\"favorite\": true");
+            boolean fav = boolField(obj, "favorite");
             RolodexItem item = new RolodexItem(id, title, kind, target, deck, fav);
             if (fav) favs.add(item);
             else rest.add(item);
@@ -339,7 +333,6 @@ public final class FairyOverlayState {
     public static List<RolodexItem> defaultRolodex() {
         List<RolodexItem> out = new ArrayList<>();
         out.add(new RolodexItem("rolodex", "Rolodex", "app", "rolodex", "Play", true));
-        out.add(new RolodexItem("darkmatters", "Dark Matters", "app", "darkmatters", "Play", true));
         out.add(new RolodexItem("saga-studio", "Saga", "app", "saga", "Play", true));
         out.add(new RolodexItem("mediaforge", "Media Forge", "app", "mediaforge", "Create", true));
         out.add(new RolodexItem("world-studio", "World Studio", "url", "https://app.aitherium.com/studio?mode=world", "Create", true));
@@ -368,14 +361,22 @@ public final class FairyOverlayState {
     /** The top-level {@code {...}} spans of an array body, as raw text. */
     static List<String> topLevelObjects(String body) {
         List<String> out = new ArrayList<>();
-        int p = 0;
-        while (p < body.length()) {
-            int o = body.indexOf('{', p);
-            if (o < 0) break;
-            int c = matchEnd(body, o, '{', '}');
-            if (c < 0) break;
-            out.add(body.substring(o, c + 1));
-            p = c + 1;
+        boolean inStr = false;
+        for (int i = 0; i < body.length(); i++) {
+            char ch = body.charAt(i);
+            if (inStr) {
+                if (ch == '\\') i++;
+                else if (ch == '"') inStr = false;
+                continue;
+            }
+            if (ch == '"') {
+                inStr = true;
+            } else if (ch == '{') {
+                int c = matchEnd(body, i, '{', '}');
+                if (c < 0) break;
+                out.add(body.substring(i, c + 1));
+                i = c;
+            }
         }
         return out;
     }
@@ -398,23 +399,96 @@ public final class FairyOverlayState {
         return -1;
     }
 
-    /** The string value of {@code "name"} in {@code obj}, or null. First match at any depth. */
+    /** The value span start (after ':') of top-level key {@code "name"} in {@code obj}, or -1. */
+    private static int findTopLevelFieldValue(String obj, String name) {
+        if (obj == null || name == null) return -1;
+        int depth = 0;
+        boolean inStr = false;
+        for (int i = 0; i < obj.length(); i++) {
+            char ch = obj.charAt(i);
+            if (inStr) {
+                if (ch == '\\') i++;
+                else if (ch == '"') inStr = false;
+                continue;
+            }
+            if (ch == '"') {
+                if (depth == 1) {
+                    StringBuilder key = new StringBuilder();
+                    int j = i + 1;
+                    boolean closed = false;
+                    for (; j < obj.length(); j++) {
+                        char c = obj.charAt(j);
+                        if (c == '\\' && j + 1 < obj.length()) {
+                            key.append(decodeEscape(obj.charAt(++j)));
+                        } else if (c == '"') {
+                            closed = true;
+                            break;
+                        } else {
+                            key.append(c);
+                        }
+                    }
+                    if (!closed) return -1;
+                    int p = j + 1;
+                    while (p < obj.length() && Character.isWhitespace(obj.charAt(p))) p++;
+                    if (p < obj.length() && obj.charAt(p) == ':') {
+                        p++;
+                        while (p < obj.length() && Character.isWhitespace(obj.charAt(p))) p++;
+                        if (name.equals(key.toString())) return p;
+                    }
+                    i = j;
+                    continue;
+                }
+                inStr = true;
+            } else if (ch == '{' || ch == '[') {
+                depth++;
+            } else if (ch == '}' || ch == ']') {
+                depth--;
+            }
+        }
+        return -1;
+    }
+
+    private static char decodeEscape(char n) {
+        if (n == 'n') return '\n';
+        if (n == 'r') return '\r';
+        if (n == 't') return '\t';
+        return n;
+    }
+
+    /** The raw JSON object value of top-level {@code "name"} in {@code obj}, or null. */
+    static String objectField(String obj, String name) {
+        int p = findTopLevelFieldValue(obj, name);
+        if (p < 0 || p >= obj.length() || obj.charAt(p) != '{') return null;
+        int end = matchEnd(obj, p, '{', '}');
+        return end < 0 ? null : obj.substring(p, end + 1);
+    }
+
+    /** The raw JSON array value of top-level {@code "name"} in {@code obj}, or null. */
+    static String arrayField(String obj, String name) {
+        int p = findTopLevelFieldValue(obj, name);
+        if (p < 0 || p >= obj.length() || obj.charAt(p) != '[') return null;
+        int end = matchEnd(obj, p, '[', ']');
+        return end < 0 ? null : obj.substring(p, end + 1);
+    }
+
+    /** The boolean value of top-level {@code "name"} in {@code obj}, or false if missing/not {@code true}. */
+    static boolean boolField(String obj, String name) {
+        int p = findTopLevelFieldValue(obj, name);
+        if (p < 0 || p + 4 > obj.length() || !obj.startsWith("true", p)) return false;
+        if (p + 4 == obj.length()) return true;
+        char after = obj.charAt(p + 4);
+        return after == ',' || after == '}' || after == ']' || Character.isWhitespace(after);
+    }
+
+    /** The string value of top-level {@code "name"} in {@code obj}, or null. */
     static String field(String obj, String name) {
-        String needle = "\"" + name + "\"";
-        int k = obj.indexOf(needle);
-        if (k < 0) return null;
-        int colon = obj.indexOf(':', k + needle.length());
-        if (colon < 0) return null;
-        // Guard against null / number / object values before the next string.
-        int p = colon + 1;
-        while (p < obj.length() && Character.isWhitespace(obj.charAt(p))) p++;
-        if (p >= obj.length() || obj.charAt(p) != '"') return null;
+        int p = findTopLevelFieldValue(obj, name);
+        if (p < 0 || p >= obj.length() || obj.charAt(p) != '"') return null;
         StringBuilder v = new StringBuilder();
         for (int i = p + 1; i < obj.length(); i++) {
             char ch = obj.charAt(i);
             if (ch == '\\' && i + 1 < obj.length()) {
-                char n = obj.charAt(++i);
-                v.append(n == 'n' ? '\n' : n == 't' ? '\t' : n);
+                v.append(decodeEscape(obj.charAt(++i)));
             } else if (ch == '"') {
                 return v.toString();
             } else {

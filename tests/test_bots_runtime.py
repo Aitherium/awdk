@@ -12,15 +12,30 @@ import pytest
 import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from google.genai import types as gt
-from openai.types.beta import Assistant, Thread
-from openai.types.beta.threads import Message as BetaMessage, Run
-from openai.types.chat import ChatCompletion, ChatCompletionChunk
 
 from adk.bots.actions import validate_action_url
 from adk.bots.knowledge import KnowledgeIndex
 from adk.bots.manifest import KnowledgeConfig, scaffold_bot
 from adk.bots.runtime import BotRuntime, create_bot_app, mount_bot_routes
+
+# The vendor SDKs are only used to validate wire shapes. Neither is a base awdk
+# dependency (openai is an extra, google-genai is not declared), so the payload venv
+# that step 17 builds has neither. Guard them: the SDK-shape tests skip there, and the
+# knowledge / SSRF / action tests in this file still run.
+try:
+    from google.genai import types as gt
+except ImportError:  # google-genai not installed
+    gt = None
+try:
+    from openai.types.beta import Assistant, Thread
+    from openai.types.beta.threads import Message as BetaMessage
+    from openai.types.beta.threads import Run
+    from openai.types.chat import ChatCompletion, ChatCompletionChunk
+except ImportError:  # openai not installed
+    Assistant = Thread = BetaMessage = Run = ChatCompletion = ChatCompletionChunk = None
+
+needs_genai = pytest.mark.skipif(gt is None, reason="google-genai not installed")
+needs_openai = pytest.mark.skipif(ChatCompletion is None, reason="openai not installed")
 
 
 def _parse_sse_json_events(raw_text: str) -> list[dict | str]:
@@ -114,6 +129,7 @@ def test_ssrf_blocks_dns_rebinding_and_allows_explicit_opt_in(monkeypatch) -> No
     assert ok_opt
 
 
+@needs_openai
 def test_openapi_action_execution_and_redirect_ssrf_block(tmp_path: Path) -> None:
     bot_dir = tmp_path / "action-bot"
     scaffold_bot("Action Bot", "openai", bot_dir)
@@ -194,6 +210,7 @@ def test_openapi_action_execution_and_redirect_ssrf_block(tmp_path: Path) -> Non
     assert "SSRF blocked redirect" in r2.json()["choices"][0]["message"]["content"]
 
 
+@needs_genai
 def test_gemini_v1beta_generate_and_stream_and_ui(tmp_path: Path) -> None:
     bot_dir = tmp_path / "gem-bot"
     scaffold_bot("Support Gem", "gemini", bot_dir)
@@ -254,6 +271,7 @@ def test_gemini_v1beta_generate_and_stream_and_ui(tmp_path: Path) -> None:
     assert client.get("/").status_code == 200
 
 
+@needs_openai
 def test_openai_v1_chat_and_assistants_sdk_compliance(tmp_path: Path) -> None:
     bot_dir = tmp_path / "gpt-bot"
     scaffold_bot("Docs GPT", "openai", bot_dir)
@@ -375,6 +393,7 @@ def test_callable_backend_503_and_mount_prefix(tmp_path: Path) -> None:
     assert "callable:gemini-2.0-flash:ping" in r_gem.text
 
 
+@needs_genai
 def test_tools_module_client_function_call_and_info_secret_safety(tmp_path: Path) -> None:
     from adk.bots.onboard import save_provider_key
 
@@ -564,6 +583,7 @@ def test_action_executor_encodes_path_params_and_strips_cross_origin_auth(
     assert "proxy-authorization" not in hop2_headers
 
 
+@needs_genai
 def test_runtime_malformed_json_400_and_stream_json_array_and_function_call_turn(
     tmp_path: Path,
 ) -> None:

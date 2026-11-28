@@ -4,6 +4,8 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -85,19 +87,27 @@ public class AssistActivity extends Activity {
         super.onCreate(b);
         page = PageTools.onScreen(this); // now: the app's frame is paused under us, not yet stopped
         cfg = new Config(this);
-        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        int pad = Ui.dp(this, 16);
+        LinearLayout screen = new LinearLayout(this);
+        screen.setOrientation(LinearLayout.VERTICAL);
+        screen.setBackgroundColor(Ui.BG);
+        LinearLayout bar = Ui.bar(this);
+        bar.addView(Ui.icon(this, R.drawable.ic_nav_back, "Back", v -> finish()));
+        TextView title = Ui.barTitle(this);
+        title.setText("Ask Aither");
+        bar.addView(title);
+        screen.addView(bar);
+        screen.addView(Ui.rule(this));
+
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(pad, pad * 2, pad, pad);
-        TextView title = new TextView(this);
-        title.setText("Ask Aither");
-        title.setTextSize(22);
-        col.addView(title);
+        col.setBackgroundColor(Ui.BG);
+        col.setPadding(pad, pad / 2, pad, pad);
         mesh = new MeshClient(this);
         if (mesh.allowed()) {
             LinearLayout chips = new LinearLayout(this);
             chips.setOrientation(LinearLayout.HORIZONTAL);
-            chips.setPadding(0, pad / 2, 0, 0);
+            chips.setPadding(0, pad / 3, 0, 0);
             String[][] picks = {
                 {"phone", "Phone"},
                 {"auto", "Mesh"},
@@ -108,33 +118,55 @@ public class AssistActivity extends Activity {
                 Button chip = new Button(this);
                 chip.setText(pk[1]);
                 chip.setTextSize(12);
+                chip.setAllCaps(false);
+                chip.setTextColor(Ui.INK);
+                chip.setBackground(Ui.round(this, Ui.RAISED, Ui.RADIUS_SM, Ui.LINE));
+                chip.setMinimumHeight(0);
+                chip.setMinHeight(0);
+                chip.setPadding(Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8));
                 chip.setOnClickListener(v -> {
                     mesh.setTarget(pk[0]);
                     refreshTargetBar();
                 });
-                chips.addView(chip, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                cLp.rightMargin = Ui.dp(this, 6);
+                chips.addView(chip, cLp);
             }
             Button cfgBtn = new Button(this);
             cfgBtn.setText("Nodes");
             cfgBtn.setTextSize(12);
+            cfgBtn.setAllCaps(false);
+            cfgBtn.setTextColor(Ui.ACCENT);
+            cfgBtn.setBackground(Ui.round(this, Ui.RAISED, Ui.RADIUS_SM, Ui.LINE));
+            cfgBtn.setMinimumHeight(0);
+            cfgBtn.setMinHeight(0);
+            cfgBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8));
             cfgBtn.setOnClickListener(v -> startActivity(new Intent(this, MeshActivity.class)));
             chips.addView(cfgBtn);
             col.addView(chips);
             targetBar = new TextView(this);
             targetBar.setTextSize(12);
+            targetBar.setTextColor(Ui.FAINT);
+            targetBar.setPadding(0, pad / 3, 0, 0);
             refreshTargetBar();
             col.addView(targetBar);
         }
         log = new TextView(this);
         log.setTextSize(16);
+        log.setTextColor(Ui.INK);
         log.setPadding(0, pad, 0, pad);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(log);
         col.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 6));
         input = new EditText(this);
         input.setHint(HINT);
+        input.setTextColor(Ui.INK);
+        input.setHintTextColor(Ui.FAINT);
+        input.setBackground(Ui.round(this, Ui.RAISED, Ui.RADIUS_SM, Ui.LINE));
+        input.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
         input.setImeOptions(EditorInfo.IME_ACTION_SEND);
         input.setSingleLine(true);
         input.setOnEditorActionListener((v, id, e) -> {
@@ -145,17 +177,38 @@ public class AssistActivity extends Activity {
         // push to talk: tap, speak, and it asks when you stop (tap again to stop early)
         mic = new Button(this);
         mic.setText("Talk");
+        mic.setAllCaps(false);
+        mic.setTextColor(Ui.INK);
+        mic.setBackground(Ui.round(this, Ui.RAISED, Ui.RADIUS_SM, Ui.LINE));
+        mic.setMinimumHeight(0);
+        mic.setMinHeight(0);
+        mic.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
         mic.setContentDescription("Talk to Aither");
         mic.setOnClickListener(v -> talk());
         if (!onDeviceListening()) mic.setVisibility(View.GONE); // no on-device recognizer: type
-        row.addView(mic);
+        LinearLayout.LayoutParams micLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        micLp.leftMargin = Ui.dp(this, 6);
+        row.addView(mic, micLp);
         send = new Button(this);
         send.setText("Ask");
+        send.setAllCaps(false);
+        send.setTextColor(Ui.BG);
+        send.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        send.setBackground(Ui.round(this, Ui.ACCENT, Ui.RADIUS_SM, 0));
+        send.setMinimumHeight(0);
+        send.setMinHeight(0);
+        send.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10));
         send.setOnClickListener(v -> ask());
-        row.addView(send);
+        LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        sendLp.leftMargin = Ui.dp(this, 6);
+        row.addView(send, sendLp);
         col.addView(row);
         speak = new CheckBox(this);
         speak.setText("Speak answers");
+        speak.setTextColor(Ui.DIM);
+        speak.setButtonTintList(ColorStateList.valueOf(Ui.ACCENT));
         speak.setChecked(cfg.assistSpeak());
         speak.setOnCheckedChangeListener((v, on) -> {
             cfg.set(Talk.PREF_SPEAK, on);
@@ -164,14 +217,33 @@ public class AssistActivity extends Activity {
         col.addView(speak);
         Button picture = new Button(this); // "what's in this picture?" (DescribeActivity)
         picture.setText("Ask about a picture");
+        picture.setAllCaps(false);
+        picture.setTextColor(Ui.INK);
+        picture.setBackground(Ui.round(this, Ui.CARD, Ui.RADIUS_SM, Ui.LINE));
+        picture.setMinimumHeight(0);
+        picture.setMinHeight(0);
+        picture.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
         picture.setOnClickListener(v -> startActivity(new Intent(this, DescribeActivity.class)));
-        col.addView(picture);
+        LinearLayout.LayoutParams picLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        picLp.topMargin = Ui.dp(this, 6);
+        col.addView(picture, picLp);
         Button report = new Button(this); // flag an answer (Google Play's generative-AI policy)
         report.setText("Report an answer");
+        report.setAllCaps(false);
+        report.setTextColor(Ui.DIM);
+        report.setBackground(Ui.round(this, Ui.CARD, Ui.RADIUS_SM, Ui.LINE));
+        report.setMinimumHeight(0);
+        report.setMinHeight(0);
+        report.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
         report.setOnClickListener(v -> Report.open(this, lastAnswer, "Ask Aither"));
-        col.addView(report);
-        setContentView(col);
-        Edge.fit(col);
+        LinearLayout.LayoutParams repLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        repLp.topMargin = Ui.dp(this, 6);
+        col.addView(report, repLp);
+        screen.addView(col, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        setContentView(screen);
+        Edge.fit(screen);
         String blocked = cfg.localAiBlocked();
         if (!blocked.isEmpty()) {
             log.setText("The assistant is off: " + blocked + ".");
@@ -222,18 +294,36 @@ public class AssistActivity extends Activity {
         if (GeminiNano.engine(this) == null || !cfg.nanoPreferred() || !cfg.localAiBlocked().isEmpty()) return;
         CheckBox use = new CheckBox(this);
         use.setText("Use Gemini Nano for short questions");
+        use.setTextColor(Ui.DIM);
+        use.setButtonTintList(ColorStateList.valueOf(Ui.ACCENT));
         use.setChecked(cfg.nanoPreferred());
         use.setOnCheckedChangeListener((v, on) -> cfg.set("nano_preferred", on));
         use.setVisibility(View.GONE);
         col.addView(use);
         LinearLayout offer = new LinearLayout(this);
         offer.setVisibility(View.GONE);
+        offer.setPadding(0, Ui.dp(this, 6), 0, 0);
         Button get = new Button(this);
         get.setText("Get Gemini Nano");
+        get.setAllCaps(false);
+        get.setTextColor(Ui.BG);
+        get.setBackground(Ui.round(this, Ui.ACCENT, Ui.RADIUS_SM, 0));
+        get.setMinimumHeight(0);
+        get.setMinHeight(0);
+        get.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
         Button no = new Button(this);
         no.setText("Not now");
+        no.setAllCaps(false);
+        no.setTextColor(Ui.DIM);
+        no.setBackground(Ui.round(this, Ui.RAISED, Ui.RADIUS_SM, Ui.LINE));
+        no.setMinimumHeight(0);
+        no.setMinHeight(0);
+        no.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
         offer.addView(get);
-        offer.addView(no);
+        LinearLayout.LayoutParams noLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        noLp.leftMargin = Ui.dp(this, 8);
+        offer.addView(no, noLp);
         col.addView(offer);
         no.setOnClickListener(v -> {
             cfg.set("nano_declined", true);

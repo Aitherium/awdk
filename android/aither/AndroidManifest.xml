@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.aitherium.aither"
-    android:versionCode="48"
-    android:versionName="0.5.5">
+    android:versionCode="49"
+    android:versionName="0.5.6">
 
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36" />
 
@@ -12,6 +12,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- the floating fairy over other apps (FairyOverlayService): asked for only when the
@@ -60,6 +61,7 @@
     </queries>
 
     <application
+        android:name=".AitherApp"
         android:label="Aither"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -212,6 +214,7 @@
         <activity
             android:name=".AssistActivity"
             android:label="Ask Aither"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
@@ -442,6 +445,56 @@
         </service>
 
         <receiver android:name=".FamilyInstallResult" android:exported="false" />
+
+        <!-- Zero-ADB PC Link: aither://pair QR from awdesk Virtual Phone + screen/notification/control setup -->
+        <activity
+            android:name=".DeskPairActivity"
+            android:label="PC Link &amp; Virtual Phone"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="aither" android:host="pair" />
+            </intent-filter>
+        </activity>
+
+        <!-- Zero-ADB Virtual Phone stream + notification bridge foreground service -->
+        <service
+            android:name=".PhoneLinkService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse|mediaProjection">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps an authenticated link to the owner's paired PC (awdesk) for Virtual Phone mirroring and Fairy notifications" />
+        </service>
+
+        <!-- Phone notifications -> awdesk Fairies (Decision Cards) with direct reply & dismiss -->
+        <service
+            android:name=".PhoneNoticeBridgeService"
+            android:label="Aither Fairy Notifications"
+            android:exported="true"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- Zero-ADB remote touch, swipe, scroll, and keyboard for awdesk Virtual Phone -->
+        <service
+            android:name=".PhoneControlService"
+            android:label="Aither Virtual Phone Control"
+            android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/phone_control_accessibility" />
+        </service>
 
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>

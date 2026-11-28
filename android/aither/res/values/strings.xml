@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phone_control_accessibility_desc">Lets your paired Aither PC (awdesk Virtual Phone) tap, swipe, scroll, and type on this phone without USB or Developer Options.</string>
+</resources>

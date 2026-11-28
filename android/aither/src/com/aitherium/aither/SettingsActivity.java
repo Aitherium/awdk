@@ -81,6 +81,8 @@ public class SettingsActivity extends Activity {
             row(acct, Ui.action(this, "My account", v -> startActivity(new Intent(Intent.ACTION_VIEW,
                     Uri.parse(AppTabs.ORIGIN + AppTabs.ACCOUNT_PATH)).setClass(this, MainActivity.class))),
                     "Your profile, sign-in and security, opened in Aither.");
+            row(acct, Ui.action(this, "PC Link (Virtual Phone & Fairies)", v -> startActivity(new Intent(this, DeskPairActivity.class))),
+                    "Pair with awdesk over Wi-Fi, Mesh, or Tunnel — mirror your screen and notifications as Fairies.");
             row(acct, Ui.action(this, "Link a device", v -> startActivity(new Intent(this, LinkActivity.class))),
                     "Sign in your watch, TV or laptop: scan its code with your camera, or type it here.");
             row(acct, Ui.action(this, "Nearby devices", v -> startActivity(new Intent(this, NearbyDevicesActivity.class))),

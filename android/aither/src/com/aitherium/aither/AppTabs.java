@@ -233,12 +233,13 @@ final class AppTabs {
         return ORIGIN + path + (query.isEmpty() ? "" : "?" + query) + (frag.isEmpty() ? "" : "#" + frag);
     }
 
-    /** Is this page the OS itself (the app origin's `/`), where window.aitherOs answers? */
+    /** Is this page the OS itself (the app origin's `/` or `/os`), where window.aitherOs answers? */
     static boolean isOsPage(String url) {
         try {
             URI u = new URI(url == null ? "" : url);
-            String path = u.getRawPath() == null || u.getRawPath().isEmpty() ? "/" : u.getRawPath();
-            return ORIGIN.equals(u.getScheme() + "://" + u.getRawAuthority()) && "/".equals(path);
+            String path = trim(u.getRawPath() == null || u.getRawPath().isEmpty() ? "/" : u.getRawPath());
+            return ORIGIN.equals(u.getScheme() + "://" + u.getRawAuthority())
+                    && ("/".equals(path) || "/os".equals(path));
         } catch (Exception e) {
             return false;
         }
@@ -503,6 +504,21 @@ final class AppTabs {
         return " AitherAndroid/" + version + (store ? " Play" : "") + " AitherOS" + (child ? KID_UA : "");
     }
 
+    /** True when `url` is an HTTPS aitherium.com origin eligible for native safe-area injection. */
+    static boolean shouldPushInsets(String url) {
+        if (url == null || url.isEmpty() || "null".equals(url)) return false;
+        try {
+            URI u = new URI(url);
+            String scheme = u.getScheme();
+            String host = u.getHost();
+            if (!"https".equalsIgnoreCase(scheme) || host == null) return false;
+            String h = host.toLowerCase(java.util.Locale.ROOT);
+            return h.equals("aitherium.com") || h.endsWith(".aitherium.com");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /**
      * The script that hands the OS this phone's safe areas (CSS px). WebView may report
      * env(safe-area-inset-*) as 0 under transparent bars; then every side it reports as 0
@@ -511,19 +527,21 @@ final class AppTabs {
      * JSON line with both, for the log.
      */
     static String insetsJs(int top, int right, int bottom, int left) {
-        return "(function(n){try{var d=document.documentElement;if(!d)return 'no-doc';"
+        return "(function(n){function apply(){try{var d=document.documentElement;if(!d)return 'no-doc';"
                 + "var p=document.createElement('div');"
                 + "p.style.cssText='position:fixed;visibility:hidden;pointer-events:none;"
                 + "padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) "
                 + "env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)';"
                 + "(document.body||d).appendChild(p);var c=getComputedStyle(p);"
-                + "var e=[c.paddingTop,c.paddingRight,c.paddingBottom,c.paddingLeft].map(parseFloat);"
+                + "var e=[c.paddingTop,c.paddingRight,c.paddingBottom,c.paddingLeft].map(function(v){return parseFloat(v)||0;});"
                 + "p.remove();var k=['--sat','--sar','--sab','--sal'],w=['top','right','bottom','left'];"
                 + "for(var i=0;i<4;i++){d.style.setProperty('--aither-inset-'+w[i],n[i]+'px');"
                 + "if(!(e[i]>0)&&n[i]>0)d.style.setProperty(k[i],n[i]+'px');"
                 + "else d.style.removeProperty(k[i]);}"
                 + "window.dispatchEvent(new CustomEvent('aither:insets',{detail:{native:n,env:e}}));"
-                + "return JSON.stringify({env:e,native:n});}catch(x){return 'error '+x}})(["
+                + "return JSON.stringify({env:e,native:n});}catch(x){return 'error '+x}}"
+                + "var r=apply();if(r==='no-doc'&&typeof document!=='undefined'&&document.addEventListener)"
+                + "document.addEventListener('DOMContentLoaded',apply,{once:true});return r;})(["
                 + top + "," + right + "," + bottom + "," + left + "])";
     }
 }

@@ -39,7 +39,23 @@ from .tiers import (
 )
 from .planner import MCTSPlanner, PlanNode, PlanResult
 from .cem import CEMPlanner, CEMResult, CEMRound, DEFAULT_HINTS
-from .speculative import SpeculativeBackend, SpeculativeStats
+from .speculative import SpeculativeBackend, SpeculativeStats, pairwise_vote
+from .verified_consensus import (
+    BranchOutcome,
+    VerifiedConsensusBackend,
+    VerifiedConsensusTrace,
+    run_quant_grounding,
+    run_verified_consensus,
+    should_run_quant_grounding,
+)
+from .referee_gate import (
+    CitationCheckResult,
+    SpecArbiterResult,
+    build_spec_arbiter_prompt,
+    check_edits_since_test,
+    parse_spec_arbiter_verdict,
+    verify_citations_on_disk,
+)
 
 __all__ = [
     "DEFAULT_CONFIG_PATH",
@@ -60,6 +76,19 @@ __all__ = [
     "DEFAULT_HINTS",
     "SpeculativeBackend",
     "SpeculativeStats",
+    "pairwise_vote",
+    "VerifiedConsensusBackend",
+    "run_verified_consensus",
+    "VerifiedConsensusTrace",
+    "BranchOutcome",
+    "should_run_quant_grounding",
+    "run_quant_grounding",
+    "CitationCheckResult",
+    "SpecArbiterResult",
+    "verify_citations_on_disk",
+    "parse_spec_arbiter_verdict",
+    "build_spec_arbiter_prompt",
+    "check_edits_since_test",
     "UnifiedMCTS",
     "MCTSConfig",
     "MCTSResult",

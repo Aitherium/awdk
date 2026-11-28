@@ -27,8 +27,9 @@ class _FakeSession:
 
 
 class _FakeManager:
-    """The three manager methods `create_app` actually touches: build-time listing and
-    the lookup this endpoint polls. Anything else would be inventing a session runtime."""
+    """The manager methods `create_app` actually touches: build-time listing, the
+    `wake` it binds into the steer dispatcher (`wake_session_fn=mgr.wake`), and the
+    lookup this endpoint polls. Anything else would be inventing a session runtime."""
 
     def __init__(self, session=None):
         self.session = session
@@ -44,6 +45,9 @@ class _FakeManager:
         if self.missing:
             raise ManagerError(f"no such session: {session_id}")
         return self.session
+
+    def wake(self, session_id, *, tail=200):
+        raise ManagerError(f"no such session: {session_id}")
 
 
 @pytest.fixture

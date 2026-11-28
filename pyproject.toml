@@ -203,6 +203,9 @@ scrape = ["scrapling[fetchers]>=0.4", "markdownify>=1.0"]
 # The general reasoning loop (adk.reasoning.solve) runs on numpy arrays for grid
 # domains; `import adk.reasoning` itself never needs it.
 reason = ["numpy>=1.24.0"]
+# Execution-verified parallel consensus (adk.reasoning.verified_consensus) uses
+# SymPy / Z3 when installed and falls back cleanly to stdlib fractions/ast when absent.
+verify = ["sympy>=1.13", "z3-solver>=4.13"]
 # Embedded TurboQuant vector index (MIT, PyO3 abi3 wheels) behind
 # adk.core.turboquant_store.TurboQuantVectorStore: ~7x less RAM than float32 at 4 bits,
 # id-allowlist filtered search in the index scan. Imported lazily; core never needs it.

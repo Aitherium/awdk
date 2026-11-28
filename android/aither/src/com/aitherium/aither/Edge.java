@@ -1,9 +1,13 @@
 package com.aitherium.aither;
 
+import android.app.Activity;
+import android.graphics.Color;
 import android.graphics.Insets;
 import android.os.Build;
 import android.view.View;
+import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 
 /**
  * Edge to edge: an app targeting Android 15+ draws under the status and navigation bars and
@@ -13,7 +17,46 @@ import android.view.WindowInsets;
 final class Edge {
     private Edge() {}
 
+    /** Ensure light (white) status/nav bar icons against dark Aither surfaces. */
+    static void darkBars(Activity a) {
+        if (a == null) return;
+        Window w = a.getWindow();
+        if (w == null) return;
+        if (Build.VERSION.SDK_INT >= 30) {
+            w.setDecorFitsSystemWindows(false);
+            w.setStatusBarColor(Color.TRANSPARENT);
+            w.setNavigationBarColor(Color.TRANSPARENT);
+            w.setStatusBarContrastEnforced(false);
+            w.setNavigationBarContrastEnforced(false);
+            WindowInsetsController c = w.getInsetsController();
+            if (c != null) {
+                c.setSystemBarsAppearance(0,
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            }
+        } else {
+            darkBarsLegacy(w);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void darkBarsLegacy(Window w) {
+        w.setStatusBarColor(Ui.BG);
+        w.setNavigationBarColor(Ui.BG);
+        View decor = w.getDecorView();
+        if (decor != null) {
+            int flags = decor.getSystemUiVisibility();
+            flags &= ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+            decor.setSystemUiVisibility(flags);
+        }
+    }
+
     static void fit(View v) {
+        if (v.getContext() instanceof Activity) {
+            Activity a = (Activity) v.getContext();
+            darkBars(a);
+            v.post(() -> darkBars(a));
+        }
         if (Build.VERSION.SDK_INT < 30) return; // before Android 11 nothing draws under the bars
         int l = v.getPaddingLeft(), t = v.getPaddingTop(), r = v.getPaddingRight(), b = v.getPaddingBottom();
         v.setOnApplyWindowInsetsListener((view, ins) -> {
@@ -33,6 +76,11 @@ final class Edge {
      * keyboard up the bottom bar is under it: bottom inset 0.
      */
     static void fitShell(View v, Shell s) {
+        if (v.getContext() instanceof Activity) {
+            Activity a = (Activity) v.getContext();
+            darkBars(a);
+            v.post(() -> darkBars(a));
+        }
         if (Build.VERSION.SDK_INT < 30) return;
         int l = v.getPaddingLeft(), t = v.getPaddingTop(), r = v.getPaddingRight(), b = v.getPaddingBottom();
         v.setOnApplyWindowInsetsListener((view, ins) -> {

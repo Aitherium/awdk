@@ -63,6 +63,37 @@ final class DeskLinkBridge {
         web = w;
     }
 
+    /**
+     * Sign one X-Aither-Device-Hello header from any background Service or Activity
+     * (PhoneLinkService, DeskPairActivity) reusing the process-wide off-screen desk-link.html signer.
+     */
+    static String signForService(android.content.Context ctx, String targetDeskId) {
+        if (ctx == null || !DeskLink.validDeskId(targetDeskId)) return null;
+        android.content.Context appCtx = ctx.getApplicationContext();
+        String node = new NodeLink(appCtx).nodeId();
+        if (node == null || node.isEmpty()) return null;
+        try {
+            MAIN.post(() -> startSignerForContext(appCtx));
+            if (!signerReady.await(10, TimeUnit.SECONDS)) return null;
+            String relay = DeskLink.audience(targetDeskId);
+            String rid = Long.toHexString(System.nanoTime()) + Integer.toHexString(System.identityHashCode(relay));
+            BlockingQueue<String[]> q = new ArrayBlockingQueue<>(1);
+            SIGNING.put(rid, q);
+            try {
+                String js = "deskHello(" + JSONObject.quote(rid) + "," + JSONObject.quote(relay)
+                        + "," + JSONObject.quote(node) + ")";
+                MAIN.post(() -> { if (signer != null) signer.evaluateJavascript(js, null); });
+                String[] r = q.poll(5, TimeUnit.SECONDS);
+                return (r != null && r[1] != null) ? DeskLink.helloHeader(r[1]) : null;
+            } finally {
+                SIGNING.remove(rid);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+    }
+
     private boolean child() {
         Config cfg = new Config(act);
         return DeviceLink.childRefusal(cfg.profileKind(), cfg.childDevice()) != null;
@@ -256,8 +287,12 @@ final class DeskLinkBridge {
 
     /** Main thread. Not attached to any window: it is never shown. */
     private void startSigner() {
+        startSignerForContext(act.getApplicationContext());
+    }
+
+    private static void startSignerForContext(android.content.Context appCtx) {
         if (signer != null) return;
-        WebView w = new WebView(act.getApplicationContext());
+        WebView w = new WebView(appCtx);
         WebSettings s = w.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
