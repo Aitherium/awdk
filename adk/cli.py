@@ -2713,6 +2713,43 @@ def _post_json_resilient(
         delay = min(delay * 1.5, 10.0)
 
 
+def _open_browser_quiet(url: str) -> bool:
+    """Open *url* in the user's browser without `xdg-open` stderr spam on WSL2 or headless Linux."""
+    if not url:
+        return False
+    if sys.platform.startswith("linux"):
+        is_wsl = bool(os.environ.get("WSL_DISTRO_NAME"))
+        if not is_wsl:
+            try:
+                is_wsl = "microsoft" in Path("/proc/version").read_text(encoding="utf-8", errors="ignore").lower()
+            except OSError:
+                is_wsl = False
+        if is_wsl:
+            for cmd in (
+                ["/mnt/c/Windows/System32/cmd.exe", "/c", "start", "", url],
+                ["cmd.exe", "/c", "start", "", url],
+            ):
+                if cmd[0].startswith("/") and not Path(cmd[0]).is_file():
+                    continue
+                try:
+                    subprocess.Popen(
+                        cmd,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    return True
+                except OSError:
+                    continue
+            return False
+        if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+            return False
+    try:
+        return bool(webbrowser.open(url))
+    except OSError:
+        return False
+
+
 def _device_flow_login(
     identity_url: str, client_name: str = "adk", on_code=None, email: str = "",
 ) -> dict:
@@ -2768,10 +2805,7 @@ def _device_flow_login(
     print("  (If it doesn't open, visit the URL manually and enter the code)")
     print()
 
-    try:
-        webbrowser.open(verification_uri)
-    except OSError:
-        pass  # Browser open is best-effort
+    _open_browser_quiet(verification_uri)
 
     print("  Waiting for approval", end="", flush=True)
 
@@ -2931,10 +2965,7 @@ def _github_device_flow_login(identity_url: str, client_name: str = "adk") -> di
     print(f"  Opening browser to: {verification_uri}")
     print("  (If it doesn't open, visit the URL manually and enter the code)")
     print()
-    try:
-        webbrowser.open(verification_uri)
-    except OSError:
-        pass
+    _open_browser_quiet(verification_uri)
     print("  Waiting for GitHub approval", end="", flush=True)
 
     deadline = time.time() + expires_in
