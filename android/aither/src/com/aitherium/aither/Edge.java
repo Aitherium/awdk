@@ -87,11 +87,17 @@ final class Edge {
             Insets bars = ins.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             Insets ime = ins.getInsets(WindowInsets.Type.ime());
             boolean keyboard = ime.bottom > 0;
-            view.setPadding(l, t, r, b + (keyboard ? ime.bottom : 0));
+            // Pad top natively by status bar + display cutout so NO web alert, toast, or fixed
+            // banner can ever bleed under the status bar or camera punch-hole, while keeping
+            // the status bar backdrop solid Obsidian (Ui.BG) and passing 0 top inset to the page
+            // to prevent double-padding.
+            view.setPadding(l, t + bars.top, r, b + (keyboard ? ime.bottom : 0));
             float d = view.getResources().getDisplayMetrics().density;
-            s.insets(Math.round(bars.top / d), Math.round(bars.right / d),
+            s.insets(0, Math.round(bars.right / d),
                     keyboard ? 0 : Math.round(bars.bottom / d), Math.round(bars.left / d));
             WindowInsets.Builder pass = new WindowInsets.Builder(ins)
+                    .setInsets(WindowInsets.Type.statusBars(), Insets.NONE)
+                    .setInsets(WindowInsets.Type.displayCutout(), Insets.NONE)
                     .setInsets(WindowInsets.Type.ime(), Insets.NONE);
             if (keyboard) pass.setInsets(WindowInsets.Type.navigationBars(), Insets.NONE);
             return pass.build();

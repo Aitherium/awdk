@@ -75,10 +75,10 @@ def default_upstreams() -> List[UpstreamSpec]:
             )
         ]
 
-    bonsai2_url = (os.environ.get("AITHER_BONSAI2_URL") or "https://127.0.0.1:8092").strip().rstrip("/")
+    bonsai2_url = (os.environ.get("AITHER_BONSAI2_URL") or "http://127.0.0.1:8098").strip().rstrip("/")
     bonsai4b_url = (os.environ.get("AITHER_BONSAI4B_URL") or "http://127.0.0.1:8267").strip().rstrip("/")
     micro_url = (os.environ.get("AITHER_MICROSCSHEDULER_URL") or os.environ.get("AITHER_MICROS_URL") or "https://127.0.0.1:8150").strip().rstrip("/")
-    awzeal_url = (os.environ.get("AITHER_AWZEAL_URL") or "http://127.0.0.1:8088").strip().rstrip("/")
+    awzeal_url = (os.environ.get("AITHER_AWZEAL_URL") or "http://127.0.0.1:8098").strip().rstrip("/")
 
     return [
         UpstreamSpec(

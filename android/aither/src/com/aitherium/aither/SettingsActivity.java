@@ -30,6 +30,10 @@ public class SettingsActivity extends Activity {
     private Switch fileIndex;
     private Switch alerts;
     private TextView connected;
+    private TextView mdmStrip;
+    private final LinearLayout[] tabPanels = new LinearLayout[4];
+    private final TextView[] tabButtons = new TextView[4];
+    private int activeTab = 0;
     private final Handler h = new Handler(Looper.getMainLooper());
     private int ticks;
 
@@ -43,67 +47,156 @@ public class SettingsActivity extends Activity {
         }
         // A child's phone gets the lite screen: no lending, assistant, calendar or model switches.
         boolean lite = cfg.childDevice();
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
         int pad = Ui.dp(this, 16);
-        col.setPadding(pad, pad / 2, pad, pad * 2);
-        col.addView(Ui.note(this, lite
-                ? "This phone's part of Aither. Your apps are in the bar at the bottom."
-                : "This phone's part of Aither. Your apps and your account are in the bar at the bottom."));
         status = dim(); // lending status, refreshed every second by tick
         storageStatus = dim(); // the family storage pool, refreshed by tick
         localStatus = dim(); // the model on this phone
         nodeStatus = dim(); // version, workspace node, updates
         alertsStatus = dim(); // instant alerts: duty + permission
 
-        // ---- Alerts: first, for every adult. Decision cards and household approvals reach
-        // this phone through its own inbox (Notices); "instant" = DutyService's long-poll.
-        // A child's phone keeps the family wording (no switch here).
-        if (!"child".equals(cfg.profileKind()) && !lite) {
-            col.addView(Ui.section(this, "Alerts"));
-            LinearLayout al = Ui.card(this);
-            alerts = Ui.style(new Switch(this));
-            alerts.setText("Instant alerts on this phone");
-            alerts.setChecked(alertsOn());
-            alerts.setOnCheckedChangeListener((v, checked) -> setAlerts(checked));
-            row(al, alerts, "Decisions waiting for you and your home's approvals reach this phone in "
-                    + "seconds, even with Aither closed. Off: they arrive within 15 minutes.");
-            al.addView(alertsStatus);
-            row(al, Ui.action(this, "Send a test alert", v -> sendTest()),
-                    "Aither sends this phone one alert, the same way a decision card arrives.");
-            col.addView(al);
+        LinearLayout pFleet = tabColumn(pad);
+        LinearLayout pFairies = tabColumn(pad);
+        LinearLayout pAi = tabColumn(pad);
+        LinearLayout pSystem = tabColumn(pad);
+        tabPanels[0] = pFleet;
+        tabPanels[1] = pFairies;
+        tabPanels[2] = pAi;
+        tabPanels[3] = pSystem;
+
+        // ==================== TAB 0: FLEET MDM ====================
+        if (!lite) {
+            pFleet.addView(Ui.section(this, "Fleet command & nodes"));
+            LinearLayout meshCard = Ui.card(this);
+            row(meshCard, Ui.action(this, "AitherMesh nodes & postures", v ->
+                    startActivity(new Intent(this, MeshActivity.class))),
+                    "Route voice/inference to DGX Spark, 5090 PC or OptiPlex and switch postures.");
+            meshStatus = dim();
+            meshCard.addView(meshStatus);
+            row(meshCard, Ui.action(this, "PC Link (awdesk & Desktop Fairies)", v ->
+                    startActivity(new Intent(this, DeskPairActivity.class))),
+                    "Pair with awdesk over Wi-Fi, Mesh, or Tunnel — mirror phone & sync Fairies.");
+            pFleet.addView(meshCard);
+
+            pFleet.addView(Ui.section(this, "Pair & enroll devices"));
+            LinearLayout pairCard = Ui.card(this);
+            row(pairCard, Ui.action(this, "Link a device (Watch / TV / Laptop)", v ->
+                    startActivity(new Intent(this, LinkActivity.class))),
+                    "Scan a device code with your camera or enter it to enroll into your fleet.");
+            row(pairCard, Ui.action(this, "Nearby devices (Bluetooth)", v ->
+                    startActivity(new Intent(this, NearbyDevicesActivity.class))),
+                    "Discover and pair a Pixel Watch or phone next to you over BLE.");
+            row(pairCard, Ui.action(this, "Add this phone nearby", v ->
+                    startActivity(new Intent(this, BleJoinActivity.class))),
+                    "Join your fleet from another phone that is already enrolled.");
+            pFleet.addView(pairCard);
+
+            // ---- Help my fleet (WorkerService): this phone takes whole small jobs in parallel
+            pFleet.addView(Ui.section(this, "Help my fleet"));
+            LinearLayout fleet = Ui.card(this);
+            row(fleet, workerToggle("Help my fleet: run small jobs", "worker_on", cfg.workerOn()),
+                    "Bonsai 1.7B on this phone answers small jobs for your AitherOS fleet "
+                    + "(tagging, sorting, short summaries) over your private Tailscale mesh.");
+            TextView par = Ui.action(this, parallelLabel(), null);
+            par.setOnClickListener(v -> {
+                cfg.set("worker_parallel", cfg.workerParallel() % Worker.MAX_PARALLEL + 1);
+                par.setText(parallelLabel());
+                WorkerService.sync(this);
+            });
+            row(fleet, par, "Tap to change concurrency (1 to 4).");
+            row(fleet, workerToggle("Only when charging and on Wi-Fi", "worker_guard", cfg.workerGuard()),
+                    "Stops worker immediately if unplugged or off Wi-Fi.");
+            Switch gpu = Ui.style(new Switch(this));
+            gpu.setText("Use the GPU");
+            gpu.setChecked(false);
+            gpu.setEnabled(false);
+            row(fleet, gpu, "CPU engine active; GPU offload lands in v0.5.7.");
+            workerStatus = dim();
+            fleet.addView(workerStatus);
+            pFleet.addView(fleet);
+
+            pFleet.addView(Ui.section(this, "Memory lending (KVHolder)"));
+            LinearLayout lend = Ui.card(this);
+            row(lend, toggle("Lend memory to my models", "enabled", cfg.enabled()),
+                    "Allow fleet models to keep part of their KV cache on this phone.");
+            row(lend, toggle("Only while charging", "only_charging", cfg.onlyCharging()),
+                    "Lend only while plugged in.");
+            row(lend, toggle("Only on Wi-Fi", "only_wifi", cfg.onlyWifi()),
+                    "Never use mobile data for lending.");
+            lend.addView(status);
+            pFleet.addView(lend);
         }
 
-        // ---- Account & this phone
-        col.addView(Ui.section(this, "Account & this phone"));
-        LinearLayout acct = Ui.card(this);
+        // ==================== TAB 1: FAIRIES & ALERTS ====================
         if (!lite) {
-            row(acct, Ui.action(this, "My account", v -> startActivity(new Intent(Intent.ACTION_VIEW,
-                    Uri.parse(AppTabs.ORIGIN + AppTabs.ACCOUNT_PATH)).setClass(this, MainActivity.class))),
-                    "Your profile, sign-in and security, opened in Aither.");
-            row(acct, Ui.action(this, "PC Link (Virtual Phone & Fairies)", v -> startActivity(new Intent(this, DeskPairActivity.class))),
-                    "Pair with awdesk over Wi-Fi, Mesh, or Tunnel — mirror your screen and notifications as Fairies.");
-            row(acct, Ui.action(this, "Link a device", v -> startActivity(new Intent(this, LinkActivity.class))),
-                    "Sign in your watch, TV or laptop: scan its code with your camera, or type it here.");
-            row(acct, Ui.action(this, "Nearby devices", v -> startActivity(new Intent(this, NearbyDevicesActivity.class))),
-                    "Add a watch or a new phone that is next to you, over Bluetooth.");
-            row(acct, Ui.action(this, "Add this phone nearby", v -> startActivity(new Intent(this, BleJoinActivity.class))),
-                    "Join your devices from a phone that is already yours, over Bluetooth.");
-        }
-        row(acct, Ui.action(this, "Allow running with the screen off", v -> askBattery()),
-                "Lets Aither check in and finish work while the phone sleeps.");
-        if (!lite) {
-            row(acct, Ui.action(this, "Make Aither this phone's assistant", v -> askAssistantRole()),
-                    "Hold the home button (or your assistant gesture) to ask Aither anything.");
+            pFairies.addView(Ui.section(this, "Fairy presence & sync"));
+            LinearLayout fCard = Ui.card(this);
             if (!Flavor.STORE) { // the Play build drops SYSTEM_ALERT_WINDOW (build.py STORE_DROPS)
                 Switch fairy = Ui.style(new Switch(this));
                 fairy.setText("Floating fairy over other apps");
                 fairy.setChecked(getSharedPreferences("fairy", MODE_PRIVATE).getBoolean("on", false)
                         && Settings.canDrawOverlays(this));
                 fairy.setOnCheckedChangeListener((v, checked) -> setFairy(fairy, checked));
-                row(acct, fairy, "A small Aither bubble that stays on screen over any app; tap it "
-                        + "to talk. Android asks you once to let Aither draw over other apps.");
+                row(fCard, fairy, "Synced live with Desktop (awdesk), Watch, awconnect & aitherium.com — tap to talk or answer decision cards.");
             }
+            row(fCard, Ui.action(this, "Make Aither this phone's assistant", v -> askAssistantRole()),
+                    "Hold the home button or swipe corner to summon Aither anywhere.");
+            row(fCard, Ui.action(this, "Open PC Link & Desktop Fairies", v ->
+                    startActivity(new Intent(this, DeskPairActivity.class))),
+                    "Sync fairy state, notifications, and handoffs with your desktop.");
+            pFairies.addView(fCard);
+
+            if (!"child".equals(cfg.profileKind())) {
+                pFairies.addView(Ui.section(this, "Alerts & decision cards"));
+                LinearLayout al = Ui.card(this);
+                alerts = Ui.style(new Switch(this));
+                alerts.setText("Instant alerts on this phone");
+                alerts.setChecked(alertsOn());
+                alerts.setOnCheckedChangeListener((v, checked) -> setAlerts(checked));
+                row(al, alerts, "Decision cards & household approvals arrive in seconds even when closed.");
+                al.addView(alertsStatus);
+                row(al, Ui.action(this, "Send a test alert", v -> sendTest()),
+                        "Verify end-to-end decision alert delivery to this phone.");
+                pFairies.addView(al);
+            }
+        }
+
+        // ==================== TAB 2: ON-DEVICE AI ====================
+        if (!lite) {
+            pAi.addView(Ui.section(this, "AI & voice on this phone"));
+            LinearLayout ai = Ui.card(this);
+            row(ai, toggleLlm(), "Run Bonsai on-device so Phone & paired Watch work offline.");
+            row(ai, toggleNano(), NANO_DISCLOSURE);
+            row(ai, Ui.action(this, "Use it from AitherOS in the browser", v -> {
+                String t = cfg.rotateLlmToken();
+                cfg.set("llm_paired", true);
+                Uri u = Uri.parse("https://app.aitherium.com/#local-pair=" + t + "&port=" + LocalProxy.PORT);
+                try { startActivity(new Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE)); }
+                catch (RuntimeException e) { /* no browser */ }
+            }), "Pairs aitherium.com / awconnect in your browser with this phone's local model.");
+            ai.addView(localStatus);
+            pAi.addView(ai);
+
+            pAi.addView(Ui.section(this, "On-device vision"));
+            LinearLayout vis = Ui.card(this);
+            row(vis, toggleVision(), "SmolVLM 500M (" + Vision.sizeMb() + ", Apache-2.0) — runs locally; off routes to Aither online.");
+            row(vis, Ui.action(this, "Ask about a picture", v ->
+                    startActivity(new Intent(this, DescribeActivity.class))),
+                    "Take or pick a photo and analyze it on-device.");
+            pAi.addView(vis);
+        }
+
+        // ==================== TAB 3: SYSTEM & ACCOUNT ====================
+        LinearLayout sysTarget = lite ? pFleet : pSystem;
+        sysTarget.addView(Ui.section(this, "Account & this phone"));
+        LinearLayout acct = Ui.card(this);
+        if (!lite) {
+            row(acct, Ui.action(this, "My account", v -> startActivity(new Intent(Intent.ACTION_VIEW,
+                    Uri.parse(AppTabs.ORIGIN + AppTabs.ACCOUNT_PATH)).setClass(this, MainActivity.class))),
+                    "Profile, passkeys, and security in Aither.");
+        }
+        row(acct, Ui.action(this, "Allow running with the screen off", v -> askBattery()),
+                "Prevents Android doze from pausing fleet check-ins and instant alerts.");
+        if (!lite) {
             Switch cal = Ui.style(new Switch(this));
             cal.setText("Agents may read my calendar");
             cal.setChecked(cfg.toolCalendar());
@@ -114,37 +207,31 @@ public class SettingsActivity extends Activity {
                 }
                 syncHearth(checked);
             });
-            row(acct, cal, "Only read when an agent needs it; Android asks you too. Your Hearth also "
-                    + "sees the next 14 days (titles, times, places). Off deletes them there.");
-            // ---- Connected: what Hearth reads for real (one row; Hearth's own page is elsewhere)
+            row(acct, cal, "Next 14 days synced to Hearth (titles, times, places). Off deletes them.");
             connected = dim();
             connected.setText("Connected: checking…");
             acct.addView(connected);
             row(acct, Ui.action(this, "Connect email", v -> startActivity(new Intent(Intent.ACTION_VIEW,
                     Uri.parse(AppTabs.ORIGIN + "/workspace/settings?tab=mail-calendar")).setClass(this, MainActivity.class))),
-                    "Your mailbox for Hearth to read (read only; sends still ask you first).");
+                    "Read-only mailbox for Hearth (sends always require approval).");
             refreshConnected();
         }
-        col.addView(acct);
+        sysTarget.addView(acct);
 
-        // ---- Files: this phone's file list in Strata, only the folders the owner picks
         if (!lite) {
-            col.addView(Ui.section(this, "Files"));
+            sysTarget.addView(Ui.section(this, "Files"));
             LinearLayout files = Ui.card(this);
             row(files, fileIndexToggle(), FILE_INDEX_EXPLAIN);
             row(files, Ui.action(this, "Add a folder", v -> pickFolder()),
-                    "Pick another folder to include (Android shows you exactly which).");
+                    "Pick another folder to index in Strata.");
             fileIndexStatus = dim();
             files.addView(fileIndexStatus);
-            col.addView(files);
+            sysTarget.addView(files);
         }
 
-        // ---- Updates
-        col.addView(Ui.section(this, "Updates"));
+        sysTarget.addView(Ui.section(this, "Updates"));
         LinearLayout upd = Ui.card(this);
-        if (!Flavor.STORE) { // the Play build is updated by Google Play
-            // [update-feedback 11-19] the button always answers. It used to say nothing unless an update
-            // was ready, so "up to date" and a failed check both looked like a dead button (owner, 11-19).
+        if (!Flavor.STORE) {
             TextView updState = dim();
             updState.setText("Version " + Config.VERSION);
             row(upd, Ui.action(this, "Check for an update", v -> {
@@ -155,76 +242,14 @@ public class SettingsActivity extends Activity {
                     runOnUiThread(() -> updState.setText(said));
                     if (c.apk != null) startActivity(new Intent(this, UpdateActivity.class));
                 }, "aither-update").start();
-            }), "Aither also checks by itself and tells you when one is ready.");
+            }), "Aither also checks automatically and alerts you when an OTA is ready.");
             upd.addView(updState);
         } else {
             row(upd, Ui.text(this, "Google Play keeps Aither up to date", 16, Ui.INK), "Nothing to do here.");
         }
-        col.addView(upd);
+        sysTarget.addView(upd);
 
-        // ---- AI & voice on this phone
-        if (!lite) {
-            col.addView(Ui.section(this, "AI & voice on this phone"));
-            LinearLayout ai = Ui.card(this);
-            row(ai, toggleLlm(), "A small AI model runs right here, so Aither keeps working offline.");
-            row(ai, toggleNano(), NANO_DISCLOSURE);
-            row(ai, Ui.action(this, "Use it from AitherOS in the browser", v -> {
-                // a new token for the browser: the page stores it per origin, the old one stops working
-                String t = cfg.rotateLlmToken();
-                cfg.set("llm_paired", true);
-                Uri u = Uri.parse("https://app.aitherium.com/#local-pair=" + t + "&port=" + LocalProxy.PORT);
-                try { startActivity(new Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE)); }
-                catch (RuntimeException e) { /* no browser */ }
-            }), "Opens AitherOS in your browser, paired with this phone's model.");
-            ai.addView(localStatus);
-            row(ai, toggleVision(), "SmolVLM 500M (" + Vision.sizeMb() + ", Apache-2.0), downloaded"
-                    + " when you ask about a picture. Off deletes it; pictures then go to Aither online.");
-            row(ai, Ui.action(this, "Ask about a picture", v ->
-                    startActivity(new Intent(this, DescribeActivity.class))),
-                    "Take or choose a picture and ask what is in it.");
-            row(ai, Ui.action(this, "AitherMesh nodes & voice", v ->
-                    startActivity(new Intent(this, MeshActivity.class))),
-                    "Route voice to DGX Spark, 5090 PC or OptiPlex and switch model postures over Tailscale.");
-            meshStatus = dim();
-            ai.addView(meshStatus);
-            row(ai, toggle("Lend memory to my models", "enabled", cfg.enabled()),
-                    "Your own models may keep part of their memory on this phone.");
-            row(ai, toggle("Only while charging", "only_charging", cfg.onlyCharging()),
-                    "Lend only while plugged in, so the battery never drains.");
-            row(ai, toggle("Only on Wi-Fi", "only_wifi", cfg.onlyWifi()),
-                    "Never use mobile data for lending.");
-            ai.addView(status);
-            col.addView(ai);
-
-            // ---- Help my fleet (WorkerService): this phone takes whole small jobs in parallel
-            col.addView(Ui.section(this, "Help my fleet"));
-            LinearLayout fleet = Ui.card(this);
-            row(fleet, workerToggle("Help my fleet: run small jobs", "worker_on", cfg.workerOn()),
-                    "Bonsai 1.7B on this phone answers small jobs for your AitherOS fleet "
-                    + "(tagging, sorting, short summaries), next to your other devices. Reachable "
-                    + "only over your private mesh (Tailscale), only with this phone's own key. The fleet "
-                    + "uses it once the workspace owner has made this phone a worker (worker-on).");
-            TextView par = Ui.action(this, parallelLabel(), null);
-            par.setOnClickListener(v -> {
-                cfg.set("worker_parallel", cfg.workerParallel() % Worker.MAX_PARALLEL + 1);
-                par.setText(parallelLabel());
-                WorkerService.sync(this);
-            });
-            row(fleet, par, "Tap to change (1 to 4). More jobs at once use more memory and battery.");
-            row(fleet, workerToggle("Only when charging and on Wi-Fi", "worker_guard", cfg.workerGuard()),
-                    "On by default. The model stops the moment the phone is unplugged or leaves Wi-Fi.");
-            Switch gpu = Ui.style(new Switch(this));
-            gpu.setText("Use the GPU");
-            gpu.setChecked(false);
-            gpu.setEnabled(false);
-            row(fleet, gpu, "Not available yet: this version's on-phone engine runs on the CPU only.");
-            workerStatus = dim();
-            fleet.addView(workerStatus);
-            col.addView(fleet);
-        }
-
-        // ---- Family
-        col.addView(Ui.section(this, "Family"));
+        sysTarget.addView(Ui.section(this, "Family"));
         LinearLayout famCard = Ui.card(this);
         Switch fam = Ui.style(new Switch(this));
         fam.setText("Share it with my family (only while charging)");
@@ -241,33 +266,69 @@ public class SettingsActivity extends Activity {
                 : "Your family's devices may use this phone's AI while it charges.");
         row(famCard, storageToggle(), "child".equals(cfg.profileKind())
                 ? "Your grown-up decides this, and how much space it may use."
-                : "Lends part of this phone's free space to your family's mesh, only on Wi-Fi "
-                        + "while charging, never more than the amount you choose.");
+                : "Lends free space to your family's mesh while charging on Wi-Fi.");
         famCard.addView(storageStatus);
-        // (an adult's "on duty for approvals" is the Alerts switch at the top)
-        col.addView(famCard);
+        sysTarget.addView(famCard);
 
-        // ---- About
-        col.addView(Ui.section(this, "About"));
+        sysTarget.addView(Ui.section(this, "About"));
         LinearLayout about = Ui.card(this);
-        // flag AI content or anything else (Play AI policy)
         row(about, Ui.action(this, "Report a problem or an AI answer", v -> Report.open(this, "", "Aither settings")),
-                "Tell us what went wrong; it goes straight to the team.");
+                "Send diagnostics straight to the team.");
         about.addView(nodeStatus);
-        col.addView(about);
+        sysTarget.addView(about);
+
+        LinearLayout host = new LinearLayout(this);
+        host.setOrientation(LinearLayout.VERTICAL);
+        host.addView(pFleet);
+        if (!lite) {
+            host.addView(pFairies);
+            host.addView(pAi);
+            host.addView(pSystem);
+        }
 
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
-        scroll.addView(col);
+        scroll.addView(host);
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.VERTICAL);
         screen.setBackgroundColor(Ui.BG);
         LinearLayout bar = Ui.bar(this);
         bar.addView(Ui.icon(this, R.drawable.ic_nav_back, "Back to Aither", v -> finish()));
         TextView title = Ui.barTitle(this);
-        title.setText("Settings");
+        title.setText(lite ? "Settings" : "Fleet & Device Control");
         bar.addView(title);
         screen.addView(bar);
         screen.addView(Ui.rule(this));
+
+        if (!lite) {
+            // Live Fleet MDM Telemetry Strip
+            mdmStrip = Ui.text(this, "Fleet MDM · loading…", 12, Ui.DIM);
+            mdmStrip.setPadding(pad, Ui.dp(this, 8), pad, Ui.dp(this, 8));
+            mdmStrip.setBackgroundColor(Ui.CARD);
+            screen.addView(mdmStrip);
+            screen.addView(Ui.rule(this));
+
+            // 4-Tab Segmented MDM Control Bar
+            LinearLayout tabBar = new LinearLayout(this);
+            tabBar.setOrientation(LinearLayout.HORIZONTAL);
+            tabBar.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8));
+            tabBar.setBackgroundColor(Ui.BG);
+            String[] labels = {"Fleet", "Fairies", "Local AI", "System"};
+            for (int i = 0; i < 4; i++) {
+                final int idx = i;
+                TextView tb = Ui.text(this, labels[i], 13, Ui.INK);
+                tb.setGravity(android.view.Gravity.CENTER);
+                tb.setPadding(Ui.dp(this, 4), Ui.dp(this, 9), Ui.dp(this, 4), Ui.dp(this, 9));
+                tb.setOnClickListener(v -> selectTab(idx, scroll));
+                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                if (i > 0) tlp.leftMargin = Ui.dp(this, 6);
+                tabBar.addView(tb, tlp);
+                tabButtons[i] = tb;
+            }
+            screen.addView(tabBar);
+            screen.addView(Ui.rule(this));
+            selectTab(0, scroll);
+        }
+
         screen.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(screen);
         Edge.fit(screen);
@@ -275,6 +336,26 @@ public class SettingsActivity extends Activity {
         if (b == null && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
             handle(getIntent());
         }
+    }
+
+    private LinearLayout tabColumn(int pad) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(pad, pad / 2, pad, pad * 2);
+        return c;
+    }
+
+    private void selectTab(int idx, android.widget.ScrollView scroll) {
+        activeTab = idx;
+        for (int i = 0; i < tabPanels.length; i++) {
+            if (tabPanels[i] != null) tabPanels[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
+            if (tabButtons[i] != null) {
+                boolean on = (i == idx);
+                tabButtons[i].setTextColor(on ? Ui.BG : Ui.DIM);
+                tabButtons[i].setBackground(Ui.round(this, on ? Ui.ACCENT : Ui.CARD, 10, on ? 0 : Ui.LINE));
+            }
+        }
+        if (scroll != null) scroll.scrollTo(0, 0);
     }
 
     @Override
@@ -648,7 +729,17 @@ public class SettingsActivity extends Activity {
                 workerStatus.setText("Fleet worker: " + (cfg.workerOn() ? WorkerService.state : "off"));
             }
             if (meshStatus != null) {
-                meshStatus.setText("AitherMesh: " + new MeshClient(SettingsActivity.this).statusSummary());
+                String ms = new MeshClient(SettingsActivity.this).statusSummary();
+                meshStatus.setText("AitherMesh: " + ms);
+                if (mdmStrip != null) {
+                    boolean fairyOn = getSharedPreferences("fairy", MODE_PRIVATE).getBoolean("on", false)
+                            && Settings.canDrawOverlays(SettingsActivity.this);
+                    String aiShort = cfg.llmEnabled() ? "On" : "Off";
+                    String wrkShort = cfg.workerOn() ? "On (" + cfg.workerParallel() + ")" : "Off";
+                    mdmStrip.setText("MDM · Mesh: " + ms + " · AI: " + aiShort
+                            + " · Fairy: " + (fairyOn ? "Live" : "Off")
+                            + " · Worker: " + wrkShort + " · v" + Config.VERSION);
+                }
             }
             NodeLink n = new NodeLink(SettingsActivity.this);
             nodeStatus.setText("Version " + Config.VERSION

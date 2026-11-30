@@ -601,6 +601,30 @@ public class WearActivity extends Activity {
                 pairMsg.setText("Need a private Tailscale/LAN https:// hub and valid token.");
             }
         });
+        label("Pair Phone Local AI (offline)");
+        EditText phoneIpIn = new EditText(this);
+        phoneIpIn.setHint("Phone IP (e.g. 192.168.1.209)");
+        phoneIpIn.setText(mesh.phoneHost());
+        phoneIpIn.setTextColor(th.ink);
+        phoneIpIn.setHintTextColor(th.faint);
+        phoneIpIn.setSingleLine(true);
+        col.addView(phoneIpIn);
+        EditText phoneTokIn = new EditText(this);
+        phoneTokIn.setHint("Phone Local AI token");
+        phoneTokIn.setText(mesh.phoneToken());
+        phoneTokIn.setTextColor(th.ink);
+        phoneTokIn.setHintTextColor(th.faint);
+        phoneTokIn.setSingleLine(true);
+        col.addView(phoneTokIn);
+        TextView phonePairMsg = line(mesh.phonePaired() ? "Paired to " + mesh.phoneHost() + ":8486" : "", 11, th.accent);
+        button("Save Phone AI", false, v -> {
+            if (mesh.savePhone(phoneIpIn.getText().toString(), phoneTokIn.getText().toString())) {
+                mesh.setTarget("phone");
+                meshScreen();
+            } else {
+                phonePairMsg.setText("Need private LAN/Tailscale IP and Phone Local AI token.");
+            }
+        });
         button("Back", false, v -> render());
     }
 

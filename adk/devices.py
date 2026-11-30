@@ -348,6 +348,14 @@ def _add(args, *, sleep=None, clock=None) -> int:
 
     from adk.term_qr import print_qr
 
+    if getattr(args, "adb", False):
+        from adk.adb_provision import run_adb_add
+        return run_adb_add(
+            serial=getattr(args, "serial", None),
+            binary=getattr(args, "binary", None),
+            dry_run=bool(getattr(args, "dry_run", False)),
+        )
+
     sleep = sleep or _time.sleep
     clock = clock or _time.monotonic
     status, text, parsed, url = request_nodes("POST", "/pairing/init", timeout=30.0)

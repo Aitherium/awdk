@@ -80,7 +80,12 @@ def search_tools(
         JSON string with {results: [{name, description}, ...], count: int}
     """
     if not query or not query.strip():
-        return json.dumps({"results": [], "count": 0, "error": "empty_query"})
+        return json.dumps({
+            "results": [],
+            "count": 0,
+            "error": "empty_query",
+            "hint": "Pass a non-empty query string, or if no platform tool is needed, stop calling tools and answer the user directly with FINAL:.",
+        })
 
     if not all_tools:
         return json.dumps({"results": [], "count": 0})

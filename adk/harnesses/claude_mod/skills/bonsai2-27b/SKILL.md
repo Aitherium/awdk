@@ -133,6 +133,23 @@ systemctl --user daemon-reload && systemctl --user enable --now bonsai2-llama
   GPU, picks the format and the backend, pins this release, fetches the mmproj on `--vision`,
   and registers autostart.
 
+## Native CUDA fast path (`awzeal --mmproj`)
+
+On AitherOS CUDA hosts (RTX 5090 / Ada `sm_89` / Blackwell `sm_120`), `awzeal` serves **both text and native Qwen3-VL `mmproj` vision** in one process — no separate `llama-server` vision container needed:
+
+```bash
+python3 /opt/awzeal/awzeal_serve.py \
+  --lib /opt/awzeal/out-bonsai/libawzeal_bonsai.so \
+  --cuda-lib /opt/awzeal/out-bonsai/libawzeal_cuda.so \
+  --model /srv/aither-models/bonsai2-27b/Ternary-Bonsai-2.5-27B-PQ2_0.gguf \
+  --mmproj /srv/aither-models/bonsai2-27b/Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf \
+  --alias aither-zeal-27b-5090 --extra-aliases bonsai2-27b,bonsai2-27b-5090 \
+  --host 0.0.0.0 --port 8098 --ctx 32768 --slots 8
+```
+
+- **VRAM:** `9.97 GiB` LLM + `882.9 MiB` FP16 ViT/merger (set `AWZEAL_MMPROJ_Q8_RESIDENT=1` for `~595 MiB` ViT residency).
+- **Measured on RTX 5090 (`batch=1` GPU):** `433 ms` end-to-end (`70.7 tok/s` decode) on 64×64 spatial vision, `418 ms` on 512×160 UI OCR, `8.09 s` on 1080p HD OCR (`2,040` visual tokens, zero OOM via tiled FlashAttention), and mixed text + vision concurrency in the same bucketed CUDA Graph.
+
 ## Part of one substrate
 
 A Bonsai 2 box is a reasoning [awnode](aithernode.md); join it to a fleet with

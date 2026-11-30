@@ -2575,6 +2575,22 @@ def _persist_workspace_endpoints(identity_url: str) -> dict | None:
         saved = {}
     if _keeps_own_inference_url(saved):
         to_save["gateway_inference_url"] = to_save.pop("inference_url")
+    # Also preserve a local/custom api_url (e.g. http://127.0.0.1:9001) or prefer
+    # a live local awdk daemon over the bare edge gateway https://mcp.aitherium.com.
+    local_api = saved.get("api_url", "").strip()
+    prefer_local_api = ""
+    if local_api and _keeps_own_inference_url({"inference_url": local_api}):
+        prefer_local_api = local_api
+    else:
+        try:
+            import socket
+            with socket.create_connection(("127.0.0.1", 9001), timeout=0.15):
+                prefer_local_api = "http://127.0.0.1:9001"
+        except OSError:
+            pass
+    if prefer_local_api:
+        to_save["gateway_api_url"] = to_save["api_url"]
+        to_save["api_url"] = prefer_local_api
     save_saved_config(to_save)
 
     # 2) shell.yaml — the TS `aither` shell reads api_url/mcp_url/identity_url.
@@ -2590,8 +2606,14 @@ def _persist_workspace_endpoints(identity_url: str) -> dict | None:
                     continue
                 key, _, value = line.partition(":")
                 existing[key.strip()] = value.strip()
+        existing_api = existing.get("api_url", "").strip()
+        shell_api = (
+            existing_api
+            if existing_api and _keeps_own_inference_url({"inference_url": existing_api})
+            else (prefer_local_api or eps["api_url"])
+        )
         existing.update({
-            "api_url": eps["api_url"],
+            "api_url": shell_api,
             "mcp_url": eps["mcp_url"],
             "identity_url": eps["identity_url"],
         })
@@ -16584,11 +16606,19 @@ def _register_commands(sub):
     devices_list_p = devices_sub.add_parser("list", help="List enrolled devices")
     devices_list_p.add_argument("--json", action="store_true", help="Print the raw response")
     devices_add_p = devices_sub.add_parser(
-        "add", help="Add a device: mint a pairing code, show it with a QR, wait for it")
+        "add", help="Add a device: mint a pairing code, show it with a QR, wait for it (or --adb for zero-touch Android)")
     devices_add_p.add_argument("--no-wait", action="store_true",
                                help="Print the code and exit instead of waiting")
     devices_add_p.add_argument("--timeout", type=float, default=None,
                                help="Seconds to wait (default: the code's lifetime)")
+    devices_add_p.add_argument("--adb", action="store_true",
+                               help="Zero-touch provision USB/network-ADB Android phones & TV boxes (PhoneBorg-inspired)")
+    devices_add_p.add_argument("--serial", default=None,
+                               help="Target a specific ADB device serial (with --adb)")
+    devices_add_p.add_argument("--binary", default=None,
+                               help="Path to aarch64 runtime binary to push to /data/local/tmp/aither-node (with --adb)")
+    devices_add_p.add_argument("--dry-run", action="store_true",
+                               help="Print ADB provisioning plan without pushing files (with --adb)")
     devices_status_p = devices_sub.add_parser(
         "status", help="Show one device (default: this one)")
     devices_status_p.add_argument("node_id", nargs="?", help="Node id (default: this device)")

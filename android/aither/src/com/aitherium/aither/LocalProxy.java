@@ -51,11 +51,17 @@ final class LocalProxy {
     }
 
     void start() throws IOException {
-        server = new ServerSocket(PORT, 16, InetAddress.getByName("127.0.0.1"));
+        // Bind 0.0.0.0:8486 so paired Pixel Watch on private LAN/Tailscale can reach Phone Local AI
+        // (fail-closed: remote peers restricted to loopback/LAN/Tailscale + constant-time Bearer token on /v1/*).
+        server = new ServerSocket(PORT, 16, InetAddress.getByName("0.0.0.0"));
         Thread t = new Thread(() -> {
             while (!server.isClosed()) {
                 try {
                     Socket s = server.accept();
+                    if (!isPrivatePeer(s.getInetAddress())) {
+                        try { s.close(); } catch (IOException ignored) {}
+                        continue;
+                    }
                     new Thread(() -> serve(s), "aither-local").start();
                 } catch (IOException e) {
                     return;
@@ -64,6 +70,17 @@ final class LocalProxy {
         }, "aither-local-accept");
         t.setDaemon(true);
         t.start();
+    }
+
+    private static boolean isPrivatePeer(InetAddress addr) {
+        if (addr == null) return false;
+        if (addr.isLoopbackAddress() || addr.isSiteLocalAddress()) return true;
+        byte[] b = addr.getAddress();
+        if (b != null && b.length == 4) {
+            int o0 = b[0] & 0xFF, o1 = b[1] & 0xFF;
+            if (o0 == 100 && o1 >= 64 && o1 <= 127) return true; // Tailscale CGNAT 100.64.0.0/10
+        }
+        return false;
     }
 
     void stop() {

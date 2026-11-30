@@ -36,6 +36,7 @@ final class WearMesh {
 
     static final String[][] TARGETS = {
         {"cloud", "Cloud (anywhere)"},
+        {"phone", "Phone (Local AI)"},
         {"auto", "Mesh: Auto"},
         {"dgx-spark", "DGX Spark"},
         {"pc", "PC 5090"},
@@ -212,7 +213,89 @@ final class WearMesh {
         return out;
     }
 
+    String phoneHost() {
+        return p.getString("phone_host", "");
+    }
+
+    String phoneToken() {
+        return p.getString("phone_token", "");
+    }
+
+    boolean phonePaired() {
+        return validPrivateIp(phoneHost()) && !phoneToken().isEmpty();
+    }
+
+    boolean savePhone(String rawHost, String rawToken) {
+        String h = rawHost == null ? "" : rawHost.trim().replaceFirst("^https?://", "").replaceFirst(":\\d+.*$", "").replaceFirst("/.*$", "");
+        String t = rawToken == null ? "" : rawToken.trim();
+        if (!validPrivateIp(h) || t.length() < 8) return false;
+        p.edit().putString("phone_host", h).putString("phone_token", t).apply();
+        return true;
+    }
+
+    private static boolean validPrivateIp(String h) {
+        if (h == null || h.isEmpty()) return false;
+        return h.startsWith("192.168.") || h.startsWith("10.")
+                || h.matches("^172\\.(1[6-9]|2[0-9]|3[0-1])\\..*")
+                || h.matches("^100\\.(6[4-9]|[7-9][0-9]|1[0-1][0-9]|12[0-7])\\..*");
+    }
+
+    /** Direct Watch -> paired Phone LocalProxy (:8486) over raw Socket (respects cleartextTrafficPermitted=false). */
+    private Reply chatPhone(String text) {
+        Reply out = new Reply();
+        if (!phonePaired()) {
+            out.error = "Pair your Phone Local AI IP + token in Mesh settings first.";
+            return out;
+        }
+        try {
+            JSONObject req = new JSONObject()
+                    .put("model", "local")
+                    .put("max_tokens", 160)
+                    .put("messages", new JSONArray()
+                            .put(new JSONObject().put("role", "system").put("content", "You are Aither on a watch. Reply in 1-2 short spoken sentences."))
+                            .put(new JSONObject().put("role", "user").put("content", text)));
+            byte[] bodyBytes = req.toString().getBytes(StandardCharsets.UTF_8);
+            try (java.net.Socket sock = new java.net.Socket()) {
+                sock.connect(new java.net.InetSocketAddress(phoneHost(), 8486), 4000);
+                sock.setSoTimeout(30000);
+                OutputStream os = sock.getOutputStream();
+                String hdr = "POST /v1/chat/completions HTTP/1.1\r\n"
+                        + "Host: " + phoneHost() + ":8486\r\n"
+                        + "Authorization: Bearer " + phoneToken() + "\r\n"
+                        + "Content-Type: application/json\r\n"
+                        + "Content-Length: " + bodyBytes.length + "\r\n"
+                        + "Connection: close\r\n\r\n";
+                os.write(hdr.getBytes(StandardCharsets.US_ASCII));
+                os.write(bodyBytes);
+                os.flush();
+                InputStream is = sock.getInputStream();
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = is.read(buf)) > 0) baos.write(buf, 0, n);
+                String raw = baos.toString("UTF-8");
+                int split = raw.indexOf("\r\n\r\n");
+                String respBody = split >= 0 ? raw.substring(split + 4) : raw;
+                JSONObject j = new JSONObject(respBody);
+                JSONArray ch = j.optJSONArray("choices");
+                if (ch != null && ch.length() > 0) {
+                    JSONObject msg = ch.getJSONObject(0).optJSONObject("message");
+                    out.reply = msg != null ? msg.optString("content", "").trim() : "";
+                    out.ok = !out.reply.isEmpty();
+                    out.node = "phone";
+                    out.model = j.optString("model", "phone-local");
+                    return out;
+                }
+                out.error = "Phone Local AI returned empty reply.";
+            }
+        } catch (Exception e) {
+            out.error = "Phone Local AI unreachable (" + e.getClass().getSimpleName() + ").";
+        }
+        return out;
+    }
+
     Reply chat(String text, String node, boolean speak) {
+        if ("phone".equals(node)) return chatPhone(text);
         Reply out = new Reply();
         if (!paired()) { out.error = "Sign in on watch or pair mesh."; return out; }
         String body = MeshRemote.chatBody(text, node, speak);

@@ -1,12 +1,12 @@
 # OpenClaw Research Studio
 
-`openclaw` · version `4.0.1` · 5.1 KB
+`openclaw` · version `4.0.2` · 5.1 KB
 
-**[Download openclaw-4.0.1.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.0.1/openclaw-4.0.1.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.0.1/openclaw-4.0.1.sha256)
+**[Download openclaw-4.0.2.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.0.2/openclaw-4.0.2.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.0.2/openclaw-4.0.2.sha256)
 
 ```bash
-curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.0.1/openclaw-4.0.1.tar.gz
-tar xzf openclaw-4.0.1.tar.gz
+curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.0.2/openclaw-4.0.2.tar.gz
+tar xzf openclaw-4.0.2.tar.gz
 python openclaw/install.py
 ```
 
@@ -40,5 +40,5 @@ skills/web-research.md
 
 ---
 
-sha256 `c810d7175513c5ffb2c97243c0499d06510fc3632371f649621eb4f10243b5ea`  
-Built from `v4.0.1` (adk 4.0.1). [All packs](../packs.md)
+sha256 `ebec1e3dabc4c141085f60d9a1bee477c00a45cd724da8c17d3693182b727173`  
+Built from `v4.0.2` (adk 4.0.2). [All packs](../packs.md)

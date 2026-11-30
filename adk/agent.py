@@ -4133,6 +4133,7 @@ class AitherAgent:
         _consulted = False
         _pending_hint = ""  # a turn_control rescue hint for the next step
         _call_steps: dict[str, tuple] = {}  # exact call -> (step that ran it, ok)
+        _exempt_hits: dict[str, int] = {}  # cap status/poll repeats so a stuck model cannot spin forever
         # Exact repeats answered from the scratchpad this turn. Live 2026-10-14 the 12B
         # re-sent one failing codegraph_search until the step budget ran out and the
         # owner got "I reached my step limit"; past _MAX_REPEATS the turn answers.
@@ -4440,6 +4441,22 @@ class AitherAgent:
                     msgs.append(_assistant(full))
                     msgs.append(Message(role="user", content=_RETRY_NUDGE_MSG))
                     continue
+                if (_react_retry_nudges < _MAX_RETRY_NUDGES
+                        and _step < max_steps - 1
+                        and len(message.strip().split()) >= 3
+                        and len(answer) < 120
+                        and _re.match(
+                            r"(?i)^(?:i'?m ready to help|how can i help|what would you like to work on|hello[!.]?\s+how can i help)",
+                            answer.strip())):
+                    _react_retry_nudges += 1
+                    logger.info("[REACT-STREAM] Boilerplate greeting deflection on real question - nudging (%d)",
+                                _react_retry_nudges)
+                    msgs.append(_assistant(full))
+                    msgs.append(Message(
+                        role="user",
+                        content=(f"You greeted the user instead of answering their question ({message[:200]}). "
+                                 "Answer their actual question directly now with FINAL:.")))
+                    continue
                 if answer:
                     await _emit({"type": "token", "text": answer})
                 break
@@ -4496,6 +4513,13 @@ class AitherAgent:
             except (TypeError, ValueError):
                 _call_key = name + "|" + repr(args)
             _exempt = any(w in name.lower() for w in ("status", "poll"))
+            if _exempt:
+                _exempt_hits[_call_key] = _exempt_hits.get(_call_key, 0) + 1
+                if _exempt_hits[_call_key] > 2:
+                    # Allow up to 2 identical status/poll checks per turn; a 3rd
+                    # identical call is a stuck loop (measured 2026-11-29: status x5
+                    # + pipeline x3 spun 85s on "how to uninstall claude code").
+                    _exempt = False
             _prev = _call_steps.get(_call_key)
             _prev_step = _prev[0] if _prev else None
             try:

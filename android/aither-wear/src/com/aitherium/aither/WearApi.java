@@ -251,6 +251,18 @@ final class WearApi {
         }
     }
 
+    /** Publish live watch fairy presence to the 5-surface /api/fairy/state endpoint (fire-and-forget). */
+    void syncFairy(String agent, String activity, String utterance) {
+        try {
+            JSONObject body = new JSONObject()
+                    .put("active_surface", "watch")
+                    .put("active_agent", agentId(agent))
+                    .put("activity", activity == null ? "idle" : activity)
+                    .put("last_utterance", utterance == null ? "" : utterance);
+            post("/api/fairy/state", body, true, 5000);
+        } catch (Exception ignored) { /* best-effort presence sync */ }
+    }
+
     // ------------------------------------------------------------------ sign-in
 
     Resp deviceCode() {
