@@ -298,7 +298,7 @@ a:focus-visible, .jump a:focus-visible {
 <span class="o">installed analyst -&gt; ~\.aither\packs\analyst</span>
 <span class="o">verified: adk discovers &#x27;analyst&#x27;</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>
-  <dl class="spec"><div><dt>Version</dt><dd>4.0.2</dd></div><div><dt>Size</dt><dd>5 KB</dd></div><div><dt>Licence</dt><dd>—</dd></div><div><dt>sha256</dt><dd>7e130e4fafbd8b8f…</dd></div></dl>
+  <dl class="spec"><div><dt>Version</dt><dd>4.0.2</dd></div><div><dt>Size</dt><dd>5 KB</dd></div><div><dt>Licence</dt><dd>—</dd></div><div><dt>sha256</dt><dd>b945165ae6e2974a…</dd></div></dl>
 
   <section>
     <h2>What the pack adds</h2>
@@ -314,12 +314,12 @@ set) instead of gradient training.</p></div></section>
 
   <section>
     <h2>Verify</h2>
-    <p class="sub">sha256 <code>7e130e4fafbd8b8f54e6c70b0ba7d60026d46c70e6bebe1eb06a54cc962ad9f0</code></p>
+    <p class="sub">sha256 <code>b945165ae6e2974acaceafe6ee4419ead2592786786cda8a5a3083fa70f69bd4</code></p>
     <div class="lanes"><div class="lane"><span class="lane-tag">macOS / Linux</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># every artifact ships a checksum; check it before you trust it</span>
 <span class="p">$</span> sha256sum -c analyst-4.0.2.sha256
 <span class="o">analyst-4.0.2.tar.gz: OK</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div><div class="lane"><span class="lane-tag">Windows</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># there is no sha256sum on Windows; Get-FileHash is the equivalent</span>
-<span class="p">$</span> $want = &#x27;7E130E4FAFBD8B8F54E6C70B0BA7D60026D46C70E6BEBE1EB06A54CC962AD9F0&#x27;
+<span class="p">$</span> $want = &#x27;B945165AE6E2974ACACEAFE6EE4419EAD2592786786CDA8A5A3083FA70F69BD4&#x27;
 <span class="p">$</span> (Get-FileHash analyst-4.0.2.tar.gz -Algorithm SHA256).Hash -eq $want
 <span class="o">True</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>
