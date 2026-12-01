@@ -798,6 +798,89 @@ def _filter_tools_by_intent(
     ]
 
 
+def _normalize_messages_for_llm(messages: list[Message]) -> list[Message]:
+    """Normalize a message list before handing it to any LLM provider.
+
+    Enforces three structural invariants:
+    1. Empty non-assistant messages carrying no tool metadata are dropped.
+    2. All leading ``system`` messages are merged into index 0; any ``system``
+       message appearing after the conversation has started is demoted to
+       ``user`` so strict Jinja templates (Bonsai/Qwen on llama.cpp / vLLM,
+       DeepSeek) never reject a non-index-0 ``system`` role with HTTP 400/500.
+    3. Consecutive ``user`` messages with plain string content (and no tool
+       metadata) are merged so alternating-role templates stay valid.
+    """
+    normalized: list[Message] = []
+    started = False
+    for msg in messages:
+        if (not msg.content and msg.role != "assistant"
+                and not msg.tool_calls and not msg.tool_call_id):
+            continue
+        role = msg.role
+        if role == "system":
+            if started:
+                role = "user"
+            elif normalized:
+                prev = normalized[-1]
+                if isinstance(prev.content, str) and isinstance(msg.content, str):
+                    sep = "\n\n" if (prev.content and msg.content) else ""
+                    normalized[-1] = Message(
+                        role="system",
+                        content=(prev.content or "") + sep + (msg.content or ""),
+                    )
+                    continue
+                if isinstance(prev.content, list) and isinstance(msg.content, str):
+                    normalized[-1] = Message(
+                        role="system",
+                        content=[*prev.content, {"type": "text", "text": msg.content}],
+                    )
+                    continue
+                if isinstance(prev.content, str) and isinstance(msg.content, list):
+                    normalized[-1] = Message(
+                        role="system",
+                        content=([{"type": "text", "text": prev.content}] if prev.content else []) + list(msg.content),
+                    )
+                    continue
+                if isinstance(prev.content, list) and isinstance(msg.content, list):
+                    normalized[-1] = Message(
+                        role="system",
+                        content=[*prev.content, *msg.content],
+                    )
+                    continue
+                normalized[-1] = Message(
+                    role="system",
+                    content=f"{prev.content}\n\n{msg.content}",
+                )
+                continue
+        else:
+            started = True
+
+        if (normalized and role == "user" and normalized[-1].role == "user"
+                and not msg.tool_call_id and not normalized[-1].tool_calls
+                and not msg.content_blocks and not normalized[-1].content_blocks
+                and isinstance(normalized[-1].content, str)
+                and isinstance(msg.content, str)):
+            normalized[-1] = Message(
+                role="user",
+                content=(normalized[-1].content or "") + "\n" + (msg.content or ""),
+            )
+            continue
+
+        if role != msg.role:
+            normalized.append(Message(
+                role=role,
+                content=msg.content,
+                name=msg.name,
+                tool_call_id=msg.tool_call_id,
+                tool_calls=msg.tool_calls,
+                content_blocks=msg.content_blocks,
+                reasoning=msg.reasoning,
+            ))
+        else:
+            normalized.append(msg)
+    return normalized
+
+
 def _build_knowledge_graph(
     agent_name: str,
     tool_calls_made: list[str],
@@ -2535,7 +2618,7 @@ class AitherAgent:
             # it will never finish. Without this the loop just stops mid-thought.
             if _loop_idx == _loop_ceiling - 1 and _loop_idx > 0:
                 messages.append(Message(
-                    role="system",
+                    role="user",
                     content=(
                         "[FINAL TOOL ITERATION] This is your last opportunity to call "
                         "tools. Make only calls you need to conclude, then give your "
@@ -2551,8 +2634,9 @@ class AitherAgent:
 
             # ── Mid-turn steering: drain and inject user follow-ups ──
             # Allows clients to inject messages via /chat/steer between tool
-            # iterations. Inputs are appended as user messages; hints are
-            # injected as system context (invisible to user).
+            # iterations. Both inputs and hints ride as user messages so strict
+            # chat templates (Bonsai/Qwen/DeepSeek) never see a non-index-0
+            # system role.
             try:
                 _steering_msgs = drain_steering_inputs(sid)
                 if _steering_msgs:
@@ -2563,8 +2647,8 @@ class AitherAgent:
                 _steering_hints = drain_steering_hints(sid)
                 if _steering_hints:
                     combined_hints = "\n".join(_steering_hints)
-                    messages.append(Message(role="system", content=f"[STEERING HINT]\n{combined_hints}"))
-                    logger.debug("[STEERING] Injected %d system hints", len(_steering_hints))
+                    messages.append(Message(role="user", content=f"[STEERING HINT]\n{combined_hints}"))
+                    logger.debug("[STEERING] Injected %d steering hints", len(_steering_hints))
 
                 # Background tool completions (opt-in): hand the model whatever
                 # finished since the last iteration as a new message.
@@ -2578,21 +2662,10 @@ class AitherAgent:
                 logger.warning("Steering drain error (non-fatal): %s", _steer_err)
 
             # ── Gap K: Message normalization ──
-            # Merge consecutive same-role messages and strip empties
-            _normalized: list[Message] = []
-            for _msg in messages:
-                if not _msg.content and _msg.role not in ("assistant",) and not _msg.tool_calls and not _msg.tool_call_id:
-                    continue  # Strip empty non-assistant messages with no tool data
-                if (_normalized and _msg.role == _normalized[-1].role
-                        and _msg.role in ("system", "user")
-                        and not _msg.tool_call_id and not _normalized[-1].tool_calls):
-                    _normalized[-1] = Message(
-                        role=_msg.role,
-                        content=(_normalized[-1].content or "") + "\n" + (_msg.content or ""),
-                    )
-                else:
-                    _normalized.append(_msg)
-            messages = _normalized
+            # Merge leading system blocks into index 0, demote any stray
+            # non-leading system role to user, merge consecutive user turns,
+            # and strip empties.
+            messages = _normalize_messages_for_llm(messages)
 
             # ── Context budgeting (was: "Gap 6 micro-compaction") ──
             # This used to overwrite every tool result older than the last 5 with
@@ -2763,7 +2836,7 @@ class AitherAgent:
                 if all(t < 500 for t in _recent):
                     logger.debug("[REACT] Diminishing returns — 3+ iterations with < 500 tokens each")
                     messages.append(Message(
-                        role="system",
+                        role="user",
                         content=(
                             "[DIMINISHING RETURNS] The last 3 iterations produced very little output. "
                             "Consider concluding with a synthesis of what you have found so far."
@@ -2808,7 +2881,7 @@ class AitherAgent:
                         )
                         messages.append(Message(role="assistant", content=resp.content or "",
                                      reasoning=(getattr(resp, "reasoning", "") or None)))
-                        messages.append(Message(role="system", content=(
+                        messages.append(Message(role="user", content=(
                             "You indicated you want to call a tool but didn't produce "
                             "a structured tool call. You MUST call tools using the "
                             "provided function calling format. Do not describe the "
@@ -2835,7 +2908,7 @@ class AitherAgent:
                     logger.debug("[REACT] Turn-1 no tool call — injecting steering retry")
                     messages.append(Message(role="assistant", content=resp.content or "",
                                      reasoning=(getattr(resp, "reasoning", "") or None)))
-                    messages.append(Message(role="system", content=_TOOL_STEERING_MSG))
+                    messages.append(Message(role="user", content=_TOOL_STEERING_MSG))
                     _tool_choice = "required"
                     continue
 
@@ -3222,7 +3295,7 @@ class AitherAgent:
             # preserving order.
             if _deferred_nudges:
                 messages.append(Message(
-                    role="system",
+                    role="user",
                     content="\n".join(dict.fromkeys(_deferred_nudges)),
                 ))
 
@@ -3259,7 +3332,7 @@ class AitherAgent:
             _loop_ceiling, self.name, _effort_int,
         )
         messages.append(Message(
-            role="system",
+            role="user",
             content=(
                 f"[TOOL BUDGET EXHAUSTED] You used all {_loop_ceiling} tool "
                 "iterations available for this turn. Give your final answer now "
@@ -3268,6 +3341,7 @@ class AitherAgent:
                 "incomplete work as finished."
             ),
         ))
+        messages = _normalize_messages_for_llm(messages)
         final = await self.llm.chat(
             messages, effort=_effort, top_p=_top_p,
             repetition_penalty=_repetition_penalty, **kwargs,
@@ -3473,6 +3547,7 @@ class AitherAgent:
             for h in stored:
                 messages.append(Message(role=h["role"], content=h["content"]))
         messages.append(Message(role="user", content=message))
+        messages = _normalize_messages_for_llm(messages)
 
         # Extract inference controls
         _effort = kwargs.pop("effort", None)
@@ -4050,6 +4125,7 @@ class AitherAgent:
                     continue
             msgs.append(Message(role="system", content=text))
         msgs.extend(_hist_msgs)
+        msgs = _normalize_messages_for_llm(msgs)
         # Everything before this index is the turn's fixed head (prompt, context,
         # history); compaction only ever rewrites the scratchpad after it.
         _head_n = len(msgs)

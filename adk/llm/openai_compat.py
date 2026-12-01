@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import os
 import re
 from typing import AsyncIterator
+from urllib.parse import urlparse
 
 import httpx
 
@@ -242,17 +244,39 @@ def _ensure_ok(resp: "httpx.Response") -> None:
     raise httpx.HTTPStatusError(msg, request=resp.request, response=resp)
 
 
+def _merge_system_content(first: object, second: object) -> object:
+    """Combine two consecutive leading system message contents without leaving a
+    second ``role: "system"`` entry at index > 0."""
+    if isinstance(first, str) and isinstance(second, str):
+        if not first:
+            return second
+        if not second:
+            return first
+        return first + "\n\n" + second
+    if first is None:
+        return second if second is not None else ""
+    if second is None:
+        return first
+    if isinstance(first, list) and isinstance(second, list):
+        return [*first, *second]
+    if isinstance(first, list) and isinstance(second, str):
+        return [*first, {"type": "text", "text": second}] if second else first
+    if isinstance(first, str) and isinstance(second, list):
+        return ([{"type": "text", "text": first}] if first else []) + second
+    return f"{first}\n\n{second}"
+
+
 def _demote_nonleading_system(dicts: list[dict]) -> list[dict]:
     """Demote any ``system`` message that appears AFTER the conversation has
-    started to ``user``.
+    started to ``user``, and merge consecutive leading ``system`` messages into
+    index 0.
 
-    OpenAI tolerates system messages anywhere, but DeepSeek (and several other
-    OpenAI-compatible backends, e.g. vLLM with strict templates) reject a
-    non-leading ``system`` message with a 400 — the cause is opaque without the
-    body. Agent ReAct loops legitimately inject mid-conversation ``system``
-    steering nudges (diminishing-returns hints, loop-guard warnings); demoting
-    them to ``user`` keeps the steering intent while producing a payload that is
-    valid on every backend. Leading system message(s) are left untouched.
+    OpenAI tolerates system messages anywhere, but DeepSeek and strict local
+    Jinja templates (Bonsai/Qwen on llama.cpp / vLLM) reject ANY ``system``
+    message at index > 0 with HTTP 400 or 500. Merging consecutive leading
+    system messages into index 0 and demoting any mid-conversation ``system``
+    message to ``user`` guarantees that no payload ever carries a non-index-0
+    ``system`` role while keeping steering intent intact.
     """
     out: list[dict] = []
     started = False
@@ -260,13 +284,15 @@ def _demote_nonleading_system(dicts: list[dict]) -> list[dict]:
         if m.get("role") == "system":
             if started:
                 m = {**m, "role": "user"}
-            elif (out and isinstance(m.get("content"), str)
-                    and isinstance(out[-1].get("content"), str)):
+            elif out:
                 # Several LEADING system messages (base prompt + a recall block) are
                 # merged into one: Qwen-family templates (Bonsai-2 on the 5090) raise
                 # "System message must be at the beginning" for ANY system message at
                 # index > 0, even a consecutive one (2026-10-30: every awsh turn 500'd).
-                out[-1] = {**out[-1], "content": out[-1]["content"] + "\n\n" + m["content"]}
+                out[-1] = {
+                    **out[-1],
+                    "content": _merge_system_content(out[-1].get("content"), m.get("content")),
+                }
                 continue
         else:
             started = True
@@ -328,6 +354,36 @@ def _read_cached_tokens(usage: dict) -> int:
 
 
 _DEFAULT_TIMEOUT_S = 120.0
+_CONNECT_TIMEOUT_CAP_S = 15.0
+_WRITE_TIMEOUT_CAP_S = 60.0
+_POOL_TIMEOUT_CAP_S = 30.0
+
+
+def _is_local_endpoint(base_url: str) -> bool:
+    """True when *base_url* targets a local, loopback, or private-LAN server.
+
+    Local reasoning models (DeepSeek V4 Flash, Bonsai 2.5 27B behind llama.cpp,
+    vLLM, or MicroScheduler) routinely generate for >120 s on multi-file coding
+    turns. Using SSE streaming accumulation on these endpoints keeps the socket
+    alive as long as tokens keep arriving while still failing dead sockets
+    promptly on connect or per-chunk idle timeout.
+    """
+    try:
+        host = (urlparse(base_url or "").hostname or "").strip().lower().rstrip(".")
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host in ("localhost", "0.0.0.0"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return bool(ip.is_loopback or ip.is_private or ip.is_link_local)
+    except ValueError:
+        pass
+    if "." not in host:
+        return True
+    return host.endswith((".local", ".internal", ".lan", ".home.arpa"))
 
 
 def _resolve_timeout(timeout: float | None) -> float:
@@ -354,6 +410,275 @@ def _resolve_timeout(timeout: float | None) -> float:
     return _DEFAULT_TIMEOUT_S
 
 
+def _resolve_chunk_idle_timeout(timeout: float, override: float | None = None) -> float:
+    """Per-chunk idle timeout (seconds) while consuming an SSE stream.
+
+    Explicit *override* wins; else ``ADK_LLM_CHUNK_IDLE_TIMEOUT`` if positive;
+    else *timeout*. Resets on every received SSE line so active generation never
+    gets killed mid-thought while a stalled socket times out promptly.
+    """
+    if override is not None and float(override) > 0:
+        return float(override)
+    raw = os.environ.get("ADK_LLM_CHUNK_IDLE_TIMEOUT", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+        except ValueError:
+            logger.warning("ADK_LLM_CHUNK_IDLE_TIMEOUT=%r is not a number; using %.0f s",
+                           raw, timeout)
+        else:
+            if val > 0:
+                return val
+            logger.warning("ADK_LLM_CHUNK_IDLE_TIMEOUT=%r must be positive; using %.0f s",
+                           raw, timeout)
+    return float(timeout)
+
+
+def _resolve_stream_chat(base_url: str, override: bool | None = None) -> bool:
+    """Whether ``OpenAIProvider.chat()`` should accumulate an SSE stream."""
+    if override is not None:
+        return bool(override)
+    raw = os.environ.get("ADK_OPENAI_STREAM_CHAT", "").strip().lower()
+    if raw in ("1", "true", "yes", "on", "always"):
+        return True
+    if raw in ("0", "false", "no", "off", "never"):
+        return False
+    return _is_local_endpoint(base_url)
+
+
+class _ToolCallDeltaAccumulator:
+    """Reassemble OpenAI streaming ``delta.tool_calls`` fragments by index."""
+
+    def __init__(self) -> None:
+        self._calls: dict[int, dict] = {}
+        self._last_index: int | None = None
+
+    def feed(self, deltas: object) -> None:
+        if not isinstance(deltas, list):
+            return
+        for item in deltas:
+            if not isinstance(item, dict):
+                continue
+            raw_idx = item.get("index")
+            if isinstance(raw_idx, int) and raw_idx >= 0:
+                idx = raw_idx
+            elif item.get("id"):
+                idx = len(self._calls)
+            elif self._last_index is not None:
+                idx = self._last_index
+            else:
+                idx = 0
+            self._last_index = idx
+            entry = self._calls.get(idx)
+            if entry is None:
+                entry = {
+                    "id": "",
+                    "type": "function",
+                    "function": {"name": "", "arguments": ""},
+                }
+                self._calls[idx] = entry
+            if item.get("id"):
+                entry["id"] = str(item["id"])
+            if item.get("type"):
+                entry["type"] = str(item["type"])
+            fn = item.get("function")
+            if isinstance(fn, dict):
+                name_part = fn.get("name")
+                args_part = fn.get("arguments")
+                if isinstance(name_part, str) and name_part:
+                    if not (entry["function"]["name"] == name_part
+                            and (entry["function"]["arguments"] or args_part)):
+                        entry["function"]["name"] += name_part
+                if isinstance(args_part, str):
+                    entry["function"]["arguments"] += args_part
+                elif isinstance(args_part, dict) and not entry["function"]["arguments"]:
+                    entry["function"]["arguments"] = json.dumps(args_part)
+
+    def as_openai_list(self) -> list[dict]:
+        return [self._calls[i] for i in sorted(self._calls)]
+
+    def as_tool_calls(self) -> list[ToolCall]:
+        out: list[ToolCall] = []
+        for tc in self.as_openai_list():
+            fn = tc.get("function", {})
+            args = fn.get("arguments", "{}")
+            if isinstance(args, str):
+                raw = args.strip() or "{}"
+                try:
+                    args = json.loads(raw)
+                except json.JSONDecodeError:
+                    logger.warning(
+                        "tool %s: arguments are not JSON: %r",
+                        fn.get("name", ""), raw[:400],
+                    )
+                    args = {}
+            out.append(ToolCall(
+                id=tc.get("id", ""),
+                name=fn.get("name", ""),
+                arguments=args if isinstance(args, dict) else {},
+            ))
+        return out
+
+    def clear(self) -> None:
+        self._calls.clear()
+        self._last_index = None
+
+    def __bool__(self) -> bool:
+        return bool(self._calls)
+
+
+async def _iter_lines_with_idle_timeout(
+    resp: "httpx.Response",
+    idle_timeout: float,
+) -> AsyncIterator[str]:
+    """Yield response lines with a per-chunk idle timeout.
+
+    Raises ``httpx.ReadTimeout`` if no line arrives within *idle_timeout*
+    seconds; resets on every received line so active generation never times out.
+    """
+    line_iter = resp.aiter_lines().__aiter__()
+    while True:
+        try:
+            line = await asyncio.wait_for(line_iter.__anext__(), timeout=idle_timeout)
+        except StopAsyncIteration:
+            return
+        except asyncio.TimeoutError as exc:
+            raise httpx.ReadTimeout(
+                f"Stream chunk idle timeout after {idle_timeout:.1f}s",
+                request=getattr(resp, "request", None),
+            ) from exc
+        yield line
+
+
+async def _accumulate_sse_response(
+    resp: "httpx.Response",
+    default_model: str,
+    idle_timeout: float,
+) -> dict:
+    """Consume an OpenAI-compatible (or AitherOS-typed) SSE stream and return a
+    standard non-streaming chat-completion dict.
+
+    If the server responded with ``application/json`` (ignoring ``stream: true``)
+    or a plain JSON body with no SSE ``data:`` lines, returns the parsed JSON
+    object directly.
+    """
+    ctype = (resp.headers.get("content-type") or "").lower()
+    if "application/json" in ctype:
+        await resp.aread()
+        return resp.json()
+
+    acc_model = default_model
+    content_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    tool_acc = _ToolCallDeltaAccumulator()
+    finish_reason: str | None = None
+    usage: dict = {}
+    saw_sse = False
+    raw_lines: list[str] = []
+
+    async for raw_line in _iter_lines_with_idle_timeout(resp, idle_timeout):
+        line = raw_line.strip()
+        if not line:
+            continue
+        if not saw_sse:
+            raw_lines.append(line)
+        if line.startswith(":") or line.startswith("event:") or line.startswith("id:") or line.startswith("retry:"):
+            continue
+        if not line.startswith("data:"):
+            continue
+        saw_sse = True
+        data_str = line[5:].strip()
+        if not data_str:
+            continue
+        if data_str == "[DONE]":
+            break
+        try:
+            chunk = json.loads(data_str)
+        except json.JSONDecodeError:
+            logger.debug("Skipping malformed SSE JSON chunk: %r", data_str[:200])
+            continue
+        if not isinstance(chunk, dict):
+            continue
+        if chunk.get("model"):
+            acc_model = str(chunk["model"])
+        if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
+            usage = chunk["usage"]
+
+        # AitherOS-typed SSE dialect (MicroScheduler /v1 facade, Genesis)
+        if "choices" not in chunk and "type" in chunk:
+            ev = chunk.get("type")
+            if ev == "token":
+                t = chunk.get("t") or chunk.get("text") or ""
+                if t:
+                    content_parts.append(str(t))
+            elif ev in ("thinking", "reasoning"):
+                r = chunk.get("t") or chunk.get("text") or chunk.get("content") or ""
+                if r:
+                    reasoning_parts.append(str(r))
+            elif ev == "answer" and not content_parts:
+                ans = chunk.get("answer") or ""
+                if ans:
+                    content_parts.append(str(ans))
+            elif ev == "complete":
+                break
+            elif ev == "error":
+                raise RuntimeError(
+                    f"provider stream error: {chunk.get('error') or chunk}"
+                )
+            continue
+
+        choices = chunk.get("choices") or []
+        if not choices or not isinstance(choices[0], dict):
+            continue
+        choice = choices[0]
+        if choice.get("finish_reason") is not None:
+            finish_reason = str(choice["finish_reason"])
+        delta = choice.get("delta") or {}
+        if not isinstance(delta, dict):
+            continue
+        c_part = delta.get("content")
+        if isinstance(c_part, str) and c_part:
+            content_parts.append(c_part)
+        r_part = delta.get("reasoning_content")
+        if r_part is None:
+            r_part = delta.get("reasoning")
+        if isinstance(r_part, str) and r_part:
+            reasoning_parts.append(r_part)
+        if delta.get("tool_calls"):
+            tool_acc.feed(delta["tool_calls"])
+
+    # Plain JSON fallback if the server returned JSON without application/json header
+    if not saw_sse and raw_lines:
+        joined = "\n".join(raw_lines)
+        try:
+            parsed = json.loads(joined)
+            if isinstance(parsed, dict) and "choices" in parsed:
+                return parsed
+        except json.JSONDecodeError:
+            pass
+
+    msg: dict = {
+        "role": "assistant",
+        "content": "".join(content_parts),
+    }
+    if reasoning_parts:
+        msg["reasoning_content"] = "".join(reasoning_parts)
+    if tool_acc:
+        msg["tool_calls"] = tool_acc.as_openai_list()
+        if finish_reason is None:
+            finish_reason = "tool_calls"
+
+    return {
+        "model": acc_model,
+        "choices": [{
+            "index": 0,
+            "message": msg,
+            "finish_reason": finish_reason or "stop",
+        }],
+        "usage": usage,
+    }
+
+
 class OpenAIProvider(LLMProvider):
     """OpenAI-compatible API client. Works with any endpoint that speaks the OpenAI format."""
 
@@ -365,11 +690,15 @@ class OpenAIProvider(LLMProvider):
         timeout: float | None = None,
         ctk_by_model: dict[str, dict] | None = None,
         verify: "bool | str | None" = None,
+        stream_chat: bool | None = None,
+        chunk_idle_timeout: float | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.default_model = default_model
         self._timeout = _resolve_timeout(timeout)
+        self._stream_chat = stream_chat
+        self._chunk_idle_timeout_override = chunk_idle_timeout
         # TLS verify= for the httpx client. None -> httpx default (system trust),
         # correct for public providers (openai.com/together/groq). For a self-hosted
         # endpoint served over https with the internal AitherNet CA (e.g. Genesis on
@@ -382,6 +711,19 @@ class OpenAIProvider(LLMProvider):
         # provider (the gateway serves both) get different template args, instead
         # of one global ADK_CHAT_TEMPLATE_KWARGS env applied to every request.
         self._ctk_by_model = {k.lower(): v for k, v in (ctk_by_model or {}).items()}
+
+    def _should_stream_chat(self) -> bool:
+        """True when ``chat()`` should use SSE streaming accumulation.
+
+        Honors direct instance overrides of ``_post_with_retry`` (used by unit
+        tests that inject fake non-streaming responses).
+        """
+        if "_post_with_retry" in self.__dict__:
+            return False
+        return _resolve_stream_chat(self.base_url, self._stream_chat)
+
+    def _chunk_idle_timeout(self) -> float:
+        return _resolve_chunk_idle_timeout(self._timeout, self._chunk_idle_timeout_override)
 
     def _resolve_ctk(self, model: str | None) -> dict | None:
         """chat_template_kwargs for this model: the per-model map wins, else the
@@ -406,7 +748,14 @@ class OpenAIProvider(LLMProvider):
         return h
 
     def _client(self) -> httpx.AsyncClient:
-        kw: dict = {"timeout": self._timeout, "headers": self._headers()}
+        t = self._timeout
+        timeout_cfg = httpx.Timeout(
+            connect=min(_CONNECT_TIMEOUT_CAP_S, t),
+            read=t,
+            write=min(_WRITE_TIMEOUT_CAP_S, t),
+            pool=min(_POOL_TIMEOUT_CAP_S, t),
+        )
+        kw: dict = {"timeout": timeout_cfg, "headers": self._headers()}
         kw["verify"] = ssl_context(True if self._verify is None else self._verify)
         return httpx.AsyncClient(**kw)
 
@@ -456,13 +805,23 @@ class OpenAIProvider(LLMProvider):
 
         start = _timer()
         async with self._client() as client:
-            resp = await self._post_with_retry(
-                client, f"{self.base_url}/chat/completions", payload
-            )
-            data = resp.json()
+            if self._should_stream_chat():
+                stream_payload = {
+                    **payload,
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
+                }
+                data = await self._post_stream_with_retry(
+                    client, f"{self.base_url}/chat/completions", stream_payload, model
+                )
+            else:
+                resp = await self._post_with_retry(
+                    client, f"{self.base_url}/chat/completions", payload
+                )
+                data = resp.json()
 
         latency = _timer() - start
-        choice = data.get("choices", [{}])[0]
+        choice = (data.get("choices") or [{}])[0]
         msg = choice.get("message", {})
         usage = data.get("usage", {})
 
@@ -471,11 +830,12 @@ class OpenAIProvider(LLMProvider):
             fn = tc.get("function", {})
             args = fn.get("arguments", "{}")
             if isinstance(args, str):
+                raw_args = args.strip() or "{}"
                 try:
-                    args = json.loads(args)
+                    args = json.loads(raw_args)
                 except json.JSONDecodeError:
                     logger.warning("tool %s: arguments are not JSON: %r",
-                                   fn.get("name", ""), args[:400])
+                                   fn.get("name", ""), raw_args[:400])
                     args = {}
             tool_calls.append(ToolCall(
                 id=tc.get("id", ""),
@@ -559,6 +919,7 @@ class OpenAIProvider(LLMProvider):
         if _md:
             payload["metadata"] = _md
 
+        idle_timeout = self._chunk_idle_timeout()
         async with self._client() as client:
             async with client.stream(
                 "POST", f"{self.base_url}/chat/completions", json=payload
@@ -570,20 +931,35 @@ class OpenAIProvider(LLMProvider):
                 # can emit only reasoning deltas and never a single content token,
                 # which streams as a perfectly successful EMPTY answer. Buffer the
                 # reasoning and flush it as content iff the stream ends having
-                # produced no content at all.
+                # produced no content and no tool calls at all.
                 saw_content = False
+                saw_tool_calls = False
                 reasoning_buf: list[str] = []
-                async for line in resp.aiter_lines():
+                tool_acc = _ToolCallDeltaAccumulator()
+                last_finish_reason = ""
+                emitted_done = False
+                async for line in _iter_lines_with_idle_timeout(resp, idle_timeout):
                     line = line.strip()
-                    if not line or not line.startswith("data: "):
+                    if not line or not line.startswith("data:"):
                         continue
-                    data_str = line[6:]
+                    data_str = line[5:].strip()
+                    if not data_str:
+                        continue
                     if data_str == "[DONE]":
-                        if not saw_content and reasoning_buf:
+                        if not saw_content and not saw_tool_calls and reasoning_buf:
                             yield StreamChunk(
                                 content="".join(reasoning_buf), model=model
                             )
-                        yield StreamChunk(done=True, model=model)
+                            reasoning_buf.clear()
+                        pending_calls = tool_acc.as_tool_calls() if tool_acc else []
+                        tool_acc.clear()
+                        yield StreamChunk(
+                            done=True,
+                            model=model,
+                            tool_calls=pending_calls,
+                            finish_reason=last_finish_reason or ("tool_calls" if pending_calls else ""),
+                        )
+                        emitted_done = True
                         return
                     data = json.loads(data_str)
                     # Some AitherOS backends (MicroScheduler's /v1 facade, Genesis)
@@ -607,14 +983,21 @@ class OpenAIProvider(LLMProvider):
                                 yield StreamChunk(content=ans, model=data.get("model", model))
                         elif ev == "complete":
                             yield StreamChunk(done=True, model=data.get("model", model))
+                            emitted_done = True
                             return
                         elif ev == "error":
                             raise RuntimeError(
                                 f"provider stream error: {data.get('error') or data}"
                             )
                         continue
-                    choice = data.get("choices", [{}])[0]
-                    delta = choice.get("delta", {})
+                    choices = data.get("choices") or []
+                    if not choices:
+                        continue
+                    choice = choices[0]
+                    delta = choice.get("delta") or {}
+                    if delta.get("tool_calls"):
+                        saw_tool_calls = True
+                        tool_acc.feed(delta["tool_calls"])
                     chunk_content = delta.get("content", "") or ""
                     if chunk_content:
                         saw_content = True
@@ -622,20 +1005,108 @@ class OpenAIProvider(LLMProvider):
                         _r = delta.get("reasoning_content") or delta.get("reasoning") or ""
                         if _r:
                             reasoning_buf.append(_r)
-                    _finished = choice.get("finish_reason") is not None
+                    _fr = choice.get("finish_reason")
+                    _finished = _fr is not None
+                    if _finished:
+                        last_finish_reason = str(_fr)
                     # Flush the rescue BEFORE the terminal chunk so consumers that
                     # stop reading at done=True still receive the text.
-                    if _finished and not saw_content and reasoning_buf:
+                    if _finished and not saw_content and not saw_tool_calls and reasoning_buf:
                         yield StreamChunk(
                             content="".join(reasoning_buf),
                             model=data.get("model", model),
                         )
                         reasoning_buf.clear()
+                    emitted_calls: list[ToolCall] = []
+                    if _finished and tool_acc:
+                        emitted_calls = tool_acc.as_tool_calls()
+                        tool_acc.clear()
+                        reasoning_buf.clear()
+                    if _finished:
+                        emitted_done = True
                     yield StreamChunk(
                         content=chunk_content,
                         done=_finished,
                         model=data.get("model", model),
+                        tool_calls=emitted_calls,
+                        finish_reason=str(_fr) if _finished else "",
                     )
+                if not emitted_done:
+                    if not saw_content and not saw_tool_calls and reasoning_buf:
+                        yield StreamChunk(content="".join(reasoning_buf), model=model)
+                    pending_calls = tool_acc.as_tool_calls() if tool_acc else []
+                    yield StreamChunk(
+                        done=True,
+                        model=model,
+                        tool_calls=pending_calls,
+                        finish_reason=last_finish_reason or ("tool_calls" if pending_calls else "stop"),
+                    )
+
+    async def _post_stream_with_retry(
+        self, client: httpx.AsyncClient, url: str, payload: dict, default_model: str
+    ) -> dict:
+        """Streaming POST with retry on transient errors and per-chunk idle timeout."""
+        resp = None
+        max_retries, floor = _retry_budget()
+        idle_timeout = self._chunk_idle_timeout()
+        req_payload = dict(payload)
+        stripped_stream_options = False
+        attempt = 1
+        while attempt <= max_retries:
+            try:
+                async with client.stream("POST", url, json=req_payload) as resp:
+                    if resp.status_code < 400:
+                        return await _accumulate_sse_response(
+                            resp, default_model, idle_timeout
+                        )
+                    await resp.aread()
+                    # Some older OpenAI-compatible servers reject stream_options with 400;
+                    # strip it once and retry immediately without consuming a retry slot.
+                    if (resp.status_code == 400
+                            and not stripped_stream_options
+                            and "stream_options" in req_payload
+                            and "stream_options" in _body_of(resp).lower()):
+                        stripped_stream_options = True
+                        req_payload.pop("stream_options", None)
+                        continue
+            except httpx.TransportError as exc:
+                if attempt == max_retries:
+                    if isinstance(exc, httpx.ConnectError):
+                        raise LLMBackendUnreachable(
+                            url, request=getattr(exc, "_request", None)) from exc
+                    raise
+                wait = min(max(floor, min(2 ** attempt, 30)), 120)
+                logger.warning(
+                    "Transient %s from %s — retrying in %ds (%d/%d)...",
+                    type(exc).__name__, url, wait, attempt, max_retries,
+                )
+                await asyncio.sleep(wait)
+                attempt += 1
+                continue
+
+            if resp.status_code not in _RETRYABLE_STATUS:
+                dump_refusal(req_payload, resp)
+                _ensure_ok(resp)
+            if _overflow_from_body(_body_of(resp))[0]:
+                _ensure_ok(resp)
+            if attempt == max_retries:
+                break
+            retry_after = resp.headers.get("retry-after", "")
+            try:
+                wait = int(retry_after) if retry_after else max(floor, min(2 ** attempt, 30))
+            except (ValueError, TypeError):
+                wait = max(floor, min(2 ** attempt, 30))
+            wait = min(wait, 120)
+            logger.warning(
+                "Transient %s from %s — retrying in %ds (%d/%d)...",
+                resp.status_code, url, wait, attempt, max_retries,
+            )
+            await asyncio.sleep(wait)
+            attempt += 1
+        if resp is not None and resp.status_code >= 400:
+            dump_refusal(req_payload, resp)
+        _ensure_ok(resp)
+        return {}
 
     async def _post_with_retry(
         self, client: httpx.AsyncClient, url: str, payload: dict
