@@ -812,16 +812,22 @@ def cmd_scope(args) -> int:
     return 0
 
 
+def _cmd_pass(args) -> int:
+    from adk import personal_vault
+
+    return personal_vault.dispatch_pass(args)
+
+
 def dispatch(args) -> int:
     sub = getattr(args, "vault_command", None)
     handlers = {
         "setup": cmd_setup, "status": cmd_status, "ls": cmd_ls, "list": cmd_ls,
         "get": cmd_get, "search": cmd_search, "rotate": cmd_rotate, "lock": cmd_lock,
-        "gui": cmd_gui, "scope": cmd_scope,
+        "gui": cmd_gui, "scope": cmd_scope, "pass": _cmd_pass,
     }
     fn = handlers.get(sub)
     if not fn:
-        print("Usage: adk vault {gui|setup|status|ls|get|search|rotate|scope|lock}")
+        print("Usage: adk vault {gui|setup|status|ls|get|search|rotate|scope|lock|pass}")
         print("Just want the GUI?  adk vault gui")
         return 1
     return fn(args)

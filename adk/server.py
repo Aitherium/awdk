@@ -4081,6 +4081,83 @@ def create_app(
             )
         return JSONResponse({"ok": True, "name": name, "length": len(stored)})
 
+    # ── Personal E2EE Password / Login / TOTP Vault (for awconnect & desktop) ──
+    # Search NEVER returns raw passwords or TOTP URIs. Single-entry autofill is
+    # POST-only, explicitly user-triggered, and answered with Cache-Control: no-store.
+
+    @app.get("/vault/pass/search")
+    async def personal_vault_search(q: str = "", domain: str = "", category: str = ""):
+        """Search personal vault entries (metadata + username only, NEVER passwords)."""
+        try:
+            from adk.personal_vault import PersonalVault, PersonalVaultError
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse(
+                status_code=503,
+                content={"error": f"personal vault unavailable: {type(exc).__name__}"},
+            )
+        try:
+            pv = PersonalVault()
+            hits = pv.search(q, domain=domain, category=category)
+        except PersonalVaultError as exc:
+            return JSONResponse(status_code=400, content={"error": str(exc)})
+        return JSONResponse(
+            {"count": len(hits), "entries": [e.to_safe_dict() for e in hits]},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/vault/pass/totp/{entry_id}")
+    async def personal_vault_totp(entry_id: str):
+        """Generate a live RFC 6238 TOTP code for one personal vault entry."""
+        try:
+            from adk.personal_vault import PersonalVault, PersonalVaultError, generate_totp
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse(
+                status_code=503,
+                content={"error": f"personal vault unavailable: {type(exc).__name__}"},
+            )
+        try:
+            pv = PersonalVault()
+            entry = pv.get(entry_id)
+            if not entry or entry.entry_id != entry_id:
+                return JSONResponse(status_code=404, content={"error": "entry not found"})
+            code, remaining = generate_totp(entry.totp_uri)
+        except PersonalVaultError as exc:
+            return JSONResponse(status_code=400, content={"error": str(exc)})
+        return JSONResponse(
+            {"entry_id": entry.entry_id, "code": code, "remaining": remaining},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/vault/pass/autofill/{entry_id}")
+    async def personal_vault_autofill(entry_id: str):
+        """Explicit user-triggered single-entry autofill payload (no-store)."""
+        try:
+            from adk.personal_vault import PersonalVault, PersonalVaultError, generate_totp
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse(
+                status_code=503,
+                content={"error": f"personal vault unavailable: {type(exc).__name__}"},
+            )
+        try:
+            pv = PersonalVault()
+            entry = pv.get(entry_id)
+            if not entry or entry.entry_id != entry_id:
+                return JSONResponse(status_code=404, content={"error": "entry not found"})
+            out = {
+                "entry_id": entry.entry_id,
+                "title": entry.title,
+                "domain": entry.domain,
+                "username": entry.username or entry.email,
+                "password": entry.password,
+            }
+            if entry.totp_uri:
+                code, remaining = generate_totp(entry.totp_uri)
+                out["totp_code"] = code
+                out["totp_remaining"] = remaining
+        except PersonalVaultError as exc:
+            return JSONResponse(status_code=400, content={"error": str(exc)})
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
     @app.get("/backup/status")
     async def backup_status():
         """Report backup configuration. Does NOT contact GitHub — the token is

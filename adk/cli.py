@@ -16917,6 +16917,12 @@ def _register_commands(sub):
     vault_rotate_p.add_argument("--show", action="store_true", help="Print the new value")
     vault_lock_p = vault_sub.add_parser("lock", help="Drop the PIN session (--forget wipes the sealed key)")
     vault_lock_p.add_argument("--forget", action="store_true", help="Also delete the master key + PIN from the keychain")
+    vault_pass_p = vault_sub.add_parser(
+        "pass",
+        help="Personal E2EE password, login, username, and TOTP vault",
+    )
+    from adk import personal_vault as _personal_vault
+    _personal_vault.add_pass_arguments(vault_pass_p)
 
     # adk voice serve — standalone HTTP voice server for AitherShell
     voice_p = sub.add_parser("voice", help="Voice services (serve standalone HTTP server)")
