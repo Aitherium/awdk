@@ -391,3 +391,122 @@ async def test_voice_agent_on_ear_correction_and_next_turn_injection():
     # Turn 3 has no stale correction left over
     await va.listen("test_all_good.wav")
     assert "[EAR_QA_SELF_CORRECTION]" not in fake.prompts[2]
+
+
+# ---------------------------------------------------------------------------
+# Kernel awzeal (:8098) STT delegation & WS /v1/audio/duplex URL wiring
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_service_backend_transcribe_awzeal_and_aithervoice(monkeypatch, tmp_path: Path):
+    """ServiceVoiceBackend.transcribe() targets /v1/audio/transcriptions for awzeal (:8098)
+    and /transcribe/base64 or /voice/transcribe/base64 for AitherVoice (:8084)."""
+    recorded: list[tuple[str, dict]] = []
+    mode = {"route": "awzeal"}
+
+    class _SttHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):  # noqa: N802
+            n = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(n)
+            try:
+                body = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                body = {"_raw_len": len(raw)}
+            recorded.append((self.path, body))
+
+            if mode["route"] == "awzeal" and self.path == "/v1/audio/transcriptions":
+                resp = {"text": "awzeal CUDA Whisper transcript", "language": "en", "duration": 1.25}
+            elif mode["route"] == "aithervoice_direct" and self.path == "/transcribe/base64":
+                resp = {"success": True, "text": "AitherVoice direct transcript", "language": "en", "duration_seconds": 0.9}
+            elif mode["route"] == "aithervoice_prefixed" and self.path == "/voice/transcribe/base64":
+                resp = {"success": True, "text": "AitherVoice prefixed transcript", "language": "en", "duration_seconds": 0.8}
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+
+            payload = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _SttHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    wav = tmp_path / "utterance.wav"
+    wav.write_bytes(b"RIFF_TEST_AUDIO")
+
+    try:
+        # 1. Explicit awzeal URL (/v1/audio/transcriptions) + AITHER_AWZEAL_AUDIO_URL detection
+        assert ServiceVoiceBackend._is_awzeal_url("http://127.0.0.1:8098") is True
+        assert (
+            ServiceVoiceBackend._resolve_awzeal_stt_url("http://127.0.0.1:8098")
+            == "http://127.0.0.1:8098/v1/audio/transcriptions"
+        )
+
+        monkeypatch.setenv("AITHER_AWZEAL_AUDIO_URL", base)
+        be_awz = ServiceVoiceBackend(base)
+        r_awz = await be_awz.transcribe(str(wav), language="en")
+        assert r_awz.success is True
+        assert r_awz.text == "awzeal CUDA Whisper transcript"
+        assert r_awz.language == "en"
+        assert r_awz.duration_seconds == pytest.approx(1.25)
+        assert recorded[-1][0] == "/v1/audio/transcriptions"
+        assert base64.b64decode(recorded[-1][1]["audio_base64"]) == b"RIFF_TEST_AUDIO"
+
+        # 2. AitherVoice /transcribe/base64
+        monkeypatch.delenv("AITHER_AWZEAL_AUDIO_URL", raising=False)
+        mode["route"] = "aithervoice_direct"
+        be_av = ServiceVoiceBackend(f"{base}/transcribe/base64")
+        r_av = await be_av.transcribe(str(wav), language="en")
+        assert r_av.success is True
+        assert r_av.text == "AitherVoice direct transcript"
+        assert recorded[-1][0] == "/transcribe/base64"
+
+        # 3. AitherVoice /voice/transcribe/base64
+        mode["route"] = "aithervoice_prefixed"
+        be_av2 = ServiceVoiceBackend(base)
+        r_av2 = await be_av2.transcribe(str(wav), language="en")
+        assert r_av2.success is True
+        assert r_av2.text == "AitherVoice prefixed transcript"
+        assert recorded[-1][0] == "/voice/transcribe/base64"
+    finally:
+        srv.shutdown()
+
+
+def test_awzeal_duplex_url_and_voice_agent_wiring(monkeypatch):
+    from adk.voice import awzeal_duplex_url
+
+    monkeypatch.delenv("AITHER_AWZEAL_DUPLEX_URL", raising=False)
+    monkeypatch.delenv("AITHER_AWZEAL_AUDIO_URL", raising=False)
+    assert awzeal_duplex_url() == "ws://127.0.0.1:8098/v1/audio/duplex"
+    assert awzeal_duplex_url("http://127.0.0.1:8098") == "ws://127.0.0.1:8098/v1/audio/duplex"
+    assert awzeal_duplex_url("https://spark.local:8098/v1/audio") == "wss://spark.local:8098/v1/audio/duplex"
+
+    monkeypatch.setenv("AITHER_AWZEAL_AUDIO_URL", "http://192.168.1.112:8098")
+    assert awzeal_duplex_url() == "ws://192.168.1.112:8098/v1/audio/duplex"
+
+    fake = _FakeAgent()
+    va_env = VoiceAgent(agent=fake, voice_backend="mock")
+    assert va_env.duplex_url == "ws://192.168.1.112:8098/v1/audio/duplex"
+
+    va_explicit = VoiceAgent(
+        agent=fake,
+        voice_backend="mock",
+        default_voice="chatterbox:aither",
+        ear_qa="gate_reroll",
+        duplex_url="http://127.0.0.1:8098",
+    )
+    assert va_explicit.duplex_url == "ws://127.0.0.1:8098/v1/audio/duplex"
+
+    # Explicit env AITHER_AWZEAL_DUPLEX_URL takes priority over AITHER_AWZEAL_AUDIO_URL
+    monkeypatch.setenv("AITHER_AWZEAL_DUPLEX_URL", "wss://custom.local:9000/v1/audio/duplex")
+    assert awzeal_duplex_url() == "wss://custom.local:9000/v1/audio/duplex"
+    assert va_env.duplex_url == "wss://custom.local:9000/v1/audio/duplex"
+    assert va_explicit.duplex_url == "ws://127.0.0.1:8098/v1/audio/duplex"

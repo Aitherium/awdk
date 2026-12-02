@@ -40,6 +40,7 @@ import inspect
 import logging
 import os
 import time
+import urllib.parse
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,8 +52,38 @@ logger = logging.getLogger("adk.voice")
 
 _DEFAULT_SERVICE_URL = "http://localhost:8083"
 _DEFAULT_VOICE = "nova"
+_DEFAULT_AWZEAL_DUPLEX_URL = "ws://127.0.0.1:8098/v1/audio/duplex"
 _TIMEOUT_SECONDS = 30.0
 EAR_QA_POLICIES = ("off", "async_audit", "gate_reroll")
+
+
+def awzeal_duplex_url(base_url: str | None = None) -> str:
+    """Resolve the kernel awzeal ``WS /v1/audio/duplex`` URL.
+
+    Resolution order: explicit ``base_url`` -> ``AITHER_AWZEAL_DUPLEX_URL`` ->
+    ``AITHER_AWZEAL_AUDIO_URL`` -> ``ws://127.0.0.1:8098/v1/audio/duplex``.
+    HTTP(S) schemes are converted to WS(S) and bare/``/v1``/``/v1/audio`` paths
+    are normalized to ``/v1/audio/duplex``.
+    """
+    raw = (
+        (base_url or "").strip()
+        or os.getenv("AITHER_AWZEAL_DUPLEX_URL", "").strip()
+        or os.getenv("AITHER_AWZEAL_AUDIO_URL", "").strip()
+        or _DEFAULT_AWZEAL_DUPLEX_URL
+    )
+    if "://" not in raw:
+        raw = "ws://" + raw
+    parsed = urllib.parse.urlsplit(raw)
+    scheme = (parsed.scheme or "ws").lower()
+    if scheme == "http":
+        scheme = "ws"
+    elif scheme == "https":
+        scheme = "wss"
+    path = parsed.path or ""
+    trimmed = path.rstrip("/")
+    if trimmed in ("", "/v1", "/v1/audio"):
+        path = "/v1/audio/duplex"
+    return urllib.parse.urlunsplit((scheme, parsed.netloc, path, parsed.query, ""))
 
 
 def default_ear_qa_policy() -> str:
@@ -239,24 +270,136 @@ class ServiceVoiceBackend(VoiceBackend):
             or _DEFAULT_SERVICE_URL
         ).rstrip("/")
 
+    @staticmethod
+    def _is_awzeal_url(url: str) -> bool:
+        parsed = urllib.parse.urlsplit(url)
+        path = (parsed.path or "").rstrip("/")
+        if parsed.port == 8098:
+            return True
+        if path in ("/v1/audio", "/v1/audio/transcriptions"):
+            return True
+        env_awz = os.getenv("AITHER_AWZEAL_AUDIO_URL", "").strip().rstrip("/")
+        if env_awz and url.rstrip("/") == env_awz:
+            return True
+        return False
+
+    @staticmethod
+    def _resolve_awzeal_stt_url(url: str) -> str:
+        clean = url.rstrip("/")
+        path = (urllib.parse.urlsplit(clean).path or "").rstrip("/")
+        if path.endswith("/v1/audio/transcriptions"):
+            return clean
+        if path.endswith("/v1/audio"):
+            return f"{clean}/transcriptions"
+        if path.endswith("/v1"):
+            return f"{clean}/audio/transcriptions"
+        return f"{clean}/v1/audio/transcriptions"
+
+    @staticmethod
+    def _parse_transcription_body(body: Any, fallback_lang: str | None) -> TranscriptionResult:
+        if not isinstance(body, dict):
+            return TranscriptionResult(success=False, error="Invalid transcription JSON response")
+        if body.get("success") is False:
+            return TranscriptionResult(
+                success=False,
+                text=str(body.get("text") or ""),
+                language=str(body.get("language") or fallback_lang or ""),
+                error=str(body.get("error") or "transcription failed"),
+            )
+        dur = body.get("duration_seconds")
+        if dur is None:
+            dur = body.get("duration")
+        try:
+            dur_f = float(dur) if dur is not None else 0.0
+        except (TypeError, ValueError):
+            dur_f = 0.0
+        return TranscriptionResult(
+            success=True,
+            text=str(body.get("text") or ""),
+            language=str(body.get("language") or fallback_lang or ""),
+            duration_seconds=dur_f,
+        )
+
     async def transcribe(self, audio: str | bytes, language: str | None = None) -> TranscriptionResult:
         try:
             data_bytes, filename = _read_audio(audio)
         except FileNotFoundError as exc:
             return TranscriptionResult(success=False, error=str(exc))
+
+        b64_payload: dict[str, Any] = {
+            "audio_base64": base64.b64encode(data_bytes).decode("ascii"),
+            "filename": filename,
+        }
+        if language:
+            b64_payload["language"] = language
+
+        parsed = urllib.parse.urlsplit(self._url)
+        path = (parsed.path or "").rstrip("/")
         try:
             async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
+                # 1. Kernel awzeal (:8098 / /v1/audio/transcriptions)
+                if self._is_awzeal_url(self._url):
+                    awz_payload = dict(b64_payload)
+                    awz_payload["response_format"] = "verbose_json"
+                    resp = await client.post(
+                        self._resolve_awzeal_stt_url(self._url),
+                        json=awz_payload,
+                    )
+                    if resp.status_code == 200:
+                        return self._parse_transcription_body(resp.json(), language)
+                    return TranscriptionResult(
+                        success=False,
+                        error=f"Service returned {resp.status_code}: {resp.text[:200]}",
+                    )
+
+                # 2. AitherVoice (:8084 or explicit /transcribe/base64 / /voice/transcribe/base64)
+                if path.endswith("/transcribe/base64") or path.endswith("/voice/transcribe/base64"):
+                    resp = await client.post(self._url, json=b64_payload)
+                    if resp.status_code == 200:
+                        return self._parse_transcription_body(resp.json(), language)
+                    return TranscriptionResult(
+                        success=False,
+                        error=f"Service returned {resp.status_code}: {resp.text[:200]}",
+                    )
+                if parsed.port == 8084 or path.endswith("/voice"):
+                    candidates = (
+                        [f"{self._url}/transcribe/base64"]
+                        if path.endswith("/voice")
+                        else [f"{self._url}/transcribe/base64", f"{self._url}/voice/transcribe/base64"]
+                    )
+                    resp = None
+                    for target in candidates:
+                        resp = await client.post(target, json=b64_payload)
+                        if resp.status_code == 200:
+                            return self._parse_transcription_body(resp.json(), language)
+                        if resp.status_code != 404:
+                            break
+                    assert resp is not None
+                    return TranscriptionResult(
+                        success=False,
+                        error=f"Service returned {resp.status_code}: {resp.text[:200]}",
+                    )
+
+                # 3. Legacy service (:8083 /api/v1/transcribe) with 404 fallthrough to awzeal & AitherVoice
                 files = {"file": (filename, data_bytes)}
                 form = {"language": language} if language else {}
                 resp = await client.post(f"{self._url}/api/v1/transcribe", files=files, data=form)
-            if resp.status_code == 200:
-                body = resp.json()
-                return TranscriptionResult(
-                    success=True,
-                    text=body.get("text", ""),
-                    language=body.get("language", ""),
-                    duration_seconds=body.get("duration_seconds", 0.0),
-                )
+                if resp.status_code == 200:
+                    return self._parse_transcription_body(resp.json(), language)
+                if resp.status_code == 404:
+                    awz_payload = dict(b64_payload)
+                    awz_payload["response_format"] = "verbose_json"
+                    for target, body_obj in (
+                        (f"{self._url}/v1/audio/transcriptions", awz_payload),
+                        (f"{self._url}/transcribe/base64", b64_payload),
+                        (f"{self._url}/voice/transcribe/base64", b64_payload),
+                    ):
+                        alt = await client.post(target, json=body_obj)
+                        if alt.status_code == 200:
+                            return self._parse_transcription_body(alt.json(), language)
+                        if alt.status_code != 404:
+                            resp = alt
+                            break
             return TranscriptionResult(success=False, error=f"Service returned {resp.status_code}: {resp.text[:200]}")
         except httpx.ConnectError:
             return TranscriptionResult(success=False, error=f"Voice service unavailable at {self._url}")

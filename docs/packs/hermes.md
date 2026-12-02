@@ -41,5 +41,5 @@ skills/trade-off-analysis.md
 
 ---
 
-sha256 `9b565c83077b05bc33e08857aa74fb86a7a2c293f53d0073c2bd4f73e5177697`  
+sha256 `f638fe6541ce05178936a55a5ee6757d17f2cc711aff234a0941df8f1a1b4bb6`  
 Built from `v4.1.0` (adk 4.1.0). [All packs](../packs.md)

@@ -39,6 +39,7 @@ from adk.voice import (
     SynthesisResult,
     TranscriptionResult,
     VoiceClient,
+    awzeal_duplex_url,
     format_ear_correction,
     get_voice_client,
     resolve_ear_qa_policy,
@@ -76,6 +77,8 @@ class VoiceAgent:
         ear_verifier: optional Ear QA verifier callable/object passed to VoiceClient.
         on_ear_correction: optional sync or async callback invoked with a structured
             correction event dict when Ear QA flags a mispronunciation or digit slip.
+        duplex_url: optional WebSocket (or HTTP base) URL for kernel awzeal
+            ``WS /v1/audio/duplex``; defaults to ``awzeal_duplex_url()``.
         agent: an existing AitherAgent to wrap (overrides name/agent_kwargs).
         **agent_kwargs: forwarded to AitherAgent(name, ...).
     """
@@ -91,6 +94,7 @@ class VoiceAgent:
         ear_qa: str | None = None,
         ear_verifier: Callable[..., Any] | None = None,
         on_ear_correction: Callable[[dict[str, Any]], Any] | None = None,
+        duplex_url: str | None = None,
         agent: AitherAgent | None = None,
         **agent_kwargs,
     ):
@@ -100,6 +104,7 @@ class VoiceAgent:
         self._detect_emotion = detect_emotion
         self._ear_qa = ear_qa
         self._on_ear_correction = on_ear_correction
+        self._duplex_url_override = duplex_url
         self._pending_ear_correction: str = ""
         self.ear_corrections: list[dict[str, Any]] = []
         if voice_service_url or voice_backend or ear_verifier is not None:
@@ -120,6 +125,38 @@ class VoiceAgent:
     @property
     def voice(self) -> VoiceClient:
         return self._voice
+
+    @property
+    def duplex_url(self) -> str:
+        """Resolved kernel awzeal ``WS /v1/audio/duplex`` URL for real-time duplex voice."""
+        return awzeal_duplex_url(self._duplex_url_override)
+
+    def duplex_client(
+        self,
+        *,
+        voice: str | None = None,
+        ear_qa: str | None = None,
+        return_phonemes: bool = True,
+        barge_in: bool = True,
+        connect: bool = False,
+        **kwargs: Any,
+    ) -> Any:
+        """Construct (and optionally connect) an ``awvoice.AwzealDuplexClient`` for this agent."""
+        from awvoice.duplex import AwzealDuplexClient
+
+        chosen_voice = voice or self._default_voice
+        policy = resolve_ear_qa_policy(ear_qa if ear_qa is not None else self._ear_qa)
+        client = AwzealDuplexClient(
+            url=self.duplex_url,
+            voice=chosen_voice,
+            ear_qa=policy,
+            return_phonemes=return_phonemes,
+            barge_in=barge_in,
+            **kwargs,
+        )
+        if connect:
+            client.connect()
+        return client
 
     # ── primitives ────────────────────────────────────────────────────────────
 
