@@ -4399,7 +4399,7 @@ IDENTITY_DEFAULTS = {
     ],
     "aither": ["file_io", "shell", "web", "creative", "models", "self", "decisions",
                "instruments", "browse", "find", "skills", "a2a", "packs"],
-    "lyra": ["file_io", "web", "graph", "workspace", "voice", "safety", "self", "decisions"],
+    "lyra": ["file_io", "shell", "web", "graph", "workspace", "voice", "safety", "self", "decisions"],
     "hydra": [
         "file_io", "shell", "python", "git", "code", "repowise", "graph", "workspace", "safety",
         "self", "decisions"
@@ -4418,8 +4418,16 @@ IDENTITY_DEFAULTS = {
         "file_io", "web", "code", "repowise", "graph", "workspace", "safety", "self",
         "decisions"
     ],
-    "iris": ["file_io", "web", "creative", "workspace", "voice", "safety", "self", "decisions"],
+    "iris": ["file_io", "shell", "web", "creative", "workspace", "voice", "safety", "self", "decisions"],
     "muse": ["file_io", "web", "creative", "workspace", "voice", "safety", "self", "decisions"],
+    "hera": ["file_io", "shell", "web", "git", "voice", "safety", "self", "decisions"],
+    "demi": [
+        "file_io", "shell", "python", "web", "git", "code", "repowise", "swarm", "graph",
+        "workspace", "notebooks", "safety", "self", "decisions"
+    ],
+    "vera": ["file_io", "shell", "web", "git", "code", "voice", "safety", "self", "decisions"],
+    "saga": ["file_io", "shell", "web", "git", "creative", "voice", "safety", "self", "decisions"],
+    "themis": ["file_io", "shell", "web", "git", "code", "safety", "self", "decisions"],
 }
 
 
@@ -4439,11 +4447,18 @@ def _init_voice_tools():
             hear,
             list_custom_voices,
             say_to_file,
+            voice_verify,
         )
-        TOOL_CATEGORIES["voice"] = [hear, say_to_file, list_custom_voices, analyze_voice_emotion]
+        TOOL_CATEGORIES["voice"] = [
+            hear,
+            say_to_file,
+            voice_verify,
+            list_custom_voices,
+            analyze_voice_emotion,
+        ]
         logger.info(
             "Voice tools initialized "
-            "(hear, say_to_file, list_custom_voices, analyze_voice_emotion)"
+            "(hear, say_to_file, voice_verify, list_custom_voices, analyze_voice_emotion)"
         )
     except ImportError:
         logger.debug("Voice tools not available; voice category remains empty")

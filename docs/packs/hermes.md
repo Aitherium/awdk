@@ -1,12 +1,12 @@
 # Hermes Architecture Studio
 
-`hermes` · version `4.0.2` · 4.9 KB
+`hermes` · version `4.1.0` · 4.8 KB
 
-**[Download hermes-4.0.2.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.0.2/hermes-4.0.2.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.0.2/hermes-4.0.2.sha256)
+**[Download hermes-4.1.0.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.1.0/hermes-4.1.0.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.1.0/hermes-4.1.0.sha256)
 
 ```bash
-curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.0.2/hermes-4.0.2.tar.gz
-tar xzf hermes-4.0.2.tar.gz
+curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.1.0/hermes-4.1.0.tar.gz
+tar xzf hermes-4.1.0.tar.gz
 python hermes/install.py
 ```
 
@@ -41,5 +41,5 @@ skills/trade-off-analysis.md
 
 ---
 
-sha256 `f34867e52c61bef1f5a8b5bf98e90dc7b7ae8cdc27f939f160750feb6d98f3fa`  
-Built from `v4.0.2` (adk 4.0.2). [All packs](../packs.md)
+sha256 `635be3c89afc031b19f05c72860093ade561f0b34333c2bffd9927032459c614`  
+Built from `v4.1.0` (adk 4.1.0). [All packs](../packs.md)

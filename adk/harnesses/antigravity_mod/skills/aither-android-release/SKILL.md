@@ -9,9 +9,6 @@ description: >-
 
 # Aither Android & Wear OS — Build, Test & OTA Release
 
-Run every command from the monorepo root. `$APP` is the monorepo's `AitherOS` app tree;
-set it once per shell: `APP=AitherOS`.
-
 ## 1. Non-Negotiable Architecture & Invariants
 - **No Gradle, no AndroidX, no Play Services:** Plain Android Views compiled directly by `awdk/android/aither/build.py` against `platforms;android-36` and `build-tools;36.0.0` with `javac -source 11 -target 11`.
 - **Shared phone/watch sources:** Pure-Java files shared between phone and watch live in `awdk/android/aither/src/com/aitherium/aither/` and MUST be listed in `WEAR_SHARED` inside `awdk/android/aither/build.py`.
@@ -20,30 +17,29 @@ set it once per shell: `APP=AitherOS`.
 - **Version parity (`build.py pins()`):**
   - Phone `awdk/android/aither/AndroidManifest.xml` `android:versionName` == `Config.java` `VERSION` == Watch `awdk/android/aither-wear/AndroidManifest.xml` `android:versionName`.
   - Increment `android:versionCode` independently on phone and watch (they track separate sequences).
-  - Keep the version pin in `$APP/dev/tests/test_android_app_shell.py` in sync.
+  - Keep the version pin in the Android app-shell test suite (`test_android_app_shell.py`) in sync.
 
 ## 2. Verification Gates (Run Before Building Release)
 1. **Component manifest check:**
    ```bash
-   python3 "$APP/dev/tools/check_android_components.py"
+   python3 <dev-tools>/check_android_components.py
    ```
 2. **Pure-Java unit tests (`--release 11`) via Windows JDK 21 from WSL2:**
    Always redirect stdin (`< /dev/null`) when invoking Windows `.exe` binaries from WSL2 so interop never hangs, and **never** put `PATH/u` in `WSLENV`.
    ```bash
    JAVAC="/var/mnt/c/Program Files/Microsoft/jdk-21.0.9.10-hotspot/bin/javac.exe"
    JAVA="/var/mnt/c/Program Files/Microsoft/jdk-21.0.9.10-hotspot/bin/java.exe"
-   REPO_WIN="$(wslpath -w "$(git rev-parse --show-toplevel)")"   # the checkout, as a Windows path
-   "$JAVAC" --release 11 -encoding UTF-8 -d "$REPO_WIN\\.tmp-java-check" \
-     "$REPO_WIN\\awdk\\android\\aither\\src\\com\\aitherium\\aither\\MeshRemote.java" \
-     "$REPO_WIN\\awdk\\android\\aither\\test\\MeshRemoteCheck.java" < /dev/null
-   "$JAVA" -cp "$REPO_WIN\\.tmp-java-check" com.aitherium.aither.MeshRemoteCheck < /dev/null
+   "$JAVAC" --release 11 -encoding UTF-8 -d '<repo-root>\.tmp-java-check' \
+     '<repo-root>\awdk\android\aither\src\com\aitherium\aither\MeshRemote.java' \
+     '<repo-root>\awdk\android\aither\test\MeshRemoteCheck.java' < /dev/null
+   "$JAVA" -cp '<repo-root>\.tmp-java-check' com.aitherium.aither.MeshRemoteCheck < /dev/null
    ```
 3. **Python test suites (use Python 3.11+ for `test_release_aither_android.py`):**
    ```bash
-   python3 -m pytest "$APP/dev/tests/test_android_app_shell.py" \
-     "$APP/dev/tests/test_android_components.py" \
+   python3 -m pytest <dev-tests>/test_android_app_shell.py \
+     <dev-tests>/test_android_components.py \
      awdk/android/aither/test/test_build_release.py -q
-   /usr/bin/python3.11 -m pytest "$APP/dev/tests/test_release_aither_android.py" -q
+   /usr/bin/python3.11 -m pytest <dev-tests>/test_release_aither_android.py -q
    ```
 
 ## 3. Official Signed OTA Release Lane (NEVER Raw `gh release create`)
@@ -69,7 +65,7 @@ os.environ["PATH"] = ";".join([
 ])
 sys.exit(subprocess.run([
     sys.executable,
-    os.path.join(os.environ.get("AITHEROS_ROOT", os.getcwd()), "AitherOS", "dev", "tools", "release_aither_android.py"),
+    os.path.join(os.environ.get("AITHEROS_ROOT", "."), "AitherOS", "dev", "tools", "release_aither_android.py"),
     "--publish",
     "--notes", "<release notes>",
 ]).returncode)
@@ -80,16 +76,16 @@ This single lane:
 1. Fetches the signing keystore from `AitherSecrets` via `sign_aither_apk.py` (deleted immediately after).
 2. Builds and verifies `RELEASE_CERT_SHA256` on `aither-<v>.apk`, `aither-wear-<v>.apk`, `aither-watchface-<fv>.apk`, and `SHA256SUMS`.
 3. Publishes `aither-android-v<v>` to `Aitherium/awdk` and confirms every asset uploaded.
-4. Updates `$APP/apps/AitherVeil/public/aither-android.json` (commit this in the same `awgit blob-commit` PR).
+4. Updates the web portal Android download manifest (`public/aither-android.json`; commit this in the same `awgit blob-commit` PR).
 
 ## 4. Post-Publish Verification
 ```bash
 gh release view aither-android-v<v> --repo Aitherium/awdk --json tagName,assets --jq '{tag:.tagName,assets:[.assets[]|{name:.name,size:.size,downloads:.downloadCount}]}'
-/usr/bin/python3.11 -m pytest "$APP/dev/tests/test_release_aither_android.py" -q
+/usr/bin/python3.11 -m pytest <dev-tests>/test_release_aither_android.py -q
 ```
 
 ## 5. Zero-ADB Phone Link & Network Security Invariant
 
 - **Keep `cleartextTrafficPermitted="false"` intact**: Never relax `res/xml/network_security_config.xml` to allow arbitrary cleartext HTTP. Direct LAN (`10/8`, `172.16/12`, `192.168/16`) and Tailscale (`100.64.0.0/10`) calls to `awdesk` (`:47938`) must validate the target via `PhoneLinkProtocol.validDirectHost()` and use raw `java.net.Socket` (`httpPostDirect` / RFC 6455 WS); remote traffic uses `https://` / `wss://tunnel.aitherium.com` with Cloudflare Access cookies.
 - **Zero-ADB pairing & control stack**: Pair via standard camera `aither://pair` intent (`DeskPairActivity`), stream video via `MediaProjection` + `MediaCodec` (`PhoneLinkService`), inject input via `AccessibilityService` (`PhoneControlService`), and bridge notifications/direct-reply via `NotificationListenerService` (`PhoneNoticeBridgeService`) — reusing the process-wide off-screen Ed25519 signer (`DeskLinkBridge.signForService`).
-- **Concurrent worktree safety**: If another agent or `/teamwork` run is actively verifying the main checkout, develop and compile Android changes in an isolated sparse worktree (`awgit wt new <name> --sparse awdk/android/aither awdk/android/aither-wear awdk/adk/webui/kvholder AitherOS/dev/tools AitherOS/dev/tests`).
+- **Concurrent worktree safety**: If another agent or `/teamwork` run is actively verifying the main checkout, develop and compile Android changes in an isolated sparse worktree (`awgit wt new <name> --sparse awdk/android/aither awdk/android/aither-wear awdk/adk/webui/kvholder`).

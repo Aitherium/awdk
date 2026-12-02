@@ -282,23 +282,23 @@ a:focus-visible, .jump a:focus-visible {
     <p class="eyebrow">aither-adk agent pack</p>
     <h1>Claude Code Studio</h1>
     <p class="lede">Claude Code — Software Development Agent Brain Pack</p>
-    <nav class="jump"><a href="https://github.com/Aitherium/aither-adk/releases/download/v4.0.2/claude-code-4.0.2.tar.gz">Download</a></nav>
+    <nav class="jump"><a href="https://github.com/Aitherium/aither-adk/releases/download/v4.1.0/claude-code-4.1.0.tar.gz">Download</a></nav>
   </header>
 
   <div class="lanes"><div class="lane"><span class="lane-tag">macOS / Linux</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">claude-code — install</span></div><pre class="term-body"><span class="c"># one command each; nothing else to configure</span>
-<span class="p">$</span> curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.0.2/claude-code-4.0.2.tar.gz
-<span class="p">$</span> tar xzf claude-code-4.0.2.tar.gz
+<span class="p">$</span> curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.1.0/claude-code-4.1.0.tar.gz
+<span class="p">$</span> tar xzf claude-code-4.1.0.tar.gz
 <span class="p">$</span> python claude-code/install.py
 <span class="o">installed claude-code -&gt; ~/.aither/packs/claude-code</span>
 <span class="o">verified: adk discovers &#x27;claude-code&#x27;</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div><div class="lane"><span class="lane-tag">Windows</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">claude-code — install</span></div><pre class="term-body"><span class="c"># PowerShell. curl.exe and tar ship with Windows 10 1803+</span>
-<span class="p">$</span> curl.exe -LO https://github.com/Aitherium/aither-adk/releases/download/v4.0.2/claude-code-4.0.2.tar.gz
-<span class="p">$</span> tar -xzf claude-code-4.0.2.tar.gz
+<span class="p">$</span> curl.exe -LO https://github.com/Aitherium/aither-adk/releases/download/v4.1.0/claude-code-4.1.0.tar.gz
+<span class="p">$</span> tar -xzf claude-code-4.1.0.tar.gz
 <span class="p">$</span> python claude-code\install.py
 <span class="o">installed claude-code -&gt; ~\.aither\packs\claude-code</span>
 <span class="o">verified: adk discovers &#x27;claude-code&#x27;</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>
-  <dl class="spec"><div><dt>Version</dt><dd>4.0.2</dd></div><div><dt>Size</dt><dd>5 KB</dd></div><div><dt>Licence</dt><dd>—</dd></div><div><dt>sha256</dt><dd>54166abce0429bc9…</dd></div></dl>
+  <dl class="spec"><div><dt>Version</dt><dd>4.1.0</dd></div><div><dt>Size</dt><dd>5 KB</dd></div><div><dt>Licence</dt><dd>—</dd></div><div><dt>sha256</dt><dd>af1d5bba0642e14a…</dd></div></dl>
 
   <section>
     <h2>What the pack adds</h2>
@@ -313,13 +313,13 @@ integrates with version control.</p></div></section>
 
   <section>
     <h2>Verify</h2>
-    <p class="sub">sha256 <code>54166abce0429bc9001e9b590fc378b86a13d2e1f44775e3aaef7dc5cc3af287</code></p>
+    <p class="sub">sha256 <code>af1d5bba0642e14a76eaae841e27aae51a3f1c59013c66ba13828b68931a3acc</code></p>
     <div class="lanes"><div class="lane"><span class="lane-tag">macOS / Linux</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># every artifact ships a checksum; check it before you trust it</span>
-<span class="p">$</span> sha256sum -c claude-code-4.0.2.sha256
-<span class="o">claude-code-4.0.2.tar.gz: OK</span>
+<span class="p">$</span> sha256sum -c claude-code-4.1.0.sha256
+<span class="o">claude-code-4.1.0.tar.gz: OK</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div><div class="lane"><span class="lane-tag">Windows</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># there is no sha256sum on Windows; Get-FileHash is the equivalent</span>
-<span class="p">$</span> $want = &#x27;54166ABCE0429BC9001E9B590FC378B86A13D2E1F44775E3AAEF7DC5CC3AF287&#x27;
-<span class="p">$</span> (Get-FileHash claude-code-4.0.2.tar.gz -Algorithm SHA256).Hash -eq $want
+<span class="p">$</span> $want = &#x27;AF1D5BBA0642E14A76EAAE841E27AAE51A3F1C59013C66BA13828B68931A3ACC&#x27;
+<span class="p">$</span> (Get-FileHash claude-code-4.1.0.tar.gz -Algorithm SHA256).Hash -eq $want
 <span class="o">True</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>
   </section>
@@ -327,7 +327,7 @@ integrates with version control.</p></div></section>
   
 
   <footer>
-    Built from <code>v4.0.2</code> · adk 4.0.2 ·
+    Built from <code>v4.1.0</code> · adk 4.1.0 ·
     <a href="../packs.html">All packs</a> ·
     <a href="https://github.com/Aitherium/aither-adk">aither-adk</a>
   <!-- aither-about:start GENERATED from the ecosystem registry built_on -->

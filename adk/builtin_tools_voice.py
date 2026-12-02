@@ -8,6 +8,8 @@ ElevenLabs).
 Tools:
   - hear(path, language): Transcribe audio file to text (STT)
   - say(text, voice_id): Synthesize text to audio bytes (TTS)
+  - say_to_file(text, output_path, voice_id, ear_qa): Synthesize speech to file with optional Ear QA
+  - voice_verify(audio_path, expected_text, engine): Ear-check an audio file against expected text
   - list_custom_voices(): Workspace-built voices, usable as voice_id 'custom:<name>'
   - analyze_voice_emotion(path): Detect emotion from audio (optional)
 
@@ -41,13 +43,44 @@ class MockVoiceClient:
         logger.debug("MockVoiceClient.transcribe(%s) -> '%s'", audio_path, stem)
         return stem or "mock audio"
 
-    async def synthesize(self, text: str, voice: str = "nova", output_path: Optional[str] = None) -> bytes:
+    async def synthesize(
+        self,
+        text: str,
+        voice: str = "nova",
+        output_path: Optional[str] = None,
+        *,
+        ear_qa: Optional[str] = None,
+        max_rerolls: Optional[int] = None,
+    ) -> bytes:
         """Mock synthesis: returns UTF-8 encoded text as fake audio bytes."""
         fake_audio = f"[MOCK AUDIO: {text[:50]}...]".encode("utf-8")
         if output_path:
             Path(output_path).write_bytes(fake_audio)
         logger.debug("MockVoiceClient.synthesize('%s') -> %d bytes", text[:30], len(fake_audio))
         return fake_audio
+
+    async def verify_audio(
+        self,
+        audio_path: str,
+        expected_text: str,
+        *,
+        engine: str = "",
+    ) -> dict:
+        """Mock Ear QA verification: returns deterministic passing verdict."""
+        logger.debug("MockVoiceClient.verify_audio(%s, '%s')", audio_path, expected_text[:30])
+        return {
+            "passed": True,
+            "measured": True,
+            "failed_tokens": [],
+            "heard_phones": "",
+            "heard_text": expected_text,
+            "digit_mismatches": [],
+            "latency_ms": 0.0,
+            "repair_hint": "",
+            "attempts": 1,
+            "mode": "mock",
+            "expected_text": expected_text,
+        }
 
     async def analyze_emotion(self, audio_path: str) -> dict:
         """Mock emotion analysis: returns neutral."""
@@ -135,7 +168,36 @@ async def hear(path: str, language: str = "") -> str:
         return json.dumps({"error": f"transcription failed: {str(e)}"})
 
 
-async def say(text: str, voice_id: str = "nova") -> bytes:
+def _resolve_ear_qa(ear_qa: Optional[str] = None) -> str:
+    """Resolve effective Ear QA policy from caller override or ADK_VOICE_EAR_QA."""
+    try:
+        from adk.voice import resolve_ear_qa_policy
+        return resolve_ear_qa_policy(ear_qa)
+    except Exception:
+        raw = (ear_qa or os.getenv("ADK_VOICE_EAR_QA", "") or "off").strip().lower()
+        return raw if raw in ("off", "async_audit", "gate_reroll") else "off"
+
+
+def _format_ear_correction(verdict: Optional[dict], text: str = "") -> str:
+    try:
+        from adk.voice import format_ear_correction
+        return format_ear_correction(verdict, text=text)
+    except Exception:
+        return ""
+
+
+async def _call_synthesize(client: object, text: str, *, voice: str, output_path: Optional[str] = None, ear_qa: Optional[str] = None):
+    """Invoke client.synthesize(), forwarding ``ear_qa`` when accepted."""
+    kwargs = {"voice": voice}
+    if output_path is not None:
+        kwargs["output_path"] = output_path
+    try:
+        return await client.synthesize(text, ear_qa=ear_qa, **kwargs)
+    except TypeError:
+        return await client.synthesize(text, **kwargs)
+
+
+async def say(text: str, voice_id: str = "nova", ear_qa: Optional[str] = None) -> bytes:
     """Synthesize text to speech audio using local or cloud TTS.
 
     Programmatic helper that returns raw audio BYTES — convenient for code that
@@ -148,6 +210,8 @@ async def say(text: str, voice_id: str = "nova") -> bytes:
         voice_id: Voice name ('nova' default, or 'shimmer', 'echo', etc. on OpenAI),
             or 'custom:<name>' for a voice built for this workspace (see
             ``list_custom_voices``).
+        ear_qa: Optional Ear QA policy ('off' | 'async_audit' | 'gate_reroll').
+            Defaults to ADK_VOICE_EAR_QA env var or 'off'.
 
     Returns:
         Audio bytes (WAV or MP3 format, depending on backend).
@@ -157,8 +221,9 @@ async def say(text: str, voice_id: str = "nova") -> bytes:
         # agent can send audio_bytes over phone/chat channel
     """
     client = _get_voice_client()
+    policy = _resolve_ear_qa(ear_qa)
     try:
-        result = await client.synthesize(text, voice=voice_id)
+        result = await _call_synthesize(client, text, voice=voice_id, ear_qa=policy)
         audio = _audio_bytes(result)
         logger.debug("say('%s...') -> %d bytes", text[:30], len(audio))
         return audio
@@ -167,12 +232,17 @@ async def say(text: str, voice_id: str = "nova") -> bytes:
         return json.dumps({"error": f"synthesis failed: {str(e)}"}).encode("utf-8")
 
 
-async def say_to_file(text: str, output_path: str = "", voice_id: str = "nova") -> str:
+async def say_to_file(
+    text: str,
+    output_path: str = "",
+    voice_id: str = "nova",
+    ear_qa: str = "",
+) -> str:
     """Synthesize speech to an audio FILE and return its path (LLM-facing tool).
 
     Use this instead of `say` inside an agent's ReAct loop: it returns a short
-    JSON string (path + byte count) rather than raw audio bytes, so the model's
-    context never fills with binary.
+    JSON string (path + byte count + optional ear_verdict) rather than raw audio
+    bytes, so the model's context never fills with binary.
 
     Args:
         text: Text to speak.
@@ -180,20 +250,26 @@ async def say_to_file(text: str, output_path: str = "", voice_id: str = "nova") 
         voice_id: Voice name ('nova' default, or 'shimmer', 'echo', etc.), or
             'custom:<name>' for a voice built for this workspace (ids come from
             ``list_custom_voices``).
+        ear_qa: Optional Ear QA policy ('off' | 'async_audit' | 'gate_reroll').
+            Defaults to ADK_VOICE_EAR_QA env var or 'off'.
 
     Returns:
-        JSON string: {"audio_path": "...", "bytes": N, "voice": "..."} or {"error": ...}.
+        JSON string: {"audio_path": "...", "bytes": N, "voice": "...",
+        "ear_verdict": {...}} or {"error": ...}.
     """
     if not text.strip():
         return json.dumps({"error": "text must not be empty"})
     client = _get_voice_client()
+    policy = _resolve_ear_qa(ear_qa or None)
     try:
         if not output_path:
             import tempfile
             tmp = tempfile.NamedTemporaryFile(prefix="adk_say_", suffix=".wav", delete=False)
             tmp.close()
             output_path = tmp.name
-        result = await client.synthesize(text, voice=voice_id, output_path=output_path)
+        result = await _call_synthesize(
+            client, text, voice=voice_id, output_path=output_path, ear_qa=policy
+        )
         if getattr(result, "success", True) is False:
             reason = getattr(result, "error", "") or "unknown error"
             return json.dumps({"error": f"synthesis failed: {reason}"})
@@ -203,11 +279,82 @@ async def say_to_file(text: str, output_path: str = "", voice_id: str = "nova") 
         if audio and not (path and Path(path).exists()):
             Path(output_path).write_bytes(audio)
             path = output_path
+
+        ear_verdict = getattr(result, "ear_verdict", None)
+        if ear_verdict is None and policy != "off" and hasattr(client, "verify_audio"):
+            try:
+                ear_verdict = await client.verify_audio(path, text, engine=voice_id)
+                if isinstance(ear_verdict, dict):
+                    ear_verdict.setdefault("mode", policy)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("say_to_file Ear QA verify_audio failed: %s", exc)
+                ear_verdict = {
+                    "passed": True,
+                    "measured": False,
+                    "mode": policy,
+                    "warnings": [f"ear_qa_error: {exc}"],
+                }
+
+        payload: dict = {"audio_path": path, "bytes": len(audio), "voice": voice_id}
+        if ear_verdict is not None:
+            payload["ear_verdict"] = ear_verdict
+            correction = _format_ear_correction(ear_verdict, text=text)
+            if correction:
+                payload["ear_correction"] = correction
+
         logger.debug("say_to_file('%s...') -> %s (%d bytes)", text[:30], path, len(audio))
-        return json.dumps({"audio_path": path, "bytes": len(audio), "voice": voice_id})
+        return json.dumps(payload)
     except Exception as e:
         logger.error("say_to_file() failed: %s", e)
         return json.dumps({"error": f"synthesis failed: {str(e)}"})
+
+
+async def voice_verify(
+    audio_path: str,
+    expected_text: str,
+    engine: str = "",
+) -> str:
+    """Verify an audio file against expected spoken text via Ear QA (LLM-facing tool).
+
+    Checks protected brand pronunciations, digit parity, and audio sanity
+    through the active voice client's ``/phonemes/verify`` endpoint or verifier.
+
+    Args:
+        audio_path: Path to the synthesized audio file to check.
+        expected_text: The exact text that should have been spoken.
+        engine: Optional TTS engine hint (e.g. 'chatterbox', 'piper', 'kokoro').
+
+    Returns:
+        JSON string containing the EarVerdict dict (``passed``, ``measured``,
+        ``failed_tokens``, ``heard_phones``, ``heard_text``, ``digit_mismatches``,
+        ``latency_ms``, ``repair_hint``, ``attempts``) or ``{"error": ...}``.
+    """
+    if not (expected_text or "").strip():
+        return json.dumps({"error": "expected_text must not be empty"})
+    client = _get_voice_client()
+    try:
+        if hasattr(client, "verify_audio"):
+            verdict = await client.verify_audio(audio_path, expected_text, engine=engine)
+        else:
+            verdict = {
+                "passed": True,
+                "measured": False,
+                "failed_tokens": [],
+                "heard_phones": "",
+                "heard_text": "",
+                "digit_mismatches": [],
+                "latency_ms": 0.0,
+                "repair_hint": "",
+                "attempts": 1,
+                "warnings": ["active voice client does not support verify_audio"],
+                "expected_text": expected_text,
+            }
+        if hasattr(verdict, "to_dict"):
+            verdict = verdict.to_dict()
+        return json.dumps(verdict)
+    except Exception as e:
+        logger.error("voice_verify() failed: %s", e)
+        return json.dumps({"error": f"verification failed: {str(e)}"})
 
 
 async def list_custom_voices() -> str:

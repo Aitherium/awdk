@@ -28,8 +28,10 @@ edge (a phone call, a voice note); use the tools when the MODEL should decide.
 
 from __future__ import annotations
 
+import inspect
 import logging
 from dataclasses import dataclass
+from typing import Any, Callable
 
 from adk.agent import AgentResponse, AitherAgent
 from adk.voice import (
@@ -37,7 +39,9 @@ from adk.voice import (
     SynthesisResult,
     TranscriptionResult,
     VoiceClient,
+    format_ear_correction,
     get_voice_client,
+    resolve_ear_qa_policy,
 )
 
 logger = logging.getLogger("adk.voice_agent")
@@ -54,6 +58,8 @@ class VoiceTurn:
     response: AgentResponse | None = None
     error: str = ""
     ok: bool = False
+    ear_verdict: dict | None = None
+    ear_correction: str = ""
 
 
 class VoiceAgent:
@@ -65,6 +71,11 @@ class VoiceAgent:
         voice_service_url: pin the ``service`` backend to this URL (back-compat).
         default_voice: TTS voice id for synthesized replies.
         detect_emotion: if True, analyze caller emotion and steer the reply tone.
+        ear_qa: optional Ear QA policy ('off' | 'async_audit' | 'gate_reroll');
+            defaults to ADK_VOICE_EAR_QA or 'off'.
+        ear_verifier: optional Ear QA verifier callable/object passed to VoiceClient.
+        on_ear_correction: optional sync or async callback invoked with a structured
+            correction event dict when Ear QA flags a mispronunciation or digit slip.
         agent: an existing AitherAgent to wrap (overrides name/agent_kwargs).
         **agent_kwargs: forwarded to AitherAgent(name, ...).
     """
@@ -77,6 +88,9 @@ class VoiceAgent:
         voice_service_url: str = "",
         default_voice: str = "nova",
         detect_emotion: bool = False,
+        ear_qa: str | None = None,
+        ear_verifier: Callable[..., Any] | None = None,
+        on_ear_correction: Callable[[dict[str, Any]], Any] | None = None,
         agent: AitherAgent | None = None,
         **agent_kwargs,
     ):
@@ -84,8 +98,17 @@ class VoiceAgent:
         self.name = self._agent.name
         self._default_voice = default_voice
         self._detect_emotion = detect_emotion
-        if voice_service_url or voice_backend:
-            self._voice: VoiceClient = VoiceClient(service_url=voice_service_url, backend=voice_backend)
+        self._ear_qa = ear_qa
+        self._on_ear_correction = on_ear_correction
+        self._pending_ear_correction: str = ""
+        self.ear_corrections: list[dict[str, Any]] = []
+        if voice_service_url or voice_backend or ear_verifier is not None:
+            self._voice: VoiceClient = VoiceClient(
+                service_url=voice_service_url,
+                backend=voice_backend,
+                ear_qa=ear_qa,
+                ear_verifier=ear_verifier,
+            )
         else:
             self._voice = get_voice_client()
 
@@ -104,13 +127,69 @@ class VoiceAgent:
         """Audio → text."""
         return await self._voice.transcribe(audio, language=language)
 
-    async def speak(self, text: str, output_path: str | None = None, voice: str | None = None) -> SynthesisResult:
-        """Text → audio."""
-        return await self._voice.synthesize(text, voice=voice or self._default_voice, output_path=output_path)
+    async def speak(
+        self,
+        text: str,
+        output_path: str | None = None,
+        voice: str | None = None,
+        *,
+        ear_qa: str | None = None,
+    ) -> SynthesisResult:
+        """Text → audio (with optional Ear QA verification and self-correction hook)."""
+        policy = resolve_ear_qa_policy(ear_qa if ear_qa is not None else self._ear_qa)
+        chosen_voice = voice or self._default_voice
+        tts = await self._voice.synthesize(
+            text,
+            voice=chosen_voice,
+            output_path=output_path,
+            ear_qa=policy,
+        )
+        if tts.success and policy != "off" and tts.ear_verdict is None:
+            tts.ear_verdict = await self._voice.verify_audio(
+                tts.audio_data or tts.audio_path,
+                text,
+                engine=chosen_voice,
+            )
+            if isinstance(tts.ear_verdict, dict):
+                tts.ear_verdict.setdefault("mode", policy)
+        await self._handle_ear_verdict(tts.ear_verdict, text)
+        return tts
+
+    async def verify_audio(
+        self,
+        audio: str | bytes,
+        expected_text: str,
+        *,
+        engine: str = "",
+    ) -> dict:
+        """Ear-check ``audio`` (path or bytes) against ``expected_text``."""
+        return await self._voice.verify_audio(audio, expected_text, engine=engine)
 
     async def feel(self, audio: str | bytes) -> EmotionResult:
         """Audio → vocal emotion (backend-dependent)."""
         return await self._voice.analyze_emotion(audio)
+
+    async def _handle_ear_verdict(self, verdict: dict | None, spoken_text: str) -> str:
+        """Queue next-turn self-correction and invoke ``on_ear_correction`` on FAIL."""
+        correction = format_ear_correction(verdict, text=spoken_text)
+        if not correction:
+            return ""
+        event = {
+            "event": "EAR_QA_SELF_CORRECTION",
+            "message": correction,
+            "spoken_text": spoken_text,
+            "verdict": dict(verdict or {}),
+        }
+        self._pending_ear_correction = correction
+        self.ear_corrections.append(event)
+        if self._on_ear_correction is not None:
+            try:
+                res = self._on_ear_correction(event)
+                if inspect.isawaitable(res):
+                    await res
+            except Exception as exc:  # noqa: BLE001 - never break audio turn on callback error
+                logger.warning("VoiceAgent on_ear_correction callback failed: %s", exc)
+        return correction
 
     # ── full turn ───────────────────────────────────────────────────────────────
 
@@ -122,6 +201,7 @@ class VoiceAgent:
         synthesize: bool = True,
         output_path: str | None = None,
         session_id: str | None = None,
+        ear_qa: str | None = None,
         **chat_kwargs,
     ) -> VoiceTurn:
         """Run one full turn: transcribe → chat → (optionally) synthesize.
@@ -132,10 +212,11 @@ class VoiceAgent:
             synthesize: if True, synthesize the agent's reply to audio.
             output_path: optional path to write the reply audio to.
             session_id: conversation/session id forwarded to chat().
+            ear_qa: optional Ear QA policy override for this turn's reply.
             **chat_kwargs: extra kwargs forwarded to AitherAgent.chat().
 
         Returns:
-            VoiceTurn with transcript, reply, reply_audio, emotion, ok/error.
+            VoiceTurn with transcript, reply, reply_audio, emotion, ear_verdict, ok/error.
         """
         turn = VoiceTurn()
 
@@ -155,10 +236,14 @@ class VoiceAgent:
         if turn.emotion:
             # Steer tone without polluting the transcript the agent reasons over.
             prompt = (
-                f"{turn.transcript}\n\n"
+                f"{prompt}\n\n"
                 f"[voice context: the speaker sounds {turn.emotion}; "
                 f"respond with appropriate tone and empathy]"
             )
+        if self._pending_ear_correction:
+            # Inject pending Ear QA self-correction signal so the agent can correct aloud.
+            prompt = f"{prompt}\n\n{self._pending_ear_correction}"
+            self._pending_ear_correction = ""
 
         try:
             resp = await self._agent.chat(prompt, session_id=session_id, **chat_kwargs)
@@ -171,10 +256,17 @@ class VoiceAgent:
         turn.reply = resp.content or ""
 
         if synthesize and turn.reply.strip():
-            tts = await self._voice.synthesize(turn.reply, voice=self._default_voice, output_path=output_path)
+            tts = await self.speak(
+                turn.reply,
+                output_path=output_path,
+                voice=self._default_voice,
+                ear_qa=ear_qa,
+            )
             if tts.success:
                 turn.reply_audio = tts.audio_data
                 turn.reply_audio_path = tts.audio_path
+                turn.ear_verdict = tts.ear_verdict
+                turn.ear_correction = format_ear_correction(tts.ear_verdict, text=turn.reply)
             else:
                 logger.warning("VoiceAgent.listen synthesis failed: %s", tts.error)
 

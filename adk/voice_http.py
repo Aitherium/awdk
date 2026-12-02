@@ -44,9 +44,13 @@ async def synthesize(body: dict[str, Any]) -> dict[str, Any]:
     voice = body.get("voice", "nova")
     speed = body.get("speed", 1.0)
     return_base64 = body.get("return_base64", True)
+    ear_qa = body.get("ear_qa")
+    max_rerolls = body.get("max_rerolls")
 
     client = get_voice_client()
-    result = await client.synthesize(text, voice=voice)
+    result = await client.synthesize(
+        text, voice=voice, ear_qa=ear_qa, max_rerolls=max_rerolls
+    )
 
     if not result.success or not result.audio_data:
         return {
@@ -61,12 +65,15 @@ async def synthesize(body: dict[str, Any]) -> dict[str, Any]:
     # Estimate duration: ~15 chars/sec default.
     duration = max(0.5, len(text) / 15.0)
 
-    return {
+    out: dict[str, Any] = {
         "success": True,
         "audio_base64": audio_b64,
         "format": "wav",
         "duration_seconds": duration,
     }
+    if result.ear_verdict is not None:
+        out["ear_verdict"] = result.ear_verdict
+    return out
 
 
 @app.post("/voice/transcribe")

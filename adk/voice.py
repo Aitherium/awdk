@@ -36,12 +36,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import inspect
 import logging
 import os
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Callable, Optional
 
 import httpx
 
@@ -50,6 +52,63 @@ logger = logging.getLogger("adk.voice")
 _DEFAULT_SERVICE_URL = "http://localhost:8083"
 _DEFAULT_VOICE = "nova"
 _TIMEOUT_SECONDS = 30.0
+EAR_QA_POLICIES = ("off", "async_audit", "gate_reroll")
+
+
+def default_ear_qa_policy() -> str:
+    """Return the default Ear QA policy from ``ADK_VOICE_EAR_QA`` (fallback ``off``)."""
+    raw = (
+        os.getenv("ADK_VOICE_EAR_QA", "")
+        or os.getenv("AITHER_VOICE_EAR_QA", "")
+    ).strip().lower()
+    if raw in EAR_QA_POLICIES:
+        return raw
+    if raw in ("none", "false", "0", "disabled", ""):
+        return "off"
+    logger.warning("Unknown ADK_VOICE_EAR_QA policy %r; defaulting to 'off'", raw)
+    return "off"
+
+
+def resolve_ear_qa_policy(ear_qa: str | None = None) -> str:
+    """Resolve explicit caller ``ear_qa`` override or env default."""
+    if ear_qa is None or not str(ear_qa).strip():
+        return default_ear_qa_policy()
+    raw = str(ear_qa).strip().lower()
+    if raw in EAR_QA_POLICIES:
+        return raw
+    if raw in ("none", "false", "0", "disabled"):
+        return "off"
+    logger.warning("Unknown ear_qa policy %r; defaulting to 'off'", ear_qa)
+    return "off"
+
+
+def format_ear_correction(verdict: dict | None, text: str = "") -> str:
+    """Render an ``[EAR_QA_SELF_CORRECTION]`` prompt line for a measured Ear QA failure."""
+    if not isinstance(verdict, dict):
+        return ""
+    if not verdict.get("measured", True) or verdict.get("passed", True):
+        return ""
+    parts = ["[EAR_QA_SELF_CORRECTION]"]
+    spoken = (text or verdict.get("expected_text") or "").strip()
+    if spoken:
+        parts.append(f"spoken={spoken!r}")
+    failed_tokens = verdict.get("failed_tokens") or []
+    if failed_tokens:
+        parts.append("failed_tokens=" + ", ".join(str(t) for t in failed_tokens))
+    digit_mismatches = verdict.get("digit_mismatches") or []
+    if digit_mismatches:
+        parts.append("digit_mismatches=" + ", ".join(str(d) for d in digit_mismatches))
+    heard_phones = verdict.get("heard_phones") or ""
+    if heard_phones:
+        parts.append(f"heard_phones={heard_phones!r}")
+    heard_text = verdict.get("heard_text") or ""
+    if heard_text:
+        parts.append(f"heard_text={heard_text!r}")
+    repair_hint = verdict.get("repair_hint") or ""
+    if repair_hint:
+        parts.append(f"repair_hint={repair_hint!r}")
+    parts.append("Briefly correct any mispronounced name or number aloud on your next turn.")
+    return " ".join(parts)
 
 _AVAILABLE_VOICES = [
     {"id": "alloy", "name": "Alloy", "description": "Neutral and balanced"},
@@ -82,6 +141,7 @@ class SynthesisResult:
     audio_path: str = ""
     audio_data: bytes = b""
     error: str = ""
+    ear_verdict: dict | None = None
 
 
 @dataclass
@@ -122,10 +182,34 @@ class VoiceBackend(ABC):
 
     @abstractmethod
     async def synthesize(
-        self, text: str, voice: str = _DEFAULT_VOICE, output_path: str | None = None
+        self,
+        text: str,
+        voice: str = _DEFAULT_VOICE,
+        output_path: str | None = None,
+        *,
+        ear_qa: str | None = None,
+        max_rerolls: int | None = None,
     ) -> SynthesisResult:
         """Convert text to speech audio."""
         ...
+
+    async def verify_audio(
+        self, audio: str | bytes, expected_text: str, *, engine: str = ""
+    ) -> dict:
+        """Optional Ear QA verification against expected text."""
+        return {
+            "passed": True,
+            "measured": False,
+            "failed_tokens": [],
+            "heard_phones": "",
+            "heard_text": "",
+            "digit_mismatches": [],
+            "latency_ms": 0.0,
+            "repair_hint": "",
+            "attempts": 1,
+            "warnings": [f"ear_qa not supported by '{self.name}' backend"],
+            "expected_text": expected_text,
+        }
 
     async def analyze_emotion(self, audio: str | bytes) -> EmotionResult:
         """Optional vocal-emotion analysis. Default: unsupported."""
@@ -179,26 +263,108 @@ class ServiceVoiceBackend(VoiceBackend):
         except Exception as exc:  # noqa: BLE001 - reported as result.error, never raised
             return TranscriptionResult(success=False, error=str(exc))
 
-    async def synthesize(self, text: str, voice: str = _DEFAULT_VOICE, output_path: str | None = None) -> SynthesisResult:
+    async def synthesize(
+        self,
+        text: str,
+        voice: str = _DEFAULT_VOICE,
+        output_path: str | None = None,
+        *,
+        ear_qa: str | None = None,
+        max_rerolls: int | None = None,
+    ) -> SynthesisResult:
         if not text.strip():
             return SynthesisResult(success=False, error="Text must not be empty")
+        policy = resolve_ear_qa_policy(ear_qa)
+        payload: dict[str, Any] = {"text": text, "voice": voice}
+        if policy != "off":
+            payload["ear_qa"] = policy
+            if max_rerolls is not None:
+                payload["max_rerolls"] = int(max_rerolls)
         try:
             async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
-                resp = await client.post(f"{self._url}/api/v1/synthesize", json={"text": text, "voice": voice})
+                resp = await client.post(f"{self._url}/api/v1/synthesize", json=payload)
             if resp.status_code == 200:
                 content_type = resp.headers.get("content-type", "")
+                ear_verdict: dict | None = None
                 if "audio" in content_type or "octet-stream" in content_type:
                     audio_data = resp.content
                 else:
                     body = resp.json()
-                    audio_b64 = body.get("audio", "")
+                    audio_b64 = body.get("audio") or body.get("audio_base64") or ""
                     audio_data = base64.b64decode(audio_b64) if audio_b64 else b""
-                return _finish_synthesis(audio_data, output_path)
+                    if isinstance(body.get("ear_verdict"), dict):
+                        ear_verdict = body["ear_verdict"]
+                return _finish_synthesis(audio_data, output_path, ear_verdict=ear_verdict)
             return SynthesisResult(success=False, error=f"Service returned {resp.status_code}: {resp.text[:200]}")
         except httpx.ConnectError:
             return SynthesisResult(success=False, error=f"Voice service unavailable at {self._url}")
         except Exception as exc:  # noqa: BLE001
             return SynthesisResult(success=False, error=str(exc))
+
+    async def verify_audio(
+        self, audio: str | bytes, expected_text: str, *, engine: str = ""
+    ) -> dict:
+        started = time.monotonic()
+        try:
+            data_bytes, filename = _read_audio(audio)
+        except FileNotFoundError as exc:
+            return {
+                "passed": False,
+                "measured": False,
+                "failed_tokens": [],
+                "heard_phones": "",
+                "heard_text": "",
+                "digit_mismatches": [],
+                "latency_ms": 0.0,
+                "repair_hint": "",
+                "attempts": 1,
+                "error": str(exc),
+                "expected_text": expected_text,
+            }
+        payload = {
+            "audio_base64": base64.b64encode(data_bytes).decode("ascii"),
+            "expected_text": expected_text,
+            "engine": engine or "",
+            "filename": filename,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
+                resp = await client.post(f"{self._url}/phonemes/verify", json=payload)
+            elapsed = round((time.monotonic() - started) * 1000.0, 2)
+            if resp.status_code == 200:
+                body = resp.json()
+                if isinstance(body, dict):
+                    body.setdefault("latency_ms", elapsed)
+                    body.setdefault("expected_text", expected_text)
+                    return body
+            return {
+                "passed": True,
+                "measured": False,
+                "failed_tokens": [],
+                "heard_phones": "",
+                "heard_text": "",
+                "digit_mismatches": [],
+                "latency_ms": elapsed,
+                "repair_hint": "",
+                "attempts": 1,
+                "warnings": [f"ear_qa_http_{resp.status_code}: {resp.text[:200]}"],
+                "expected_text": expected_text,
+            }
+        except Exception as exc:  # noqa: BLE001
+            elapsed = round((time.monotonic() - started) * 1000.0, 2)
+            return {
+                "passed": True,
+                "measured": False,
+                "failed_tokens": [],
+                "heard_phones": "",
+                "heard_text": "",
+                "digit_mismatches": [],
+                "latency_ms": elapsed,
+                "repair_hint": "",
+                "attempts": 1,
+                "warnings": [f"ear_qa_unavailable: {exc}"],
+                "expected_text": expected_text,
+            }
 
     async def analyze_emotion(self, audio: str | bytes) -> EmotionResult:
         try:
@@ -271,7 +437,15 @@ class OpenAIVoiceBackend(VoiceBackend):
         except Exception as exc:  # noqa: BLE001
             return TranscriptionResult(success=False, error=str(exc))
 
-    async def synthesize(self, text: str, voice: str = _DEFAULT_VOICE, output_path: str | None = None) -> SynthesisResult:
+    async def synthesize(
+        self,
+        text: str,
+        voice: str = _DEFAULT_VOICE,
+        output_path: str | None = None,
+        *,
+        ear_qa: str | None = None,
+        max_rerolls: int | None = None,
+    ) -> SynthesisResult:
         if not text.strip():
             return SynthesisResult(success=False, error="Text must not be empty")
         try:
@@ -321,7 +495,15 @@ class SarvamVoiceBackend(VoiceBackend):
         except Exception as exc:  # noqa: BLE001
             return TranscriptionResult(success=False, error=str(exc))
 
-    async def synthesize(self, text: str, voice: str = _DEFAULT_VOICE, output_path: str | None = None) -> SynthesisResult:
+    async def synthesize(
+        self,
+        text: str,
+        voice: str = _DEFAULT_VOICE,
+        output_path: str | None = None,
+        *,
+        ear_qa: str | None = None,
+        max_rerolls: int | None = None,
+    ) -> SynthesisResult:
         if not text.strip():
             return SynthesisResult(success=False, error="Text must not be empty")
         if not self._key:
@@ -392,7 +574,15 @@ class LocalVoiceBackend(VoiceBackend):
         except Exception as exc:  # noqa: BLE001
             return TranscriptionResult(success=False, error=str(exc))
 
-    async def synthesize(self, text: str, voice: str = _DEFAULT_VOICE, output_path: str | None = None) -> SynthesisResult:
+    async def synthesize(
+        self,
+        text: str,
+        voice: str = _DEFAULT_VOICE,
+        output_path: str | None = None,
+        *,
+        ear_qa: str | None = None,
+        max_rerolls: int | None = None,
+    ) -> SynthesisResult:
         if not text.strip():
             return SynthesisResult(success=False, error="Text must not be empty")
         if not self._piper_model:
@@ -439,15 +629,61 @@ class MockVoiceBackend(VoiceBackend):
         stem = Path(audio).stem.replace("test_", "").replace("_", " ")
         return TranscriptionResult(success=True, text=stem or "mock audio", language=language or "en")
 
-    async def synthesize(self, text: str, voice: str = _DEFAULT_VOICE, output_path: str | None = None) -> SynthesisResult:
+    async def synthesize(
+        self,
+        text: str,
+        voice: str = _DEFAULT_VOICE,
+        output_path: str | None = None,
+        *,
+        ear_qa: str | None = None,
+        max_rerolls: int | None = None,
+    ) -> SynthesisResult:
         audio_data = f"[MOCK AUDIO: {text[:50]}...]".encode("utf-8")
-        return _finish_synthesis(audio_data, output_path)
+        policy = resolve_ear_qa_policy(ear_qa)
+        verdict: dict | None = None
+        if policy != "off":
+            verdict = {
+                "passed": True,
+                "measured": True,
+                "mode": policy,
+                "attempts": 1,
+                "failed_tokens": [],
+                "heard_phones": "",
+                "heard_text": text,
+                "digit_mismatches": [],
+                "latency_ms": 0.0,
+                "repair_hint": "",
+                "expected_text": text,
+            }
+        return _finish_synthesis(audio_data, output_path, ear_verdict=verdict)
+
+    async def verify_audio(
+        self, audio: str | bytes, expected_text: str, *, engine: str = ""
+    ) -> dict:
+        return {
+            "passed": True,
+            "measured": True,
+            "failed_tokens": [],
+            "heard_phones": "",
+            "heard_text": expected_text,
+            "digit_mismatches": [],
+            "latency_ms": 0.0,
+            "repair_hint": "",
+            "attempts": 1,
+            "mode": "mock",
+            "expected_text": expected_text,
+        }
 
     async def analyze_emotion(self, audio: str | bytes) -> EmotionResult:
         return EmotionResult(success=True, emotion="neutral", intensity=0.5, sensation="calm")
 
 
-def _finish_synthesis(audio_data: bytes, output_path: str | None) -> SynthesisResult:
+def _finish_synthesis(
+    audio_data: bytes,
+    output_path: str | None,
+    *,
+    ear_verdict: dict | None = None,
+) -> SynthesisResult:
     """Shared tail for synthesize(): optionally write to disk, return result."""
     saved_path = ""
     if output_path and audio_data:
@@ -455,8 +691,13 @@ def _finish_synthesis(audio_data: bytes, output_path: str | None) -> SynthesisRe
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(audio_data)
         saved_path = str(out)
-    return SynthesisResult(success=bool(audio_data), audio_path=saved_path, audio_data=audio_data,
-                           error="" if audio_data else "empty audio")
+    return SynthesisResult(
+        success=bool(audio_data),
+        audio_path=saved_path,
+        audio_data=audio_data,
+        error="" if audio_data else "empty audio",
+        ear_verdict=ear_verdict,
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -543,7 +784,14 @@ class VoiceClient:
         backend: explicit backend name; otherwise ``AITHER_VOICE_BACKEND``.
     """
 
-    def __init__(self, service_url: str = "", backend: str = ""):
+    def __init__(
+        self,
+        service_url: str = "",
+        backend: str = "",
+        *,
+        ear_qa: str | None = None,
+        ear_verifier: Optional[Callable[..., Any]] = None,
+    ):
         if service_url:
             self._backend: VoiceBackend = ServiceVoiceBackend(service_url)
         else:
@@ -551,6 +799,8 @@ class VoiceClient:
         # Back-compat attribute some callers introspect for logging.
         self._url = getattr(self._backend, "_url", "")
         self._service_url = self._url
+        self._ear_qa = ear_qa
+        self._ear_verifier = ear_verifier
 
     @property
     def backend_name(self) -> str:
@@ -559,14 +809,109 @@ class VoiceClient:
     async def transcribe(self, audio_path: str | bytes, language: str | None = None) -> TranscriptionResult:
         return await self._backend.transcribe(audio_path, language)
 
-    async def synthesize(self, text: str, voice: str = _DEFAULT_VOICE, output_path: str | None = None) -> SynthesisResult:
+    async def synthesize(
+        self,
+        text: str,
+        voice: str = _DEFAULT_VOICE,
+        output_path: str | None = None,
+        *,
+        ear_qa: str | None = None,
+        max_rerolls: int | None = None,
+    ) -> SynthesisResult:
         # "custom:<name>" = a voice built for this workspace on Genesis, whatever the
         # backend -- except the offline mock backend, which must never touch the network.
         from adk.custom_voices import is_custom, synthesize_custom
 
+        policy = resolve_ear_qa_policy(ear_qa if ear_qa is not None else self._ear_qa)
+        if self._ear_verifier is not None and policy != "off":
+            attempts_total = (1 + max(0, int(max_rerolls if max_rerolls is not None else 2))) if policy == "gate_reroll" else 1
+            best_result: SynthesisResult | None = None
+            for attempt in range(1, attempts_total + 1):
+                if is_custom(voice) and self._backend.name != "mock":
+                    res = await synthesize_custom(text, voice, output_path=output_path)
+                else:
+                    res = await self._backend.synthesize(
+                        text,
+                        voice=voice,
+                        output_path=output_path,
+                        ear_qa="off",
+                    )
+                if not res.success:
+                    return res
+                verdict = await self._invoke_ear_verifier(
+                    res.audio_data or res.audio_path,
+                    text,
+                    engine=voice,
+                )
+                verdict["mode"] = policy
+                verdict["attempts"] = attempt
+                res.ear_verdict = verdict
+                best_result = res
+                if verdict.get("passed", True) or not verdict.get("measured", True):
+                    return res
+            assert best_result is not None
+            return best_result
+
         if is_custom(voice) and self._backend.name != "mock":
-            return await synthesize_custom(text, voice, output_path=output_path)
-        return await self._backend.synthesize(text, voice=voice, output_path=output_path)
+            result = await synthesize_custom(text, voice, output_path=output_path)
+        else:
+            result = await self._backend.synthesize(
+                text,
+                voice=voice,
+                output_path=output_path,
+                ear_qa=policy,
+                max_rerolls=max_rerolls,
+            )
+        return result
+
+    async def verify_audio(
+        self,
+        audio_path: str | bytes,
+        expected_text: str,
+        *,
+        engine: str = "",
+    ) -> dict:
+        """Run Ear QA verification of ``audio_path`` (path or bytes) against ``expected_text``."""
+        if self._ear_verifier is not None:
+            return await self._invoke_ear_verifier(audio_path, expected_text, engine=engine)
+        return await self._backend.verify_audio(audio_path, expected_text, engine=engine)
+
+    async def _invoke_ear_verifier(
+        self,
+        audio: str | bytes,
+        expected_text: str,
+        *,
+        engine: str = "",
+    ) -> dict:
+        verifier = self._ear_verifier
+        assert verifier is not None
+        fn = getattr(verifier, "verify", verifier)
+        if isinstance(audio, (bytes, bytearray)):
+            audio_bytes, filename = bytes(audio), "utterance.wav"
+        else:
+            audio_bytes, filename = _read_audio(audio)
+        try:
+            raw = fn(audio_bytes, expected_text, engine=engine, filename=filename)
+        except TypeError:
+            raw = fn(audio_bytes, expected_text)
+        if inspect.isawaitable(raw):
+            raw = await raw
+        if hasattr(raw, "to_dict"):
+            return raw.to_dict()
+        if isinstance(raw, dict):
+            return dict(raw)
+        return {
+            "passed": bool(raw),
+            "measured": True,
+            "failed_tokens": [],
+            "heard_phones": "",
+            "heard_text": "",
+            "digit_mismatches": [],
+            "latency_ms": 0.0,
+            "repair_hint": "",
+            "attempts": 1,
+            "expected_text": expected_text,
+        }
 
     async def analyze_emotion(self, audio_path: str | bytes) -> EmotionResult:
         return await self._backend.analyze_emotion(audio_path)
