@@ -2766,6 +2766,7 @@ def _open_browser_quiet(url: str) -> bool:
             return False
         if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
             return False
+    import webbrowser
     try:
         return bool(webbrowser.open(url))
     except OSError:
