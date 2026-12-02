@@ -238,16 +238,23 @@ def push(card: Any, store: Any = None) -> DeliveryResult:
     return DeliveryResult(delivered, skipped, errors, bool(strong))
 
 
+#: Kinds that must always leave a delivery receipt on raise, regardless of urgency.
+ALWAYS_RECORD_KINDS = frozenset({"credential", "blocked"})
+
+
 def deliver_on_raise(card: Any, store: Any = None) -> DeliveryResult:
     """Deliver a newly-raised card and RECORD the outcome.
 
     This is the call every raise door should use in place of bare ``notify()``:
-    the daemon's ``POST /decisions``, ``agent_tools.raise_card`` and the ``awask
-    ask`` CLI. High/critical cards always leave a receipt (delivered or not), so
-    the sweep can see an undelivered one; other cards record only a success.
+    the daemon's ``POST /decisions``, ``agent_tools.raise_card``,
+    ``agent_tools.start_credential_ask``, and the ``awask ask`` CLI. High/critical
+    cards and credential/blocked cards always leave a receipt (delivered or not),
+    so the sweep and ATT005 can see an undelivered one; other cards record only
+    a success.
     """
     result = push(card, store)
-    if _urgency(card) in HIGH_URGENCY or result.ok:
+    kind = str(getattr(card, "kind", "") or "").strip().lower()
+    if _urgency(card) in HIGH_URGENCY or kind in ALWAYS_RECORD_KINDS or result.ok:
         record_attempt(getattr(card, "id", "") or "", ok=result.ok,
                        channels=result.delivered, surface=SURFACE_RAISE,
                        urgency=_urgency(card),

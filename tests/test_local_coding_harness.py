@@ -603,3 +603,596 @@ def test_agent_source_has_no_midturn_append_system_message():
     src = agent_py.read_text(encoding="utf-8")
     matches = re.findall(r"messages\.append\(\s*Message\(\s*role\s*=\s*['\"]system['\"]", src)
     assert not matches, f"Found mid-turn messages.append(Message(role='system', ...)) in agent.py: {matches}"
+
+
+# ── 4. Generous tool-turn max_tokens, HTTP-200 SSE error frames, priority headers ──
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_openai_provider_default_max_tokens_scales_for_tool_turns(monkeypatch):
+    """Plain chat keeps 4096 default; tool-calling turns default to 8192 (overridable)."""
+    monkeypatch.delenv("ADK_LLM_MAX_TOKENS", raising=False)
+    seen_max_tokens: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen_max_tokens.append(body["max_tokens"])
+        return httpx.Response(200, json={
+            "model": "m",
+            "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {},
+        })
+
+    respx.post("https://api.openai.com/v1/chat/completions").mock(side_effect=handler)
+    prov = OpenAIProvider(api_key="sk-test", default_model="m")
+
+    await prov.chat([Message(role="user", content="hi")])
+    await prov.chat(
+        [Message(role="user", content="write code")],
+        tools=[{"type": "function", "function": {"name": "write_file", "parameters": {}}}],
+    )
+    await prov.chat(
+        [Message(role="user", content="short")],
+        tools=[{"type": "function", "function": {"name": "write_file", "parameters": {}}}],
+        max_tokens=2048,
+    )
+    monkeypatch.setenv("ADK_LLM_MAX_TOKENS", "12288")
+    await prov.chat([Message(role="user", content="env override")])
+
+    assert seen_max_tokens == [4096, 8192, 2048, 12288]
+
+
+@pytest.mark.asyncio
+async def test_agent_passes_8192_max_tokens_for_tool_turns_and_honors_overrides(tmp_path, monkeypatch):
+    monkeypatch.delenv("ADK_TOOL_MAX_TOKENS", raising=False)
+    monkeypatch.delenv("ADK_LLM_MAX_TOKENS", raising=False)
+    seen_kwargs: list[dict] = []
+
+    class _KwargSpyLLM:
+        provider_name = "spy"
+        model = "deepseek-v4-flash"
+
+        async def chat(self, messages, **kwargs):
+            seen_kwargs.append(dict(kwargs))
+            return LLMResponse(content="done", model="deepseek-v4-flash", finish_reason="stop")
+
+    memory = Memory(db_path=tmp_path / "mt.db", agent_name="mt")
+    agent = AitherAgent("mt", llm=_KwargSpyLLM(), memory=memory, builtin_tools=False, system_prompt="Coder")
+    agent._graph = None
+    agent._safety = None
+
+    @agent.tool(name="write_file", description="Write a file")
+    def _write_file(path: str, content: str) -> str:
+        return "ok"
+
+    await agent.chat("hello", effort=5)
+    assert seen_kwargs[-1]["max_tokens"] == 8192
+
+    monkeypatch.setenv("ADK_TOOL_MAX_TOKENS", "16384")
+    await agent.chat("hello", effort=5)
+    assert seen_kwargs[-1]["max_tokens"] == 16384
+
+    await agent.chat("hello", effort=5, max_tokens=3072)
+    assert seen_kwargs[-1]["max_tokens"] == 3072
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_sse_http_200_error_frame_without_type_raises_in_chat_and_chat_stream():
+    """HTTP-200 SSE frames like {"error": {...}, "object": "error"} (no "type")
+    must raise instead of silently returning empty content + finish_reason="stop"."""
+    err_sse = 'data: {"error": {"message": "All slots busy", "code": 503}, "object": "error"}\n\n'
+    respx.post("http://127.0.0.1:8150/v1/chat/completions").mock(
+        return_value=httpx.Response(200, text=err_sse, headers={"Content-Type": "text/event-stream"})
+    )
+    prov = OpenAIProvider(base_url="http://127.0.0.1:8150/v1", default_model="bonsai2-27b")
+
+    with pytest.raises(RuntimeError, match="All slots busy"):
+        await prov.chat([Message(role="user", content="hi")])
+
+    with pytest.raises(RuntimeError, match="All slots busy"):
+        _ = [c async for c in prov.chat_stream([Message(role="user", content="hi")])]
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_sse_http_200_context_overflow_frame_raises_context_overflow_error():
+    from adk.llm.openai_compat import ContextOverflowError
+
+    err_sse = (
+        'data: {"error": {"message": "request (18000 tokens) exceeds the available context size (16384 tokens)"}, '
+        '"object": "error"}\n\n'
+    )
+    respx.post("http://127.0.0.1:8098/v1/chat/completions").mock(
+        return_value=httpx.Response(200, text=err_sse, headers={"Content-Type": "text/event-stream"})
+    )
+    prov = OpenAIProvider(base_url="http://127.0.0.1:8098/v1", default_model="aither-zeal-27b-5090")
+
+    with pytest.raises(ContextOverflowError) as ei:
+        await prov.chat([Message(role="user", content="huge prompt")])
+    assert ei.value.requested_tokens == 18000
+    assert ei.value.limit_tokens == 16384
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_priority_headers_sent_on_local_endpoints_only_and_configurable(monkeypatch):
+    monkeypatch.delenv("ADK_LLM_PRIORITY", raising=False)
+    monkeypatch.delenv("ADK_SCHEDULER_METADATA", raising=False)
+
+    local_caps: list[tuple[dict[str, str], dict]] = []
+
+    def local_handler(request: httpx.Request) -> httpx.Response:
+        local_caps.append((dict(request.headers), json.loads(request.content)))
+        sse = (
+            _sse_chunk({"model": "m", "choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]})
+            + "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, text=sse, headers={"Content-Type": "text/event-stream"})
+
+    respx.post("http://127.0.0.1:8098/v1/chat/completions").mock(side_effect=local_handler)
+    respx.post("http://127.0.0.1:8150/v1/chat/completions").mock(side_effect=local_handler)
+
+    # Default on local :8098 -> interactive + caller priority 0
+    prov_zeal = OpenAIProvider(base_url="http://127.0.0.1:8098/v1", default_model="m")
+    await prov_zeal.chat([Message(role="user", content="hi")])
+    hdrs, body = local_caps[-1]
+    assert hdrs.get("x-priority") == "interactive"
+    assert hdrs.get("x-caller-priority") == "0"
+    assert "metadata" not in body  # non-8150 does not get scheduler metadata
+
+    # Default on MicroScheduler :8150 -> interactive headers + metadata.priority="user"
+    prov_sched = OpenAIProvider(base_url="http://127.0.0.1:8150/v1", default_model="m")
+    await prov_sched.chat([Message(role="user", content="hi")])
+    hdrs, body = local_caps[-1]
+    assert hdrs.get("x-priority") == "interactive"
+    assert hdrs.get("x-caller-priority") == "0"
+    assert body.get("metadata", {}).get("priority") == "user"
+
+    # Per-call priority override -> background (caller 2)
+    await prov_zeal.chat([Message(role="user", content="bg")], priority="background")
+    hdrs, _ = local_caps[-1]
+    assert hdrs.get("x-priority") == "background"
+    assert hdrs.get("x-caller-priority") == "2"
+
+    # Env ADK_LLM_PRIORITY=off suppresses priority headers
+    monkeypatch.setenv("ADK_LLM_PRIORITY", "off")
+    await prov_zeal.chat([Message(role="user", content="no prio")])
+    hdrs, _ = local_caps[-1]
+    assert "x-priority" not in hdrs
+    assert "x-caller-priority" not in hdrs
+
+    # Cloud endpoints NEVER get X-Priority / X-Caller-Priority even with ADK_LLM_PRIORITY=interactive
+    monkeypatch.setenv("ADK_LLM_PRIORITY", "interactive")
+    cloud_hdrs: dict[str, str] = {}
+
+    def cloud_handler(request: httpx.Request) -> httpx.Response:
+        cloud_hdrs.update(dict(request.headers))
+        return httpx.Response(200, json={
+            "model": "gpt-4o-mini",
+            "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {},
+        })
+
+    respx.post("https://api.openai.com/v1/chat/completions").mock(side_effect=cloud_handler)
+    prov_cloud = OpenAIProvider(base_url="https://api.openai.com/v1", api_key="sk-test", priority="interactive")
+    await prov_cloud.chat([Message(role="user", content="hi")])
+    assert "x-priority" not in cloud_hdrs
+    assert "x-caller-priority" not in cloud_hdrs
+
+
+# ── 5. Read-only dedup, graph/neuron dedup, sampling/reasoning_budget, reasoning recovery ──
+
+
+@pytest.mark.asyncio
+async def test_chat_caches_unchanged_readonly_tool_calls_and_invalidates_on_write(tmp_path):
+    """Exact repeated read-only tool calls return a short pointer until a write/exec
+    tool runs; writes invalidate the cache so subsequent reads see fresh data."""
+    file_state = {"content": "v1: " + ("x" * 600)}
+    read_execs = {"n": 0}
+
+    replies = [
+        LLMResponse(content="", model="m", finish_reason="tool_calls",
+                    tool_calls=[ToolCall(id="c1", name="read_file", arguments={"path": "cache.py"})]),
+        # Exact repeat with no intervening write -> must be served from cache!
+        LLMResponse(content="", model="m", finish_reason="tool_calls",
+                    tool_calls=[ToolCall(id="c2", name="read_file", arguments={"path": "cache.py"})]),
+        # State-changing write -> invalidates read cache
+        LLMResponse(content="", model="m", finish_reason="tool_calls",
+                    tool_calls=[ToolCall(id="c3", name="write_file", arguments={"path": "cache.py", "content": "v2: fixed"})]),
+        # Read after write -> must re-execute and see v2!
+        LLMResponse(content="", model="m", finish_reason="tool_calls",
+                    tool_calls=[ToolCall(id="c4", name="read_file", arguments={"path": "cache.py"})]),
+        LLMResponse(content="Fixed cache.py.", model="m", finish_reason="stop"),
+    ]
+    llm = _RecordingLLM(replies, default=replies[-1])
+    memory = Memory(db_path=tmp_path / "rc.db", agent_name="rc")
+    agent = AitherAgent("rc", llm=llm, memory=memory, builtin_tools=False, system_prompt="Coder")
+    agent._graph = None
+    agent._safety = None
+
+    @agent.tool(name="read_file", description="Read file")
+    def _read_file(path: str) -> str:
+        read_execs["n"] += 1
+        return file_state["content"]
+
+    @agent.tool(name="write_file", description="Write file")
+    def _write_file(path: str, content: str) -> str:
+        file_state["content"] = content
+        return "ok"
+
+    resp = await agent.chat("fix cache.py", effort=5)
+
+    assert resp.content == "Fixed cache.py."
+    assert read_execs["n"] == 2, f"expected 2 real reads (initial + post-write), got {read_execs['n']}"
+    assert "read_file[cached]" in resp.tool_calls_made
+    # Inspect the tool result message for c2 (cached) vs c4 (fresh post-write)
+    final_msgs = llm.calls[-1]
+    tool_msgs = {m.tool_call_id: m.content for m in final_msgs if m.role == "tool"}
+    assert "[CACHED" in str(tool_msgs["c2"])
+    assert "v1:" not in str(tool_msgs["c2"])
+    assert tool_msgs["c4"] == "v2: fixed"
+
+
+@pytest.mark.asyncio
+async def test_chat_deduplicates_memory_graph_and_knowledge_graph_blocks(tmp_path):
+    """Repeated task prompts recalled from GraphMemory + AutoNeuronFire must be
+    deduplicated across both blocks so Turn 1 isn't bloated with 6-12 copies."""
+    from types import SimpleNamespace
+
+    repeated_prompt = (
+        "Complete the following task. Use available tools as needed.\n\n"
+        "Task: Fix the bugs in cache.py and store.py in this workspace. "
+        "Ensure TTL expiration updates size accurately."
+    )
+
+    class _FakeGraph:
+        async def search(self, query, limit=6, intent_type=None):
+            return [
+                SimpleNamespace(label=f"session:{i}", content=repeated_prompt, metadata={})
+                for i in range(5)
+            ] + [SimpleNamespace(label="fact:1", content="Use monotonic clock for TTL tests.", metadata={})]
+
+        async def ingest_conversation(self, sid, msgs):
+            return None
+
+    class _FakeNeurons:
+        async def gather_context(self, message):
+            return (
+                "[KNOWLEDGE GRAPH]\n"
+                f"- session:a: {repeated_prompt[:110]}\n"
+                f"- session:b: {repeated_prompt[:110]}\n"
+                "[LIVE STATUS]\n"
+                "- workspace: clean"
+            )
+
+    llm = _RecordingLLM([LLMResponse(content="done", model="m", finish_reason="stop")],
+                        default=LLMResponse(content="done", model="m", finish_reason="stop"))
+    memory = Memory(db_path=tmp_path / "gd.db", agent_name="gd")
+    agent = AitherAgent("gd", llm=llm, memory=memory, builtin_tools=False, system_prompt="Coder")
+    agent._graph = _FakeGraph()
+    agent._auto_neurons = _FakeNeurons()
+    agent._safety = None
+
+    await agent.chat("fix cache.py", effort=5)
+    sys_content = str(llm.calls[0][0].content)
+    assert sys_content.count("Fix the bugs in cache.py and store.py") == 1
+    assert "Use monotonic clock for TTL tests." in sys_content
+    assert "[KNOWLEDGE GRAPH]" not in sys_content  # all its bullets were duplicates -> header dropped
+    assert "[LIVE STATUS]" in sys_content
+    assert "workspace: clean" in sys_content
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_local_sampling_and_reasoning_budget_forwarding_and_cloud_isolation(monkeypatch):
+    monkeypatch.setenv("ADK_LLM_TEMPERATURE", "0.2")
+    monkeypatch.setenv("ADK_LLM_PRESENCE_PENALTY", "0.6")
+    monkeypatch.setenv("ADK_LLM_REASONING_BUDGET", "2048")
+
+    local_payloads: list[dict] = []
+
+    def local_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        local_payloads.append(body)
+        sse = (
+            _sse_chunk({"model": "bonsai-2.5-27b", "choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]})
+            + "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, text=sse, headers={"Content-Type": "text/event-stream"})
+
+    respx.post("http://127.0.0.1:8098/v1/chat/completions").mock(side_effect=local_handler)
+    prov_local = OpenAIProvider(
+        base_url="http://127.0.0.1:8098/v1",
+        default_model="bonsai-2.5-27b",
+        ctk_by_model={"bonsai": {"enable_thinking": False}},
+    )
+    await prov_local.chat([Message(role="user", content="code")])
+    p0 = local_payloads[-1]
+    assert p0["temperature"] == 0.2
+    assert p0["presence_penalty"] == 0.6
+    assert p0["reasoning_budget"] == 2048
+    # Positive reasoning_budget must not be contradicted by static enable_thinking=False
+    assert "chat_template_kwargs" not in p0
+
+    # Cloud endpoint NEVER receives reasoning_budget
+    cloud_payloads: list[dict] = []
+
+    def cloud_handler(request: httpx.Request) -> httpx.Response:
+        cloud_payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "model": "gpt-4o-mini",
+            "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {},
+        })
+
+    respx.post("https://api.openai.com/v1/chat/completions").mock(side_effect=cloud_handler)
+    prov_cloud = OpenAIProvider(base_url="https://api.openai.com/v1", api_key="sk-test")
+    await prov_cloud.chat([Message(role="user", content="hi")])
+    assert "reasoning_budget" not in cloud_payloads[-1]
+    assert cloud_payloads[-1]["temperature"] == 0.2
+    assert cloud_payloads[-1]["presence_penalty"] == 0.6
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_local_chat_strips_reasoning_budget_on_400_and_retries():
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append(body)
+        if "reasoning_budget" in body:
+            return httpx.Response(400, json={"error": "unknown field: reasoning_budget"})
+        sse = (
+            _sse_chunk({"model": "local", "choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]})
+            + "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, text=sse, headers={"Content-Type": "text/event-stream"})
+
+    respx.post("http://127.0.0.1:8080/v1/chat/completions").mock(side_effect=handler)
+    prov = OpenAIProvider(base_url="http://127.0.0.1:8080/v1", default_model="local")
+    resp = await prov.chat([Message(role="user", content="hi")], reasoning_budget=1024)
+    assert resp.content == "ok"
+    assert len(seen) == 2
+    assert seen[0]["reasoning_budget"] == 1024
+    assert "reasoning_budget" not in seen[1]
+
+
+@pytest.mark.asyncio
+async def test_agent_recovers_from_reasoning_only_length_exhaustion_with_user_nudge(tmp_path):
+    """When a reasoning model spends its entire max_tokens inside reasoning_content
+    (finish_reason='length', tool_calls=[], content==reasoning), AitherAgent must
+    nudge once with role='user' so it invokes its tool instead of exiting with writes=0."""
+    thought = "Let me analyze cron expressions step by step... " * 10
+    wrote = {"done": False}
+    replies = [
+        LLMResponse(content=thought, reasoning=thought, model="deepseek-v4-flash",
+                    tokens_used=4096, completion_tokens=4096, finish_reason="length", tool_calls=[]),
+        LLMResponse(content="", reasoning="writing cron.py", model="deepseek-v4-flash",
+                    tokens_used=200, completion_tokens=80, finish_reason="tool_calls",
+                    tool_calls=[ToolCall(id="w1", name="write_file", arguments={"path": "cron.py", "content": "ok"})]),
+        LLMResponse(content="Updated cron.py.", model="deepseek-v4-flash",
+                    tokens_used=50, completion_tokens=20, finish_reason="stop"),
+    ]
+    llm = _RecordingLLM(replies, default=replies[-1])
+    memory = Memory(db_path=tmp_path / "rr.db", agent_name="rr")
+    agent = AitherAgent("rr", llm=llm, memory=memory, builtin_tools=False, system_prompt="Coder")
+    agent._graph = None
+    agent._safety = None
+
+    @agent.tool(name="write_file", description="Write a file")
+    def _write_file(path: str, content: str) -> str:
+        wrote["done"] = True
+        return "ok"
+
+    resp = await agent.chat("fix cron.py", effort=5)
+    assert wrote["done"] is True
+    assert resp.content == "Updated cron.py."
+    assert len(llm.calls) == 3
+    for idx, call_msgs in enumerate(llm.calls):
+        _assert_no_nonleading_system(call_msgs, f"reasoning recovery call #{idx + 1}")
+    assert any(
+        m.role == "user" and "[REASONING BUDGET EXHAUSTED]" in str(m.content)
+        for m in llm.calls[1]
+    )
+
+
+# ── 6. Effort-autoscaling bridge, auto-effort, and verify-fix escalation ──
+
+
+def test_openai_provider_effort_to_reasoning_budget_and_output_reserve():
+    from adk.llm import LLMRouter
+    from adk.llm.openai_compat import _effort_to_reasoning_budget
+
+    prov = OpenAIProvider(base_url="http://127.0.0.1:8098/v1", default_model="aither-zeal-27b-5090")
+    assert prov.accepts_effort is True
+    assert LLMRouter._effort_kw(prov, 8) == {"effort": 8}
+
+    assert _effort_to_reasoning_budget(1, 8192) == 0
+    assert _effort_to_reasoning_budget(2, 8192) == 0
+    assert _effort_to_reasoning_budget(4, 8192) == 384
+    assert _effort_to_reasoning_budget(6, 8192) == 768
+    assert _effort_to_reasoning_budget(8, 8192) == 1280
+    assert _effort_to_reasoning_budget(10, 8192) == 2048
+    # Always reserves >= 2048 output tokens below max_tokens
+    assert _effort_to_reasoning_budget(10, 4096) == 2048
+    assert _effort_to_reasoning_budget(8, 3000) == 952
+    assert _effort_to_reasoning_budget(10, 2500) == 452
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_effort_scales_local_reasoning_budget_and_never_leaks_to_cloud(monkeypatch):
+    monkeypatch.delenv("ADK_LLM_REASONING_BUDGET", raising=False)
+    monkeypatch.delenv("ADK_CHAT_TEMPLATE_KWARGS", raising=False)
+
+    local_payloads: list[dict] = []
+
+    def local_handler(request: httpx.Request) -> httpx.Response:
+        local_payloads.append(json.loads(request.content))
+        sse = (
+            _sse_chunk({"model": "aither-zeal-27b-5090", "choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]})
+            + "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, text=sse, headers={"Content-Type": "text/event-stream"})
+
+    respx.post("http://127.0.0.1:8098/v1/chat/completions").mock(side_effect=local_handler)
+    prov = OpenAIProvider(base_url="http://127.0.0.1:8098/v1", default_model="aither-zeal-27b-5090")
+    tools = [{"type": "function", "function": {"name": "write_file", "parameters": {}}}]
+
+    # L2 -> reasoning_budget=0 + enable_thinking=False
+    await prov.chat([Message(role="user", content="hi")], effort=2)
+    assert local_payloads[-1]["reasoning_budget"] == 0
+    assert local_payloads[-1]["chat_template_kwargs"]["enable_thinking"] is False
+
+    # L6 with tools (max_tokens=8192) -> reasoning_budget=768
+    await prov.chat([Message(role="user", content="fix bug")], tools=tools, effort=6)
+    assert local_payloads[-1]["reasoning_budget"] == 768
+
+    # L8 with tools (max_tokens=8192) -> reasoning_budget=1280
+    await prov.chat([Message(role="user", content="refactor")], tools=tools, effort=8)
+    assert local_payloads[-1]["reasoning_budget"] == 1280
+
+    # L10 with tools (max_tokens=8192) -> reasoning_budget=2048
+    await prov.chat([Message(role="user", content="hard bug")], tools=tools, effort=10)
+    assert local_payloads[-1]["reasoning_budget"] == 2048
+
+    # Cloud endpoint with effort=9 NEVER sends reasoning_budget
+    cloud_payloads: list[dict] = []
+
+    def cloud_handler(request: httpx.Request) -> httpx.Response:
+        cloud_payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "model": "gpt-4o",
+            "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {},
+        })
+
+    respx.post("https://api.openai.com/v1/chat/completions").mock(side_effect=cloud_handler)
+    cloud = OpenAIProvider(base_url="https://api.openai.com/v1", api_key="sk-test")
+    await cloud.chat([Message(role="user", content="hi")], effort=9)
+    assert "reasoning_budget" not in cloud_payloads[-1]
+
+
+@pytest.mark.asyncio
+async def test_auto_effort_scales_in_agent_chat_and_respects_opt_out(tmp_path, monkeypatch):
+    monkeypatch.delenv("ADK_AUTO_EFFORT", raising=False)
+    seen_efforts: list[int | None] = []
+
+    class _EffortSpyLLM:
+        provider_name = "spy"
+        model = "aither-zeal-27b-5090"
+
+        async def chat(self, messages, effort=None, **kwargs):
+            seen_efforts.append(effort)
+            return LLMResponse(content="done", model="aither-zeal-27b-5090", finish_reason="stop")
+
+    memory = Memory(db_path=tmp_path / "ae.db", agent_name="ae")
+    agent = AitherAgent("ae", llm=_EffortSpyLLM(), memory=memory, builtin_tools=False, system_prompt="Coder")
+    agent._graph = None
+    agent._safety = None
+
+    observed: list[int | None] = []
+    for prompt in (
+        "hello",
+        "what is the capital of France?",
+        "fix cache.py",
+        "refactor the multi-file sqlite CLI package and debug failing tests",
+    ):
+        seen_efforts.clear()
+        await agent.chat(prompt)
+        observed.append(seen_efforts[0])
+    assert observed == [1, 2, 6, 7]
+
+    monkeypatch.setenv("ADK_AUTO_EFFORT", "0")
+    seen_efforts.clear()
+    await agent.chat("fix cache.py")
+    assert seen_efforts[0] is None
+
+
+@pytest.mark.asyncio
+async def test_agent_run_verify_fix_escalates_effort_and_succeeds(tmp_path, monkeypatch):
+    monkeypatch.delenv("ADK_AUTO_EFFORT", raising=False)
+    attempt_efforts: list[int | None] = []
+    attempt_prompts: list[str] = []
+
+    class _VerifySpyLLM:
+        provider_name = "spy"
+        model = "aither-zeal-27b-5090"
+
+        async def chat(self, messages, effort=None, **kwargs):
+            _assert_no_nonleading_system(messages, f"verify attempt effort={effort}")
+            # Record the first LLM call of each verify attempt (ignore turn-1 steering retry)
+            if not attempt_efforts or attempt_efforts[-1] != effort:
+                attempt_efforts.append(effort)
+                attempt_prompts.append(str(messages[-1].content))
+            return LLMResponse(content=f"attempt at L{effort}", model=self.model, finish_reason="stop")
+
+    memory = Memory(db_path=tmp_path / "vf.db", agent_name="vf")
+    agent = AitherAgent("vf", llm=_VerifySpyLLM(), memory=memory, builtin_tools=False, system_prompt="Coder")
+    agent._graph = None
+    agent._safety = None
+
+    checks = {"n": 0}
+
+    def _verify(resp):
+        checks["n"] += 1
+        if checks["n"] < 3:
+            return (False, f"FAILED test_cron.py::test_step (run {checks['n']})")
+        return (True, "6 passed")
+
+    resp = await agent.run(
+        "fix cron.py",
+        effort=5,
+        verify_fn=_verify,
+        max_verify_retries=2,
+    )
+    assert checks["n"] == 3
+    assert attempt_efforts == [5, 7, 9]
+    assert "FAILED test_cron.py::test_step (run 1)" in attempt_prompts[1]
+    assert "FAILED test_cron.py::test_step (run 2)" in attempt_prompts[2]
+    assert resp.content == "attempt at L9"
+
+
+@pytest.mark.asyncio
+async def test_agent_run_auto_effort_verify_stops_immediately_without_turn_budget_loop(tmp_path, monkeypatch):
+    """Regression for R4 T1/T6 300s timeout: auto-effort L7 inside run(..., verify_fn=...)
+    must NOT trigger TurnBudget's continuation padding loop once the model finishes."""
+    monkeypatch.delenv("ADK_AUTO_EFFORT", raising=False)
+    monkeypatch.delenv("ADK_TURN_TOKEN_BUDGET", raising=False)
+
+    replies = [
+        LLMResponse(content="", model="bonsai", tokens_used=40, completion_tokens=20,
+                    finish_reason="tool_calls",
+                    tool_calls=[ToolCall(id="w1", name="write_file", arguments={"path": "cache.py", "content": "ok"})]),
+        LLMResponse(content="Fixed cache.py and all tests pass.", model="bonsai",
+                    tokens_used=30, completion_tokens=15, finish_reason="stop"),
+        # If TurnBudget mistakenly engaged, this 3rd reply would be consumed!
+        LLMResponse(content="unwanted padding", model="bonsai",
+                    tokens_used=30, completion_tokens=15, finish_reason="stop"),
+    ]
+    llm = _RecordingLLM(replies, default=replies[-1])
+    memory = Memory(db_path=tmp_path / "stop_fast.db", agent_name="sf")
+    agent = AitherAgent("sf", llm=llm, memory=memory, builtin_tools=False, system_prompt="Coder")
+    agent._graph = None
+    agent._safety = None
+
+    @agent.tool(name="write_file", description="Write a file")
+    def _write_file(path: str, content: str) -> str:
+        return "ok"
+
+    verify_calls = {"n": 0}
+
+    def _verify(_resp):
+        verify_calls["n"] += 1
+        return (True, "6 passed")
+
+    # Long coding prompt (>400 chars) -> auto-effort L7
+    long_task = "Fix cache.py and store.py in this workspace. " + ("Ensure TTL semantics hold. " * 20)
+    resp = await agent.run(long_task, verify_fn=_verify, max_verify_retries=2)
+
+    assert verify_calls["n"] == 1
+    assert len(llm.calls) == 2, f"TurnBudget nudged finished turn ({len(llm.calls)} calls)"
+    assert resp.content == "Fixed cache.py and all tests pass."

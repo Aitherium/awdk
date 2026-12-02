@@ -15096,7 +15096,7 @@ _CLI_HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "eval", "test", "explore", "wm", "train", "baseline",
     )),
     ("Local Models, Memory & Knowledge", (
-        "models", "backend", "image", "voice", "memory", "kb", "embed",
+        "models", "backend", "router", "image", "voice", "memory", "kb", "embed",
         "ingest", "graph", "index", "patterns", "spec", "routing",
         "free-cloud", "gpu", "inference", "kvholder",
     )),
@@ -15901,16 +15901,24 @@ def _register_commands(sub):
         help="Switch Claude Code between DeepSeek, Kimi, local AitherOS models, and Anthropic",
     )
     claude_model_sub = claude_model_p.add_subparsers(dest="claude_model_command")
-    claude_model_sub.add_parser("list", help="Show available model profiles")
+    cm_list_p = claude_model_sub.add_parser("list", help="Show available model profiles")
+    cm_list_p.add_argument("--project", action="store_true", help="Inspect project settings instead of global")
 
     cm_use_p = claude_model_sub.add_parser("use", help="Switch Claude Code to a profile")
     cm_use_p.add_argument("profile", help="Profile name (e.g., deepseek-pro, aither-best, anthropic)")
     cm_use_p.add_argument("--project", action="store_true", help="Write to project settings instead of global")
+    cm_use_p.add_argument("--force", action="store_true", help="Switch without waiting for live pre-flight probe")
+    cm_use_p.add_argument("--bridge-url", default=None, help="Override the bridge URL for bridge profiles")
+    cm_use_p.add_argument("--timeout", type=float, default=60.0, help="Pre-flight probe timeout in seconds")
 
-    claude_model_sub.add_parser("status", help="Show the active profile")
+    cm_status_p = claude_model_sub.add_parser("status", help="Show the active profile")
+    cm_status_p.add_argument("--project", action="store_true", help="Inspect project settings instead of global")
+
+    claude_model_sub.add_parser("restore", help="Flip back to the previously saved profile")
 
     cm_check_p = claude_model_sub.add_parser("check", help="Prove the active profile answers a real turn")
     cm_check_p.add_argument("--timeout", type=float, default=120.0, help="Timeout in seconds")
+    cm_check_p.add_argument("--project", action="store_true", help="Check project settings instead of global")
 
     cm_bridge_p = claude_model_sub.add_parser("bridge", help="Manage the translation bridge")
     cm_bridge_p.add_argument("bridge_action", choices=["start", "status", "stop"], help="Bridge action")
@@ -15918,7 +15926,8 @@ def _register_commands(sub):
     cm_auto_p = claude_model_sub.add_parser("auto", help="One-shot: start bridge + switch + verify")
     cm_auto_p.add_argument("profile", help="Profile name")
 
-    claude_model_sub.add_parser("failover", help="Test current; if broken, switch to next working provider")
+    cm_failover_p = claude_model_sub.add_parser("failover", help="Test current; if broken, switch to next working provider")
+    cm_failover_p.add_argument("--yes", action="store_true", help="Confirm persistent failover switch")
 
     # Kept registered so the verb answers instead of vanishing, but the help no longer
     # promises a daemon: nothing ever implemented one (the handler was an undefined name
@@ -18285,6 +18294,14 @@ def _register_commands(sub):
     from adk.commands.solve import register_parser as _register_solve
     _register_solve(sub)
 
+    # adk bench calibrate — empirical capability profiles & MCTS route calibration
+    from adk.commands.bench_calibrate import register_parser as _register_bench
+    _register_bench(sub)
+
+    # adk router — zero-Docker local multi-model router (OpenAI + Anthropic API)
+    from adk.commands.router import register_parser as _register_router
+    _register_router(sub)
+
     # adk spend — cloud LLM spend + DeepSeek balance (adk/commands/spend.py)
     from adk.commands.spend import register_parser as _register_spend
     _register_spend(sub)
@@ -19479,7 +19496,7 @@ def main():
         from adk.harnesses.cli import cmd_shell
         sys.exit(cmd_shell(args))
     elif args.command == "claude-model":
-        from adk.claude_model import cmd_claude_model
+        from adk.claude_model_profiles import cmd_claude_model
         sys.exit(cmd_claude_model(args))
     elif args.command == "claude-account":
         from adk.claude_accounts import cmd_claude_account
@@ -19854,6 +19871,12 @@ def main():
     elif args.command == "solve":
         from adk.commands.solve import cmd_solve
         sys.exit(cmd_solve(args))
+    elif args.command == "bench":
+        from adk.commands.bench_calibrate import cmd_bench
+        sys.exit(cmd_bench(args))
+    elif args.command == "router":
+        from adk.commands.router import cmd_router
+        sys.exit(cmd_router(args))
     elif args.command == "spend":
         from adk.commands.spend import cmd_spend
         sys.exit(cmd_spend(args))

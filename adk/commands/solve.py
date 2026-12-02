@@ -1,6 +1,8 @@
 """``adk solve`` -- run the reasoning loop on a named Environment with a model backend.
 
     adk solve --env counter                         # toy 1-D counter, MicroScheduler model
+    adk solve --env debug                           # built-in failing-test debugging demo
+    adk solve --env debug --root ./repo --test-cmd "pytest -q"
     adk solve --env arc --game ls20 --env-dir PATH --mode sase --prism on --budget 40
     adk solve --env gridwalk --backend reasoning --json
 
@@ -59,14 +61,45 @@ def _system(args: Any) -> Any:
     return SystemEnv.from_file(args.spec)
 
 
-ENVIRONMENTS.update(counter=_counter, gridwalk=_gridwalk, arc=_arc, system=_system)
+def _debug(args: Any) -> Any:
+    import shlex
+    from pathlib import Path
+
+    from adk.reasoning.solve.envs.debug import FailingTestEnv
+
+    raw_cmd = getattr(args, "test_cmd", None)
+    test_cmd = shlex.split(raw_cmd) if raw_cmd else None
+    timeout_s = float(getattr(args, "test_timeout", 60.0) or 60.0)
+    if timeout_s <= 0:
+        raise ValueError("--test-timeout must be > 0")
+    root = getattr(args, "root", None)
+    goal = getattr(args, "goal", "") or ""
+    if root:
+        root_path = Path(root)
+        if not root_path.is_dir():
+            raise ValueError("--env debug --root is not an existing directory: %s" % root)
+        return FailingTestEnv(
+            root=str(root_path),
+            test_cmd=test_cmd,
+            timeout_s=timeout_s,
+            description=goal,
+        )
+    kw: Dict[str, Any] = {"timeout_s": timeout_s}
+    if test_cmd is not None:
+        kw["test_cmd"] = test_cmd
+    if goal:
+        kw["description"] = goal
+    return FailingTestEnv.demo(**kw)
+
+
+ENVIRONMENTS.update(counter=_counter, gridwalk=_gridwalk, arc=_arc, system=_system, debug=_debug)
 
 
 def register_parser(sub: Any) -> None:
     """Add ``adk solve`` to the top-level subparsers."""
     p = sub.add_parser(
         "solve",
-        help="Run the reasoning loop on an environment (toy or ARC-AGI-3) with a model backend",
+        help="Run the reasoning loop on an environment (toy, debug, system, or ARC-AGI-3)",
     )
     p.add_argument(
         "--env",
@@ -80,6 +113,24 @@ def register_parser(sub: Any) -> None:
         default=None,
         help="--env system: a YAML/JSON spec (prompt, parameters, tools, resources, skills, "
         "context, goal) for the system to explore",
+    )
+    p.add_argument(
+        "--root",
+        default=None,
+        help="--env debug: source tree directory to copy into scratch and debug "
+        "(omit to run the built-in failing-test demo)",
+    )
+    p.add_argument(
+        "--test-cmd",
+        default=None,
+        help="--env debug: test command run after each patch (e.g. 'pytest -q'; "
+        "default: python -m unittest -q)",
+    )
+    p.add_argument(
+        "--test-timeout",
+        type=float,
+        default=60.0,
+        help="--env debug: per-run test timeout in seconds (default: 60)",
     )
     p.add_argument("--seed", type=int, default=0, help="--env arc: seed (10-69 is held out)")
     p.add_argument(
@@ -192,10 +243,19 @@ def cmd_solve(args: Any) -> int:
         )
     except Exception as exc:  # noqa: BLE001 - ArcUnavailableError, held-out seed, bad args
         return cannot("env", exc)
+    def _close_env(target: Any) -> None:
+        close_fn = getattr(target, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:  # noqa: BLE001 - cleanup must not mask run outcome
+                _log.debug("env.close() failed", exc_info=True)
+
     try:
         model = build_backend(args)
         label = resolve_label(model)
     except Exception as exc:  # noqa: BLE001 - a dead backend is exit 2
+        _close_env(env)
         return cannot("backend", exc)
     b = cfg.budget
     say(
@@ -235,6 +295,7 @@ def cmd_solve(args: Any) -> int:
             except Exception:  # noqa: BLE001 - the sink never breaks a run
                 _log.debug("the live sink failed; the run continues without it", exc_info=True)
             live_mod.finish(live, say=say)
+        _close_env(env)
     out = dataclasses.asdict(res)
     out.update(exit_code=res.exit_code, model=label)
     if as_json:

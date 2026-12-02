@@ -741,6 +741,21 @@ def dm_now(card: DecisionCard) -> bool:
     return (card.urgency or "normal").strip().lower() in DM_NOW_URGENCIES
 
 
+def _translate_wsl_path(raw_path: str) -> str:
+    """Translate a Windows drive path (e.g. ``C:\\foo\\bar``) to ``/mnt/c/foo/bar`` on POSIX."""
+    if sys.platform.startswith("win") or not raw_path:
+        return raw_path
+    if len(raw_path) >= 3 and raw_path[1] == ":" and raw_path[2] in ("\\", "/"):
+        drive = raw_path[0].lower()
+        rest = raw_path[3:].replace("\\", "/")
+        return f"/mnt/{drive}/{rest}"
+    return raw_path
+
+
+def _is_windows_path(raw_path: str) -> bool:
+    return len(raw_path) >= 3 and raw_path[1] == ":" and raw_path[2] in ("\\", "/")
+
+
 def dm_fanout_argv(card_id: str, *, env: Optional[dict] = None,
                    store_dir: Optional[Path] = None) -> Optional[list[str]]:
     """The argv that DMs ONE card, or None when no fanout is registered. Never raises."""
@@ -757,8 +772,20 @@ def dm_fanout_argv(card_id: str, *, env: Optional[dict] = None,
             return None
         script = str(raw.get("script") or "").strip()
         python = str(raw.get("python") or "").strip() or python
-    if not script or not Path(script).is_file():
+    if not script:
         return None
+    if not Path(script).is_file():
+        translated = _translate_wsl_path(script)
+        if translated != script and Path(translated).is_file():
+            script = translated
+            # On WSL/Linux, run the translated script with the Linux interpreter
+            # rather than a Windows python.exe path from .dm-fanout.json.
+            if not sys.platform.startswith("win") and (
+                _is_windows_path(python) or python.lower().endswith(".exe")
+            ):
+                python = sys.executable
+        else:
+            return None
     return [python, script, "--card", card_id]
 
 

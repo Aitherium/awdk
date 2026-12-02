@@ -28,13 +28,16 @@ from __future__ import annotations
 
 from .tiers import (
     DEFAULT_CONFIG_PATH,
+    LONG_CONTEXT_TOKEN_THRESHOLD,
     ModelTier,
     ReasoningConfig,
     ReasoningRouter,
+    RouteDecision,
     TierAssignment,
     TierSpec,
     classify_effort,
     load_config,
+    route_capability_lane,
     save_config,
 )
 from .planner import MCTSPlanner, PlanNode, PlanResult
@@ -59,12 +62,15 @@ from .referee_gate import (
 
 __all__ = [
     "DEFAULT_CONFIG_PATH",
+    "LONG_CONTEXT_TOKEN_THRESHOLD",
     "ModelTier",
     "TierSpec",
     "TierAssignment",
+    "RouteDecision",
     "ReasoningConfig",
     "ReasoningRouter",
     "classify_effort",
+    "route_capability_lane",
     "load_config",
     "save_config",
     "MCTSPlanner",

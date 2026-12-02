@@ -384,12 +384,14 @@ class GraphMemory:
         # space: 768-d nomic / 1024-d aither-code-embed).
         # Opt out with AITHER_GRAPH_EMBEDDER=legacy to keep the feature-hash path.
         self._embedder = embedder
+        self._using_default_embedder = False
         if self._embedder is None and os.getenv(
             "AITHER_GRAPH_EMBEDDER", "adk"
         ).strip().lower() != "legacy":
             try:
                 from adk.embeddings import get_default_embedder
                 self._embedder = get_default_embedder()
+                self._using_default_embedder = True
             except ValueError:
                 # An unknown AITHER_EMBED_SPACE: falling back to a nomic guess here
                 # would be the silent wrong-space guess the switch refuses to make.
@@ -2266,6 +2268,21 @@ class GraphMemory:
 
     # ─── Embeddings ─────────────────────────────────────────────────────
 
+    def _existing_pinned_dim(self) -> int | None:
+        """Read-only peek of an already-committed ``embed_dim`` in ``meta``."""
+        if self._embed_dim is not None:
+            return self._embed_dim
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT value FROM meta WHERE key = 'embed_dim'"
+                ).fetchone()
+                if row and row[0]:
+                    return int(row[0])
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
     async def _embed(self, text: str) -> list[float]:
         """Get an embedding. Priority: injected embedder (the app's model — e.g.
         the appliance/fleet vLLM nomic-embed) → feature-hash.
@@ -2274,6 +2291,31 @@ class GraphMemory:
         this node's embedding) rather than falling back to a DIFFERENT-dimension
         model. Mixing dims in one index (e.g. 768-d vLLM with 384-d hash) silently
         poisons cosine similarity — never do it."""
+        if self._using_default_embedder:
+            try:
+                from adk.embeddings import embeddings_disabled, get_provider
+                if embeddings_disabled():
+                    return []
+                prov = get_provider()
+                if (
+                    prov._resolved
+                    and prov.degraded
+                    and prov.backend in ("cpu", "hash")
+                    and prov.dim
+                ):
+                    existing = self._existing_pinned_dim()
+                    if existing is not None and prov.dim != existing:
+                        self._embed_dim = existing
+                        if not self._dim_warned:
+                            logger.warning(
+                                "graph %s: skipping degraded %d-d %s fallback — "
+                                "this index holds %d-d vectors (staying keyword-only)",
+                                self._agent, prov.dim, prov.backend, existing,
+                            )
+                            self._dim_warned = True
+                        return []
+            except Exception:  # noqa: BLE001
+                pass
         if self._embedder is not None:
             try:
                 vec = await self._embedder(text)
@@ -2281,6 +2323,12 @@ class GraphMemory:
             except Exception as exc:
                 logger.debug("injected embedder failed (skip embed, not mixing dims): %s", exc)
                 return []
+        try:
+            from adk.embeddings import embeddings_disabled
+            if embeddings_disabled():
+                return []
+        except Exception:  # noqa: BLE001
+            pass
         if _strict_space_dim() is not None:
             # Code-embed space: the 384-d hash does not belong in a 1024-d index.
             # No vector; search stays keyword-only.

@@ -214,7 +214,7 @@ def _resolve_agentapi_binary() -> str:
         if default_bin.is_file():
             return str(default_bin)
     except OSError:
-        pass
+        return ""
     return ""
 
 
@@ -229,7 +229,9 @@ def try_antigravity(session_id: str, text: str, *, agent: str = "") -> tuple[boo
         return False, "no valid session id"
     if os.getenv("AITHER_DECISIONS_ANTIGRAVITY_STEER", "1").strip().lower() in _ANTIGRAVITY_OFF:
         return False, "antigravity steer is off"
-    is_antigravity = (agent or "").strip().lower() == "antigravity" or _antigravity_session_exists(sid)
+    is_antigravity = (
+        (agent or "").strip().lower() == "antigravity" or _antigravity_session_exists(sid)
+    )
     if not is_antigravity:
         return False, "not an antigravity session"
     binary = _resolve_agentapi_binary()

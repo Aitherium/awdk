@@ -81,6 +81,7 @@ __all__ = [
     "EMBED_SPACE",
     "embed_lane_port",
     "installer_embed_model",
+    "embeddings_disabled",
     "AdkEmbeddings",
     "get_provider",
     "get_default_embedder",
@@ -262,17 +263,18 @@ def trip_embed_breaker(reason: str) -> None:
                        reason, EMBED_BREAKER_S)
     _BREAKER["until"] = time.monotonic() + EMBED_BREAKER_S
     _BREAKER["reason"] = reason
-# 15s, not 3s: backend RESOLUTION IS CACHED FOR THE PROCESS LIFETIME, so one
-# probe that times out pins that service to a degraded 384-d fallback until it
-# restarts — and a consumer holding a 768-d index then stores NOTHING at all.
-# Measured 2026-07-31: a COLD vLLM embeddings backend answers its first call in
-# ~2.3s and every later call in 94-287ms, so a 3.0s probe was a coin-flip
-# against a cold backend, and losing it was silent and permanent. A slow probe
-# costs one-time startup latency; losing it costs the service its embeddings.
-_PROBE_TIMEOUT = float(os.getenv("AITHER_EMBED_PROBE_TIMEOUT", "15"))
+# Fast-fail probe timeout (4s default, 2s connect, 6s total resolution budget):
+# interactive agent turns must never stall 30-60s on Turn 1 probing unreachable or
+# saturated local/MicroScheduler endpoints. Measured 2026-07-31: a cold vLLM
+# embeddings backend answers its first call in ~2.3s (later calls 94-287ms), so
+# 4s still catches healthy cold lanes while failing fast when saturated. Operators
+# can raise AITHER_EMBED_PROBE_TIMEOUT / AITHER_EMBED_PROBE_BUDGET if needed.
+_PROBE_TIMEOUT = float(os.getenv("AITHER_EMBED_PROBE_TIMEOUT", "4"))
+_PROBE_CONNECT_TIMEOUT = float(os.getenv("AITHER_EMBED_PROBE_CONNECT_TIMEOUT", "2"))
+_PROBE_BUDGET_S = float(os.getenv("AITHER_EMBED_PROBE_BUDGET", "6"))
 _BATCH = 64
-# Code-embed space only: how long a "no backend" resolution stands before the chain is
-# probed again (each probe can cost several connect timeouts, so not on every call).
+# How long a "none" resolution stands before the chain is probed again (each probe
+# can cost connect/read timeouts, so not on every call).
 _NONE_RETRY_S = float(os.getenv("AITHER_EMBED_NONE_RETRY_S", "60"))
 
 # The CPU rung's child process (torch + sentence-transformers) is shut down after
@@ -293,6 +295,22 @@ def _flag(name: str, default: bool) -> bool:
     if v is None:
         return default
     return v.strip().lower() in ("1", "true", "on", "yes", "auto")
+
+
+def embeddings_disabled() -> bool:
+    """True when embeddings are explicitly disabled via environment.
+
+    Honors ``AITHER_EMBEDDINGS_DISABLED=1`` (and ``AITHER_EMBED_DISABLED=1``
+    or ``AITHER_EMBEDDINGS=0|false|off|no|disabled|none``). Checked dynamically
+    so callers and tests can opt out without reloading the module or triggering
+    any network probes.
+    """
+    if _flag("AITHER_EMBEDDINGS_DISABLED", False) or _flag("AITHER_EMBED_DISABLED", False):
+        return True
+    raw = os.getenv("AITHER_EMBEDDINGS")
+    if raw is not None and raw.strip().lower() in ("0", "false", "off", "no", "disabled", "none"):
+        return True
+    return False
 
 
 def _local_vllm_host(port: int) -> str:
@@ -358,7 +376,18 @@ class AdkEmbeddings:
         self._st_idle_timer: Optional[threading.Timer] = None
         self._autodeploy_attempted = False
         self._headers: dict = {}            # auth headers for the pinned endpoint
-        self._none_until = 0.0              # code-embed space: next re-probe of "none"
+        self._none_until = 0.0              # next re-probe of "none"
+        self._probe_deadline = 0.0          # monotonic cap during a resolution pass
+        self._probe_timed_out = False       # True if any network rung timed out during probe
+
+    def _set_disabled_state(self) -> None:
+        self._backend = "disabled"
+        self._url = ""
+        self._headers = {}
+        self._dim = 0
+        self._degraded = True
+        self._model = "disabled"
+        self._resolved = True
 
     # ── public state ────────────────────────────────────────────────────
     @property
@@ -386,21 +415,36 @@ class AdkEmbeddings:
 
     # ── resolution ──────────────────────────────────────────────────────
     async def _resolve(self) -> None:
+        if embeddings_disabled():
+            self._set_disabled_state()
+            return
         if self._resolved and not self._none_expired():
             return
         async with self._lock:
+            if embeddings_disabled():
+                self._set_disabled_state()
+                return
             if self._resolved and not self._none_expired():
                 return
             backend = await self._pick_backend()
             self._backend = backend
             self._resolved = True
-            if backend == "none":
+            if backend == "disabled":
+                logger.debug("adk.embeddings: disabled via environment")
+            elif backend == "none":
                 self._none_until = time.monotonic() + _NONE_RETRY_S
-                logger.error(
-                    "adk.embeddings: NO %d-d %s backend reachable in the %s space -- "
-                    "returning no vectors (never a narrower fallback); re-probing in %.0fs",
-                    CANONICAL_DIM, CANONICAL_MODEL, EMBED_SPACE, _NONE_RETRY_S,
-                )
+                if _CE:
+                    logger.error(
+                        "adk.embeddings: NO %d-d %s backend reachable in the %s space -- "
+                        "returning no vectors (never a narrower fallback); re-probing in %.0fs",
+                        CANONICAL_DIM, CANONICAL_MODEL, EMBED_SPACE, _NONE_RETRY_S,
+                    )
+                else:
+                    logger.warning(
+                        "adk.embeddings: network embedding probe timed out -- "
+                        "returning no vectors for %.0fs (avoiding mismatched 384-d fallback)",
+                        _NONE_RETRY_S,
+                    )
             elif self._degraded:
                 logger.warning(
                     "adk.embeddings: DEGRADED backend=%s dim=%d (NOT the canonical "
@@ -418,58 +462,82 @@ class AdkEmbeddings:
         return self._backend == "none" and time.monotonic() >= self._none_until
 
     async def _pick_backend(self) -> str:
-        # 1. explicit endpoint
-        explicit = _explicit_url()
-        if explicit and await self._try_openai_endpoint(explicit):
-            return "vllm"
+        if embeddings_disabled():
+            self._set_disabled_state()
+            return "disabled"
 
-        # 2. MicroScheduler :8150 — the one route every fleet LLM call (embeddings
-        # included) is meant to take. Its /v1/embeddings accepts the OpenAI list
-        # form; the probe sends a list, so an older scheduler that 422s lists
-        # simply falls through to the direct vLLM rung below.
-        if _flag("AITHER_EMBED_MICROSCHEDULER", True) and await self._try_microscheduler():
-            return "microscheduler"
+        self._probe_timed_out = False
+        self._probe_deadline = time.monotonic() + max(_PROBE_BUDGET_S, _PROBE_TIMEOUT)
+        try:
+            def _budget_left() -> bool:
+                return self._probe_deadline <= 0.0 or (self._probe_deadline - time.monotonic()) > 0.1
 
-        # 3. local vLLM — dedicated embeddings port, then generic. Try HTTPS first
-        # (the internal TLS mesh serves :8209 over https w/ the internal CA), then
-        # plain HTTP (a bare dev vLLM / our own auto-deployed container).
-        for port in (_VLLM_EMBED_PORT, _VLLM_GENERIC_PORT):
-            if await self._try_local_vllm(port):
+            # 1. explicit endpoint
+            explicit = _explicit_url()
+            if explicit and _budget_left() and await self._try_openai_endpoint(explicit):
                 return "vllm"
 
-        # 4. gateway (metered managed fallback)
-        gw, gw_headers = _gateway_rung()
-        if gw and await self._try_openai_endpoint(gw, headers=gw_headers):
-            return "gateway"
+            # 2. MicroScheduler :8150 — the one route every fleet LLM call (embeddings
+            # included) is meant to take. Its /v1/embeddings accepts the OpenAI list
+            # form; the probe sends a list, so an older scheduler that 422s lists
+            # simply falls through to the direct vLLM rung below.
+            if (
+                _flag("AITHER_EMBED_MICROSCHEDULER", True)
+                and _budget_left()
+                and await self._try_microscheduler()
+            ):
+                return "microscheduler"
 
-        # 5. auto-deploy a local vLLM embeddings container (GPU + Docker)
-        # NOTE: opt-IN (disabled by default) so resolution is instant offline
-        if _flag("AITHER_EMBED_AUTODEPLOY", False) and await self._maybe_autodeploy():
-            if await self._try_openai_endpoint(f"http://localhost:{_VLLM_EMBED_PORT}"):
-                return "vllm"
+            # 3. local vLLM — dedicated embeddings port, then generic. Try HTTPS first
+            # (the internal TLS mesh serves :8209 over https w/ the internal CA), then
+            # plain HTTP (a bare dev vLLM / our own auto-deployed container).
+            for port in (_VLLM_EMBED_PORT, _VLLM_GENERIC_PORT):
+                if not _budget_left():
+                    break
+                if await self._try_local_vllm(port):
+                    return "vllm"
 
-        if _CE:
-            # Rungs 7/8 produce 384-d vectors. Here that is not "degraded", it is a
-            # vector no 1024-d index can hold: answer with none instead.
-            self._url = ""
-            self._headers = {}
-            self._dim = CANONICAL_DIM
-            self._degraded = True
-            self._model = CANONICAL_MODEL
-            return "none"
+            # 4. gateway (metered managed fallback)
+            gw, gw_headers = _gateway_rung()
+            if gw and _budget_left() and await self._try_openai_endpoint(gw, headers=gw_headers):
+                return "gateway"
 
-        # 6. CPU sentence-transformers (DEGRADED 384-d)
-        if _flag("AITHER_EMBED_ALLOW_CPU", True) and self._probe_sentence_transformers():
+            # 5. auto-deploy a local vLLM embeddings container (GPU + Docker)
+            # NOTE: opt-IN (disabled by default) so resolution is instant offline
+            if _flag("AITHER_EMBED_AUTODEPLOY", False) and await self._maybe_autodeploy():
+                if await self._try_openai_endpoint(f"http://localhost:{_VLLM_EMBED_PORT}"):
+                    return "vllm"
+
+            if _CE or self._probe_timed_out:
+                # In code-embed space, 384-d vectors can never enter a 1024-d index.
+                # When a network probe TIMED OUT (as opposed to ECONNREFUSED offline),
+                # a real backend exists but is saturated: trip the breaker and return
+                # "none" transiently (empty vectors) instead of pinning a 384-d
+                # CPU/hash fallback that spawns torch and triggers REFUSING 384-d
+                # errors against existing 768-d / 1024-d indexes.
+                if self._probe_timed_out:
+                    trip_embed_breaker("probe timeout")
+                self._url = ""
+                self._headers = {}
+                self._dim = CANONICAL_DIM if _CE else 0
+                self._degraded = True
+                self._model = CANONICAL_MODEL if _CE else "none"
+                return "none"
+
+            # 6. CPU sentence-transformers (DEGRADED 384-d)
+            if _flag("AITHER_EMBED_ALLOW_CPU", True) and self._probe_sentence_transformers():
+                self._dim = _DEGRADED_DIM
+                self._degraded = True
+                self._model = os.getenv("AITHER_EMBED_ST_MODEL", "all-MiniLM-L6-v2")
+                return "cpu"
+
+            # 7. feature-hash (DEGRADED 384-d) — never fails
             self._dim = _DEGRADED_DIM
             self._degraded = True
-            self._model = os.getenv("AITHER_EMBED_ST_MODEL", "all-MiniLM-L6-v2")
-            return "cpu"
-
-        # 7. feature-hash (DEGRADED 384-d) — never fails
-        self._dim = _DEGRADED_DIM
-        self._degraded = True
-        self._model = "feature-hash"
-        return "hash"
+            self._model = "feature-hash"
+            return "hash"
+        finally:
+            self._probe_deadline = 0.0
 
     # ── backend probes ──────────────────────────────────────────────────
     def _norm_base(self, base: str) -> str:
@@ -493,6 +561,8 @@ class AdkEmbeddings:
         2026-08-28 (the first landing was lost in the 08-27 worktree revert).
         """
         for scheme in ("https", "http"):
+            if self._probe_deadline > 0.0 and time.monotonic() >= self._probe_deadline:
+                return False
             if await self._try_openai_endpoint(f"{scheme}://{_local_vllm_host(port)}"):
                 return True
         return False
@@ -509,12 +579,31 @@ class AdkEmbeddings:
             return False
         base = self._norm_base(base)
         verify = _tls_verify()
+        probe_timeout = _PROBE_TIMEOUT
+        if self._probe_deadline > 0.0:
+            remaining = self._probe_deadline - time.monotonic()
+            if remaining <= 0.05:
+                self._probe_timed_out = True
+                return False
+            probe_timeout = min(probe_timeout, remaining)
+        client_timeout = (
+            httpx.Timeout(probe_timeout, connect=min(_PROBE_CONNECT_TIMEOUT, probe_timeout))
+            if hasattr(httpx, "Timeout")
+            else probe_timeout
+        )
+        timeout_types: tuple = (TimeoutError, asyncio.TimeoutError)
+        httpx_timeout_exc = getattr(httpx, "TimeoutException", None)
+        if isinstance(httpx_timeout_exc, type) and issubclass(httpx_timeout_exc, BaseException):
+            timeout_types = timeout_types + (httpx_timeout_exc,)
         try:
-            async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT, verify=ssl_context(verify)) as c:
-                r = await c.post(
-                    f"{base}/v1/embeddings",
-                    json={"input": ["ping"], "model": CANONICAL_MODEL},
-                    headers=dict(headers or {}),
+            async with httpx.AsyncClient(timeout=client_timeout, verify=ssl_context(verify)) as c:
+                r = await asyncio.wait_for(
+                    c.post(
+                        f"{base}/v1/embeddings",
+                        json={"input": ["ping"], "model": CANONICAL_MODEL},
+                        headers=dict(headers or {}),
+                    ),
+                    timeout=probe_timeout,
                 )
                 if r.status_code != 200:
                     return False
@@ -536,6 +625,10 @@ class AdkEmbeddings:
                 self._dim = len(vec)
                 self._degraded = self._dim != CANONICAL_DIM
                 return True
+        except timeout_types as exc:
+            self._probe_timed_out = True
+            logger.debug("openai embed probe %s timed out after %.1fs: %s", base, probe_timeout, exc)
+            return False
         except Exception as exc:  # noqa: BLE001 — probe: any failure = not this rung
             logger.debug("openai embed probe %s failed: %s", base, exc)
             return False
@@ -658,12 +751,24 @@ class AdkEmbeddings:
         The returned ``dim`` is authoritative — callers MUST key their index on it
         and must not compare vectors of different dims.
         """
+        if embeddings_disabled():
+            if hasattr(self, "_set_disabled_state"):
+                self._set_disabled_state()
+            return ([[] for _ in texts], 0) if texts else ([], 0)
         if not texts:
+            if embed_breaker_open() and self._backend in (
+                "unresolved", "vllm", "microscheduler", "gateway", "none"
+            ):
+                return [], self._dim
             await self._resolve()
             return [], self._dim
-        if embed_breaker_open() and self._backend in ("vllm", "microscheduler", "gateway"):
+        if embed_breaker_open() and self._backend in (
+            "unresolved", "vllm", "microscheduler", "gateway", "none"
+        ):
             return self._no_vectors(texts)
         await self._resolve()
+        if self._backend == "disabled":
+            return [[] for _ in texts], 0
         try:
             if self._backend in ("vllm", "microscheduler", "gateway"):
                 if len(texts) <= EMBED_QUERY_MAX_TEXTS:
@@ -688,17 +793,23 @@ class AdkEmbeddings:
                 trip_embed_breaker(f"{type(exc).__name__}: {exc}"[:160])
 
         # Backend failed at call time (was reachable at probe). Re-resolve next
-        # call; for THIS call degrade to the dim-consistent fallback we can honour.
+        # call (once the breaker closes); for THIS call degrade to the
+        # dim-consistent fallback we can honour.
         self._resolved = False
         return self._no_vectors(texts)
 
     def _no_vectors(self, texts: List[str]) -> Tuple[List[List[float]], int]:
-        """The dim-consistent fallback when the backend cannot answer."""
-        if _CE or self._dim == CANONICAL_DIM:
-            # Can't produce the canonical dim offline — skip rather than mix dims. Empty vectors
-            # let dimension-aware consumers (GraphMemory) drop the embedding safely.
-            return [[] for _ in texts], self._dim
-        return [_feature_hash(t) for t in texts], self._dim
+        """The dim-consistent fallback when the backend cannot answer.
+
+        Feature-hash only produces ``_DEGRADED_DIM`` (384-d) vectors; only emit
+        it when the provider is already in a 384-d degraded mode in the nomic
+        space. Any other width (768-d, 1024-d, or unresolved 0) returns empty
+        vectors so dimension-aware consumers (GraphMemory) drop the embedding
+        cleanly without triggering dimension-mismatch refusals.
+        """
+        if not _CE and self._dim == _DEGRADED_DIM:
+            return [_feature_hash(t) for t in texts], self._dim
+        return [[] for _ in texts], self._dim
 
     async def embed_one(self, text: str) -> List[float]:
         """Embed a single string → vector (the injected-embedder shape GraphMemory
@@ -710,10 +821,15 @@ class AdkEmbeddings:
     async def _embed_openai(self, texts: List[str]) -> Optional[List[List[float]]]:
         import httpx
         verify = _tls_verify()
+        client_timeout = (
+            httpx.Timeout(_HTTP_TIMEOUT, connect=min(_PROBE_CONNECT_TIMEOUT, _HTTP_TIMEOUT))
+            if hasattr(httpx, "Timeout")
+            else _HTTP_TIMEOUT
+        )
         out: List[List[float]] = []
         for i in range(0, len(texts), _BATCH):
             batch = [_truncate(t) for t in texts[i:i + _BATCH]]
-            async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT, verify=ssl_context(verify)) as c:
+            async with httpx.AsyncClient(timeout=client_timeout, verify=ssl_context(verify)) as c:
                 r = await c.post(
                     f"{self._url}/v1/embeddings",
                     json={"input": batch, "model": self._model},

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 import ipaddress
 import json
 import logging
@@ -354,9 +355,383 @@ def _read_cached_tokens(usage: dict) -> int:
 
 
 _DEFAULT_TIMEOUT_S = 120.0
+_DEFAULT_TEMPERATURE = 0.7
+_DEFAULT_MAX_TOKENS = 4096
+_DEFAULT_TOOL_MAX_TOKENS = 8192
 _CONNECT_TIMEOUT_CAP_S = 15.0
 _WRITE_TIMEOUT_CAP_S = 60.0
 _POOL_TIMEOUT_CAP_S = 30.0
+
+
+@dataclass(frozen=True, slots=True)
+class ModelFamilyProfile:
+    """Per-model-family local/LAN sampling and thinking defaults.
+
+    Applied ONLY on local/LAN OpenAI-compatible endpoints and ONLY for fields
+    left unset by both the caller kwargs and ``ADK_LLM_*`` environment vars
+    (zero behavioral change for cloud APIs or explicit overrides).
+    """
+
+    family: str
+    patterns: tuple[str, ...]
+    temperature: float | None = None
+    top_p: float | None = None
+    top_k: int | None = None
+    min_p: float | None = None
+    presence_penalty: float | None = None
+    supports_reasoning_budget: bool = True
+    disable_thinking_on_low_effort: bool = True
+    reasoning_effort_high_tiers: bool = False
+
+
+_BUILTIN_MODEL_FAMILY_PROFILES: tuple[ModelFamilyProfile, ...] = (
+    ModelFamilyProfile(
+        family="bonsai",
+        patterns=("bonsai", "aither-zeal", "zeal-27b", "qwen35", "qwen3.5", "qwen3_5"),
+        temperature=0.2,
+        top_p=0.95,
+        top_k=20,
+        min_p=0.05,
+        presence_penalty=1.0,
+        supports_reasoning_budget=True,
+        disable_thinking_on_low_effort=True,
+        reasoning_effort_high_tiers=False,
+    ),
+    ModelFamilyProfile(
+        family="deepseek",
+        patterns=("deepseek",),
+        temperature=0.7,
+        presence_penalty=0.0,
+        supports_reasoning_budget=False,
+        disable_thinking_on_low_effort=True,
+        reasoning_effort_high_tiers=True,
+    ),
+    ModelFamilyProfile(
+        family="inkling",
+        patterns=("inkling", "maya-inkling"),
+        temperature=0.2,
+        presence_penalty=0.5,
+        supports_reasoning_budget=False,
+        disable_thinking_on_low_effort=True,
+        reasoning_effort_high_tiers=False,
+    ),
+)
+_CUSTOM_MODEL_FAMILY_PROFILES: list[ModelFamilyProfile] = []
+
+
+def register_model_family_profile(profile: ModelFamilyProfile) -> None:
+    """Register or replace a custom local model-family sampling profile."""
+    _CUSTOM_MODEL_FAMILY_PROFILES[:] = [
+        p for p in _CUSTOM_MODEL_FAMILY_PROFILES if p.family != profile.family
+    ]
+    _CUSTOM_MODEL_FAMILY_PROFILES.append(profile)
+
+
+def resolve_model_family_profile(model_name: str | None) -> ModelFamilyProfile | None:
+    """Resolve the empirical sampling/thinking profile for *model_name*, or None."""
+    ml = (model_name or "").strip().lower()
+    if not ml:
+        return None
+    for profile in reversed(_CUSTOM_MODEL_FAMILY_PROFILES):
+        if any(pat in ml for pat in profile.patterns):
+            return profile
+    for profile in _BUILTIN_MODEL_FAMILY_PROFILES:
+        if any(pat in ml for pat in profile.patterns):
+            return profile
+    return None
+
+
+def _resolve_temperature(
+    temperature: float | None,
+    *,
+    profile: ModelFamilyProfile | None = None,
+) -> float:
+    """Explicit *temperature* wins; else ``ADK_LLM_TEMPERATURE``; else profile; else 0.7."""
+    if temperature is not None:
+        return float(temperature)
+    raw = os.environ.get("ADK_LLM_TEMPERATURE", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+        except ValueError:
+            logger.warning("ADK_LLM_TEMPERATURE=%r is not a number; using default", raw)
+        else:
+            if 0.0 <= val <= 2.0:
+                return val
+            logger.warning("ADK_LLM_TEMPERATURE=%r out of [0, 2]; using default", raw)
+    if profile is not None and profile.temperature is not None:
+        return float(profile.temperature)
+    return _DEFAULT_TEMPERATURE
+
+
+def _resolve_presence_penalty(
+    presence_penalty: float | None,
+    *,
+    profile: ModelFamilyProfile | None = None,
+) -> float | None:
+    """Explicit *presence_penalty* wins; else ``ADK_LLM_PRESENCE_PENALTY``; else profile; else None."""
+    if presence_penalty is not None:
+        return float(presence_penalty)
+    raw = os.environ.get("ADK_LLM_PRESENCE_PENALTY", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+        except ValueError:
+            logger.warning("ADK_LLM_PRESENCE_PENALTY=%r is not a number; ignoring", raw)
+        else:
+            if -2.0 <= val <= 2.0:
+                return val
+            logger.warning("ADK_LLM_PRESENCE_PENALTY=%r out of [-2, 2]; ignoring", raw)
+    if profile is not None and profile.presence_penalty is not None:
+        return float(profile.presence_penalty)
+    return None
+
+
+def _resolve_top_p(
+    top_p: float | None,
+    *,
+    profile: ModelFamilyProfile | None = None,
+) -> float | None:
+    """Explicit *top_p* wins; else ``ADK_LLM_TOP_P``; else profile; else None."""
+    if top_p is not None:
+        return float(top_p)
+    raw = os.environ.get("ADK_LLM_TOP_P", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+        except ValueError:
+            logger.warning("ADK_LLM_TOP_P=%r is not a number; ignoring", raw)
+        else:
+            if 0.0 < val <= 1.0:
+                return val
+            logger.warning("ADK_LLM_TOP_P=%r out of (0, 1]; ignoring", raw)
+    if profile is not None and profile.top_p is not None:
+        return float(profile.top_p)
+    return None
+
+
+def _resolve_top_k(
+    top_k: int | None,
+    *,
+    profile: ModelFamilyProfile | None = None,
+) -> int | None:
+    """Explicit *top_k* wins; else ``ADK_LLM_TOP_K``; else profile; else None."""
+    if top_k is not None:
+        val = int(top_k)
+        return val if val >= 0 else None
+    raw = os.environ.get("ADK_LLM_TOP_K", "").strip()
+    if raw:
+        try:
+            val = int(raw)
+        except ValueError:
+            logger.warning("ADK_LLM_TOP_K=%r is not an integer; ignoring", raw)
+        else:
+            if val >= 0:
+                return val
+            logger.warning("ADK_LLM_TOP_K=%r must be >= 0; ignoring", raw)
+    if profile is not None and profile.top_k is not None:
+        return int(profile.top_k)
+    return None
+
+
+def _resolve_min_p(
+    min_p: float | None,
+    *,
+    profile: ModelFamilyProfile | None = None,
+) -> float | None:
+    """Explicit *min_p* wins; else ``ADK_LLM_MIN_P``; else profile; else None."""
+    if min_p is not None:
+        return float(min_p)
+    raw = os.environ.get("ADK_LLM_MIN_P", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+        except ValueError:
+            logger.warning("ADK_LLM_MIN_P=%r is not a number; ignoring", raw)
+        else:
+            if 0.0 <= val <= 1.0:
+                return val
+            logger.warning("ADK_LLM_MIN_P=%r out of [0, 1]; ignoring", raw)
+    if profile is not None and profile.min_p is not None:
+        return float(profile.min_p)
+    return None
+
+
+_EFFORT_REASONING_BUDGETS: tuple[tuple[int, int], ...] = (
+    (2, 0),      # L1-L2: triage / simple lookups -> skip thinking
+    (4, 384),    # L3-L4: light reasoning
+    (6, 768),    # L5-L6: standard multi-turn coding
+    (8, 1280),   # L7-L8: deep coding / debugging / refactoring
+    (10, 2048),  # L9-L10: architecture / hard multi-file synthesis
+)
+_REASONING_OUTPUT_RESERVE = 2048
+
+
+def _effort_to_reasoning_budget(effort: int | None, max_tokens: int) -> int | None:
+    """Map an AitherOS effort level (1..10) to a bounded thinking-token budget.
+
+    Always reserves at least ``_REASONING_OUTPUT_RESERVE`` (2048) tokens below
+    *max_tokens* for tool calls / final output so thinking never starves code
+    writes. Returns ``0`` for L1-L2 (disable thinking) and ``None`` when
+    *effort* is unset.
+    """
+    if effort is None:
+        return None
+    try:
+        tier = max(1, min(10, int(effort)))
+    except (TypeError, ValueError):
+        return None
+    raw = _EFFORT_REASONING_BUDGETS[-1][1]
+    for upper, budget in _EFFORT_REASONING_BUDGETS:
+        if tier <= upper:
+            raw = budget
+            break
+    if raw <= 0:
+        return 0
+    headroom = max(0, int(max_tokens) - _REASONING_OUTPUT_RESERVE)
+    return min(raw, headroom)
+
+
+def _resolve_reasoning_budget(
+    base_url: str,
+    reasoning_budget: int | None,
+    *,
+    effort: int | None = None,
+    max_tokens: int = _DEFAULT_MAX_TOKENS,
+    profile: ModelFamilyProfile | None = None,
+) -> int | None:
+    """Optional thinking-token cap for local/LAN OpenAI-compatible servers.
+
+    Forwarded ONLY to local/LAN endpoints (``awzeal``, ``llama-server``) so
+    public cloud APIs (OpenAI, DeepSeek API, OpenRouter, Groq) never reject an
+    unknown ``reasoning_budget`` field. Precedence:
+    1. Explicit *reasoning_budget* kwarg (>= 0)
+    2. ``ADK_LLM_REASONING_BUDGET`` env var (>= 0)
+    3. Scaled from *effort* (1..10) when ``profile`` supports ``reasoning_budget``
+       (always reserving >= 2048 tokens below *max_tokens*)
+    """
+    if not _is_local_endpoint(base_url):
+        return None
+    if reasoning_budget is not None:
+        val = int(reasoning_budget)
+        return val if val >= 0 else None
+    raw = os.environ.get("ADK_LLM_REASONING_BUDGET", "").strip()
+    if raw:
+        try:
+            val = int(raw)
+        except ValueError:
+            logger.warning("ADK_LLM_REASONING_BUDGET=%r is not an integer; ignoring", raw)
+        else:
+            if val >= 0:
+                return val
+            logger.warning("ADK_LLM_REASONING_BUDGET=%r must be >= 0; ignoring", raw)
+    if effort is not None:
+        if profile is not None and not profile.supports_reasoning_budget:
+            return None
+        return _effort_to_reasoning_budget(effort, max_tokens)
+    return None
+
+_PRIORITY_TO_CALLER: dict[str, str] = {
+    "critical": "0",
+    "interactive": "0",
+    "high": "0",
+    "user": "0",
+    "normal": "1",
+    "default": "1",
+    "background": "2",
+    "batch": "2",
+    "agent": "2",
+    "low": "2",
+}
+_PRIORITY_DISABLED = frozenset({"none", "off", "disabled", "false", "0"})
+
+
+def _resolve_max_tokens(max_tokens: int | None, tools: list[dict] | None) -> int:
+    """Resolve completion token budget for an OpenAI-compatible request.
+
+    Explicit *max_tokens* always wins. Otherwise ``ADK_LLM_MAX_TOKENS`` (if
+    positive), else ``8192`` when *tools* are offered (so reasoning models like
+    DeepSeek V4 Flash / Bonsai 2.5 27B don't exhaust 4096 tokens inside
+    ``<think>`` and truncate ``write_file`` JSON arguments), else ``4096``.
+    """
+    if max_tokens is not None:
+        return int(max_tokens)
+    raw = os.environ.get("ADK_LLM_MAX_TOKENS", "").strip()
+    if raw:
+        try:
+            val = int(raw)
+        except ValueError:
+            logger.warning("ADK_LLM_MAX_TOKENS=%r is not an integer; using default", raw)
+        else:
+            if val > 0:
+                return val
+            logger.warning("ADK_LLM_MAX_TOKENS=%r must be positive; using default", raw)
+    return _DEFAULT_TOOL_MAX_TOKENS if tools else _DEFAULT_MAX_TOKENS
+
+
+def _resolve_priority(base_url: str, override: str | None = None) -> str | None:
+    """Normalized local-lane priority label, or None for public cloud APIs / opt-out.
+
+    Only local/LAN endpoints receive priority headers so cloud providers
+    (OpenAI, DeepSeek API, OpenRouter, Groq, Together, Gateway) never see
+    unexpected custom headers. On local endpoints (e.g. ``awzeal :8098``,
+    MicroScheduler ``:8150``, Spark ``:8124``), defaults to ``"interactive"``
+    unless overridden via *override* or ``ADK_LLM_PRIORITY``.
+    """
+    if not _is_local_endpoint(base_url):
+        return None
+    if override is not None:
+        val = str(override).strip().lower()
+        if not val or val in _PRIORITY_DISABLED:
+            return None
+        return val
+    raw = os.environ.get("ADK_LLM_PRIORITY", "").strip().lower()
+    if raw:
+        if raw in _PRIORITY_DISABLED:
+            return None
+        return raw
+    return "interactive"
+
+
+def _priority_headers(base_url: str, override: str | None = None) -> dict[str, str]:
+    """``X-Priority`` + ``X-Caller-Priority`` headers for local endpoints, else ``{}``."""
+    prio = _resolve_priority(base_url, override)
+    if not prio:
+        return {}
+    caller = _PRIORITY_TO_CALLER.get(prio, "1")
+    return {
+        "X-Priority": prio,
+        "X-Caller-Priority": caller,
+    }
+
+
+def _raise_on_sse_error(chunk: dict, resp: "httpx.Response | None" = None) -> None:
+    """Raise on HTTP-200 SSE error frames instead of returning an empty completion.
+
+    OpenAI-compatible proxies (MicroScheduler ``:8150``, vLLM, OpenRouter) can
+    open an HTTP 200 SSE stream and then emit ``{"error": {...}, "object": "error"}``
+    or ``{"type": "error", "error": ...}`` without a ``choices`` key.
+    """
+    err = chunk.get("error")
+    is_err = bool(err) or chunk.get("object") == "error" or chunk.get("type") == "error"
+    if not is_err:
+        return
+    if isinstance(err, dict):
+        msg = str(err.get("message") or err.get("error") or json.dumps(err))
+    elif err:
+        msg = str(err)
+    else:
+        msg = str(chunk.get("message") or json.dumps(chunk))
+    overflow, req_tokens, lim_tokens = _overflow_from_body(msg)
+    if overflow and resp is not None:
+        raise ContextOverflowError(
+            f"provider stream error: {msg}",
+            request=resp.request,
+            response=resp,
+            requested_tokens=req_tokens,
+            limit_tokens=lim_tokens,
+        )
+    raise RuntimeError(f"provider stream error: {msg}")
 
 
 def _is_local_endpoint(base_url: str) -> bool:
@@ -599,6 +974,7 @@ async def _accumulate_sse_response(
             continue
         if not isinstance(chunk, dict):
             continue
+        _raise_on_sse_error(chunk, resp)
         if chunk.get("model"):
             acc_model = str(chunk["model"])
         if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
@@ -621,10 +997,6 @@ async def _accumulate_sse_response(
                     content_parts.append(str(ans))
             elif ev == "complete":
                 break
-            elif ev == "error":
-                raise RuntimeError(
-                    f"provider stream error: {chunk.get('error') or chunk}"
-                )
             continue
 
         choices = chunk.get("choices") or []
@@ -682,6 +1054,11 @@ async def _accumulate_sse_response(
 class OpenAIProvider(LLMProvider):
     """OpenAI-compatible API client. Works with any endpoint that speaks the OpenAI format."""
 
+    #: LLMRouter forwards ``effort=`` (1..10) to providers that declare this;
+    #: on local/LAN endpoints it scales ``reasoning_budget`` (never sent to
+    #: public cloud APIs).
+    accepts_effort = True
+
     def __init__(
         self,
         base_url: str = "https://api.openai.com/v1",
@@ -692,6 +1069,7 @@ class OpenAIProvider(LLMProvider):
         verify: "bool | str | None" = None,
         stream_chat: bool | None = None,
         chunk_idle_timeout: float | None = None,
+        priority: str | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
@@ -699,6 +1077,7 @@ class OpenAIProvider(LLMProvider):
         self._timeout = _resolve_timeout(timeout)
         self._stream_chat = stream_chat
         self._chunk_idle_timeout_override = chunk_idle_timeout
+        self._priority = priority
         # TLS verify= for the httpx client. None -> httpx default (system trust),
         # correct for public providers (openai.com/together/groq). For a self-hosted
         # endpoint served over https with the internal AitherNet CA (e.g. Genesis on
@@ -745,7 +1124,34 @@ class OpenAIProvider(LLMProvider):
             # header. Non-aither keys (openai/deepseek) are unaffected.
             if self.api_key.startswith("aither_"):
                 h["X-API-Key"] = self.api_key
+        h.update(_priority_headers(self.base_url, self._priority))
         return h
+
+    def _apply_call_priority(self, client: httpx.AsyncClient, priority_override: str | None) -> None:
+        if priority_override is None:
+            return
+        client.headers.pop("X-Priority", None)
+        client.headers.pop("X-Caller-Priority", None)
+        client.headers.update(_priority_headers(self.base_url, priority_override))
+
+    def _merge_scheduler_priority(self, md: dict | None, priority_override: str | None) -> dict | None:
+        url = (self.base_url or "").lower()
+        if ":8150" not in url and "microscheduler" not in url:
+            return md
+        prio = _resolve_priority(
+            self.base_url,
+            priority_override if priority_override is not None else self._priority,
+        )
+        if not prio:
+            return md
+        if md is not None and "priority" in md:
+            return md
+        sched_prio = "user" if _PRIORITY_TO_CALLER.get(prio, "1") == "0" else (
+            "agent" if _PRIORITY_TO_CALLER.get(prio, "1") == "2" else prio
+        )
+        out = dict(md) if md else {}
+        out["priority"] = sched_prio
+        return out
 
     def _client(self) -> httpx.AsyncClient:
         t = self._timeout
@@ -765,46 +1171,169 @@ class OpenAIProvider(LLMProvider):
         # Batch API is supported (cloud providers); local engines gracefully fall back.
         return ProviderCapabilities(prompt_cache="automatic", batch=True)
 
+    def _build_chat_payload(
+        self,
+        messages: list[Message],
+        *,
+        model: str,
+        temperature: float | None,
+        max_tokens: int | None,
+        tools: list[dict] | None,
+        tool_choice: str | dict | None,
+        top_p: float | None,
+        repetition_penalty: float | None,
+        presence_penalty: float | None,
+        reasoning_budget: int | None,
+        call_priority: str | None,
+        call_effort: int | None,
+        top_k: int | None,
+        min_p: float | None,
+        reasoning_effort: str | None,
+        metadata: object,
+        stream: bool = False,
+    ) -> dict:
+        is_local = _is_local_endpoint(self.base_url)
+        profile = resolve_model_family_profile(model) if is_local else None
+        resolved_max_tokens = _resolve_max_tokens(max_tokens, tools)
+        resolved_temp = _resolve_temperature(temperature, profile=profile)
+        resolved_presence = _resolve_presence_penalty(presence_penalty, profile=profile)
+        resolved_top_p = _resolve_top_p(top_p, profile=profile)
+        resolved_top_k = _resolve_top_k(top_k, profile=profile) if is_local else (
+            int(top_k) if top_k is not None else None
+        )
+        resolved_min_p = _resolve_min_p(min_p, profile=profile) if is_local else (
+            float(min_p) if min_p is not None else None
+        )
+        resolved_rb = _resolve_reasoning_budget(
+            self.base_url,
+            reasoning_budget,
+            effort=call_effort,
+            max_tokens=resolved_max_tokens,
+            profile=profile,
+        )
+        effort_tier: int | None = None
+        if call_effort is not None:
+            try:
+                effort_tier = max(1, min(10, int(call_effort)))
+            except (TypeError, ValueError):
+                effort_tier = None
+
+        payload: dict = {
+            "model": model,
+            "messages": _demote_nonleading_system(messages_to_dicts(messages)),
+            "temperature": resolved_temp,
+            "max_tokens": resolved_max_tokens,
+        }
+        if stream:
+            payload["stream"] = True
+        if tools:
+            payload["tools"] = tools
+        if tool_choice is not None and tools:
+            payload["tool_choice"] = tool_choice
+        if resolved_top_p is not None:
+            payload["top_p"] = resolved_top_p
+        if resolved_top_k is not None:
+            payload["top_k"] = resolved_top_k
+        if resolved_min_p is not None:
+            payload["min_p"] = resolved_min_p
+        if repetition_penalty is not None:
+            # OpenAI uses frequency_penalty; vLLM accepts repetition_penalty
+            payload["frequency_penalty"] = repetition_penalty - 1.0  # normalize: 1.3 -> 0.3
+        if resolved_presence is not None:
+            payload["presence_penalty"] = resolved_presence
+        if resolved_rb is not None:
+            payload["reasoning_budget"] = resolved_rb
+
+        if reasoning_effort is not None:
+            payload["reasoning_effort"] = str(reasoning_effort)
+        elif (
+            is_local
+            and profile is not None
+            and profile.reasoning_effort_high_tiers
+            and effort_tier is not None
+            and effort_tier >= 7
+        ):
+            payload["reasoning_effort"] = "high" if effort_tier >= 9 else "medium"
+
+        _ctk = self._resolve_ctk(model)
+        _has_env_ctk = bool(os.getenv("ADK_CHAT_TEMPLATE_KWARGS", "").strip())
+        # If caller/effort requested bounded thinking (> 0) and no explicit env
+        # ADK_CHAT_TEMPLATE_KWARGS override is set, don't let static
+        # _DEFAULT_CTK_BY_MODEL={"enable_thinking": False} contradict it.
+        # Conversely, L1-L2 (or reasoning_budget=0) disables thinking cleanly on
+        # local endpoints even for families (DeepSeek/Inkling) that don't take
+        # top-level reasoning_budget.
+        low_effort_no_think = (
+            is_local
+            and effort_tier is not None
+            and effort_tier <= 2
+            and (profile is None or profile.disable_thinking_on_low_effort)
+        )
+        if not _has_env_ctk:
+            if resolved_rb == 0 or low_effort_no_think:
+                _ctk = {**(_ctk or {}), "enable_thinking": False}
+            elif _ctk and (
+                (resolved_rb is not None and resolved_rb > 0)
+                or (is_local and effort_tier is not None and effort_tier >= 3)
+            ):
+                if _ctk.get("enable_thinking") is False:
+                    _ctk = {k: v for k, v in _ctk.items() if k != "enable_thinking"}
+        if _ctk:
+            payload["chat_template_kwargs"] = _ctk
+        _md = self._merge_scheduler_priority(
+            _scheduler_metadata(self.base_url, metadata),
+            call_priority,
+        )
+        if _md:
+            payload["metadata"] = _md
+        return payload
+
     async def chat(
         self,
         messages: list[Message],
         model: str | None = None,
-        temperature: float = 0.7,
-        max_tokens: int = 4096,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
         tools: list[dict] | None = None,
         tool_choice: str | dict | None = None,
         top_p: float | None = None,
         repetition_penalty: float | None = None,
         cache: bool = False,
+        presence_penalty: float | None = None,
+        reasoning_budget: int | None = None,
         **kwargs,
     ) -> LLMResponse:
         # `cache` is a no-op on the request for this family (prompt caching is
         # automatic server-side); we still surface cache reads in the response.
         model = model or self.default_model
-        payload: dict = {
-            "model": model,
-            "messages": _demote_nonleading_system(messages_to_dicts(messages)),
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
-        if tools:
-            payload["tools"] = tools
-        if tool_choice is not None and tools:
-            payload["tool_choice"] = tool_choice
-        if top_p is not None:
-            payload["top_p"] = top_p
-        if repetition_penalty is not None:
-            # OpenAI uses frequency_penalty; vLLM accepts repetition_penalty
-            payload["frequency_penalty"] = repetition_penalty - 1.0  # normalize: 1.3 -> 0.3
-        _ctk = self._resolve_ctk(model)
-        if _ctk:
-            payload["chat_template_kwargs"] = _ctk
-        _md = _scheduler_metadata(self.base_url, kwargs.get("metadata"))
-        if _md:
-            payload["metadata"] = _md
+        call_priority = kwargs.pop("priority", None)
+        call_effort = kwargs.pop("effort", None)
+        call_top_k = kwargs.pop("top_k", None)
+        call_min_p = kwargs.pop("min_p", None)
+        call_reasoning_effort = kwargs.pop("reasoning_effort", None)
+        payload = self._build_chat_payload(
+            messages,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            tools=tools,
+            tool_choice=tool_choice,
+            top_p=top_p,
+            repetition_penalty=repetition_penalty,
+            presence_penalty=presence_penalty,
+            reasoning_budget=reasoning_budget,
+            call_priority=call_priority,
+            call_effort=call_effort,
+            top_k=call_top_k,
+            min_p=call_min_p,
+            reasoning_effort=call_reasoning_effort,
+            metadata=kwargs.get("metadata"),
+            stream=False,
+        )
 
         start = _timer()
         async with self._client() as client:
+            self._apply_call_priority(client, call_priority)
             if self._should_stream_chat():
                 stream_payload = {
                     **payload,
@@ -888,39 +1417,45 @@ class OpenAIProvider(LLMProvider):
         self,
         messages: list[Message],
         model: str | None = None,
-        temperature: float = 0.7,
-        max_tokens: int = 4096,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
         tools: list[dict] | None = None,
         tool_choice: str | dict | None = None,
         top_p: float | None = None,
         repetition_penalty: float | None = None,
+        presence_penalty: float | None = None,
+        reasoning_budget: int | None = None,
         **kwargs,
     ) -> AsyncIterator[StreamChunk]:
         model = model or self.default_model
-        payload: dict = {
-            "model": model,
-            "messages": _demote_nonleading_system(messages_to_dicts(messages)),
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "stream": True,
-        }
-        if tools:
-            payload["tools"] = tools
-        if tool_choice is not None and tools:
-            payload["tool_choice"] = tool_choice
-        if top_p is not None:
-            payload["top_p"] = top_p
-        if repetition_penalty is not None:
-            payload["frequency_penalty"] = repetition_penalty - 1.0
-        _ctk = self._resolve_ctk(model)
-        if _ctk:
-            payload["chat_template_kwargs"] = _ctk
-        _md = _scheduler_metadata(self.base_url, kwargs.get("metadata"))
-        if _md:
-            payload["metadata"] = _md
+        call_priority = kwargs.pop("priority", None)
+        call_effort = kwargs.pop("effort", None)
+        call_top_k = kwargs.pop("top_k", None)
+        call_min_p = kwargs.pop("min_p", None)
+        call_reasoning_effort = kwargs.pop("reasoning_effort", None)
+        payload = self._build_chat_payload(
+            messages,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            tools=tools,
+            tool_choice=tool_choice,
+            top_p=top_p,
+            repetition_penalty=repetition_penalty,
+            presence_penalty=presence_penalty,
+            reasoning_budget=reasoning_budget,
+            call_priority=call_priority,
+            call_effort=call_effort,
+            top_k=call_top_k,
+            min_p=call_min_p,
+            reasoning_effort=call_reasoning_effort,
+            metadata=kwargs.get("metadata"),
+            stream=True,
+        )
 
         idle_timeout = self._chunk_idle_timeout()
         async with self._client() as client:
+            self._apply_call_priority(client, call_priority)
             async with client.stream(
                 "POST", f"{self.base_url}/chat/completions", json=payload
             ) as resp:
@@ -962,6 +1497,8 @@ class OpenAIProvider(LLMProvider):
                         emitted_done = True
                         return
                     data = json.loads(data_str)
+                    if isinstance(data, dict):
+                        _raise_on_sse_error(data, resp)
                     # Some AitherOS backends (MicroScheduler's /v1 facade, Genesis)
                     # answer stream=true with AitherOS-typed SSE events
                     # ({"type": "token", "t": ...}) instead of OpenAI chunks
@@ -985,10 +1522,6 @@ class OpenAIProvider(LLMProvider):
                             yield StreamChunk(done=True, model=data.get("model", model))
                             emitted_done = True
                             return
-                        elif ev == "error":
-                            raise RuntimeError(
-                                f"provider stream error: {data.get('error') or data}"
-                            )
                         continue
                     choices = data.get("choices") or []
                     if not choices:
@@ -1050,7 +1583,14 @@ class OpenAIProvider(LLMProvider):
         max_retries, floor = _retry_budget()
         idle_timeout = self._chunk_idle_timeout()
         req_payload = dict(payload)
-        stripped_stream_options = False
+        stripped_optional: set[str] = set()
+        optional_fields = (
+            "stream_options",
+            "reasoning_budget",
+            "reasoning_effort",
+            "top_k",
+            "min_p",
+        )
         attempt = 1
         while attempt <= max_retries:
             try:
@@ -1060,15 +1600,23 @@ class OpenAIProvider(LLMProvider):
                             resp, default_model, idle_timeout
                         )
                     await resp.aread()
-                    # Some older OpenAI-compatible servers reject stream_options with 400;
-                    # strip it once and retry immediately without consuming a retry slot.
-                    if (resp.status_code == 400
-                            and not stripped_stream_options
-                            and "stream_options" in req_payload
-                            and "stream_options" in _body_of(resp).lower()):
-                        stripped_stream_options = True
-                        req_payload.pop("stream_options", None)
-                        continue
+                    # Some older OpenAI-compatible servers reject optional local
+                    # extension fields with 400; strip once and retry immediately
+                    # without consuming a retry slot.
+                    err_low = _body_of(resp).lower()
+                    if resp.status_code == 400:
+                        stripped_any = False
+                        for field_name in optional_fields:
+                            if (
+                                field_name not in stripped_optional
+                                and field_name in req_payload
+                                and field_name in err_low
+                            ):
+                                stripped_optional.add(field_name)
+                                req_payload.pop(field_name, None)
+                                stripped_any = True
+                        if stripped_any:
+                            continue
             except httpx.TransportError as exc:
                 if attempt == max_retries:
                     if isinstance(exc, httpx.ConnectError):

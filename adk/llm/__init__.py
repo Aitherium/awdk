@@ -262,6 +262,10 @@ class LLMRouter:
         self._reasoning_provider: LLMProvider | None = None
         self._reasoning_provider_name: str = ""
         self._reasoning_model: str | None = None
+        # Long-context backend (e.g. 131k ctx Inkling for context_tokens > 32k)
+        self._long_context_provider: LLMProvider | None = None
+        self._long_context_provider_name: str = ""
+        self._long_context_model: str | None = None
         # Cluster backend — dedicated CPU cluster for effort 9+ (grid mode)
         self._cluster_provider: LLMProvider | None = None
         self._cluster_provider_name: str = ""
@@ -1291,6 +1295,10 @@ class LLMRouter:
         self._provider_name = provider
         logger.info("Switched backend to %s (model=%s)", provider, model or "default")
 
+    #: Signals to AitherAgent that chat()/chat_stream() accept ``route_lane=``
+    #: from the 2D (Intent × Effort) capability router.
+    supports_capability_routing: bool = True
+
     def set_reasoning_backend(
         self,
         provider: str,
@@ -1298,7 +1306,7 @@ class LLMRouter:
         api_key: str | None = None,
         model: str | None = None,
     ) -> None:
-        """Set a separate backend for high-effort (7+) reasoning tasks.
+        """Set a separate backend for deep-coding / high-effort reasoning tasks.
 
         Usage:
             agent.llm.set_reasoning_backend("anthropic", api_key="sk-ant-...")
@@ -1308,6 +1316,19 @@ class LLMRouter:
         self._reasoning_provider_name = provider
         self._reasoning_model = model
         logger.info("Set reasoning backend to %s (model=%s)", provider, model or "default")
+
+    def set_long_context_backend(
+        self,
+        provider: str,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        model: str | None = None,
+    ) -> None:
+        """Set a separate backend for long-context (>32k tokens) turns."""
+        self._long_context_provider = self._create_provider(provider, base_url, api_key)
+        self._long_context_provider_name = provider
+        self._long_context_model = model
+        logger.info("Set long-context backend to %s (model=%s)", provider, model or "default")
 
     def set_failover_chain(self, providers: list[tuple[str, str | None, str | None]]) -> None:
         """Set backup providers tried when the primary fails (429/5xx/timeout).
@@ -1572,6 +1593,7 @@ class LLMRouter:
         top_p: float | None = None,
         repetition_penalty: float | None = None,
         role: str | None = None,
+        route_lane: str | None = None,
         **kwargs,
     ) -> LLMResponse:
         """Route a chat request to the active provider.
@@ -1580,6 +1602,11 @@ class LLMRouter:
         - effort 1-3: local provider (fast, small models)
         - effort 4+: remote desktop provider (large models, GPU)
         Falls back to local if remote is unreachable.
+
+        When *route_lane* is provided by the 2D ``(Intent × Effort)`` capability
+        router (``"fast_local"``, ``"deep_coding"``, ``"long_ctx_local"``), it
+        governs whether ``set_reasoning_backend()`` / ``set_long_context_backend()``
+        is engaged instead of naive scalar ``effort >= 7``.
 
         If role="perception" or messages contain images, routes to the perception
         backend (if configured).
@@ -1597,7 +1624,8 @@ class LLMRouter:
                 key,
                 lambda: self.chat(
                     messages, model=model, effort=effort, tool_choice=tool_choice,
-                    top_p=top_p, repetition_penalty=repetition_penalty, role=role, **kwargs,
+                    top_p=top_p, repetition_penalty=repetition_penalty, role=role,
+                    route_lane=route_lane, **kwargs,
                 ),
             )
 
@@ -1647,13 +1675,39 @@ class LLMRouter:
             except Exception as e:
                 logger.warning("Cluster backend failed, falling back to reasoning: %s", e)
 
-        # Hybrid reasoning: effort 7+ → dedicated reasoning provider (cloud API)
+        # Long-context lane (>32k tokens) -> dedicated long-context backend if configured
+        long_ctx_prov = getattr(self, "_long_context_provider", None)
+        if route_lane == "long_ctx_local" and long_ctx_prov is not None:
+            long_ctx_model = getattr(self, "_long_context_model", None) or model
+            try:
+                resp = await long_ctx_prov.chat(
+                    messages, model=long_ctx_model, tool_choice=tool_choice,
+                    top_p=top_p, repetition_penalty=repetition_penalty, **kwargs,
+                    **self._effort_kw(long_ctx_prov, effort),
+                )
+                if effort is not None:
+                    resp.effort_level = effort
+                self._log_cost(resp, self._long_context_provider_name or "long_ctx")
+                return resp
+            except Exception as e:
+                logger.warning("Long-context backend failed, falling back: %s", e)
+
+        # Hybrid reasoning / deep_coding lane:
+        # - When route_lane is supplied by the 2D capability router, honor it directly:
+        #   "deep_coding" (and "long_ctx_local" fallback) engages reasoning_prov even
+        #   below effort 7; "fast_local" keeps Bonsai-strength turns (planning/logic/
+        #   workflow up to L7) on the fast primary backend.
+        # - When route_lane is None (legacy callers), preserve effort >= 7.
         reasoning_prov = getattr(self, "_reasoning_provider", None)
-        if (
-            effort is not None
-            and effort >= 7
-            and reasoning_prov is not None
-        ):
+        if route_lane == "deep_coding":
+            use_reasoning = True
+        elif route_lane == "long_ctx_local":
+            use_reasoning = True
+        elif route_lane == "fast_local":
+            use_reasoning = False
+        else:
+            use_reasoning = effort is not None and effort >= 7
+        if use_reasoning and reasoning_prov is not None:
             reasoning_model = getattr(self, "_reasoning_model", None) or model
             try:
                 resp = await reasoning_prov.chat(
@@ -1661,7 +1715,8 @@ class LLMRouter:
                     top_p=top_p, repetition_penalty=repetition_penalty, **kwargs,
                     **self._effort_kw(reasoning_prov, effort),
                 )
-                resp.effort_level = effort
+                if effort is not None:
+                    resp.effort_level = effort
                 self._log_cost(resp, self._reasoning_provider_name)
                 return resp
             except Exception as e:
@@ -1799,12 +1854,14 @@ class LLMRouter:
         tool_choice: str | dict | None = None,
         top_p: float | None = None,
         repetition_penalty: float | None = None,
+        route_lane: str | None = None,
         **kwargs,
     ):
         """Stream a chat response with degeneration detection.
 
-        Provider selection follows ``chat()``: effort >= 9 -> the grid cluster, effort
-        >= 7 -> the hybrid reasoning provider, else the primary. Before this, an effort-9
+        Provider selection follows ``chat()``: effort >= 9 -> the grid cluster,
+        2D ``route_lane`` (or legacy ``effort >= 7``) -> long-context / hybrid
+        reasoning provider, else the primary. Before this, an effort-9
         streaming turn ran on the same model as "hi" and ``set_reasoning_backend`` did
         nothing on the streaming path. A tier that fails BEFORE its first chunk falls
         through to the next one; after a chunk has gone out the error is raised, because
@@ -1821,8 +1878,18 @@ class LLMRouter:
         if effort is not None and effort >= 9 and cluster_prov is not None:
             tiers.append(("cluster", cluster_prov,
                           getattr(self, "_cluster_model", None) or model))
+        long_ctx_prov = getattr(self, "_long_context_provider", None)
+        if route_lane == "long_ctx_local" and long_ctx_prov is not None:
+            tiers.append((self._long_context_provider_name or "long_ctx", long_ctx_prov,
+                          getattr(self, "_long_context_model", None) or model))
         reasoning_prov = getattr(self, "_reasoning_provider", None)
-        if effort is not None and effort >= 7 and reasoning_prov is not None:
+        if route_lane in ("deep_coding", "long_ctx_local"):
+            use_reasoning = True
+        elif route_lane == "fast_local":
+            use_reasoning = False
+        else:
+            use_reasoning = effort is not None and effort >= 7
+        if use_reasoning and reasoning_prov is not None:
             tiers.append((self._reasoning_provider_name or "reasoning", reasoning_prov,
                           getattr(self, "_reasoning_model", None) or model))
 

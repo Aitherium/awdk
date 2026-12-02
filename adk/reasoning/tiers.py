@@ -250,6 +250,294 @@ def classify_effort(effort: int | float) -> ModelTier:
 
 
 # ---------------------------------------------------------------------------
+# 2D (Intent × Effort) Capability Router
+# ---------------------------------------------------------------------------
+
+LONG_CONTEXT_TOKEN_THRESHOLD = 32_768
+
+_DIRECT_LOW_EFFORT_INTENTS = frozenset({
+    "chat",
+    "voice",
+    "lookup",
+    "conversation",
+    "question",
+    "spicy_chat",
+})
+
+_FAST_LOCAL_STRENGTH_INTENTS = frozenset({
+    "planning",
+    "logic",
+    "workflow",
+    "world_model",
+    "context",
+    "vision",
+    "perception",
+    "analysis",
+    "research",
+    "business",
+    "document",
+    "calendar",
+    "email",
+    "generation",
+})
+
+_SINGLE_FILE_CODING_INTENTS = frozenset({
+    "coding",
+    "code",
+    "coding_single",
+    "debug",
+    "bugfix",
+    "fix",
+    "patch",
+    "command",
+    "creation",
+})
+
+_DEEP_CODING_DIRECT_INTENTS = frozenset({
+    "refactor",
+    "greenfield",
+    "repl",
+    "aitherzero",
+    "architecture",
+    "multi_file_coding",
+    "coding_multi",
+    "tool_heavy",
+})
+
+_CAPABILITY_EFFORT_BUDGETS: tuple[tuple[int, int], ...] = (
+    (2, 0),
+    (4, 384),
+    (6, 768),
+    (8, 1280),
+    (10, 2048),
+)
+
+
+def _budget_for_effort(effort: int) -> int:
+    for upper, budget in _CAPABILITY_EFFORT_BUDGETS:
+        if effort <= upper:
+            return budget
+    return _CAPABILITY_EFFORT_BUDGETS[-1][1]
+
+
+@dataclass(frozen=True, slots=True)
+class RouteDecision:
+    """Typed output of the 2D ``(Intent × Effort)`` capability router."""
+
+    lane: str                   # "fast_local" | "deep_coding" | "long_ctx_local"
+    execution_mode: str         # "direct" | "behavior" | "solve_debug"
+    effort: int                 # clamped 1..10
+    reasoning_budget: int       # 0, 384, 768, 1280, 2048
+    escalate_lane: str | None   # immediate fallback lane on verify_cmd failure
+    reason: str
+
+
+def route_capability_lane(
+    intent: str,
+    effort: int | float,
+    *,
+    tool_count: int = 0,
+    multi_file: bool = False,
+    context_tokens: int = 0,
+    profile_store: Any = None,
+    world_model: Any = None,
+    lane_models: dict[str, str] | None = None,
+    budget_s: float = 300.0,
+    explore: bool = False,
+) -> RouteDecision:
+    """Route a turn across ``(intent, effort, tool_count, multi_file, context_tokens)``.
+
+    When *profile_store* or *world_model* AND *lane_models* (mapping lane names
+    such as ``"fast_local"``, ``"deep_coding"``, ``"long_ctx_local"`` to model
+    IDs) are supplied, delegates to :func:`adk.reasoning.capability_profiles.plan_route`
+    (P3 UCB1 MCTS + ``RouteWorldModel``) so live benchmark profiles and online
+    ``observe()`` outcomes automatically adapt lane selection.
+
+    Otherwise applies the empirical static 2D capability-lane policy:
+      - ``context_tokens > 32_768`` → ``long_ctx_local`` (131k ctx, escalate to ``deep_coding``).
+      - ``chat`` / ``voice`` / ``lookup`` (``L1–2``) → ``fast_local`` (``direct``, ``budget=0``).
+      - ``planning`` / ``logic`` / ``workflow`` / ``world_model`` / ``context`` / ``vision``
+        (``L3–7``, ``tool_count <= 4``, not multi-file) → ``fast_local`` (``behavior``,
+        ``budget=384..1280``) — plays to Bonsai 2.5's empirical wins in 4× less time.
+      - Single-file ``coding``/``debug`` (``L3–6``, ``tool_count <= 4``, ``not multi_file``) →
+        ``fast_local`` (``behavior``) with ``escalate_lane="deep_coding"`` on ``verify_cmd``
+        failure (skipping 240s ReAct cascade burn).
+      - Multi-file ``refactor`` / ``greenfield`` / ``repl`` / ``aitherzero`` / high-tool
+        (``tool_count > 4``) / ``L7–10`` coding → ``deep_coding`` DIRECT on Turn 1
+        (``behavior`` for ``L1–8``, ``solve_debug`` for ``L9–10``).
+    """
+    intent_norm = (intent or "chat").strip().lower().replace("-", "_").replace(" ", "_")
+    try:
+        eff = max(1, min(10, int(effort)))
+    except (TypeError, ValueError):
+        eff = 4
+    tools_n = max(0, int(tool_count or 0))
+    ctx_n = max(0, int(context_tokens or 0))
+    budget = _budget_for_effort(eff)
+
+    # Optional empirical MCTS + RouteWorldModel override when profile store is provided
+    if (profile_store is not None or world_model is not None) and lane_models:
+        try:
+            from adk.reasoning.capability_profiles import plan_route
+
+            if ctx_n > LONG_CONTEXT_TOKEN_THRESHOLD:
+                mcts_intent = "long_context"
+            elif tools_n > 4:
+                mcts_intent = "tool_heavy"
+            elif intent_norm in _SINGLE_FILE_CODING_INTENTS:
+                mcts_intent = "coding_multi" if multi_file else "coding_single"
+            else:
+                mcts_intent = intent_norm
+
+            model_to_lane = {m: ln for ln, m in lane_models.items() if m}
+            candidates = list(model_to_lane.keys())
+            if candidates:
+                plan = plan_route(
+                    mcts_intent,
+                    effort=eff,
+                    ctx_tokens=ctx_n or 2048,
+                    tool_count=tools_n,
+                    budget_s=budget_s,
+                    store=profile_store,
+                    world_model=world_model,
+                    candidates=candidates,
+                    explore=explore,
+                )
+                chosen_lane = model_to_lane.get(plan.primary_model)
+                if chosen_lane:
+                    esc_lane = (
+                        model_to_lane.get(plan.steps[1].model)
+                        if plan.is_cascade and len(plan.steps) > 1
+                        else None
+                    )
+                    mode = plan.primary_mode or ("direct" if eff <= 2 else "behavior")
+                    if chosen_lane == "deep_coding" and eff >= 9 and mode != "solve_debug":
+                        mode = "solve_debug"
+                    return RouteDecision(
+                        lane=chosen_lane,
+                        execution_mode=mode,
+                        effort=eff,
+                        reasoning_budget=budget,
+                        escalate_lane=esc_lane,
+                        reason=(
+                            f"mcts({plan.primary_model}, p={plan.expected_p_pass:.2f}, "
+                            f"wall={plan.expected_wall_s:.1f}s): {plan.reason}"
+                        ),
+                    )
+        except Exception as exc:  # noqa: BLE001 - fail open to deterministic rules
+            log.debug("MCTS capability profile routing skipped (%s); using static 2D policy", exc)
+
+    # 1. Long-context gate (>32k tokens) -> 131k long_ctx_local (or deep_coding fallback)
+    if ctx_n > LONG_CONTEXT_TOKEN_THRESHOLD:
+        mode = "solve_debug" if (eff >= 9 and (
+            intent_norm in _DEEP_CODING_DIRECT_INTENTS
+            or intent_norm in _SINGLE_FILE_CODING_INTENTS
+            or multi_file
+        )) else ("direct" if eff <= 2 else "behavior")
+        return RouteDecision(
+            lane="long_ctx_local",
+            execution_mode=mode,
+            effort=eff,
+            reasoning_budget=budget,
+            escalate_lane="deep_coding",
+            reason=f"context_tokens={ctx_n} > {LONG_CONTEXT_TOKEN_THRESHOLD} -> long_ctx_local",
+        )
+
+    is_deep_coding_intent = intent_norm in _DEEP_CODING_DIRECT_INTENTS
+    is_coding_intent = intent_norm in _SINGLE_FILE_CODING_INTENTS or is_deep_coding_intent
+
+    # 2. Direct deep-coding lane on Turn 1 (skip fast_local cascade)
+    if (
+        is_deep_coding_intent
+        or tools_n > 4
+        or (multi_file and (is_coding_intent or eff >= 4))
+        or (is_coding_intent and eff >= 7)
+    ):
+        mode = "solve_debug" if eff >= 9 else "behavior"
+        why_bits: list[str] = []
+        if is_deep_coding_intent:
+            why_bits.append(f"intent={intent_norm}")
+        if multi_file:
+            why_bits.append("multi_file")
+        if tools_n > 4:
+            why_bits.append(f"tools={tools_n}>4")
+        if is_coding_intent and eff >= 7:
+            why_bits.append(f"coding L{eff}")
+        return RouteDecision(
+            lane="deep_coding",
+            execution_mode=mode,
+            effort=eff,
+            reasoning_budget=budget,
+            escalate_lane=None,
+            reason=f"{', '.join(why_bits)} -> deep_coding direct ({mode})",
+        )
+
+    # 3. Fast no-think direct path (L1-L2 non-coding / simple triage)
+    if eff <= 2 and not is_coding_intent:
+        return RouteDecision(
+            lane="fast_local",
+            execution_mode="direct",
+            effort=eff,
+            reasoning_budget=0,
+            escalate_lane=None,
+            reason=f"{intent_norm} L{eff} -> fast_local direct no-think",
+        )
+
+    # 4. Single-file coding/debug (L1-6, tool_count <= 4, not multi_file)
+    if is_coding_intent:
+        mode = "direct" if eff <= 2 else "behavior"
+        return RouteDecision(
+            lane="fast_local",
+            execution_mode=mode,
+            effort=eff,
+            reasoning_budget=budget,
+            escalate_lane="deep_coding",
+            reason=(
+                f"single-file {intent_norm} L{eff} (tools={tools_n}) -> "
+                f"fast_local {mode} with deep_coding escalation on verify failure"
+            ),
+        )
+
+    # 5. Bonsai empirical strength intents (planning/logic/workflow/world_model/context/vision)
+    #    and general chat/voice/lookup up through L7 stay on fast_local (4x faster).
+    if eff <= 7 and (
+        intent_norm in _FAST_LOCAL_STRENGTH_INTENTS
+        or intent_norm in _DIRECT_LOW_EFFORT_INTENTS
+        or intent_norm == "default"
+    ):
+        return RouteDecision(
+            lane="fast_local",
+            execution_mode="behavior",
+            effort=eff,
+            reasoning_budget=budget,
+            escalate_lane="deep_coding" if eff >= 6 else None,
+            reason=f"{intent_norm} L{eff} -> fast_local behavior (budget={budget})",
+        )
+
+    # 6. L8-10 high-effort synthesis -> deep_coding / reasoning lane
+    if eff >= 8:
+        mode = "solve_debug" if eff >= 9 else "behavior"
+        return RouteDecision(
+            lane="deep_coding",
+            execution_mode=mode,
+            effort=eff,
+            reasoning_budget=budget,
+            escalate_lane=None,
+            reason=f"{intent_norm} L{eff} -> deep_coding ({mode})",
+        )
+
+    # Fallback for any unrecognized custom intent at L3-L7
+    return RouteDecision(
+        lane="fast_local",
+        execution_mode="behavior",
+        effort=eff,
+        reasoning_budget=budget,
+        escalate_lane="deep_coding" if eff >= 6 else None,
+        reason=f"{intent_norm} L{eff} -> fast_local behavior",
+    )
+
+
+# ---------------------------------------------------------------------------
 # Router
 # ---------------------------------------------------------------------------
 

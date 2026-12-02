@@ -83,6 +83,71 @@ _EFFORT_LOOP_CEILINGS: tuple[tuple[int, int], ...] = (
 )
 
 
+_DEFAULT_TOOL_MAX_TOKENS = 8192
+
+
+def _resolve_tool_max_tokens() -> int:
+    """Default completion budget for tool-calling ReAct turns.
+
+    Reasoning models (DeepSeek V4 Flash, Bonsai 2.5 27B) routinely emit 2-4k
+    tokens inside ``<think>`` before producing a multiline ``write_file`` tool
+    call; a 4096-token cap truncates the JSON arguments and yields
+    ``finish_reason="length"`` with zero writes. Honors ``ADK_TOOL_MAX_TOKENS``
+    then ``ADK_LLM_MAX_TOKENS``, defaulting to 8192.
+    """
+    for env_key in ("ADK_TOOL_MAX_TOKENS", "ADK_LLM_MAX_TOKENS"):
+        raw = os.environ.get(env_key, "").strip()
+        if not raw:
+            continue
+        try:
+            val = int(raw)
+        except ValueError:
+            logger.debug("Ignoring non-integer %s=%r", env_key, raw)
+            continue
+        if val > 0:
+            return val
+    return _DEFAULT_TOOL_MAX_TOKENS
+
+
+_DEEP_CODE_TASK_RE = re.compile(
+    r"(?i)\b(?:refactor|architect|greenfield|multi[- ]?file|from scratch|"
+    r"build a|implement a|debug|diagnose|root[- ]?cause|migrate|rewrite|"
+    r"engine|cli|server|http api|sqlite|package)\b"
+)
+
+
+def _auto_effort_enabled() -> bool:
+    """True unless ``ADK_AUTO_EFFORT`` is explicitly disabled."""
+    raw = os.environ.get("ADK_AUTO_EFFORT", "1").strip().lower()
+    return raw not in ("0", "false", "off", "no")
+
+
+def _auto_effort_for_message(message: str, has_tools: bool = False) -> int:
+    """Zero-RTT intent-to-effort scaling when the caller omits ``effort=``.
+
+    Uses ``adk.intent.keyword_intent`` + ``coarse_code_intent`` so coding,
+    debugging, and refactoring tasks automatically get L6-L7 (16-40 tool loops
+    and scaled local ``reasoning_budget``), while simple lookups/greetings stay
+    at L1-L2 (``reasoning_budget=0``).
+    """
+    text = (message or "").strip()
+    if not text:
+        return 1
+    try:
+        from adk.intent import coarse_code_intent, keyword_intent
+        code_cls = coarse_code_intent(text)
+        kw = keyword_intent(text)
+    except Exception:  # noqa: BLE001
+        return 5
+    if code_cls == "CODE":
+        if _DEEP_CODE_TASK_RE.search(text) or len(text) >= 400:
+            return 7
+        return 6
+    if has_tools and kw.effort >= 5 and _DEEP_CODE_TASK_RE.search(text):
+        return 7
+    return max(1, min(10, int(kw.effort)))
+
+
 def _max_tool_loops(effort: int | None) -> int:
     """Tool-loop ceiling for an effort tier.
 
@@ -410,6 +475,109 @@ _READ_VERBS = frozenset({
     "fetch", "look", "recall", "grep", "glob", "stat", "inspect", "status", "health",
     "info", "help", "load",
 })
+_WRITE_TOOL_TOKENS = frozenset({
+    "write", "edit", "create", "delete", "remove", "rm", "mv", "move", "cp", "copy",
+    "put", "post", "patch", "update", "set", "run", "exec", "shell", "cmd", "bash",
+    "apply", "commit", "push", "install", "send", "save", "append", "mkdir", "touch",
+    "kill", "stop", "start", "restart", "deploy", "reset", "clear", "drop",
+})
+_READ_ACTION_CLASSES = frozenset({"read", "readonly", "read_only", "query", "inspect"})
+
+_REASONING_EXHAUSTED_NUDGE_MSG = (
+    "[REASONING BUDGET EXHAUSTED] Your previous turn hit the output token limit "
+    "while reasoning without emitting a tool call or final answer. Stop deliberating "
+    "and invoke your next tool call directly now (or provide a concise final answer "
+    "if the task is complete)."
+)
+
+
+def _is_read_only_tool(tool_registry: Any, name: str) -> bool:
+    """True when *name* is a read-only tool whose exact repeat can be safely cached
+    until a state-changing tool executes."""
+    if not name:
+        return False
+    getter = getattr(tool_registry, "get", None)
+    td = getter(name) if callable(getter) else None
+    if td is not None:
+        ac = getattr(td, "action_class", None)
+        if isinstance(ac, str) and ac.strip():
+            return ac.strip().lower() in _READ_ACTION_CLASSES
+    tokens = name.lower().replace("-", "_").replace(".", "_").split("_")
+    if any(t in _WRITE_TOOL_TOKENS for t in tokens):
+        return False
+    return any(t in _READ_VERBS for t in tokens)
+
+
+def _norm_graph_key(text: str) -> str:
+    """Normalized deduplication key for recalled memory/knowledge graph lines."""
+    return " ".join(str(text or "").split()).lower()[:200]
+
+
+def _is_graph_dup(norm: str, seen: set[str]) -> bool:
+    if not norm:
+        return True
+    if norm in seen:
+        return True
+    if len(norm) >= 32:
+        for prev in seen:
+            if len(prev) >= 32 and (norm in prev or prev in norm):
+                return True
+    return False
+
+
+def _dedup_neuron_context(neuron_context: str, seen_graph_norms: set[str]) -> str:
+    """Drop duplicate bullet lines inside ``neuron_context`` (and lines already
+    present in ``[MEMORY GRAPH]``), removing any section header left empty."""
+    if not neuron_context or not neuron_context.strip():
+        return ""
+    local_seen = set(seen_graph_norms)
+    blocks = re.split(r"\n(?=\[[A-Z0-9 _-]+\])", neuron_context.strip())
+    kept_blocks: list[str] = []
+    for block in blocks:
+        lines = block.splitlines()
+        if not lines:
+            continue
+        header = lines[0] if lines[0].startswith("[") else None
+        body_lines = lines[1:] if header is not None else lines
+        kept_lines: list[str] = []
+        cur_item: list[str] = []
+
+        def _flush_item() -> None:
+            if not cur_item:
+                return
+            joined = "\n".join(cur_item)
+            text = joined[2:] if joined.startswith("- ") else joined
+            # Strip leading "<label>: " prefix so `[KNOWLEDGE GRAPH]` session labels
+            # match `[MEMORY GRAPH]` entries on the same content body.
+            if ": " in text:
+                head, tail = text.split(": ", 1)
+                if len(head) <= 48 and "\n" not in head:
+                    text = tail
+            norm = _norm_graph_key(text)
+            if not _is_graph_dup(norm, local_seen):
+                local_seen.add(norm)
+                kept_lines.append(joined)
+            cur_item.clear()
+
+        for ln in body_lines:
+            if ln.startswith("- "):
+                _flush_item()
+                cur_item.append(ln)
+            elif cur_item:
+                cur_item.append(ln)
+            elif ln.strip():
+                norm = _norm_graph_key(ln)
+                if not _is_graph_dup(norm, local_seen):
+                    local_seen.add(norm)
+                    kept_lines.append(ln)
+        _flush_item()
+
+        if kept_lines:
+            if header is not None:
+                kept_blocks.append(header + "\n" + "\n".join(kept_lines))
+            else:
+                kept_blocks.append("\n".join(kept_lines))
+    return "\n\n".join(kept_blocks)
 
 
 def discovery_nudge(tool: str, observation: str) -> str:
@@ -1363,18 +1531,22 @@ class AitherAgent:
             logger.debug("App proxy tool registration failed: %s", exc)
 
         # Tool packs from config — non-fatal
-        # Sources (in priority): config.required_packs, raw tools.packs,
-        # identity YAML tools.packs, AITHER_TOOL_PACKS env
-        config_packs: list[str] = list(getattr(self.config, "required_packs", None) or [])
+        # Sources (in priority): specialist identity YAML tools.packs (keeps per-spirit
+        # packs focused instead of loading all config.required_packs), config.required_packs,
+        # raw tools.packs, default identity YAML tools.packs, AITHER_TOOL_PACKS env
+        _id_raw = getattr(self._identity, "raw", None)
+        _id_packs = ((_id_raw.get("tools") or {}).get("packs") or []) if isinstance(_id_raw, dict) else []
+        _id_name = str(getattr(self._identity, "name", "") or "").strip().lower()
+        if _id_packs and _id_name not in ("", "aither", "adk-daemon", "adk-agent"):
+            config_packs: list[str] = list(_id_packs)
+        else:
+            config_packs = list(getattr(self.config, "required_packs", None) or [])
         if not config_packs:
             _raw = getattr(self.config, "raw", None)
             if isinstance(_raw, dict):
                 config_packs = (_raw.get("tools") or {}).get("packs") or []
-        if not config_packs:
-            # Check identity YAML raw data for tools.packs
-            _id_raw = getattr(self._identity, "raw", None)
-            if isinstance(_id_raw, dict):
-                config_packs = (_id_raw.get("tools") or {}).get("packs") or []
+        if not config_packs and _id_packs:
+            config_packs = list(_id_packs)
         if not config_packs:
             env_packs = os.environ.get("AITHER_TOOL_PACKS", "")
             if env_packs:
@@ -1654,12 +1826,66 @@ class AitherAgent:
         api_key: str | None = None,
         model: str | None = None,
     ) -> None:
-        """Set a separate backend for reasoning tasks (effort 7+).
+        """Set a separate backend for deep-coding / reasoning tasks.
+
+        When the 2D ``(Intent × Effort)`` capability router selects
+        ``deep_coding`` (multi-file coding, refactor, greenfield, ``tool_count > 4``,
+        ``L7-10`` coding, or post-verify escalation), calls route here directly.
 
         Usage:
             agent.set_reasoning_backend("anthropic", api_key="sk-ant-...")
         """
         self.llm.set_reasoning_backend(provider, base_url=base_url, api_key=api_key, model=model)
+
+    def set_long_context_backend(
+        self,
+        provider: str,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        model: str | None = None,
+    ) -> None:
+        """Set a separate backend for long-context (>32k tokens) turns."""
+        setter = getattr(self.llm, "set_long_context_backend", None)
+        if callable(setter):
+            setter(provider, base_url=base_url, api_key=api_key, model=model)
+        else:
+            self.set_reasoning_backend(provider, base_url=base_url, api_key=api_key, model=model)
+
+    def resolve_route(
+        self,
+        message: str,
+        *,
+        effort: int | None = None,
+        intent: str | None = None,
+        tool_count: int | None = None,
+        multi_file: bool | None = None,
+        context_tokens: int = 0,
+    ):
+        """Compute the 2D ``(Intent × Effort)`` :class:`RouteDecision` for a turn."""
+        from adk.intent import classify_capability_intent
+        from adk.reasoning.tiers import route_capability_lane
+
+        eff_tools = (
+            int(tool_count)
+            if tool_count is not None
+            else len(self._tools.list_tools())
+        )
+        cap_intent, inferred_multi = classify_capability_intent(
+            message, intent_hint=intent
+        )
+        eff_multi = inferred_multi if multi_file is None else bool(multi_file)
+        eff_level = (
+            int(effort)
+            if isinstance(effort, int)
+            else _auto_effort_for_message(message, bool(eff_tools))
+        )
+        return route_capability_lane(
+            cap_intent,
+            eff_level,
+            tool_count=eff_tools,
+            multi_file=eff_multi,
+            context_tokens=int(context_tokens or 0),
+        )
 
     @property
     def tools(self) -> ToolRegistry:
@@ -2305,6 +2531,7 @@ class AitherAgent:
         # _mem_grounded: did we find a memory that actually mentions the question's
         # subject? Drives the never-fabricate gate below.
         _mem_grounded = False
+        _seen_graph_norms: set[str] = set()
         if self._graph:
             try:
                 # Unified memory (AITHER_UNIFIED_MEMORY=on): authority + spreading
@@ -2327,6 +2554,10 @@ class AitherAgent:
                     for n in relevant:
                         if not n.content:
                             continue
+                        _norm = _norm_graph_key(n.content)
+                        if _is_graph_dup(_norm, _seen_graph_norms):
+                            continue
+                        _seen_graph_norms.add(_norm)
                         _labs = (n.metadata.get("_authority_labels")
                                  if isinstance(n.metadata, dict) else None)
                         _pref = "".join(f"[{l}] " for l in _labs) if _labs else ""
@@ -2440,6 +2671,8 @@ class AitherAgent:
             try:
                 neuron_context = await self._auto_neurons.gather_context(message)
                 if neuron_context:
+                    neuron_context = _dedup_neuron_context(neuron_context, _seen_graph_norms)
+                if neuron_context:
                     messages.insert(1, Message(role="system", content=neuron_context))
             except Exception:
                 pass
@@ -2487,6 +2720,8 @@ class AitherAgent:
         if (_user_turn is not message and len(message.split()) <= 8
                 and not _ACTION_PATTERNS.search(message)):
             tools_schema = []
+        if tools_schema and "max_tokens" not in kwargs:
+            kwargs["max_tokens"] = _resolve_tool_max_tokens()
         tool_calls_made = []
         # The user named an image: LOOK at it before the model's first call (same rule as
         # stream_react). Measured 2026-10-05 on this native loop: the 8B called
@@ -2513,7 +2748,13 @@ class AitherAgent:
         _tool_choice = kwargs.pop("tool_choice", None)
         _top_p = kwargs.pop("top_p", None)
         _repetition_penalty = kwargs.pop("repetition_penalty", None)
-        _effort = kwargs.pop("effort", None)
+        _explicit_intent = kwargs.pop("intent", None)
+        _explicit_multi_file = kwargs.pop("multi_file", None)
+        _explicit_route_lane = kwargs.pop("route_lane", None)
+        _explicit_effort = kwargs.pop("effort", None)
+        _effort = _explicit_effort
+        if _effort is None and _auto_effort_enabled():
+            _effort = _auto_effort_for_message(message, bool(tools_schema))
         # License effort gate (fail-closed): free (COMMUNITY) tier is capped at
         # effort 3 (small models only). Reasoning effort (7-10) unlocks at
         # Professional tier. Hitting this cap is the organic pull toward upgrade.
@@ -2522,13 +2763,14 @@ class AitherAgent:
         # FULL reasoning effort (7-10) to escalate to reasoning backends.
         # The getattr guard keeps agents constructed before this attribute existed.
         if self._license is not None and getattr(self, "_metered_gateway", False):
-            # Fail-closed enforcement: if effort > license max, raise (don't silently cap)
-            if _effort is not None and isinstance(_effort, int):
+            # Fail-closed enforcement for explicit caller effort > cap;
+            # auto-derived effort is clamped silently below.
+            if _explicit_effort is not None and isinstance(_explicit_effort, int):
                 cap = self._license.max_effort()
-                if _effort > cap:
+                if _explicit_effort > cap:
                     from adk.licensing import LicenseError
                     raise LicenseError(
-                        f"Reasoning effort {_effort} requires a paid tier "
+                        f"Reasoning effort {_explicit_effort} requires a paid tier "
                         f"(current: {self._license.license.tier.value}). "
                         f"Upgrade at api.aitherium.com/portal/marketplace/packs"
                     )
@@ -2542,6 +2784,26 @@ class AitherAgent:
                     "api.aitherium.com/portal/marketplace/packs",
                 )
         _effort_int = _effort if isinstance(_effort, int) else 5
+
+        # 2D (Intent × Effort) capability routing: decides fast_local vs
+        # deep_coding vs long_ctx_local using (intent, effort, tool_count,
+        # multi_file, context_tokens) rather than naive scalar effort >= 7.
+        from adk.context_budget import estimate_tokens as _estimate_route_tokens
+        _route_decision = self.resolve_route(
+            message,
+            effort=_effort_int,
+            intent=_explicit_intent,
+            tool_count=len(tools_schema or ()),
+            multi_file=_explicit_multi_file,
+            context_tokens=_estimate_route_tokens(messages),
+        )
+        _effective_route_lane = _explicit_route_lane or _route_decision.lane
+        self._last_route_decision = _route_decision
+        _route_kw: dict[str, Any] = (
+            {"route_lane": _effective_route_lane}
+            if getattr(self.llm, "supports_capability_routing", False)
+            else {}
+        )
 
         # Token quota hard-block: refuse the LLM call when the free-tier monthly
         # budget is exhausted, rather than silently overspending. Returns a clear,
@@ -2588,10 +2850,12 @@ class AitherAgent:
             effort_level=_effort_int,
         )
         _steered_once = False  # Track turn-1 tool-call steering
+        _reasoning_nudged = False  # Track reasoning-only finish_reason=length nudge
         _retry_nudges = 0  # announced-but-not-made retries pushed back (announces_retry)
         _token_counts_per_iter: list[int] = []  # Gap H: diminishing returns tracking
         _max_output_escalated = False  # Gap 3: track if we already escalated
         _exhausted_loops = False  # True when we fall out still wanting tools
+        _read_cache: dict[str, int] = {}  # exact read-only call key -> turn_idx (cleared on write/exec)
 
         # Turn token budget (opt-in). When the caller supplies `token_budget`, a
         # model that stops early with budget to spare gets nudged to keep working
@@ -2603,7 +2867,7 @@ class AitherAgent:
         _explicit_budget = kwargs.pop("token_budget", "__unset__")
         _turn_budget = TurnBudget(
             _explicit_budget if _explicit_budget != "__unset__"
-            else default_token_budget(_effort_int)
+            else default_token_budget(_explicit_effort if isinstance(_explicit_effort, int) else None)
         )
         if _turn_budget.enabled:
             logger.debug(
@@ -2759,7 +3023,8 @@ class AitherAgent:
                     messages, tools=tools_schema, effort=_effort,
                     tool_choice=_tool_choice, top_p=_top_p,
                     repetition_penalty=_repetition_penalty,
-                    advisor=(_advisor if _advisor_on else None), **kwargs,
+                    advisor=(_advisor if _advisor_on else None),
+                    **_route_kw, **kwargs,
                 )
             except Exception as _exc:  # noqa: BLE001 - only the overflow shape is handled
                 _requested = getattr(_exc, "requested_tokens", 0)
@@ -2790,11 +3055,41 @@ class AitherAgent:
                     messages, tools=tools_schema, effort=_effort,
                     tool_choice=_tool_choice, top_p=_top_p,
                     repetition_penalty=_repetition_penalty,
-                    advisor=(_advisor if _advisor_on else None), **kwargs,
+                    advisor=(_advisor if _advisor_on else None),
+                    **_route_kw, **kwargs,
                 )
             _overhead = calibrate_overhead(_est_at_send, getattr(resp, "prompt_tokens", 0))
             if _overhead:
                 self._context_overhead = _overhead
+
+            # ── Reasoning-only output-cap recovery ──
+            # Thinking models (DeepSeek V4 Flash, Bonsai 2.5) can burn their entire
+            # max_tokens budget inside reasoning_content (`finish_reason="length"`,
+            # no tool calls, content empty or promoted verbatim from reasoning).
+            # Continuing raw thinking prose via Gap 3 wastes another turn; instead,
+            # nudge once to stop deliberating and emit the tool call directly.
+            _resp_reasoning = (getattr(resp, "reasoning", "") or "").strip()
+            _resp_content_s = (resp.content or "").strip()
+            _reasoning_exhausted = (
+                resp.finish_reason == "length"
+                and not resp.tool_calls
+                and bool(tools_schema)
+                and bool(_resp_reasoning)
+                and (not _resp_content_s or _resp_content_s == _resp_reasoning)
+            )
+            if (_reasoning_exhausted and not _reasoning_nudged
+                    and _loop_idx < _loop_ceiling - 1):
+                _reasoning_nudged = True
+                logger.info(
+                    "[REACT] Output budget exhausted inside reasoning (no tool calls) — nudging to act"
+                )
+                messages.append(Message(
+                    role="assistant",
+                    content="",
+                    reasoning=(getattr(resp, "reasoning", "") or None),
+                ))
+                messages.append(Message(role="user", content=_REASONING_EXHAUSTED_NUDGE_MSG))
+                continue
 
             # ── Gap 3: continuation on output-cap truncation ──
             # finish_reason == "length" → continue + STITCH via the shared adk
@@ -2814,7 +3109,8 @@ class AitherAgent:
                         _msgs, tools=tools_schema, effort=_effort,
                         tool_choice=_tool_choice, top_p=_top_p,
                         repetition_penalty=_repetition_penalty,
-                        advisor=(_advisor if _advisor_on else None), **kwargs,
+                        advisor=(_advisor if _advisor_on else None),
+                        **_route_kw, **kwargs,
                     )
 
                 resp = await run_continuation(_continue_chat, messages, resp)
@@ -3124,6 +3420,8 @@ class AitherAgent:
             _deferred_nudges: list[str] = []
             _results: dict[str, str] = {}
             _to_run: list[Any] = []
+            _read_keys_for_id: dict[str, str] = {}
+            _batch_read_seen: set[str] = set()
             for tc in resp.tool_calls:
                 verdict = loop_guard.check(tc.name, tc.arguments)
 
@@ -3150,6 +3448,32 @@ class AitherAgent:
                 if verdict.action == LoopAction.WARN:
                     logger.debug("Loop guard WARN: %s", verdict.reason)
                     _deferred_nudges.append(verdict.nudge_message)
+
+                # Read-only duplicate-call cache (mirrors stream_react's _call_steps):
+                # if the exact same read-only tool+args already succeeded with no
+                # intervening state-changing tool, return a short pointer instead of
+                # re-reading and duplicating file contents into context.
+                _tc_is_read = _is_read_only_tool(self._tools, tc.name)
+                if _tc_is_read:
+                    _rc_args = json.dumps(tc.arguments, sort_keys=True, default=str)
+                    _rc_key = f"{tc.name}:{_rc_args}"
+                    _prev_turn = _read_cache.get(_rc_key)
+                    if _prev_turn is not None or _rc_key in _batch_read_seen:
+                        _turn_label = f"turn {_prev_turn}" if _prev_turn is not None else "earlier in this turn"
+                        tool_calls_made.append(f"{tc.name}[cached]")
+                        _results[tc.id] = (
+                            f"[CACHED — unchanged since {_turn_label}: exact same "
+                            f"{tc.name}({_rc_args[:200]}) output is already in the "
+                            "conversation above. Do not re-read; proceed to edit, "
+                            "test, or give your final answer.]"
+                        )
+                        continue
+                    _batch_read_seen.add(_rc_key)
+                    _read_keys_for_id[tc.id] = _rc_key
+                else:
+                    # Any state-changing / shell tool invalidates cached reads.
+                    _read_cache.clear()
+                    _batch_read_seen.clear()
 
                 # ── Human-in-the-loop approval gate ──
                 # A tool whose policy is always_ask pauses the turn until the customer
@@ -3274,6 +3598,9 @@ class AitherAgent:
                 if tc.id not in _results:
                     continue  # after a pause: the turn returns before the next call
                 result = _results[tc.id]
+                _rk = _read_keys_for_id.get(tc.id)
+                if _rk and not tool_result_failed(str(result)):
+                    _read_cache[_rk] = _loop_idx + 1
                 messages.append(Message(role="tool", content=result, tool_call_id=tc.id))
                 # A call that returned an error is a failed call, not a step: unmarked,
                 # a turn of refused graph_search calls was saved as the "what time is
@@ -3344,7 +3671,7 @@ class AitherAgent:
         messages = _normalize_messages_for_llm(messages)
         final = await self.llm.chat(
             messages, effort=_effort, top_p=_top_p,
-            repetition_penalty=_repetition_penalty, **kwargs,
+            repetition_penalty=_repetition_penalty, **_route_kw, **kwargs,
         )
         content = strip_internal_tags(final.content)
         # Output safety check
@@ -4403,6 +4730,13 @@ class AitherAgent:
                         await _compact(_step + 1, extra_tokens=_extra)
                         continue
                     if _transient_left:
+                        try:
+                            import httpx as _httpx
+                            _is_read_timeout = isinstance(exc, _httpx.ReadTimeout)
+                        except ImportError:
+                            _is_read_timeout = type(exc).__name__ == "ReadTimeout"
+                        if _is_read_timeout and getattr(self.llm, "_failover_providers", None):
+                            break
                         _transient_left -= 1
                         logger.warning("stream_react retry (%s) for %s", type(exc).__name__, self.name)
                         await asyncio.sleep(0.3)
@@ -5082,16 +5416,126 @@ class AitherAgent:
         return (getattr(self, "_context_limit_observed", None)
                 or getattr(self, "_context_limit_discovered", None))
 
-    async def run(self, task: str, **kwargs) -> AgentResponse:
+    async def _run_verify(
+        self,
+        verify_fn: Callable[..., Any] | None,
+        verify_cmd: str | None,
+        verify_cwd: str | None,
+        response: AgentResponse,
+        timeout_s: float = 60.0,
+    ) -> tuple[bool, str]:
+        """Run optional post-turn verification (callable or shell command)."""
+        if verify_fn is not None:
+            try:
+                res = verify_fn(response)
+                if asyncio.iscoroutine(res) or hasattr(res, "__await__"):
+                    res = await res
+            except Exception as exc:  # noqa: BLE001
+                return False, f"{type(exc).__name__}: {exc}"
+            if isinstance(res, tuple) and len(res) >= 2:
+                return bool(res[0]), str(res[1] or "")
+            return bool(res), "" if res else "verify_fn returned False"
+        if verify_cmd:
+            try:
+                proc = await asyncio.create_subprocess_shell(
+                    verify_cmd,
+                    cwd=verify_cwd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+                combined = (
+                    (out_b or b"").decode("utf-8", errors="replace")
+                    + "\n"
+                    + (err_b or b"").decode("utf-8", errors="replace")
+                ).strip()
+                return proc.returncode == 0, combined[-2500:]
+            except asyncio.TimeoutError:
+                return False, f"Verification command timed out after {timeout_s:.0f}s: {verify_cmd}"
+            except Exception as exc:  # noqa: BLE001
+                return False, f"{type(exc).__name__}: {exc}"
+        return True, ""
+
+    async def run(
+        self,
+        task: str,
+        *,
+        verify_fn: Callable[..., Any] | None = None,
+        verify_cmd: str | None = None,
+        verify_cwd: str | None = None,
+        max_verify_retries: int = 0,
+        **kwargs,
+    ) -> AgentResponse:
         """Execute a task with ReAct-style reasoning.
 
-        Same as chat() but with a task-oriented system prompt wrapper.
+        Same as chat() but with a task-oriented system prompt wrapper. When
+        *verify_fn* or *verify_cmd* and ``max_verify_retries > 0`` are supplied,
+        a failed verification feeds concise failure output back as a ``user``
+        turn and escalates ``effort`` (+2 per retry up to L10, widening local
+        ``reasoning_budget`` and engaging ``set_reasoning_backend()`` when
+        configured at ``effort >= 7``).
         """
         task_prompt = (
             f"Complete the following task. Use available tools as needed. "
             f"Think step by step.\n\nTask: {task}"
         )
-        response = await self.chat(task_prompt, **kwargs)
+        retries = max(0, int(max_verify_retries or 0))
+        if (verify_fn is None and not verify_cmd) or retries <= 0:
+            response = await self.chat(task_prompt, **kwargs)
+            self._report_task_outcome(task, response)
+            return response
+
+        chat_kw = dict(kwargs)
+        sid = chat_kw.pop("session_id", None) or self._session_id
+        explicit_effort = chat_kw.pop("effort", None)
+        # Auto-derived effort in run() scales loop ceiling & reasoning_budget
+        # without engaging TurnBudget's continuation padding loop (which would
+        # keep nudging a finished coding turn until timeout before verify_cmd runs).
+        if explicit_effort is None and "token_budget" not in chat_kw:
+            chat_kw["token_budget"] = None
+        cur_effort = (
+            int(explicit_effort)
+            if isinstance(explicit_effort, int)
+            else _auto_effort_for_message(task, bool(self._tools.list_tools()))
+        )
+        initial_route = self.resolve_route(
+            task,
+            effort=cur_effort,
+            intent=chat_kw.get("intent"),
+            multi_file=chat_kw.get("multi_file"),
+        )
+        cur_lane = chat_kw.pop("route_lane", None) or initial_route.lane
+        all_tools: list[str] = []
+        prompt = task_prompt
+        response: AgentResponse | None = None
+        for attempt in range(retries + 1):
+            response = await self.chat(
+                prompt,
+                session_id=sid,
+                effort=cur_effort,
+                route_lane=cur_lane,
+                **chat_kw,
+            )
+            all_tools.extend(response.tool_calls_made)
+            ok, detail = await self._run_verify(verify_fn, verify_cmd, verify_cwd, response)
+            if ok or attempt >= retries:
+                break
+            cur_effort = min(10, cur_effort + 2)
+            if initial_route.escalate_lane:
+                cur_lane = initial_route.escalate_lane
+            elif cur_lane == "fast_local":
+                cur_lane = "deep_coding"
+            logger.info(
+                "[VERIFY] Attempt %d/%d failed — escalating effort to L%d (lane=%s) and retrying",
+                attempt + 1, retries + 1, cur_effort, cur_lane,
+            )
+            prompt = (
+                f"Verification failed (attempt {attempt + 1}/{retries + 1}). "
+                f"Fix the remaining failures and re-verify before answering.\n\n"
+                f"Verification output:\n{detail[-2000:]}"
+            )
+        assert response is not None
+        response.tool_calls_made = all_tools
         self._report_task_outcome(task, response)
         return response
 
