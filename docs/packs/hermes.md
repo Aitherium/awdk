@@ -1,6 +1,6 @@
 # Hermes Architecture Studio
 
-`hermes` · version `4.1.0` · 4.8 KB
+`hermes` · version `4.1.0` · 4.9 KB
 
 **[Download hermes-4.1.0.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.1.0/hermes-4.1.0.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.1.0/hermes-4.1.0.sha256)
 
@@ -41,5 +41,5 @@ skills/trade-off-analysis.md
 
 ---
 
-sha256 `888965e477130714a138704c682d955d10b87d8d90c9eb718e103fa5a6b7ac07`  
+sha256 `fc213a66a57ba5f1f8ac2a6918919a62817934cebf37992526ea10229f409824`  
 Built from `v4.1.0` (adk 4.1.0). [All packs](../packs.md)
