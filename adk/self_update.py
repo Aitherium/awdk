@@ -361,11 +361,19 @@ def live_code_roots(directory: Optional[Path] = None) -> list[Path]:
 # ── relaunch, with a health gate and rollback ───────────────────────────────
 
 def relaunch_argv() -> list[str]:
-    """This process's command line, with the CURRENT interpreter path."""
+    """This process's command line, with the CURRENT interpreter path.
+
+    On Python 3.11+, inject ``-P`` (safe path) when not already present so a
+    daemon whose ``cwd`` happens to be a source checkout (e.g. ``C:\\AitherOS-Fresh\\awdk``)
+    still imports the newly deployed ``adk`` package instead of re-importing
+    ``cwd`` and entering a self-update restart loop.
+    """
     orig = list(getattr(sys, "orig_argv", []) or [])
-    if len(orig) > 1:
-        return [sys.executable, *orig[1:]]
-    return [sys.executable, *sys.argv]
+    tail = orig[1:] if len(orig) > 1 else list(sys.argv)
+    if sys.version_info >= (3, 11) and "-P" not in tail[:4]:
+        # Insert -P only when the interpreter is invoking a module/script (-m/-c/file)
+        return [sys.executable, "-P", *tail]
+    return [sys.executable, *tail]
 
 
 #: Runs DETACHED, after the daemon asked itself to stop. Waits for the old pid to

@@ -1,6 +1,7 @@
-"""``adk auth`` — OAuth provider authentication commands.
+"""``adk auth`` — Device-login approval and OAuth provider authentication commands.
 
 Currently supports:
+    adk auth approve <CODE_OR_URL> [--identity-url URL] [--json]
     adk auth google-ai-plan [login] [--no-browser] [--client-id ID] [--client-secret-stdin] [--set-default] [--json]
     adk auth google-ai-plan status [--json]
     adk auth google-ai-plan refresh [--json]
@@ -15,6 +16,8 @@ import json
 import os
 import sys
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
@@ -28,14 +31,131 @@ from adk.llm.google_ai_plan_auth import (
     revoke_token,
 )
 
+DEFAULT_IDENTITY_URL = "https://idp.aitherium.com/identity"
+PHONE_LINK_BASE = "https://app.aitherium.com/auth/device?code="
+
+
+def normalize_device_user_code(raw: str) -> str | None:
+    """Normalize a bare code or link URL to canonical ``XXXX-XXXX`` (mirrors Android ``DeviceLink.codeFrom``)."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if "://" in text:
+        parsed = urllib.parse.urlparse(text)
+        qs = urllib.parse.parse_qs(parsed.query)
+        cand = (qs.get("user_code") or qs.get("code") or [""])[0]
+        text = cand.strip()
+        if not text:
+            return None
+    cleaned = "".join(
+        ch.upper()
+        for ch in text
+        if ch not in ("-", " ", "\u2011", "\u2013", "\u2014", "\t")
+    )
+    if len(cleaned) != 8 or not cleaned.isalnum():
+        return None
+    return f"{cleaned[:4]}-{cleaned[4:]}"
+
+
+def phone_link_url(user_code: str) -> str:
+    """Return the verified Android App Link URL that opens ``LinkActivity`` directly on phone camera scan."""
+    norm = normalize_device_user_code(user_code)
+    return f"{PHONE_LINK_BASE}{norm}" if norm else ""
+
+
+def approve_device_code(
+    raw_code: str,
+    *,
+    identity_url: str | None = None,
+    token: str | None = None,
+    opener: Callable[[urllib.request.Request, float], tuple[int, dict[str, Any]]] | None = None,
+    timeout: float = 15.0,
+) -> tuple[int, dict[str, Any]]:
+    """Approve a pending RFC 8628 device code using this machine's signed-in session bearer."""
+    code = normalize_device_user_code(raw_code)
+    if not code:
+        return 400, {"error": "invalid_code", "detail": "Expected an 8-character device code like ABCD-2345 (or link URL)."}
+
+    bearer = (token if token is not None else "").strip()
+    if not bearer:
+        try:
+            from adk.credentials import user_bearer
+            bearer = user_bearer().strip()
+        except Exception:
+            bearer = ""
+    if not bearer:
+        return 401, {
+            "error": "not_signed_in",
+            "detail": "This machine is not signed in. Sign in with `adk login` here or approve from the Aither phone app (Settings > Link a device).",
+        }
+
+    base = (
+        identity_url
+        or os.environ.get("AITHERIDENTITY_URL")
+        or os.environ.get("AITHERIUM_BASE_URL")
+        or DEFAULT_IDENTITY_URL
+    ).rstrip("/")
+    url = f"{base}/auth/device/authorize?user_code={urllib.parse.quote(code, safe='')}"
+    try:
+        from adk import __version__ as _ver
+    except Exception:
+        _ver = "0"
+    req = urllib.request.Request(
+        url,
+        data=b"{}",
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {bearer}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": f"awdk/{_ver} (adk-auth-approve)",
+        },
+    )
+
+    if opener is not None:
+        return opener(req, timeout)
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 -- explicit IdP URL
+            raw_body = resp.read().decode("utf-8", errors="replace")
+            try:
+                body = json.loads(raw_body) if raw_body else {}
+            except ValueError:
+                body = {"message": raw_body}
+            return int(resp.status), body if isinstance(body, dict) else {"result": body}
+    except urllib.error.HTTPError as exc:
+        raw_err = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+        try:
+            body = json.loads(raw_err) if raw_err else {}
+        except ValueError:
+            body = {"detail": raw_err or str(exc)}
+        return int(exc.code), body if isinstance(body, dict) else {"detail": str(body)}
+    except (urllib.error.URLError, OSError) as exc:
+        return 0, {"error": "network_error", "detail": f"Cannot reach {base}: {exc}"}
+
 
 def register_parser(sub: Any) -> None:
     """Attach ``auth`` to the top-level ``adk`` subparsers."""
     p = sub.add_parser(
         "auth",
-        help="Authenticate external OAuth LLM providers (e.g. Google AI Plan)",
+        help="Approve device logins and authenticate external OAuth providers",
     )
     asub = p.add_subparsers(dest="auth_provider")
+
+    ap = asub.add_parser(
+        "approve",
+        help="Approve a pending device-login code (XXXX-XXXX or URL) from this already-signed-in machine",
+    )
+    ap.add_argument(
+        "code",
+        help="Device code shown on the other device (e.g. ABCD-2345) or its full link URL",
+    )
+    ap.add_argument(
+        "--identity-url",
+        default=None,
+        help=f"AitherIdentity base URL (default: {DEFAULT_IDENTITY_URL})",
+    )
+    ap.add_argument("--json", action="store_true", help="Machine-readable JSON output")
 
     gp = asub.add_parser(
         "google-ai-plan",
@@ -144,15 +264,43 @@ def cmd_auth(
     out: Callable[[str], None] = print,
     *,
     store: GoogleAIPlanCredentialStore | None = None,
+    approve_opener: Callable[[urllib.request.Request, float], tuple[int, dict[str, Any]]] | None = None,
+    approve_token: str | None = None,
 ) -> int:
-    """Dispatch ``adk auth <provider> <action>``."""
+    """Dispatch ``adk auth <subcommand>``."""
     provider = getattr(args, "auth_provider", None)
+    as_json = bool(getattr(args, "json", False))
+
+    if provider == "approve":
+        raw_code = str(getattr(args, "code", "") or "")
+        norm = normalize_device_user_code(raw_code)
+        status, body = approve_device_code(
+            raw_code,
+            identity_url=getattr(args, "identity_url", None),
+            token=approve_token,
+            opener=approve_opener,
+        )
+        ok = status == 200 and body.get("status") == "authorized"
+        if as_json:
+            out(json.dumps({"ok": ok, "status": status, "user_code": norm or raw_code, **body}, indent=2))
+            return 0 if ok else 1
+        if ok:
+            client_name = str(body.get("client_name") or "Device")
+            out(f"  [+] Approved {norm} ({client_name}). The device will finish signing in within a few seconds.")
+            return 0
+        detail = str(body.get("detail") or body.get("error") or body.get("message") or f"HTTP {status}")
+        if status == 401 and body.get("error") != "not_signed_in":
+            detail = "This machine's session expired — run `adk login` here or approve from the Aither phone app."
+        elif status == 404:
+            detail = f"Code {norm or raw_code} was not found or has expired — generate a fresh code on the device."
+        out(f"  [!] {detail}")
+        return 1
+
     if provider != "google-ai-plan":
-        out("Usage: adk auth google-ai-plan [login|status|refresh|logout|test]")
+        out("Usage: adk auth approve <CODE> | adk auth google-ai-plan [login|status|refresh|logout|test]")
         return 2
 
     action = getattr(args, "action", None) or "login"
-    as_json = bool(getattr(args, "json", False))
     cred_store = store or GoogleAIPlanCredentialStore()
 
     if action == "status":

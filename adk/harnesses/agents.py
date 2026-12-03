@@ -618,7 +618,99 @@ class AgentRelaySession(HarnessSession):
             )
         )
 
+    def _handle_slash_command(self, text: str) -> bool:
+        """Handle local awsh slash commands for AgentRelaySession.
+
+        Returns True when the command was handled locally without an upstream LLM turn.
+        Unknown `/...` inputs (e.g. filesystem paths or agent skills) pass through.
+        """
+        stripped = (text or "").strip()
+        if not stripped.startswith("/"):
+            return False
+        parts = stripped.split(None, 1)
+        cmd = parts[0].lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        if cmd not in ("/help", "/status", "/model", "/agents", "/clear", "/stop"):
+            return False
+
+        if cmd == "/stop":
+            if self._turn_active:
+                self.interrupt()
+            else:
+                self._emit(notice("no turn is currently running"))
+            return True
+
+        with self._lock:
+            self.turn += 1
+            turn = self.turn
+        self._emit(HarnessEvent(kind=EventKind.TURN_STARTED, text=text, turn=turn))
+        if cmd == "/help":
+            self._emit(
+                notice(
+                    "awsh commands: /help · /status · /model [name] · /agents · /clear · /stop",
+                    stage="slash_command",
+                    command="help",
+                )
+            )
+        elif cmd == "/status":
+            model_name = self.config.model or "default"
+            self._emit(
+                notice(
+                    f"agent={self.agent} · model={model_name} · endpoint={self.base_url} · "
+                    f"session={self.harness_session_id or self.id} · turns={turn - 1}",
+                    stage="slash_command",
+                    command="status",
+                    agent=self.agent,
+                    model=model_name,
+                    base_url=self.base_url,
+                )
+            )
+        elif cmd == "/model":
+            if arg:
+                self.config.model = arg
+                self._emit(
+                    notice(
+                        f"model set to {arg} for next turn on agent {self.agent}",
+                        stage="slash_command",
+                        command="model",
+                        model=arg,
+                    )
+                )
+            else:
+                cur = self.config.model or "default (backend active model)"
+                self._emit(
+                    notice(
+                        f"current model: {cur} — use `/model <name>` to override",
+                        stage="slash_command",
+                        command="model",
+                        model=self.config.model or "",
+                    )
+                )
+        elif cmd == "/agents":
+            self._emit(
+                notice(
+                    f"active agent: {self.agent} (available relays: aither, demiurge, lyra, atlas, iris, vera, saga, hera)",
+                    stage="slash_command",
+                    command="agents",
+                    agent=self.agent,
+                )
+            )
+        elif cmd == "/clear":
+            self.harness_session_id = ""
+            self._emit(
+                notice(
+                    f"conversation context reset for agent {self.agent}",
+                    stage="slash_command",
+                    command="clear",
+                )
+            )
+        self._emit(HarnessEvent(kind=EventKind.TURN_COMPLETED, data={"slash_command": cmd}, turn=turn))
+        self.state = SessionState.IDLE
+        return True
+
     def send(self, text: str) -> bool:
+        if self._handle_slash_command(text):
+            return True
         with self._lock:
             self.turn += 1
             turn = self.turn

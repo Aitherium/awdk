@@ -140,39 +140,32 @@ class DirectLLMClient:
 
 async def auto_detect_backend() -> Optional[DirectLLMClient]:
     """Try to find a working LLM backend. Returns client or None."""
-    # Priority: env vars → vLLM → llama.cpp (llama-server)
+    # Priority: explicit local URL → local vLLM/awzeal → local llama-server → OpenAI API
 
-    vllm_url = os.environ.get("AITHER_VLLM_URL") or os.environ.get("VLLM_URL")
-    if vllm_url:
-        client = DirectLLMClient(base_url=vllm_url, backend="openai")
+    local_url = (
+        os.environ.get("AITHER_VLLM_URL")
+        or os.environ.get("VLLM_URL")
+        or os.environ.get("AITHER_LLM_URL")
+        or os.environ.get("AITHER_LOCAL_LLM_URL")
+    )
+    if local_url:
+        client = DirectLLMClient(
+            base_url=local_url,
+            model=os.environ.get("AITHER_LLM_MODEL") or os.environ.get("AITHER_MODEL") or "",
+            backend="openai",
+        )
         if await client.health_check():
-            logger.info("Using vLLM at %s", vllm_url)
+            logger.info("Using local LLM at %s", local_url)
             return client
         await client.close()
 
-    openai_key = os.environ.get("OPENAI_API_KEY")
-    if openai_key:
+    # Try local awzeal / vLLM / OpenAI-compatible servers before cloud API keys
+    for port in (8098, 8199, 8120, 8200, 8000):
         client = DirectLLMClient(
-            base_url="https://api.openai.com/v1",
-            api_key=openai_key,
-            model="gpt-4o-mini",
-            backend="openai",
-        )
-        logger.info("Using OpenAI API")
-        return client
-
-    anthropic_key = os.environ.get("ANTHROPIC_API_KEY")
-    if anthropic_key:
-        # Anthropic isn't OpenAI-compatible, skip for now
-        pass
-
-    # Try vLLM on common ports
-    for port in (8199, 8120, 8200, 8000):
-        client = DirectLLMClient(
-            base_url=f"http://localhost:{port}", backend="openai"
+            base_url=f"http://127.0.0.1:{port}", backend="openai"
         )
         if await client.health_check():
-            logger.info("Found vLLM at localhost:%d", port)
+            logger.info("Found local OpenAI-compatible LLM at 127.0.0.1:%d", port)
             return client
         await client.close()
 
@@ -183,5 +176,26 @@ async def auto_detect_backend() -> Optional[DirectLLMClient]:
         logger.info("Found llama-server at %s", llamacpp_url)
         return client
     await client.close()
+
+    openai_key = os.environ.get("OPENAI_API_KEY")
+    if openai_key:
+        openai_model = (
+            os.environ.get("AITHER_OPENAI_MODEL")
+            or os.environ.get("AITHER_LLM_MODEL")
+            or "gpt-4o-mini"
+        )
+        client = DirectLLMClient(
+            base_url="https://api.openai.com/v1",
+            api_key=openai_key,
+            model=openai_model,
+            backend="openai",
+        )
+        logger.info("Using OpenAI API (model=%s)", openai_model)
+        return client
+
+    anthropic_key = os.environ.get("ANTHROPIC_API_KEY")
+    if anthropic_key:
+        # Anthropic isn't OpenAI-compatible, skip for now
+        pass
 
     return None

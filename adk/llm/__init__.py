@@ -326,6 +326,8 @@ class LLMRouter:
         "freellmapi": "auto",  # FreeLLMAPI's own router picks among the user's free tiers
         "local-bridge": "bonsai2-27b",
         "llamacpp": "default",  # llama-server answers for the one GGUF it serves
+        "vllm": "default",  # self-hosted vLLM/awzeal/llama-server serves its loaded model, never gpt-4o-mini
+        "lmstudio": "default",  # local LM Studio serves its active model
     }
 
     def _create_provider(
@@ -346,7 +348,9 @@ class LLMRouter:
                       "bonsai", "freellmapi"):
             from .openai_compat import OpenAIProvider
             default_url = self._COMPAT_URLS.get(name, "https://api.openai.com/v1")
-            default_model = self._COMPAT_MODELS.get(name, "gpt-4o-mini")
+            default_model = self._COMPAT_MODELS.get(
+                name, "gpt-4o-mini" if name == "openai" else "default"
+            )
             # `LLMRouter(provider="openrouter")` is constructed with no key in the
             # common path, so read the documented env var here instead of sending
             # an empty bearer and 401-ing on the first call.

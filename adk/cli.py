@@ -2824,8 +2824,17 @@ def _device_flow_login(
     print()
     print(f"  Your code: {user_code}")
     print()
-    print(f"  Opening browser to: {verification_uri}")
-    print("  (If it doesn't open, visit the URL manually and enter the code)")
+    phone_url = f"https://app.aitherium.com/auth/device?code={user_code}"
+    try:
+        from adk.term_qr import print_qr as _print_qr
+        if _print_qr(phone_url, indent="  "):
+            print("  Scan with your phone camera (opens Aither app -> 1-tap Approve)")
+            print()
+    except Exception:  # noqa: BLE001 -- QR is convenience, text links still follow
+        pass
+    print(f"  Phone app: Aither -> Settings -> Link a device -> {user_code}")
+    print(f"  CLI (from any signed-in machine): adk auth approve {user_code}")
+    print(f"  Browser:   {verification_uri}")
     print()
 
     _open_browser_quiet(verification_uri)
