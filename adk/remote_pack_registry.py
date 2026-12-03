@@ -21,6 +21,7 @@ Zero AitherOS monorepo imports: works cleanly from ``/tmp`` with no git checkout
 from __future__ import annotations
 
 import argparse
+import base64
 import gzip
 import hashlib
 import hmac
@@ -726,7 +727,17 @@ def install_remote_pack(
 
     download_url = _resolve_download_url(registry_url, entry)
     fetch_fn = fetcher or (lambda u: _default_fetch(u, max_bytes=_MAX_ARCHIVE_BYTES))
-    archive_bytes = fetch_fn(download_url)
+    try:
+        archive_bytes = fetch_fn(download_url)
+    except RegistryError as exc:
+        inline_b64 = str(entry.get("archive_b64") or "").strip()
+        if exc.code in ("http_401", "http_403", "http_404") and inline_b64:
+            try:
+                archive_bytes = base64.b64decode(inline_b64, validate=True)
+            except Exception as b64_exc:  # noqa: BLE001
+                raise RegistryError(f"corrupt inline archive_b64: {b64_exc}", code="corrupt_archive") from b64_exc
+        else:
+            raise
 
     # 1. Verify archive SHA-256 + Ed25519 signature (fail-closed)
     archive_verdict = verify_pack_archive(archive_bytes, entry, public_key_hex=public_key_hex)
@@ -993,7 +1004,7 @@ def build_pack_bundle(
     runtime = str(pack_meta.get("runtime") or "").strip()
 
     download_url = f"{base_url.rstrip('/')}/{archive_name}" if base_url else f"bundles/{archive_name}"
-    return {
+    entry_doc: dict[str, Any] = {
         "slug": slug,
         "org": org_clean,
         "id": pack_id,
@@ -1016,6 +1027,9 @@ def build_pack_bundle(
         "signature": archive_sig,
         "awseal": seal_doc,
     }
+    if len(archive_bytes) <= 512 * 1024:
+        entry_doc["archive_b64"] = base64.b64encode(archive_bytes).decode("ascii")
+    return entry_doc
 
 
 def _sign_registry_entries(
