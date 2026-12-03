@@ -235,6 +235,47 @@ def _awnode_list() -> "tuple[list[Addon], str]":
     return rows, ""
 
 
+def _registry_list(url: str | None = None, public_key_hex: str | None = None) -> "tuple[list[Addon], str]":
+    """Signed remote pack registry (developer.aitherium.com/api/packs/registry.json)."""
+    from adk.addon_lock import lookup
+    from adk.remote_pack_registry import RegistryError, search_registry
+
+    try:
+        entries = search_registry("", url=url, public_key_hex=public_key_hex)
+    except RegistryError as exc:
+        return [], exc.message
+    except Exception as exc:  # noqa: BLE001
+        return [], f"{type(exc).__name__}: {exc}"
+
+    rows: list[Addon] = []
+    for entry in entries:
+        slug = str(entry.get("slug") or "")
+        pid = str(entry.get("id") or "")
+        if not slug or not pid:
+            continue
+        rows.append(
+            Addon(
+                kind="registry",
+                id=slug,
+                version=str(entry.get("version") or ""),
+                summary=str(entry.get("summary") or entry.get("name") or ""),
+                trust=str(entry.get("trust") or "community"),
+                source="registry",
+                installed=lookup(pid, "library") is not None,
+                extra={
+                    "id": pid,
+                    "org": entry.get("org"),
+                    "license": entry.get("license"),
+                    "tags": list(entry.get("tags") or []),
+                    "tools": list(entry.get("tools") or []),
+                    "sha256": entry.get("sha256"),
+                    "download_url": entry.get("download_url"),
+                },
+            )
+        )
+    return rows, ""
+
+
 _LISTERS = {"awpack": _awpack_list, "library": _library_list, "awnode-ext": _awnode_list}
 
 
@@ -244,10 +285,18 @@ def _source(kind: str) -> "tuple[list[Addon], str]":
 
 def _matches(a: Addon, q: str) -> bool:
     tags = [str(t) for t in a.extra.get("tags", []) or []]
-    return any(q in h.lower() for h in (a.id, a.summary, *tags))
+    tools = [str(t) for t in a.extra.get("tools", []) or []]
+    bare_id = str(a.extra.get("id") or "")
+    return any(q in h.lower() for h in (a.id, bare_id, a.summary, *tags, *tools))
 
 
-def search(query: str, kinds: "tuple[str, ...]" = SOURCES) -> "tuple[list[Addon], dict]":
+def search(
+    query: str,
+    kinds: "tuple[str, ...]" = SOURCES,
+    *,
+    registry_url: str | None = None,
+    public_key_hex: str | None = None,
+) -> "tuple[list[Addon], dict]":
     """Every add-on whose id/summary/tags contain *query*, across *kinds*.
 
     Returns (hits, {kind: why-unavailable}) -- a source that could not answer is named,
@@ -259,11 +308,23 @@ def search(query: str, kinds: "tuple[str, ...]" = SOURCES) -> "tuple[list[Addon]
     for kind in kinds:
         if kind == "skill":
             rows, why = _skills_list()
+        elif kind == "registry":
+            rows, why = _registry_list(url=registry_url, public_key_hex=public_key_hex)
         else:
             rows, why = _source(kind)
         if why and not rows:
             down[kind] = why
         hits.extend(a for a in rows if not q or _matches(a, q))
+    if "registry" not in kinds and "library" in kinds:
+        reg_rows, reg_why = _registry_list(url=registry_url, public_key_hex=public_key_hex)
+        if reg_rows:
+            seen_slugs = {a.id for a in hits}
+            for a in reg_rows:
+                if a.id not in seen_slugs and (not q or _matches(a, q)):
+                    hits.append(a)
+                    seen_slugs.add(a.id)
+        elif reg_why and (registry_url or os.environ.get("AITHER_PACK_REGISTRY_URL") or not hits):
+            down["registry"] = reg_why
     return hits, down
 
 
@@ -492,14 +553,48 @@ def install_remote_skill(ref: str, *, target: str = "claude", replace: bool = Fa
     return Result(True, "skill", name, f"installed to {dest} from {url}", row)
 
 
-def install(ref: str, *, replace: bool = False, allow_community: bool = False) -> Result:
+def install(
+    ref: str,
+    *,
+    replace: bool = False,
+    allow_community: bool = False,
+    registry_url: str | None = None,
+    public_key_hex: str | None = None,
+    dest_dir: str | Path | None = None,
+) -> Result:
     """Resolve *ref* and install it through its own brick; records the lock row.
+
+    Remote signed registry slugs (``<org>/<pack>``, e.g. ``aitherium/smb-invoicing``)
+    are verified fail-closed via ``awseal`` Ed25519 + SHA-256 and require zero local
+    git checkout.
 
     A community add-on (nobody here reviewed it) needs ``allow_community`` -- an explicit
     ``community:<listing>`` id is that consent.
     """
     if is_remote_skill(ref):
         return install_remote_skill(ref, replace=replace, allow_community=allow_community)
+    from adk.remote_pack_registry import RegistryError, install_remote_pack, is_remote_slug
+    if is_remote_slug(ref):
+        try:
+            info = install_remote_pack(
+                ref,
+                dest_dir=dest_dir,
+                url=registry_url,
+                public_key_hex=public_key_hex,
+                replace=replace,
+                allow_community=allow_community,
+            )
+        except RegistryError as exc:
+            return Result(False, "library", ref, exc.message)
+        clear_cache()
+        return Result(
+            True,
+            "library",
+            info["id"],
+            f"installed {info['slug']} v{info['version']} to {info['dest']} (awseal verified)",
+            info.get("record"),
+            next=f"adk pack enable {info['id']}",
+        )
     kind, aid = _split(ref)
     if kind == "skill":
         return install_skill(aid, replace=replace)

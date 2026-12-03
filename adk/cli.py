@@ -13775,10 +13775,15 @@ def _cmd_pack(args) -> int:
 
     if sub == "search":
         query = getattr(args, "query", "") or ""
-        # One resolver across awpack, Library and awnode ext (adk.addons): what search
-        # shows is exactly what `adk pack install <id>` will find, in the same order.
+        # One resolver across awpack, Library, signed remote registry and awnode ext (adk.addons):
+        # what search shows is exactly what `adk pack install <id>` will find, in the same order.
         from adk import addons as _addons
-        hits, down = _addons.search(query)
+        search_kw = {}
+        if getattr(args, "registry_url", None):
+            search_kw["registry_url"] = args.registry_url
+        if getattr(args, "public_key", None):
+            search_kw["public_key_hex"] = args.public_key
+        hits, down = _addons.search(query, **search_kw)
         if getattr(args, "json_output", False):
             print(json.dumps({"query": query, "count": len(hits),
                               "packs": [a.to_dict() for a in hits],
@@ -13890,6 +13895,21 @@ def _cmd_pack(args) -> int:
             print(f"Pack installed from {Path(pack_id).name} to {target}")
             print("Restart `adk mcp serve` to load new tools.")
             return 0
+
+        from adk.remote_pack_registry import is_remote_slug
+        if is_remote_slug(pack_id):
+            from adk import addons as _addons
+            return _print_addon_result(
+                _addons.install(
+                    pack_id,
+                    replace=bool(getattr(args, "replace", False)),
+                    allow_community=bool(getattr(args, "allow_community", False)),
+                    registry_url=getattr(args, "registry_url", None),
+                    public_key_hex=getattr(args, "public_key", None),
+                    dest_dir=getattr(args, "dest", None),
+                ),
+                as_json=bool(getattr(args, "json_output", False)),
+            )
 
         if not getattr(args, "library_only", False):
             # One resolver for every surface: awpack -> Library -> awnode ext (adk.addons).
@@ -14669,8 +14689,34 @@ def _community_headers() -> dict:
 def _cmd_pack_publish(args, genesis_url: str) -> int:
     """`adk pack publish <dir>`: build -> community submit -> bundle upload.
 
+    With ``--registry-out DIR``, packages and ``awseal``-signs the pack directly
+    into a static/API Pack Registry directory (``registry.json`` + ``bundles/``).
+
     Exit 0 only when the listing exists AND its bundle uploaded; any non-2xx is 1.
     """
+    registry_out = getattr(args, "registry_out", None)
+    if registry_out:
+        from adk.remote_pack_registry import RegistryError, publish_pack_to_registry
+
+        try:
+            entry = publish_pack_to_registry(
+                args.pack_dir,
+                registry_out,
+                org=getattr(args, "org", None) or "aitherium",
+                base_url=getattr(args, "base_url", None)
+                or "https://developer.aitherium.com/api/packs/bundles",
+                key_path=getattr(args, "key", None),
+            )
+        except RegistryError as exc:
+            print(f"NOT published [{exc.code}]: {exc.message}")
+            return 1
+        print(
+            f"published {entry['slug']} v{entry['version']} -> {Path(registry_out) / 'registry.json'} "
+            f"(sha256 {entry['sha256'][:16]}..., awseal signed)"
+        )
+        print(f"Install anywhere with: adk pack install {entry['slug']}")
+        return 0
+
     from adk import pack_author
     from adk.community_publish import CommunityError, publish_bundle
 
@@ -17668,14 +17714,24 @@ def _register_commands(sub):
     pack_search_p = pack_sub.add_parser("search", help="Search packs by name, description, or tags")
     pack_search_p.add_argument("query", nargs="?", default="",
                                help="Search query (empty: every add-on)")
+    pack_search_p.add_argument("--registry-url", dest="registry_url", default=None,
+                               help="Signed registry.json URL (default: AITHER_PACK_REGISTRY_URL)")
+    pack_search_p.add_argument("--public-key", dest="public_key", default=None,
+                               help="Expected awseal Ed25519 public key hex")
     pack_search_p.add_argument("--json", dest="json_output", action="store_true", help="JSON output")
     pack_install_p = pack_sub.add_parser(
-        "install", help="Install a tool pack (a bought listing: community:<listing-id>; "
-                        "a local bundle: <path>.tar.gz)")
+        "install", help="Install a pack (<org>/<pack> from signed registry, "
+                        "community:<listing-id>, or a local <path>.tar.gz)")
     pack_install_p.add_argument("pack_id",
-                                help="Pack ID (resolved across awpack, Library, awnode ext), "
-                                     "<kind>:<id> (awpack:, library:, ext:, skill:), "
-                                     "community:<listing-id>, or a .tar.gz bundle path")
+                                help="Remote slug (<org>/<pack>, e.g. aitherium/smb-invoicing), "
+                                     "Pack ID (awpack/Library/awnode ext), "
+                                     "<kind>:<id>, community:<listing-id>, or a .tar.gz bundle path")
+    pack_install_p.add_argument("--registry-url", dest="registry_url", default=None,
+                                help="Signed registry.json URL (default: AITHER_PACK_REGISTRY_URL)")
+    pack_install_p.add_argument("--public-key", dest="public_key", default=None,
+                                help="Expected awseal Ed25519 public key hex")
+    pack_install_p.add_argument("--dest", dest="dest", default=None,
+                                help="Install root directory (default: ~/.aitheros/packs)")
     pack_install_p.add_argument("--allow-community", action="store_true",
                                 help="Install a community pack nobody at Aitherium reviewed")
     pack_install_p.add_argument("--replace", action="store_true",
@@ -17789,6 +17845,15 @@ def _register_commands(sub):
     pack_pub_p.add_argument("--subscription-cents", type=int, default=0,
                             help="Monthly price in cents (default 0)")
     pack_pub_p.add_argument("-o", "--output", default=None, help="Build output directory")
+    pack_pub_p.add_argument("--registry-out", dest="registry_out", default=None,
+                            help="Build & awseal-sign directly into a registry directory (registry.json + bundles/)")
+    pack_pub_p.add_argument("--org", default="aitherium",
+                            help="Publisher org slug for --registry-out (default: aitherium)")
+    pack_pub_p.add_argument("--base-url", dest="base_url",
+                            default="https://developer.aitherium.com/api/packs/bundles",
+                            help="Bundle download base URL for --registry-out")
+    pack_pub_p.add_argument("--key", default=None,
+                            help="awseal Ed25519 private key path for --registry-out")
     pack_pub_p.add_argument("--dry-run", action="store_true", help="Build only; submit nothing")
 
     # adk fleet — create & manage agents across runtimes (local | managed | hosted | cloud-run)

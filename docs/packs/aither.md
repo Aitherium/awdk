@@ -46,5 +46,5 @@ skills/memory-recall.md
 
 ---
 
-sha256 `f22969f643b2a1ac82476209a50b1b86bd213a37707c65117d019ed831eeb9b8`  
+sha256 `867d954c1a580930fc2b72f99f84641b4b3ffa83fd596f0ba590239e7187f232`  
 Built from `v4.1.0` (adk 4.1.0). [All packs](../packs.md)
