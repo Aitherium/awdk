@@ -42,6 +42,11 @@ final class AitherSay {
 
     private final Context ctx;
     private final ExecutorService fetcher = Executors.newFixedThreadPool(3);
+    private final ExecutorService streamPlayer = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "aither-say-stream");
+        t.setDaemon(true);
+        return t;
+    });
     private volatile int gen;
     private volatile MediaPlayer playing;
     /** Is Aither talking on this phone right now? Process-wide (one voice), so the floating
@@ -109,8 +114,19 @@ final class AitherSay {
         int at = gen;
         new Thread(() -> {
             if (at != gen) return;
-            if (!play(at, audio) && at == gen && l != null) l.onUnavailable();
+            if (!play(at, audio, 1.0f) && at == gen && l != null) l.onUnavailable();
         }, "aither-say-mesh").start();
+    }
+
+    /** Enqueue pre-rendered Omni-Duplex audio (backchannels + streaming TTS chunks) in strict FIFO order. */
+    void enqueueAudio(byte[] audio, float volume) {
+        if (audio == null || audio.length < 32) return;
+        int at = gen;
+        float vol = Math.max(0.1f, Math.min(1.0f, volume));
+        streamPlayer.execute(() -> {
+            if (at != gen) return;
+            play(at, audio, vol);
+        });
     }
 
     void stop() {
@@ -124,6 +140,7 @@ final class AitherSay {
     void shutdown() {
         stop();
         fetcher.shutdownNow();
+        streamPlayer.shutdownNow();
     }
 
     private byte[] fetch(String line) {
@@ -162,6 +179,10 @@ final class AitherSay {
     }
 
     private boolean play(int at, byte[] audio) {
+        return play(at, audio, 1.0f);
+    }
+
+    private boolean play(int at, byte[] audio, float volume) {
         boolean ogg = audio.length > 4 && audio[0] == 'O' && audio[1] == 'g' && audio[2] == 'g' && audio[3] == 'S';
         File f = new File(ctx.getCacheDir(), ogg ? "aither-say.ogg" : "aither-say.wav");
         try (FileOutputStream o = new FileOutputStream(f)) {
@@ -175,6 +196,7 @@ final class AitherSay {
             m.setAudioAttributes(new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ASSISTANT)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
+            m.setVolume(volume, volume);
             m.setDataSource(f.getPath());
             m.setOnCompletionListener(x -> done.countDown());
             m.setOnErrorListener((x, w, e) -> { done.countDown(); return true; });

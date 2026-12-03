@@ -8,9 +8,14 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -51,6 +56,7 @@ import java.util.Map;
  */
 public class WearActivity extends Activity {
     private static final int ASK_MIC = 1;
+    private static final int ASK_OMNI_MIC = 2;
     private static final String LAT = "AitherWearLat";
     static final String TALK_ALIAS = "com.aitherium.aither.TalkToAither";
 
@@ -60,6 +66,9 @@ public class WearActivity extends Activity {
     private SharedPreferences prefs;
     private LinearLayout col;
     private ScrollView scroll;
+    private volatile boolean omniActive;
+    private volatile OmniDuplex.Session omniSession;
+    private volatile AudioRecord omniRec;
     /** Bumped on every screen change, so a late answer for an old screen is dropped. */
     private volatile int screen;
     private boolean home = true;
@@ -409,6 +418,9 @@ public class WearActivity extends Activity {
                 ask(q[1], q[2].isEmpty() ? agent() : q[2]);
             });
         }
+        if (mesh.directPaired()) {
+            button("⚡ Omni Rant", true, v -> omniRantScreen());
+        }
         button("Mesh & posture  ›", false, v -> meshScreen());
 
         label("Waiting for you");
@@ -535,6 +547,9 @@ public class WearActivity extends Activity {
     /** AitherMesh target picker, live node status, posture switcher, and hub pairing on the wrist. */
     private void meshScreen() {
         int at = clear(false);
+        if (mesh.directPaired()) {
+            button("⚡ Omni Rant (awzeal-core)", true, v -> omniRantScreen());
+        }
         label("Voice target");
         String cur = mesh.target();
         for (String[] t : WearMesh.TARGETS) {
@@ -580,7 +595,7 @@ public class WearActivity extends Activity {
         }
         label("Pair mesh hub");
         EditText hubIn = new EditText(this);
-        hubIn.setHint("https://100.64.0.38:9448");
+        hubIn.setHint("https://100.64.0.1:9448");
         hubIn.setText(mesh.hub());
         hubIn.setTextColor(th.ink);
         hubIn.setHintTextColor(th.faint);
@@ -874,6 +889,7 @@ public class WearActivity extends Activity {
 
     /** End the conversation: the mic closes, the voice stops, the next Talk starts fresh. */
     private void endConversation(String why) {
+        stopOmniRant();
         WearMic m = mic;
         mic = null;
         if (m != null) m.cancel();
@@ -1023,9 +1039,142 @@ public class WearActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
+        if (code == ASK_OMNI_MIC && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            omniRantScreen();
+            return;
+        }
         if (code == ASK_MIC && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED && !home) {
             talk();
         }
+    }
+
+    /** Subtle 18ms wrist haptic pulse for backchannels / mid-rant actionable detections. */
+    private void hapticTick(int ms) {
+        try {
+            Vibrator v = getSystemService(Vibrator.class);
+            if (v != null && v.hasVibrator()) {
+                v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE));
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /** Full-duplex Omni Rant screen on Wear OS streaming PCM16 to awzeal-core via Mesh TLS. */
+    private void omniRantScreen() {
+        stopOmniRant();
+        voice.stop();
+        int at = clear(false);
+        TextView hdr = line("⚡ OMNI RANT", 12, th.accent);
+        hdr.setTypeface(Typeface.create("monospace", Typeface.BOLD));
+        TextView status = line("Connecting to awzeal-core…", 13, th.dim);
+        TextView heard = line("", 14, th.ink);
+        TextView reply = line("", 14, th.ink);
+        if (!mesh.directPaired()) {
+            status.setText("Pair a direct AitherMesh hub token in Mesh & posture first.");
+            button("Mesh setup", true, v -> meshScreen());
+            button("Back", false, v -> render());
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            status.setText("Aither needs the microphone for Omni Rant.");
+            requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, ASK_OMNI_MIC);
+            button("Back", false, v -> render());
+            return;
+        }
+        button("Stop Rant", true, v -> { stopOmniRant(); render(); });
+        omniActive = true;
+        voice.begin(new WearVoice.Progress() {
+            @Override public void speaking(WearFeed.Sentence s, int upTo) {}
+            @Override public void started() {}
+            @Override public void done() {}
+        });
+        new Thread(() -> {
+            try {
+                OmniDuplex.Session sess = mesh.openOmniDuplex(new OmniDuplex.Listener() {
+                    @Override public void onReady(String sessionId, boolean omniMode) {
+                        onUi(at, () -> { status.setText("Live · rant freely"); hapticTick(18); });
+                    }
+                    @Override public void onPartial(String text) {
+                        if (text != null && !text.isEmpty()) onUi(at, () -> heard.setText("🎙 " + text));
+                    }
+                    @Override public void onFinal(String text) {
+                        if (text != null && !text.isEmpty()) onUi(at, () -> heard.setText("✓ " + text));
+                    }
+                    @Override public void onBackchannel(String phrase, byte[] wav, boolean cached) {
+                        onUi(at, () -> {
+                            hapticTick(18);
+                            if (phrase != null && !phrase.isEmpty()) status.setText("👂 " + phrase);
+                            if (wav != null && wav.length > 32) {
+                                String ph = phrase == null ? "" : phrase;
+                                voice.addPreRendered(new WearFeed.Sentence(0, ph.length(), 0, ph, ph), wav);
+                            }
+                        });
+                    }
+                    @Override public void onIntent(String type, String text, String decision, boolean actionable) {
+                        if (actionable) onUi(at, () -> { hapticTick(28); status.setText("⚡ Acting on rant…"); });
+                    }
+                    @Override public void onTtsChunk(String text, byte[] wav) {
+                        onUi(at, () -> {
+                            if (text != null && !text.isEmpty()) {
+                                String prev = reply.getText().toString();
+                                reply.setText(prev.isEmpty() ? text : (prev + " " + text));
+                            }
+                            if (wav != null && wav.length > 32) {
+                                String t = text == null ? "" : text;
+                                voice.addPreRendered(new WearFeed.Sentence(0, t.length(), 0, t, Talk.spoken(t)), wav);
+                            }
+                        });
+                    }
+                    @Override public void onSelfCorrection(String text) {
+                        onUi(at, () -> status.setText("↻ self-correcting…"));
+                    }
+                    @Override public void onError(String message) {
+                        onUi(at, () -> { status.setText("Error: " + message); stopOmniRant(); });
+                    }
+                    @Override public void onClosed() {
+                        onUi(at, () -> { if (omniActive) { status.setText("Disconnected"); stopOmniRant(); } });
+                    }
+                });
+                omniSession = sess;
+                int minBuf = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                AudioRecord rec = new AudioRecord(
+                        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                        16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf, 4096));
+                if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                    rec.release();
+                    throw new java.io.IOException("mic init failed");
+                }
+                omniRec = rec;
+                rec.startRecording();
+                byte[] chunk = new byte[1024];
+                while (omniActive && at == screen && sess.isOpen()) {
+                    int n = rec.read(chunk, 0, chunk.length);
+                    if (n > 0) {
+                        byte[] frame = (n == chunk.length) ? chunk : java.util.Arrays.copyOf(chunk, n);
+                        sess.sendAudioPcm16(frame);
+                    } else if (n < 0) {
+                        break;
+                    }
+                }
+            } catch (Exception e) {
+                onUi(at, () -> {
+                    status.setText("Omni Rant: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+                    stopOmniRant();
+                });
+            }
+        }, "wear-omni-mic").start();
+    }
+
+    private void stopOmniRant() {
+        omniActive = false;
+        AudioRecord r = omniRec;
+        omniRec = null;
+        if (r != null) {
+            try { r.stop(); } catch (Exception ignored) {}
+            try { r.release(); } catch (Exception ignored) {}
+        }
+        OmniDuplex.Session s = omniSession;
+        omniSession = null;
+        if (s != null) s.close();
     }
 
     private void typed(int at) {

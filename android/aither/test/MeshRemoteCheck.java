@@ -69,6 +69,17 @@ public final class MeshRemoteCheck {
         eq("plain not mesh", r4.meshRelevant, false);
         eq("plain node", r4.node, "");
 
+        MeshRemote.IntentRoute r5 = MeshRemote.routeIntent("Check GPU status on awnix0");
+        eq("awnix0 route", r5.node, "awnix0");
+        eq("awnix0 mesh", r5.meshRelevant, true);
+        eq("awnix0 alias", MeshRemote.normalizeNode("5070", "auto"), "awnix0");
+
+        // Omni-Duplex WSS URL builder (strict private mesh boundary)
+        eq("omni wss ok", MeshRemote.omniWsUrl("https://100.64.0.1:9448", "AbCdEf0123456789"),
+                "wss://100.64.0.1:9448/ws/omni/duplex?token=AbCdEf0123456789");
+        eq("omni wss public refused", MeshRemote.omniWsUrl("https://evil.example:9448", "AbCdEf0123456789"), "");
+        eq("omni wss short token refused", MeshRemote.omniWsUrl("https://100.64.0.2:9449", "bad"), "");
+
         // JSON builders
         eq("chat body", MeshRemote.chatBody("hi \"there\"", "spark", true),
                 "{\"text\":\"hi \\\"there\\\"\",\"node\":\"dgx-spark\",\"speak\":true}");

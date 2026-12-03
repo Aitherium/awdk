@@ -72,6 +72,7 @@ public class MeshActivity extends Activity {
             {"auto", "Auto (best online mesh node)"},
             {"dgx-spark", "DGX Spark (GB10)"},
             {"pc", "PC 5090"},
+            {"awnix0", "awnix0 (5070)"},
             {"optiplex", "OptiPlex"},
             {"phone", "This phone (offline Bonsai 1.7B)"},
         };
@@ -111,8 +112,8 @@ public class MeshActivity extends Activity {
         col.addView(Ui.section(this, "Mesh hub pairing"));
         LinearLayout pairCard = Ui.card(this);
         pairCard.addView(Ui.note(this, "Press Win+Shift+V on DGX Spark to show a pairing QR, or paste the hub URL and token below."));
-        hubInput = field("Primary hub (e.g. https://100.64.0.38:9448)", mesh.primaryHub(), false);
-        fallbackInput = field("Fallback hub (e.g. https://100.64.0.46:9449)", mesh.fallbackHub(), false);
+        hubInput = field("Primary hub (e.g. https://100.64.0.1:9448)", mesh.primaryHub(), false);
+        fallbackInput = field("Fallback hub (e.g. https://100.64.0.2:9449)", mesh.fallbackHub(), false);
         tokenInput = field("Mesh bearer token (or paste full QR URL)", mesh.token(), true);
         pairCard.addView(hubInput);
         pairCard.addView(fallbackInput);

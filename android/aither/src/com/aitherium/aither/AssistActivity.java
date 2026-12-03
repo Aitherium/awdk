@@ -6,6 +6,9 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -32,6 +35,7 @@ import java.util.Locale;
  */
 public class AssistActivity extends Activity {
     private static final int ASK_MIC = 3;
+    private static final int ASK_OMNI_MIC = 4;
     /**
      * A question handed over by AitherFunctionService (Gemini's askAither), asked on open.
      * Held in this process, not in an intent extra: this activity is exported (the ASSIST
@@ -66,9 +70,13 @@ public class AssistActivity extends Activity {
     private EditText input;
     private Button send;
     private Button mic;
+    private Button omniBtn;
     private CheckBox speak;
     private volatile boolean busy;
     private boolean listening;
+    private volatile boolean omniActive;
+    private volatile OmniDuplex.Session omniSession;
+    private volatile AudioRecord omniRec;
     /** On screen: an answer that lands after the person left is shown, not spoken. */
     private boolean resumed;
     private String lastAnswer = "";
@@ -112,7 +120,8 @@ public class AssistActivity extends Activity {
                 {"phone", "Phone"},
                 {"auto", "Mesh"},
                 {"dgx-spark", "Spark"},
-                {"pc", "PC"},
+                {"pc", "5090"},
+                {"awnix0", "5070"},
             };
             for (String[] pk : picks) {
                 Button chip = new Button(this);
@@ -215,6 +224,21 @@ public class AssistActivity extends Activity {
             if (!on && voice != null) voice.stop();
         });
         col.addView(speak);
+        if (mesh != null && mesh.allowed()) {
+            omniBtn = new Button(this);
+            omniBtn.setText("⚡ Omni Rant: OFF");
+            omniBtn.setAllCaps(false);
+            omniBtn.setTextColor(Ui.ACCENT);
+            omniBtn.setBackground(Ui.round(this, Ui.CARD, Ui.RADIUS_SM, Ui.LINE));
+            omniBtn.setMinimumHeight(0);
+            omniBtn.setMinHeight(0);
+            omniBtn.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
+            omniBtn.setOnClickListener(v -> toggleOmniRant());
+            LinearLayout.LayoutParams omniLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            omniLp.topMargin = Ui.dp(this, 6);
+            col.addView(omniBtn, omniLp);
+        }
         Button picture = new Button(this); // "what's in this picture?" (DescribeActivity)
         picture.setText("Ask about a picture");
         picture.setAllCaps(false);
@@ -395,21 +419,158 @@ public class AssistActivity extends Activity {
         }
         if (busy) return;
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, ASK_MIC);
+            askMicPermission(ASK_MIC);
             return;
         }
         listen();
     }
 
+    private void askMicPermission(int code) {
+        requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, code);
+    }
+
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
+        if (code == ASK_OMNI_MIC) {
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+                startOmniRant();
+            } else {
+                note("Omni Rant needs microphone permission.");
+            }
+            return;
+        }
         if (code != ASK_MIC) return;
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
             listen();
         } else {
             note("Without the microphone you can still type your question.");
         }
+    }
+
+    private void toggleOmniRant() {
+        if (omniActive) {
+            stopOmniRant();
+            return;
+        }
+        if (mesh == null || !mesh.directPaired()) {
+            note("Pair your AitherMesh hub token in Nodes first to stream Omni Rant to awzeal-core.");
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            askMicPermission(ASK_OMNI_MIC);
+            return;
+        }
+        startOmniRant();
+    }
+
+    private void startOmniRant() {
+        stopOmniRant();
+        if (voice != null) voice.stop();
+        if (listening && recognizer != null) {
+            recognizer.cancel();
+            doneListening();
+        }
+        omniActive = true;
+        if (omniBtn != null) omniBtn.setText("⚡ Omni Rant: CONNECTING…");
+        new Thread(() -> {
+            try {
+                OmniDuplex.Session sess = mesh.openOmniDuplex(new OmniDuplex.Listener() {
+                    @Override public void onReady(String sessionId, boolean omniMode) {
+                        main.post(() -> {
+                            if (omniBtn != null && omniActive) omniBtn.setText("⚡ Omni Rant: LIVE (tap to stop)");
+                            note("⚡ Omni-Duplex live (" + sessionId + ") — rant freely, Aither listens in parallel.");
+                        });
+                    }
+                    @Override public void onPartial(String text) {
+                        if (text == null || text.isEmpty()) return;
+                        main.post(() -> { if (targetBar != null) targetBar.setText("🎙 " + text); });
+                    }
+                    @Override public void onFinal(String text) {
+                        if (text == null || text.isEmpty()) return;
+                        main.post(() -> note("You: " + text));
+                    }
+                    @Override public void onBackchannel(String phrase, byte[] wav, boolean cached) {
+                        main.post(() -> {
+                            if (targetBar != null && phrase != null && !phrase.isEmpty()) {
+                                targetBar.setText("👂 Aither: " + phrase);
+                            }
+                            if (resumed && speak.isChecked() && voice != null && wav != null && wav.length > 32) {
+                                voice.enqueueAudio(wav, 0.72f);
+                            }
+                        });
+                    }
+                    @Override public void onTtsChunk(String text, byte[] wav) {
+                        main.post(() -> {
+                            if (text != null && !text.isEmpty()) {
+                                lastAnswer = text;
+                                note("Aither: " + text);
+                            }
+                            if (resumed && speak.isChecked() && voice != null && wav != null && wav.length > 32) {
+                                voice.enqueueAudio(wav, 1.0f);
+                            }
+                        });
+                    }
+                    @Override public void onSelfCorrection(String text) {
+                        main.post(() -> {
+                            if (targetBar != null) targetBar.setText("↻ self-correcting…");
+                            if (text != null && !text.isEmpty()) note("Aither (corrected): " + text);
+                        });
+                    }
+                    @Override public void onError(String message) {
+                        main.post(() -> {
+                            note("Omni Rant error: " + message);
+                            stopOmniRant();
+                        });
+                    }
+                    @Override public void onClosed() {
+                        main.post(() -> { if (omniActive) stopOmniRant(); });
+                    }
+                });
+                omniSession = sess;
+                int minBuf = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                int bufBytes = Math.max(minBuf, 4096);
+                AudioRecord rec = new AudioRecord(
+                        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                        16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufBytes);
+                if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                    rec.release();
+                    throw new java.io.IOException("microphone init failed");
+                }
+                omniRec = rec;
+                rec.startRecording();
+                byte[] chunk = new byte[1024]; // 32ms @ 16kHz PCM16
+                while (omniActive && sess.isOpen()) {
+                    int n = rec.read(chunk, 0, chunk.length);
+                    if (n > 0) {
+                        byte[] frame = (n == chunk.length) ? chunk : java.util.Arrays.copyOf(chunk, n);
+                        sess.sendAudioPcm16(frame);
+                    } else if (n < 0) {
+                        break;
+                    }
+                }
+            } catch (Exception e) {
+                main.post(() -> {
+                    if (omniActive) note("Omni Rant failed: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+                    stopOmniRant();
+                });
+            }
+        }, "aither-omni-mic").start();
+    }
+
+    private void stopOmniRant() {
+        omniActive = false;
+        AudioRecord r = omniRec;
+        omniRec = null;
+        if (r != null) {
+            try { r.stop(); } catch (Exception ignored) {}
+            try { r.release(); } catch (Exception ignored) {}
+        }
+        OmniDuplex.Session s = omniSession;
+        omniSession = null;
+        if (s != null) s.close();
+        if (omniBtn != null) omniBtn.setText("⚡ Omni Rant: OFF");
+        refreshTargetBar();
     }
 
     private Intent speechIntent() {
@@ -558,6 +719,7 @@ public class AssistActivity extends Activity {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        stopOmniRant();
         // out of view: stop listening (nothing half-heard is asked) and stop talking
         if (listening && recognizer != null) {
             recognizer.cancel();
@@ -568,6 +730,7 @@ public class AssistActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopOmniRant();
         if (recognizer != null) recognizer.destroy();
         if (voice != null) voice.shutdown();
         super.onDestroy();

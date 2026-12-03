@@ -19,14 +19,15 @@ import java.util.regex.Pattern;
  * - Target nodes and model postures are closed allowlists.
  */
 final class MeshRemote {
-    static final String DEFAULT_PRIMARY_HUB = "https://100.64.0.38:9448";
-    static final String DEFAULT_FALLBACK_HUB = "https://100.64.0.46:9449";
+    static final String DEFAULT_PRIMARY_HUB = "https://100.64.0.1:9448";
+    static final String DEFAULT_FALLBACK_HUB = "https://100.64.0.2:9449";
 
     /** Target ids for mesh routing: {id, label}. */
     static final String[][] NODES = {
         {"auto", "Auto (mesh)"},
         {"dgx-spark", "DGX Spark"},
         {"pc", "PC 5090"},
+        {"awnix0", "awnix0 (5070)"},
         {"optiplex", "OptiPlex"},
     };
 
@@ -80,6 +81,7 @@ final class MeshRemote {
         if (validNode(s)) return s;
         if ("spark".equals(s) || "dgx".equals(s)) return "dgx-spark";
         if ("5090".equals(s) || "desktop".equals(s)) return "pc";
+        if ("5070".equals(s) || "rtx5070".equals(s) || "rtx5070-awnix0".equals(s)) return "awnix0";
         return fallback;
     }
 
@@ -193,6 +195,7 @@ final class MeshRemote {
 
     private static final Pattern SPARK_RE = Pattern.compile("\\b(dgx|spark|dgx[- ]spark)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern PC_RE = Pattern.compile("\\b(my pc|the pc|5090|desktop|workstation|windows pc)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern AWNIX0_RE = Pattern.compile("\\b(awnix0|awnix zero|5070|rtx[- ]?5070)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern OPTI_RE = Pattern.compile("\\b(optiplex|opti)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern MESH_Q_RE = Pattern.compile(
             "\\b(aither ?mesh|mesh status|mesh nodes|which nodes|what'?s running on|posture|heavy[- ]?moe|fleet[- ]?multi|creator mode|quiet mode)\\b",
@@ -201,6 +204,13 @@ final class MeshRemote {
             "\\b(switch|set|change|put|apply|use)\\b.{0,40}\\b(fleet[- ]?multi|heavy[- ]?moe|284b|creator|quiet)\\b",
             Pattern.CASE_INSENSITIVE);
 
+    /** Normalized "wss://host:port/ws/omni/duplex?token=..." for a valid private mesh hub, else "". */
+    static String omniWsUrl(String hubUrl, String token) {
+        String norm = normalizeHubUrl(hubUrl);
+        if (norm.isEmpty() || !validToken(token)) return "";
+        return "wss://" + norm.substring("https://".length()) + "/ws/omni/duplex?token=" + token.trim();
+    }
+
     /** Inspect a spoken/typed turn for explicit mesh node or posture intent. */
     static IntentRoute routeIntent(String text) {
         if (text == null || text.trim().isEmpty()) return new IntentRoute("", "", false);
@@ -208,6 +218,7 @@ final class MeshRemote {
         String node = "";
         if (SPARK_RE.matcher(t).find()) node = "dgx-spark";
         else if (PC_RE.matcher(t).find()) node = "pc";
+        else if (AWNIX0_RE.matcher(t).find()) node = "awnix0";
         else if (OPTI_RE.matcher(t).find()) node = "optiplex";
 
         String posture = "";

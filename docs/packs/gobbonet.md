@@ -368,5 +368,5 @@ Then `pip install aither-adk aither-pack-myapp` and the pack is discovered autom
 
 ---
 
-sha256 `cd918836b70ac19a59f61de38722aa75ddc5e00aed4131a8766d5b06b2936646`  
+sha256 `7abe4ae1f9f486d0c2f0dbf19a69c9800d262f29e0aff10b03fd135293c198e6`  
 Built from `v4.1.0` (adk 4.1.0). [All packs](../packs.md)

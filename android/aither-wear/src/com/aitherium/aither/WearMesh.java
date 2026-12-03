@@ -40,6 +40,7 @@ final class WearMesh {
         {"auto", "Mesh: Auto"},
         {"dgx-spark", "DGX Spark"},
         {"pc", "PC 5090"},
+        {"awnix0", "awnix0 (5070)"},
         {"optiplex", "OptiPlex"},
     };
 
@@ -459,6 +460,23 @@ final class WearMesh {
         } finally {
             c.disconnect();
         }
+    }
+
+    /** Open a live awzeal-core Omni-Duplex WSS session against the first reachable private mesh hub. */
+    OmniDuplex.Session openOmniDuplex(OmniDuplex.Listener listener) throws IOException {
+        if (!directPaired()) {
+            throw new IOException("Pair a direct AitherMesh hub token first for Omni-Duplex.");
+        }
+        Exception last = null;
+        for (String h : hubs()) {
+            try {
+                return OmniDuplex.Session.open(h, token(), privateMeshSsl(), 6000, listener);
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        throw new IOException("No AitherMesh Omni-Duplex hub answered"
+                + (last != null && last.getMessage() != null ? ": " + last.getMessage() : ""));
     }
 
     private static SSLSocketFactory privateMeshSsl() throws Exception {
