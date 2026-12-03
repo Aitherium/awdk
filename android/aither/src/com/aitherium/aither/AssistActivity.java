@@ -77,6 +77,8 @@ public class AssistActivity extends Activity {
     private volatile boolean omniActive;
     private volatile OmniDuplex.Session omniSession;
     private volatile AudioRecord omniRec;
+    private String lastNitrousSid = "";
+    private String lastNitrousResumeTok = "";
     /** On screen: an answer that lands after the person left is shown, not spoken. */
     private boolean resumed;
     private String lastAnswer = "";
@@ -226,7 +228,7 @@ public class AssistActivity extends Activity {
         col.addView(speak);
         if (mesh != null && mesh.allowed()) {
             omniBtn = new Button(this);
-            omniBtn.setText("⚡ Omni Rant: OFF");
+            omniBtn.setText("⚡ Nitrous Rant: OFF");
             omniBtn.setAllCaps(false);
             omniBtn.setTextColor(Ui.ACCENT);
             omniBtn.setBackground(Ui.round(this, Ui.CARD, Ui.RADIUS_SM, Ui.LINE));
@@ -472,15 +474,43 @@ public class AssistActivity extends Activity {
             doneListening();
         }
         omniActive = true;
-        if (omniBtn != null) omniBtn.setText("⚡ Omni Rant: CONNECTING…");
+        if (omniBtn != null) omniBtn.setText("⚡ Nitrous Rant: CONNECTING…");
         new Thread(() -> {
             try {
                 OmniDuplex.Session sess = mesh.openOmniDuplex(new OmniDuplex.Listener() {
                     @Override public void onReady(String sessionId, boolean omniMode) {
                         main.post(() -> {
-                            if (omniBtn != null && omniActive) omniBtn.setText("⚡ Omni Rant: LIVE (tap to stop)");
-                            note("⚡ Omni-Duplex live (" + sessionId + ") — rant freely, Aither listens in parallel.");
+                            if (omniBtn != null && omniActive) omniBtn.setText("⚡ Nitrous Rant: LIVE (tap to stop)");
+                            note("⚡ awzeal-nitrous live (" + sessionId + ") — rant freely, Aither listens & probes in parallel.");
                         });
+                    }
+                    @Override public void onNitrousReady(String sessionId, String resumeToken, String dspBackend) {
+                        if (!lastNitrousSid.isEmpty() && !lastNitrousResumeTok.isEmpty()
+                                && !lastNitrousSid.equals(sessionId)) {
+                            OmniDuplex.Session cur = omniSession;
+                            if (cur != null && cur.isOpen()) {
+                                try { cur.sendResume(lastNitrousSid, lastNitrousResumeTok); } catch (Exception ignored) {}
+                            }
+                        } else if (!sessionId.isEmpty() && !resumeToken.isEmpty()) {
+                            lastNitrousSid = sessionId;
+                            lastNitrousResumeTok = resumeToken;
+                        }
+                    }
+                    @Override public void onResumed(String sessionId) {
+                        main.post(() -> {
+                            if (targetBar != null) targetBar.setText("↻ Resumed session " + sessionId);
+                        });
+                    }
+                    @Override public void onProbeAck(String tool, String summary) {
+                        main.post(() -> {
+                            if (targetBar != null) targetBar.setText("⚡ P2 " + tool + ": " + summary);
+                        });
+                    }
+                    @Override public void onApprovalRequired(String text) {
+                        main.post(() -> note("⚠ Tier-2 action held for your explicit approval: " + text));
+                    }
+                    @Override public void onTruthGated(String text) {
+                        main.post(() -> { if (targetBar != null) targetBar.setText("🛡 Truth-gated pending receipt"); });
                     }
                     @Override public void onPartial(String text) {
                         if (text == null || text.isEmpty()) return;
@@ -569,7 +599,7 @@ public class AssistActivity extends Activity {
         OmniDuplex.Session s = omniSession;
         omniSession = null;
         if (s != null) s.close();
-        if (omniBtn != null) omniBtn.setText("⚡ Omni Rant: OFF");
+        if (omniBtn != null) omniBtn.setText("⚡ Nitrous Rant: OFF");
         refreshTargetBar();
     }
 

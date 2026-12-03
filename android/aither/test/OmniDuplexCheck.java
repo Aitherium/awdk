@@ -79,6 +79,21 @@ public final class OmniDuplexCheck {
         eq("ev2 actionable", ev2.actionable, true);
         eq("ev2 unescaped", ev2.text, "fix \"awzeal\" now");
 
+        // Nitrous events: session.ready resume_token, backchannel.haptic, action.result.ack, nitrousWsUrl
+        OmniDuplex.Event ev3 = OmniDuplex.parseEvent(
+                "{\"type\":\"session.ready\",\"session_id\":\"nitrous-abc\",\"resume_token\":\"rtok_123456\",\"nitrous_mode\":true,\"dsp_backend\":\"c_native\"}");
+        eq("ev3 nitrous", ev3.nitrousMode, true);
+        eq("ev3 rtok", ev3.resumeToken, "rtok_123456");
+        eq("ev3 dsp", ev3.dspBackend, "c_native");
+
+        OmniDuplex.Event ev4 = OmniDuplex.parseEvent(
+                "{\"type\":\"backchannel.haptic\",\"pattern\":\"acting\",\"actionable\":true}");
+        eq("ev4 pattern", ev4.pattern, "acting");
+        eq("ev4 actionable", ev4.actionable, true);
+
+        eq("nitrous wss url", MeshRemote.nitrousWsUrl("https://100.64.0.1:9448", "AbCdEf0123456789"),
+                "wss://100.64.0.1:9448/ws/nitrous/duplex?token=AbCdEf0123456789");
+
         // 5. Security boundary: public host refused by Session.open
         boolean refusedPublic = false;
         try {

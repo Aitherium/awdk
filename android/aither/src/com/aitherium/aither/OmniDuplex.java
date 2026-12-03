@@ -51,28 +51,43 @@ final class OmniDuplex {
 
     private OmniDuplex() {}
 
-    /** Parsed JSON server event from /ws/omni/duplex. */
+    /** Parsed JSON server event from /ws/nitrous/duplex and /ws/omni/duplex. */
     static final class Event {
         final String type;
         final String sessionId;
+        final String resumeToken;
+        final String dspBackend;
         final String text;
         final String phrase;
         final String audioBase64;
         final String decision;
+        final String pattern;
+        final String tool;
+        final String summary;
         final boolean omniMode;
+        final boolean nitrousMode;
         final boolean cached;
         final boolean actionable;
         final boolean mmprojResident;
 
-        Event(String type, String sessionId, String text, String phrase, String audioBase64,
-              String decision, boolean omniMode, boolean cached, boolean actionable, boolean mmprojResident) {
+        Event(String type, String sessionId, String resumeToken, String dspBackend,
+              String text, String phrase, String audioBase64, String decision,
+              String pattern, String tool, String summary,
+              boolean omniMode, boolean nitrousMode, boolean cached,
+              boolean actionable, boolean mmprojResident) {
             this.type = type;
             this.sessionId = sessionId;
+            this.resumeToken = resumeToken;
+            this.dspBackend = dspBackend;
             this.text = text;
             this.phrase = phrase;
             this.audioBase64 = audioBase64;
             this.decision = decision;
+            this.pattern = pattern;
+            this.tool = tool;
+            this.summary = summary;
             this.omniMode = omniMode;
+            this.nitrousMode = nitrousMode;
             this.cached = cached;
             this.actionable = actionable;
             this.mmprojResident = mmprojResident;
@@ -91,10 +106,16 @@ final class OmniDuplex {
     /** Event callbacks invoked on the Session reader thread (callers post to UI as needed). */
     interface Listener {
         default void onReady(String sessionId, boolean omniMode) {}
+        default void onNitrousReady(String sessionId, String resumeToken, String dspBackend) {}
+        default void onResumed(String sessionId) {}
         default void onPartial(String text) {}
         default void onFinal(String text) {}
         default void onBackchannel(String phrase, byte[] wavBytes, boolean cached) {}
+        default void onHapticBackchannel(String pattern, boolean actionable) {}
         default void onIntent(String type, String text, String decision, boolean actionable) {}
+        default void onProbeAck(String tool, String summary) {}
+        default void onApprovalRequired(String text) {}
+        default void onTruthGated(String text) {}
         default void onTtsChunk(String text, byte[] wavBytes) {}
         default void onSelfCorrection(String text) {}
         default void onTurnDone() {}
@@ -213,23 +234,30 @@ final class OmniDuplex {
         return buf;
     }
 
-    /** Minimal dependency-free parser for awzeal-core Omni-Duplex JSON events. */
+    /** Minimal dependency-free parser for awzeal-nitrous / Omni-Duplex JSON events. */
     static Event parseEvent(String json) {
         if (json == null || json.isEmpty()) {
-            return new Event("", "", "", "", "", "", false, false, false, false);
+            return new Event("", "", "", "", "", "", "", "", "", "", "", false, false, false, false, false);
         }
         String type = jsonString(json, "type");
         String sid = jsonString(json, "session_id");
+        String rtok = jsonString(json, "resume_token");
+        String dsp = jsonString(json, "dsp_backend");
         String text = jsonString(json, "text");
         if (text.isEmpty()) text = jsonString(json, "corrected_text");
         String phrase = jsonString(json, "phrase");
         String b64 = jsonString(json, "audio_base64");
         String decision = jsonString(json, "decision");
+        String pattern = jsonString(json, "pattern");
+        String tool = jsonString(json, "tool");
+        String summary = jsonString(json, "summary");
         boolean omni = jsonBool(json, "omni_mode");
+        boolean nitrous = jsonBool(json, "nitrous_mode");
         boolean cached = jsonBool(json, "cached");
         boolean actionable = jsonBool(json, "actionable");
         boolean mmproj = jsonBool(json, "mmproj_resident");
-        return new Event(type, sid, text, phrase, b64, decision, omni, cached, actionable, mmproj);
+        return new Event(type, sid, rtok, dsp, text, phrase, b64, decision, pattern, tool, summary,
+                omni, nitrous, cached, actionable, mmproj);
     }
 
     /** Extract a top-level or flat JSON string field value with escape unescaping. */
@@ -354,7 +382,7 @@ final class OmniDuplex {
             SSLSocket tls = (SSLSocket) sslFactory.createSocket(raw, host, port, true);
             tls.setSoTimeout(Math.max(4000, connectTimeoutMs));
             tls.startHandshake();
-            String path = "/ws/omni/duplex?token=" + token.trim();
+            String path = "/ws/nitrous/duplex?token=" + token.trim();
             return openRawSocket(tls, host + ":" + port, path, listener);
         }
 
@@ -458,6 +486,23 @@ final class OmniDuplex {
             sendText("{\"type\":\"backchannel.warm\"}");
         }
 
+        void sendResume(String targetSessionId, String targetResumeToken) throws IOException {
+            if (targetSessionId == null || targetSessionId.isEmpty()
+                    || targetResumeToken == null || targetResumeToken.isEmpty()) return;
+            sendText("{\"type\":\"session.resume\",\"session_id\":\""
+                    + MeshRemote.jsonEscape(targetSessionId)
+                    + "\",\"resume_token\":\"" + MeshRemote.jsonEscape(targetResumeToken) + "\"}");
+        }
+
+        void sendShutter(boolean screenOpen, boolean webcamOpen) throws IOException {
+            sendText("{\"type\":\"shutter.set\",\"screen\":" + screenOpen + ",\"webcam\":" + webcamOpen + "}");
+        }
+
+        void sendAmbientMode(String mode) throws IOException {
+            if (mode == null || mode.isEmpty()) return;
+            sendText("{\"type\":\"ambient.set\",\"mode\":\"" + MeshRemote.jsonEscape(mode) + "\"}");
+        }
+
         void close() {
             if (!closed.compareAndSet(false, true)) return;
             try {
@@ -519,6 +564,13 @@ final class OmniDuplex {
                 case "session.ready":
                     sessionId = ev.sessionId;
                     listener.onReady(ev.sessionId, ev.omniMode);
+                    if (ev.nitrousMode || !ev.resumeToken.isEmpty()) {
+                        listener.onNitrousReady(ev.sessionId, ev.resumeToken, ev.dspBackend);
+                    }
+                    break;
+                case "session.resumed":
+                    if (!ev.sessionId.isEmpty()) sessionId = ev.sessionId;
+                    listener.onResumed(ev.sessionId);
                     break;
                 case "stt.partial":
                     listener.onPartial(ev.text);
@@ -529,9 +581,21 @@ final class OmniDuplex {
                 case "backchannel.audio":
                     listener.onBackchannel(ev.phrase, ev.audioBytes(), ev.cached);
                     break;
+                case "backchannel.haptic":
+                    listener.onHapticBackchannel(ev.pattern, ev.actionable);
+                    break;
                 case "intent.speculative":
                 case "intent.commit":
                     listener.onIntent(ev.type, ev.text, ev.decision, ev.actionable);
+                    break;
+                case "action.result.ack":
+                    listener.onProbeAck(ev.tool, ev.summary);
+                    break;
+                case "action.approval_required":
+                    listener.onApprovalRequired(ev.text);
+                    break;
+                case "truth.gated":
+                    listener.onTruthGated(ev.text);
                     break;
                 case "tts.chunk":
                     listener.onTtsChunk(ev.text, ev.audioBytes());

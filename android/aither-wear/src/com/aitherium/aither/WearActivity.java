@@ -69,6 +69,8 @@ public class WearActivity extends Activity {
     private volatile boolean omniActive;
     private volatile OmniDuplex.Session omniSession;
     private volatile AudioRecord omniRec;
+    private String lastNitrousSid = "";
+    private String lastNitrousResumeTok = "";
     /** Bumped on every screen change, so a late answer for an old screen is dropped. */
     private volatile int screen;
     private boolean home = true;
@@ -1063,9 +1065,9 @@ public class WearActivity extends Activity {
         stopOmniRant();
         voice.stop();
         int at = clear(false);
-        TextView hdr = line("⚡ OMNI RANT", 12, th.accent);
+        TextView hdr = line("⚡ NITROUS RANT", 12, th.accent);
         hdr.setTypeface(Typeface.create("monospace", Typeface.BOLD));
-        TextView status = line("Connecting to awzeal-core…", 13, th.dim);
+        TextView status = line("Connecting to awzeal-nitrous…", 13, th.dim);
         TextView heard = line("", 14, th.ink);
         TextView reply = line("", 14, th.ink);
         if (!mesh.directPaired()) {
@@ -1091,7 +1093,29 @@ public class WearActivity extends Activity {
             try {
                 OmniDuplex.Session sess = mesh.openOmniDuplex(new OmniDuplex.Listener() {
                     @Override public void onReady(String sessionId, boolean omniMode) {
-                        onUi(at, () -> { status.setText("Live · rant freely"); hapticTick(18); });
+                        onUi(at, () -> { status.setText("Nitrous · rant freely"); hapticTick(18); });
+                    }
+                    @Override public void onNitrousReady(String sessionId, String resumeToken, String dspBackend) {
+                        if (!lastNitrousSid.isEmpty() && !lastNitrousResumeTok.isEmpty()
+                                && !lastNitrousSid.equals(sessionId)) {
+                            OmniDuplex.Session cur = omniSession;
+                            if (cur != null && cur.isOpen()) {
+                                try { cur.sendResume(lastNitrousSid, lastNitrousResumeTok); } catch (Exception ignored) {}
+                            }
+                        } else if (!sessionId.isEmpty() && !resumeToken.isEmpty()) {
+                            lastNitrousSid = sessionId;
+                            lastNitrousResumeTok = resumeToken;
+                        }
+                    }
+                    @Override public void onHapticBackchannel(String pattern, boolean actionable) {
+                        int ms = "confirm".equals(pattern) ? 45 : (actionable || "acting".equals(pattern) ? 28 : 18);
+                        onUi(at, () -> hapticTick(ms));
+                    }
+                    @Override public void onProbeAck(String tool, String summary) {
+                        onUi(at, () -> { hapticTick(20); status.setText("⚡ " + tool); });
+                    }
+                    @Override public void onApprovalRequired(String text) {
+                        onUi(at, () -> { hapticTick(48); status.setText("⚠ Needs OK"); });
                     }
                     @Override public void onPartial(String text) {
                         if (text != null && !text.isEmpty()) onUi(at, () -> heard.setText("🎙 " + text));

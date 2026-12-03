@@ -211,6 +211,13 @@ final class MeshRemote {
         return "wss://" + norm.substring("https://".length()) + "/ws/omni/duplex?token=" + token.trim();
     }
 
+    /** Normalized "wss://host:port/ws/nitrous/duplex?token=..." for a valid private mesh hub, else "". */
+    static String nitrousWsUrl(String hubUrl, String token) {
+        String norm = normalizeHubUrl(hubUrl);
+        if (norm.isEmpty() || !validToken(token)) return "";
+        return "wss://" + norm.substring("https://".length()) + "/ws/nitrous/duplex?token=" + token.trim();
+    }
+
     /** Inspect a spoken/typed turn for explicit mesh node or posture intent. */
     static IntentRoute routeIntent(String text) {
         if (text == null || text.trim().isEmpty()) return new IntentRoute("", "", false);
