@@ -1057,6 +1057,7 @@ def register_admin_routes(
             "version": __version__,
             "agent": getattr(agent, "name", None),
             "cli_enabled": _cli_enabled(),
+            "cli_exec_enabled": _cli_exec_enabled(),
             "settings_sync": state.get("settings_sync") is not None,
         }
 
@@ -1100,8 +1101,8 @@ def register_admin_routes(
 
     @app.post("/admin/cli/exec")
     async def admin_cli_exec(request: Request):
-        if not _cli_enabled():
-            return JSONResponse(status_code=403, content=_cli_disabled_body())
+        if not _cli_exec_enabled():
+            return JSONResponse(status_code=403, content=_cli_exec_disabled_body())
         import asyncio
         import subprocess
 
@@ -1147,12 +1148,31 @@ def _scrub(text: str) -> str:
 
 
 def _cli_enabled() -> bool:
-    """The console CLI is on by default; set AITHER_ADMIN_CLI=0 to disable it."""
+    """The console CLI listing is on by default; set AITHER_ADMIN_CLI=0 to disable it."""
     return os.getenv("AITHER_ADMIN_CLI", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _cli_exec_enabled() -> bool:
+    """POST /admin/cli/exec is disabled by default; opt in with AITHER_ENABLE_ADMIN_CLI_EXEC=1."""
+    if not _cli_enabled():
+        return False
+    return os.getenv("AITHER_ENABLE_ADMIN_CLI_EXEC", "").strip().lower() in (
+        "1", "true", "yes", "on",
+    )
 
 
 def _cli_disabled_body() -> dict:
     return {
         "error": "cli_disabled",
         "detail": "The admin console CLI is disabled on this agent (AITHER_ADMIN_CLI=0).",
+    }
+
+
+def _cli_exec_disabled_body() -> dict:
+    return {
+        "error": "cli_exec_disabled",
+        "detail": (
+            "POST /admin/cli/exec is disabled by default. "
+            "Set AITHER_ENABLE_ADMIN_CLI_EXEC=1 to explicitly enable it."
+        ),
     }

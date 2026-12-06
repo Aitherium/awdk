@@ -12,6 +12,7 @@ import asyncio
 import contextvars
 import hmac
 import inspect
+import ipaddress
 import json
 import logging
 import os
@@ -1739,9 +1740,14 @@ def create_app(
                           else _DEFAULT_CRYSTAL_SCOPE),
     }
 
-    # ─── Auth middleware (optional, enabled via AITHER_API_KEY or --api-key) ───
+    # ─── Auth middleware (enabled via AITHER_SERVER_API_KEY / AITHER_API_KEY,
+    #     required fail-closed whenever binding non-loopback) ───
 
-    _server_api_key = os.getenv("AITHER_SERVER_API_KEY", "")
+    _server_api_key = (
+        os.getenv("AITHER_SERVER_API_KEY", "").strip()
+        or (getattr(config, "aither_api_key", "") or "").strip()
+    )
+    _non_loopback_bind = not _is_loopback_bind_host(getattr(config, "server_host", "127.0.0.1"))
     # The per-user local credential (adk/local_auth.py). Minted on every start so the
     # owner's own clients can always present it; ENFORCED on loopback only when
     # AITHER_LOCAL_AUTH resolves to `required` (the default on an offline box). A token
@@ -1891,25 +1897,61 @@ def create_app(
                                     content={"error": "application/json required"})
         return await call_next(request)
 
-    # ── WebSockets: the same Origin and local-credential rule, BEFORE accept ────────────
+    # ── WebSockets: the same Origin, Host, and credential rule, BEFORE accept ─────────
     # `@app.middleware("http")` never sees a `websocket` scope, and browsers apply no CORS
     # to a WebSocket: without this, /ws/chat (and any websocket route a router adds) was
-    # open to any local process and any web page while POST /chat answered 401. This
-    # wraps EVERY websocket route, so a new one cannot be added outside it. Refusal is a
-    # close before accept, which the server turns into an HTTP 403 handshake failure.
+    # open to any local process, remote caller, or web page while POST /chat answered 401.
+    # This wraps EVERY websocket route, so a new one cannot be added outside it. Refusal
+    # is a close before accept, which the server turns into an HTTP 403 handshake failure.
+    def _ws_host_ok(host_header: str, scope: dict) -> bool:
+        if _non_loopback_bind:
+            return True
+        raw = (host_header or "").strip().lower()
+        if not raw:
+            return True
+        if raw.startswith("["):
+            end = raw.find("]")
+            if end < 0:
+                return False
+            name = raw[: end + 1]
+            rest = raw[end + 1 :]
+            if rest and (not rest.startswith(":") or not rest[1:].isdigit()):
+                return False
+        elif ":" in raw:
+            name, port_part = raw.split(":", 1)
+            if not port_part.isdigit():
+                return False
+        else:
+            name = raw
+        if name in ("127.0.0.1", "localhost", "[::1]"):
+            return True
+        # Starlette's in-process TestClient sets scope["server"] = ["testserver", 80] (or tuple).
+        srv = scope.get("server")
+        if name == "testserver" and isinstance(srv, (list, tuple)) and srv and srv[0] == "testserver":
+            return True
+        return False
+
     def _ws_refusal(scope: dict) -> str:
         headers = {k.decode("latin-1").lower(): v.decode("latin-1")
                    for k, v in scope.get("headers") or []}
         origin = headers.get("origin")
         if origin is not None and not _csrf_origin_ok(origin):
             return "cross-origin websocket refused"
+        if not _ws_host_ok(headers.get("host", ""), scope):
+            return "disallowed websocket host"
+        given = _local_auth.presented(headers)
         if _local_auth_required:
-            given = _local_auth.presented(headers)
             if _local_auth.matches(given, _local_token):
                 return ""
             if _server_api_key and _local_auth.matches(given, _server_api_key):
                 return ""
             return "local credential required (X-Aither-Local-Token)"
+        if _server_api_key:
+            if _local_auth.matches(given, _server_api_key):
+                return ""
+            return "API key required (Authorization: Bearer)"
+        if _non_loopback_bind:
+            return "authentication required when bound to non-loopback interface"
         return ""
 
     class _WebSocketGuard:
@@ -1999,22 +2041,36 @@ def create_app(
                          "contents of ~/.aither/daemon-token (AITHER_LOCAL_AUTH=required)"})
 
         if not _server_api_key:
+            if _non_loopback_bind:
+                return JSONResponse(
+                    status_code=401,
+                    content={
+                        "error": (
+                            "Authentication required when bound to a non-loopback address. "
+                            "Configure AITHER_API_KEY / AITHER_SERVER_API_KEY or bind 127.0.0.1."
+                        )
+                    },
+                )
             return await call_next(request)
 
         # Genuine local access is trusted — no token needed when you're on the box.
         # A request whose immediate peer is loopback AND which carries no proxy /
         # forwarding headers can only have originated on THIS machine. Cloudflare
-        # (and any reverse proxy) hits loopback too, but always adds
-        # X-Forwarded-For / Cf-Connecting-Ip / Forwarded, so the PUBLIC tunnel stays
-        # bearer-gated. This is what makes "open my own agent" seamless in the mesh
-        # without pasting a token into the URL.
+        # (and any reverse proxy) hits loopback too, but always adds forwarding
+        # headers, so the PUBLIC tunnel stays bearer-gated.
         client_host = request.client.host if request.client else ""
-        forwarded = (
-            request.headers.get("x-forwarded-for")
-            or request.headers.get("cf-connecting-ip")
-            or request.headers.get("forwarded")
+        forwarded = any(
+            (request.headers.get(h) or "").strip()
+            for h in (
+                "x-forwarded-for",
+                "cf-connecting-ip",
+                "forwarded",
+                "x-real-ip",
+                "x-forwarded-host",
+                "true-client-ip",
+            )
         )
-        if client_host in ("127.0.0.1", "::1") and not forwarded:
+        if not _non_loopback_bind and client_host in ("127.0.0.1", "::1") and not forwarded:
             return await call_next(request)
 
         auth_header = request.headers.get("authorization", "")
@@ -9235,6 +9291,34 @@ def _is_offline(env: Optional[dict] = None) -> bool:
     return str(env.get("AITHER_OFFLINE", "")).strip().lower() in _OFFLINE_TRUE
 
 
+def _is_loopback_bind_host(host: str) -> bool:
+    """Return True only when ``host`` is a loopback address (127.0.0.1, ::1, localhost)."""
+    h = (host or "").strip().strip("[]").lower()
+    if h in ("127.0.0.1", "::1", "localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_bind_auth(
+    host: str,
+    api_key: str = "",
+    local_auth_required: bool = False,
+) -> None:
+    """Fail closed if binding a non-loopback address without authentication configured."""
+    if _is_loopback_bind_host(host):
+        return
+    if (api_key or "").strip() or local_auth_required:
+        return
+    raise RuntimeError(
+        f"Refusing to bind adk-serve to non-loopback address {host!r} without authentication. "
+        "Set AITHER_API_KEY / AITHER_SERVER_API_KEY (or AITHER_LOCAL_AUTH=required), "
+        "or bind 127.0.0.1 for local-only access."
+    )
+
+
 def resolve_bind_host(cli_host: Optional[str], config_host: str,
                       env: Optional[dict] = None) -> str:
     """The address the daemon binds.
@@ -9423,8 +9507,8 @@ def main(agent: "AitherAgent | None" = None):
                              "agent, then config.yaml `identity:`, then aither)")
     parser.add_argument("--port", "-p", type=int, default=None, help="Port (default: 8080)")
     parser.add_argument("--host", default=None,
-                        help="Host (default: $AITHER_HOST or 0.0.0.0; "
-                             "127.0.0.1 when AITHER_OFFLINE=1)")
+                        help="Host (default: $AITHER_HOST or 127.0.0.1; "
+                             "non-loopback binds require AITHER_API_KEY / AITHER_SERVER_API_KEY)")
     parser.add_argument("--backend", "-b", help="LLM backend: llamacpp, vllm, openai, anthropic")
     parser.add_argument("--model", "-m", help="Model name override")
     parser.add_argument("--fleet", "-f", default=None, help="Fleet YAML config file for multi-agent mode")
@@ -9461,6 +9545,22 @@ def main(agent: "AitherAgent | None" = None):
     # (and _join_aithernet referenced an undefined `port`, crashing startup).
     config.server_port = port
     config.server_host = host
+
+    # Fail closed: refuse to bind any non-loopback address without authentication
+    from adk import local_auth as _local_auth_startup
+    _effective_api_key = (
+        os.getenv("AITHER_SERVER_API_KEY", "").strip()
+        or (config.aither_api_key or "").strip()
+    )
+    try:
+        validate_bind_auth(
+            host,
+            api_key=_effective_api_key,
+            local_auth_required=_local_auth_startup.mode() == "required",
+        )
+    except RuntimeError as exc:
+        logger.error("%s", exc)
+        raise SystemExit(2) from exc
 
     if args.invoke_url:
         os.environ["AITHER_INVOKE_URL"] = args.invoke_url
