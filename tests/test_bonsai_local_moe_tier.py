@@ -24,7 +24,7 @@ CONTAINER = bonsai_container_name()
 
 
 def _args(**kw):
-    base = {"model": "ling-tiny-8b", "port": 0, "dry_run": True, "stop": False}
+    base = {"model": "ling-tiny-8b", "port": 0, "dry_run": True, "stop": False, "container": True}
     base.update(kw)
     return types.SimpleNamespace(**base)
 

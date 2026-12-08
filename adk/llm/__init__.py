@@ -748,7 +748,7 @@ class LLMRouter:
             if await p.health_check():
                 try:
                     models = await p.list_models()
-                    if models and not p.default_model:
+                    if models and (not default_model or p.default_model in ("", "default")):
                         # Interactive ladder, all local: never models[0], which can be a
                         # paid cloud route the spine also lists.
                         p.default_model = next(

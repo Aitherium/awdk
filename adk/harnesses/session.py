@@ -205,6 +205,7 @@ def _feed_stdin(proc: "subprocess.Popen[str]", prompt: str) -> None:
             stdin.close()
         except (OSError, ValueError) as exc:
             logging.getLogger(__name__).debug("closing the child's stdin: %s", exc)
+        proc.stdin = None
 
 
 def _write_prompt_file(directory: Path, turn: int, prompt: str) -> Path:

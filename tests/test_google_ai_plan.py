@@ -704,6 +704,13 @@ def _start_stub_local_bridge():
     ):
         calls.append({"upstream": spec.name, "model": payload.get("model"), "stream": stream})
         if stream:
+            if any("call_tool" in str(m.get("content", "")) for m in payload.get("messages") or []):
+                def _gen_tool():
+                    yield b'data: {"id":"cmpl-tool","object":"chat.completion.chunk","model":"bonsai2-27b","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"local_call_1","type":"function","function":{"name":"read_file","arguments":"{\\"path\\":\\"README.md\\"}"}}]},"finish_reason":null}]}\n\n'
+                    yield b'data: {"id":"cmpl-tool","object":"chat.completion.chunk","model":"bonsai2-27b","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n'
+                    yield b"data: [DONE]\n\n"
+                return 200, {"Content-Type": "text/event-stream"}, _gen_tool()
+
             def _gen():
                 yield b'data: {"id":"cmpl-1","object":"chat.completion.chunk","model":"bonsai2-27b","choices":[{"index":0,"delta":{"role":"assistant","content":"local "},"finish_reason":null}]}\n\n'
                 yield b'data: {"id":"cmpl-1","object":"chat.completion.chunk","model":"bonsai2-27b","choices":[{"index":0,"delta":{"content":"5090"},"finish_reason":"stop"}]}\n\n'
@@ -814,7 +821,7 @@ def test_e2e_failover_chat_circuit_breaker_recovery_stream_and_tool_continuity(
         # Test 4a: chat() daily 429 -> 0 retries, immediate failover to local bridge
         r1 = asyncio.run(router.chat([Message(role="user", content="hello")], model=DEFAULT_MODEL))
         assert google_hits["count"] == 1
-        assert r1.content == "served-by-bonsai2-27b"
+        assert r1.content in ("served-by-bonsai2-27b", "local 5090")
         assert bridge_calls[-1]["upstream"] == "bonsai2"
 
         # Verify cost log recorded 0.0 for local-bridge

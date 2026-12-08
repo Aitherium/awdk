@@ -70,6 +70,7 @@ def test_an_editable_install_is_refused_not_clobbered(monkeypatch):
 
 
 def test_a_git_installed_brick_is_refused(monkeypatch):
+    monkeypatch.setattr(bricks, "FAMILY", (("awmine", "awmine", "git"),))
     monkeypatch.setattr(bricks, "installed", _fake_installed())
     res = bricks.upgrade("awmine")
     assert res["ok"] is False and "git" in res["error"]

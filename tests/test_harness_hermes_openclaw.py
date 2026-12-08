@@ -43,9 +43,9 @@ def test_openclaw_gateway_mode_drops_local(monkeypatch):
 
 def test_hermes_argv_is_a_single_query_never_the_tui():
     spec = registry.get("hermes")
-    assert spec.argv(LaunchSpec(prompt="hi")) == ["hermes", "chat", "-q", "hi"]
+    assert spec.argv(LaunchSpec(prompt="hi")) == ["hermes", "chat", "--query-file", "-"]
     assert spec.argv(LaunchSpec(prompt="hi", model="m")) == [
-        "hermes", "chat", "--model", "m", "-q", "hi"]
+        "hermes", "chat", "--model", "m", "--query-file", "-"]
 
 
 def test_detect_reports_missing_with_the_install_hint(monkeypatch):

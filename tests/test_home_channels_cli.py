@@ -91,6 +91,7 @@ def test_a_generic_bot_token_never_joins_the_default_selection(home, monkeypatch
 
 
 def test_a_default_channel_that_fails_to_build_is_skipped_not_fatal(home, monkeypatch, capsys):
+    pytest.importorskip("adk.home.transports.relay", reason="relay transport not shipped in standalone awdk")
     monkeypatch.setenv("AITHER_RELAY_TOKEN", "relay-tok")
     monkeypatch.setenv("HEARTH_TELEGRAM_TOKEN", "123456:SECRETSECRET")
 
@@ -136,6 +137,8 @@ def test_keychain_password_satisfies_email(home, monkeypatch):
     ("relay", "AITHER_RELAY_TOKEN"),
 ])
 def test_explicit_channel_without_credentials_names_the_env_var(home, capsys, channel, var):
+    if channel == "relay":
+        pytest.importorskip("adk.home.transports.relay", reason="relay transport not shipped in standalone awdk")
     hc.init_home(name="hearth-test")
     assert home_cli.main(["serve", "--channels", channel]) == home_cli.EXIT_SETUP
     err = capsys.readouterr().err
@@ -150,6 +153,7 @@ def test_no_channel_configured_at_all_is_a_setup_error(home, capsys):
 
 
 def test_explicit_channel_whose_module_is_missing_is_unavailable(home, monkeypatch, capsys):
+    pytest.importorskip("adk.home.transports.relay", reason="relay transport not shipped in standalone awdk")
     hc.init_home(name="hearth-test")
     specs = dict(home_cli.CHANNEL_SPECS)
     specs["whatsapp"] = specs["whatsapp"]._replace(module="no_such_transport_module")
@@ -181,6 +185,7 @@ def test_attach_error_is_scrubbed_of_the_token(home, monkeypatch, capsys):
 # ── serve: one core, concurrent start, pairing code once ─────────────────────
 
 def test_serve_runs_every_channel_on_one_core(home, monkeypatch, capsys):
+    pytest.importorskip("adk.home.transports.relay", reason="relay transport not shipped in standalone awdk")
     hc.init_home(name="hearth-test")
     monkeypatch.setenv("AITHER_RELAY_TOKEN", "relay-tok")
     monkeypatch.setenv("HEARTH_TELEGRAM_TOKEN", "tg-tok")

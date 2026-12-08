@@ -193,7 +193,11 @@ def annotate_profiles(rows: list, fetch: Optional[Fetch] = None) -> list:
     try:
         from adk.harnesses.models import load_profile_tool
 
-        aliases = bridge_aliases(load_profile_tool())
+        tool = load_profile_tool()
+    except BaseException:  # noqa: BLE001
+        tool = None
+    try:
+        aliases = bridge_aliases(tool)
     except BaseException:  # noqa: BLE001
         aliases = {}
     for row in rows:

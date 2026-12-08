@@ -130,8 +130,9 @@ def test_scan_local_with_files(temp_aither_dir, mock_drive_client):
 
             assert "memory/test.jsonl" in manifest
             assert "graph/entities.db" in manifest
-            # File size is 7 with newline
-            assert manifest["memory/test.jsonl"].size == 7
+            # File size is len("line1\n") (6 on POSIX, 7 on CRLF)
+            expected_size = (temp_aither_dir / "memory" / "test.jsonl").stat().st_size
+            assert manifest["memory/test.jsonl"].size == expected_size
             assert manifest["graph/entities.db"].size == 11
 
 
@@ -200,7 +201,11 @@ async def test_reconcile_once_network_error(temp_aither_dir, mock_drive_client):
     """Test reconcile_once with network error."""
     mock_drive_client.list_changes.side_effect = Exception("Network error")
 
-    with patch("adk.sync.adk_sync_engine._ensure_aitheros_path"):
+    with patch("adk.sync.adk_sync_engine._ensure_aitheros_path"), \
+         patch("adk.sync.adk_sync_engine._get_reconcile", return_value=MagicMock()), \
+         patch("adk.sync.adk_sync_engine._get_filestate", return_value=MagicMock()), \
+         patch("adk.sync.adk_sync_engine._get_syncaction", return_value=MagicMock()), \
+         patch("adk.sync.adk_sync_engine._get_actionkind", return_value=MagicMock()):
         engine = ADKSyncEngine(
             drive_client=mock_drive_client,
             manifest_db=BaseManifestDB(
