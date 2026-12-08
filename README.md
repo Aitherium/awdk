@@ -19,6 +19,8 @@
 
 **3 lines of code. Any backend. Local or cloud. Zero lock-in.**
 
+> **Flagship Local Model Field Notes & Live 72h Receipts:** Daily-driving `AitherZeal-35B-v2` (`Qwen4-35B-A3B` 1.75 bpw ternary on `awzeal`) across 10–40 turn production loops — anti-loop sampling, Prefix-KV reuse, and live throughput vs. silicon ceiling at **[qwen4-35b.a30.run](https://qwen4-35b.a30.run/)**.
+
 Aither ADK is a Python SDK + CLI for building AI agents that run on **your** hardware — a single helpful agent or a coordinated fleet that delegates work to each other. Agents get tools, persistent knowledge-graph memory, safety filtering, and effort-based model routing out of the box. Swap the LLM backend at runtime — your GPU, llama.cpp, or any cloud API — **same code, same agents.**
 
 **Windows with nothing installed** (no Python, no admin, no account) — one line in PowerShell;
