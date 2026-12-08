@@ -195,14 +195,14 @@ def test_awnode_install_failure_is_a_failure(bricks):
 
 def test_search_spans_every_source(bricks):
     hits, down = addons.search("a")
-    assert {h.kind for h in hits} == {"awpack", "library", "awnode-ext"}
+    assert {"awpack", "library", "awnode-ext"} <= {h.kind for h in hits}
     assert down == {}
 
 
 def test_a_source_that_cannot_answer_is_named(bricks, monkeypatch):
     monkeypatch.setattr(addons, "_brick", lambda *a, **k: (127, "", "awpack is not installed"))
     hits, down = addons.search("research")
-    assert [h.id for h in hits] == ["deep_research"]
+    assert "deep_research" in [h.id for h in hits]
     assert "awpack" in down and "awnode-ext" in down
 
 

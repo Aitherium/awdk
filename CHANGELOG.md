@@ -2,6 +2,29 @@
 
 All notable changes to aither-adk will be documented in this file.
 
+## [4.1.1] - 2026-12-08
+
+### Fixed
+- **Standalone CI & release hygiene**:
+  - Exempted legacy `adk/claude_model.py` (superseded by `adk/claude_model_profiles.py`) in `scripts/check_exports.py`.
+  - Guarded optional `psutil` import in `adk/shell/crash_reporter.py` so crash reporting degrades cleanly when `psutil` is absent.
+  - Validated non-mapping `isolation` payloads in `adk/harnesses/swarm_routes.py` before optional `awrun` availability checks (consistent HTTP 422).
+  - Fixed `adk/harnesses/session.py:_feed_stdin` to clear `proc.stdin = None` after closing the pipe so Python 3.11+ `Popen.communicate()` never raises `ValueError: I/O operation on closed file`.
+  - Fixed `adk/graph_worker.py:GraphWorkerClient._restart` double-start race under concurrent post-idle queries.
+  - Fixed `adk/llm/__init__.py:_try_desktop` to replace the `"default"` placeholder model with the local interactive ladder.
+  - Fixed `adk/harnesses/local_servable.py:annotate_profiles` to pass `None` to `bridge_aliases` when the monorepo profile tool is absent.
+  - Fixed `adk/agent_binding_client.py:_read_byok_key` to honor explicit `prompt` callbacks without reading captured stdin.
+  - Added `BuiltinWorldModel.export_federation_stats` and `apply_federated_bias` in `adk/worldmodel.py` for exact count-weighted federation.
+  - Updated standalone test suite for clean execution outside the private monorepo and without optional host/proprietary packages.
+- **Release workflows**:
+  - Scoped `pypi-publish.yml` to `v*` tags (and manual dispatch) so `aither-android-v*` / `awzeal-v*` releases do not trigger PyPI publishes.
+  - Updated `server.json` package identifier and `publish-mcp.yml` PyPI check from legacy `aither-adk` to `awdk`.
+
+## [4.1.0] - 2026-12-03
+
+### Added
+- Synced `awdk` v4.1.0 CLI/SDK runtime (standalone `adk/claude_model_profiles.py`, Google AI Plan failover, capability profiles & MCTS route planner, swarm routes, and harness upgrades) and published `awdk==4.1.0` to PyPI.
+
 ## [4.0.0] - 2026-11-25
 
 ### Headline — The Open Harness Above Every Coding Agent

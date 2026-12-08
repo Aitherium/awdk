@@ -37,9 +37,13 @@ def test_codex_prompt_carries_the_context_every_turn():
     out = _session("codex", "DOCTRINE + MEMORY")._prompt_with_context("fix the bug")
     assert out.startswith("<session-context>\nDOCTRINE + MEMORY\n</session-context>")
     assert out.endswith("fix the bug")
-    # the argv the process actually gets carries it
-    argv = registry.get("codex").argv(registry.LaunchSpec(prompt=out))
-    assert "DOCTRINE + MEMORY" in argv[-1]
+    # the argv the process actually gets carries it (or reads it from stdin via "-")
+    spec = registry.get("codex")
+    argv = spec.argv(registry.LaunchSpec(prompt=out))
+    if getattr(spec, "prompt_on_stdin", False):
+        assert argv[-1] == "-"
+    else:
+        assert "DOCTRINE + MEMORY" in argv[-1]
 
 
 def test_resumed_gemini_is_not_told_twice_and_empty_context_is_a_noop():

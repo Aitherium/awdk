@@ -43,6 +43,8 @@ OPTIONS = [
 
 def _hook():
     path = ROOT / ".claude" / "hooks" / "record-owner-reply.py"
+    if not path.is_file():
+        pytest.skip("monorepo-only .claude/hooks/record-owner-reply.py not present")
     spec = importlib.util.spec_from_file_location("record_owner_reply", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

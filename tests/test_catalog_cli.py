@@ -85,6 +85,7 @@ def test_install_dry_run_free_pack(monkeypatch):
     assert result["plan"], "a dry run must say what it would do"
 
 
+@needs_pack_shelves
 def test_install_paid_without_signature_refused():
     result = catalog.install_entry("media-forge", "workspace", dry_run=True)
     assert result["ok"] is False, result
@@ -92,6 +93,7 @@ def test_install_paid_without_signature_refused():
     assert "signature" in result["detail"]
 
 
+@needs_pack_shelves
 def test_discovery_catalog_source(tmp_path, monkeypatch):
     """`adk discover query "film budgeting"` sees the catalog, with a receipt."""
     monkeypatch.setenv("AITHER_DISCOVERY_DIR", str(tmp_path))
@@ -110,6 +112,7 @@ def test_discovery_catalog_source(tmp_path, monkeypatch):
     assert "budget" in names
 
 
+@needs_pack_shelves
 def test_catalog_json_is_ascii_safe(capsys):
     """`--json` output parses on a cp1252 console: every non-ASCII char escaped."""
     code = catalog.cli_main(["get", "patty-everyday", "--json"])

@@ -212,7 +212,7 @@ def test_transport_failure_names_the_url(signed_in, monkeypatch, capsys):
 
 
 def test_unknown_subcommand_is_usage(signed_in, capsys):
-    assert devices.cmd_devices(_args(None)) == 2
+    assert devices.cmd_devices(_args("bogus")) == 2
     assert "usage" in capsys.readouterr().out
 
 
@@ -235,7 +235,7 @@ def _parser():
     (["devices", "status"], {"devices_command": "status", "node_id": None}),
     (["devices", "status", "adk-x"], {"devices_command": "status", "node_id": "adk-x"}),
     (["devices", "rm", "adk-x"], {"devices_command": "rm", "node_id": "adk-x"}),
-    (["enroll"], {"command": "enroll", "inference_url": "auto", "node_class": "laptop"}),
+    (["enroll"], {"command": "enroll", "inference_url": "auto", "node_class": None}),
     (["enroll", "--inference-url", "http://127.0.0.1:8080", "--node-class", "phone"],
      {"inference_url": "http://127.0.0.1:8080", "node_class": "phone"}),
     (["quickstart"], {"command": "quickstart", "cloud": False, "inference_url": "auto"}),

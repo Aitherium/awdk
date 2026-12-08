@@ -64,15 +64,15 @@ jobs:
           echo "server.json version: $VERSION"
           for i in $(seq 1 40); do
             CODE=$(curl -s -o /dev/null -w '%{http_code}' \
-              "https://pypi.org/pypi/aither-adk/${VERSION}/json")
+              "https://pypi.org/pypi/awdk/${VERSION}/json")
             if [ "$CODE" = "200" ]; then
-              echo "aither-adk ${VERSION} is live on PyPI"
+              echo "awdk ${VERSION} is live on PyPI"
               exit 0
             fi
             echo "  attempt $i: PyPI returned $CODE, waiting…"
             sleep 15
           done
-          echo "::error::aither-adk ${VERSION} never appeared on PyPI — refusing to publish a server.json pointing at a version nobody can install."
+          echo "::error::awdk ${VERSION} never appeared on PyPI — refusing to publish a server.json pointing at a version nobody can install."
           exit 1
 
       - name: Assert the ownership marker is in the PUBLISHED description
@@ -83,7 +83,7 @@ jobs:
         run: |
           NAME="$(jq -r '.name' server.json)"
           VERSION="$(jq -r '.version' server.json)"
-          DESC=$(curl -sf "https://pypi.org/pypi/aither-adk/${VERSION}/json" \
+          DESC=$(curl -sf "https://pypi.org/pypi/awdk/${VERSION}/json" \
                  | jq -r '.info.description // ""')
           if printf '%s' "$DESC" | grep -qF "mcp-name: ${NAME}"; then
             echo "ownership marker present for ${NAME}"
