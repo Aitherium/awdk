@@ -273,7 +273,7 @@ class Config:
 
     # Server
     server_port: int = field(default_factory=lambda: int(os.getenv("AITHER_PORT", "8080")))
-    server_host: str = field(default_factory=lambda: os.getenv("AITHER_HOST", "0.0.0.0"))
+    server_host: str = field(default_factory=lambda: os.getenv("AITHER_HOST", "127.0.0.1"))
 
     # Phonehome (opt-in)
     phonehome_enabled: bool = field(

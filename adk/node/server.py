@@ -14,9 +14,12 @@ Start via CLI:
 """
 
 import asyncio
+import hmac
 import json
 import logging
 import os
+import secrets
+import stat
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -32,6 +35,147 @@ CLOUD_GATEWAY_URL = os.environ.get(
 CLOUD_MANIFEST_URL = os.environ.get(
     "AITHER_MCP_MANIFEST", "https://mcp.aitherium.com/tools/manifest"
 )
+
+_LOOPBACK_HOST_NAMES = frozenset({"127.0.0.1", "localhost", "[::1]"})
+
+
+def _parse_host_header(host_header: str) -> Optional[str]:
+    """Return normalized hostname from an HTTP Host header, or None if malformed."""
+    raw = (host_header or "").strip().lower()
+    if not raw or any(ch in raw for ch in (" ", "\t", "\r", "\n", "/", "@", "\\")):
+        return None
+    if raw.startswith("["):
+        end = raw.find("]")
+        if end < 0:
+            return None
+        name = raw[: end + 1]
+        rest = raw[end + 1 :]
+        if rest and (not rest.startswith(":") or not rest[1:].isdigit()):
+            return None
+        return name
+    if ":" in raw:
+        name, port_part = raw.split(":", 1)
+        if not port_part.isdigit():
+            return None
+        return name or None
+    return raw
+
+
+def _allowed_host_names() -> frozenset:
+    extra = set()
+    for item in os.environ.get("AITHER_NODE_ALLOWED_HOSTS", "").split(","):
+        parsed = _parse_host_header(item)
+        if parsed and parsed != "*":
+            extra.add(parsed)
+    return _LOOPBACK_HOST_NAMES | frozenset(extra)
+
+
+def _host_header_allowed(host_header: str, scope: Optional[Dict[str, Any]] = None) -> bool:
+    name = _parse_host_header(host_header)
+    if not name:
+        return False
+    srv = scope.get("server") if scope else None
+    if name == "testserver" and isinstance(srv, (list, tuple)) and srv and srv[0] == "testserver":
+        return True
+    return name in _allowed_host_names()
+
+
+def _node_mcp_token_path() -> Path:
+    explicit = os.environ.get("AITHER_NODE_MCP_TOKEN_FILE", "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    aither_home = Path(os.environ.get("AITHER_HOME", str(Path.home() / ".aither"))).expanduser()
+    return aither_home / "node-mcp-token"
+
+
+def _ensure_node_mcp_token() -> str:
+    """Return the required Bearer token for the local 8182/mcp endpoint.
+
+    Uses AITHER_MCP_KEY / AITHER_NODE_MCP_TOKEN if set, else mints/reads an
+    owner-only (0600) per-user random secret file at ~/.aither/node-mcp-token.
+    """
+    for env_var in ("AITHER_MCP_KEY", "AITHER_NODE_MCP_TOKEN"):
+        val = os.environ.get(env_var, "").strip()
+        if val:
+            return val
+
+    path = _node_mcp_token_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "posix":
+        os.chmod(path.parent, 0o700)
+        try:
+            if stat.S_IMODE(path.stat().st_mode) & 0o077:
+                path.unlink()
+        except FileNotFoundError:
+            pass
+
+    try:
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        pass
+    else:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(secrets.token_urlsafe(32) + "\n")
+        if os.name == "posix":
+            os.chmod(path, 0o600)
+
+    token = path.read_text(encoding="utf-8").strip()
+    if not token:
+        raise RuntimeError(f"Node MCP token file {path} is empty")
+    return token
+
+
+class _MCPNodeSecurityGuard:
+    """Pure-ASGI guard enforcing Host, Origin, and Bearer auth on local MCP HTTP."""
+
+    def __init__(self, asgi_app, token: str):
+        self.app = asgi_app
+        self.token = token
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") in ("http", "websocket"):
+            raw_headers = scope.get("headers") or ()
+            host_headers = [
+                v.decode("latin-1") for k, v in raw_headers if k.lower() == b"host"
+            ]
+            headers = {
+                k.decode("latin-1").lower(): v.decode("latin-1")
+                for k, v in raw_headers
+            }
+
+            # 1) Block browser cross-origin requests (MCP clients are not browsers)
+            if (headers.get("origin") or "").strip():
+                await self._deny(scope, send, 403, "browser origin not permitted")
+                return
+
+            # 2) Strict Host header allowlist (DNS-rebinding protection)
+            host_header = host_headers[0] if len(host_headers) == 1 else ""
+            if not _host_header_allowed(host_header, scope):
+                await self._deny(scope, send, 403, "host header not permitted")
+                return
+
+            # 3) Mandatory Bearer authentication on /mcp and all non-health routes
+            path = scope.get("path", "")
+            if path != "/health":
+                auth = (headers.get("authorization") or "").strip()
+                presented = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+                if not presented or not self.token or not hmac.compare_digest(
+                    presented.encode("utf-8", "surrogateescape"),
+                    self.token.encode("utf-8", "surrogateescape"),
+                ):
+                    await self._deny(scope, send, 401, "unauthorized: valid Bearer token required")
+                    return
+
+        await self.app(scope, receive, send)
+
+    @staticmethod
+    async def _deny(scope, send, status_code: int, message: str) -> None:
+        if scope.get("type") == "websocket":
+            await send({"type": "websocket.close", "code": 4403 if status_code == 403 else 4401})
+            return
+        from starlette.responses import JSONResponse
+        resp = JSONResponse({"error": message}, status_code=status_code)
+        await resp(scope, None, send)
 
 
 # ── Auth helpers ──────────────────────────────────────────────────────────
@@ -252,10 +396,25 @@ def _build_mcp_app(mode: str, port: int):
 
     # ── Starlette app with streamable-http transport ──────────────────
 
-    transport = StreamableHTTPServerTransport(
-        mcp_endpoint="/mcp",
-        is_stateless=True,
-    )
+    try:
+        from mcp.server.transport_security import TransportSecuritySettings
+        transport = StreamableHTTPServerTransport(
+            mcp_endpoint="/mcp",
+            is_stateless=True,
+            security_settings=TransportSecuritySettings(
+                enable_dns_rebinding_protection=True,
+                allowed_hosts=[
+                    "127.0.0.1", "localhost", "[::1]",
+                    "127.0.0.1:*", "localhost:*", "[::1]:*",
+                ],
+                allowed_origins=[],
+            ),
+        )
+    except (ImportError, TypeError):
+        transport = StreamableHTTPServerTransport(
+            mcp_endpoint="/mcp",
+            is_stateless=True,
+        )
 
     async def handle_mcp(scope, receive, send):
         await transport.handle(scope, receive, send)
@@ -296,6 +455,10 @@ def _build_mcp_app(mode: str, port: int):
         })
 
     app.routes.insert(0, Route("/health", health))
+
+    # Mandatory Host, Origin, and Bearer auth guard on the MCP server
+    mcp_token = _ensure_node_mcp_token()
+    app.add_middleware(_MCPNodeSecurityGuard, token=mcp_token)
 
     return app
 
