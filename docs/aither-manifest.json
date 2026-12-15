@@ -14,7 +14,7 @@
     "awnode",
     "awrun",
     "awask",
-    "AitherConnect",
+    "awcopilot",
     "awpack",
     "awembed",
     "awflow",
@@ -24,12 +24,12 @@
   "includes": [],
   "metrics": {
     "files": {
-      "value": 2827,
-      "as_of": "2026-11-23T22:42:19Z"
+      "value": 3089,
+      "as_of": "2026-12-15T14:25:15Z"
     },
     "tests": {
-      "value": 845,
-      "as_of": "2026-11-23T22:42:19Z"
+      "value": 964,
+      "as_of": "2026-12-15T14:25:15Z"
     }
   }
 }
