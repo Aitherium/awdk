@@ -581,6 +581,69 @@ def from_claude_response(
 # ---------------------------------------------------------------- presence + trace
 
 
+def _clean_prompt_for_title(prompt: str) -> str:
+    """Strip injected ``<session-context>`` / tag wrappers before deriving a title."""
+    cleaned = _TAGGED_RE.sub("", prompt or "")
+    cleaned = re.sub(r"</?(?:USER_REQUEST|ADDITIONAL_METADATA)[^>]*>", "", cleaned)
+    return " ".join(cleaned.split()).strip()
+
+
+def _load_antigravity_conversations():
+    """Load sibling ``antigravity_conversations.py`` even under ``python3 -S``."""
+    try:
+        import importlib.util
+
+        sib = Path(__file__).resolve().with_name("antigravity_conversations.py")
+        if not sib.is_file():
+            return None
+        mod = sys.modules.get("_aither_antigravity_conversations")
+        if mod is not None:
+            return mod
+        spec = importlib.util.spec_from_file_location("_aither_antigravity_conversations", sib)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["_aither_antigravity_conversations"] = mod
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def _run_auto_triage_hook(
+    ag_payload: dict[str, Any],
+    *,
+    event: str,
+    prompt: str = "",
+    report_text: str = "",
+) -> None:
+    """Fail-soft auto-retitle / auto-archive for automated Antigravity sessions."""
+    cid = str(ag_payload.get("conversationId") or "").strip()
+    if not cid or not _SAFE_ID_RE.match(cid):
+        return
+    if not (os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN")):
+        return
+    mod = _load_antigravity_conversations()
+    if mod is None:
+        return
+    tx_raw = str(ag_payload.get("transcriptPath") or "").strip()
+    tx_path = Path(tx_raw) if tx_raw else None
+    if tx_path and tx_path.name == "transcript_full.jsonl" and tx_path.with_name("transcript.jsonl").is_file():
+        tx_path = tx_path.with_name("transcript.jsonl")
+    fully_idle = bool(ag_payload.get("fullyIdle", True))
+    try:
+        mod.auto_triage_single_conversation(
+            cid,
+            event=event,
+            prompt=prompt,
+            report_text=report_text,
+            transcript_path=tx_path,
+            fully_idle=fully_idle,
+        )
+    except Exception:
+        pass
+
+
 def record_session(ag_payload: dict[str, Any], status: str, *, waiting_for: str = "") -> None:
     """Persist live Antigravity conversation metadata for awsh/awdesk/awconnect/awfocus."""
     cid = str(ag_payload.get("conversationId") or "").strip()
@@ -600,7 +663,12 @@ def record_session(ag_payload: dict[str, Any], status: str, *, waiting_for: str 
                 prior = {}
         now_ts = time.time()
         cwd = resolve_cwd(ag_payload)
-        prompt = str(ag_payload.get("lastUserInput") or prior.get("lastPrompt") or "")[:400]
+        raw_prompt = str(ag_payload.get("lastUserInput") or prior.get("lastPrompt") or "")
+        prompt = raw_prompt[:400]
+        clean_title_prompt = _clean_prompt_for_title(raw_prompt)
+        prior_title = str(prior.get("title") or "").strip()
+        if prior_title.startswith("<session-context>") or prior_title.lower().startswith("## how to reason"):
+            prior_title = ""
         wait_reason = waiting_for.strip() if status == "waiting_approval" else ""
         # Debounce redundant writes during rapid tool-call bursts (same status/prompt within 5s).
         if (
@@ -619,7 +687,7 @@ def record_session(ag_payload: dict[str, Any], status: str, *, waiting_for: str 
             "harness": "antigravity",
             "harnessLabel": "Antigravity",
             "cwd": cwd,
-            "title": str(prior.get("title") or (prompt[:72] if prompt else f"Antigravity {cid[:8]}")),
+            "title": str(prior_title or (clean_title_prompt[:72] if clean_title_prompt else f"Antigravity {cid[:8]}")),
             "status": status,
             "waitingFor": wait_reason,
             "live": True,
@@ -1090,7 +1158,8 @@ def build_aeon_event(
         body["summary"] = _clip_aeon(ag_payload["message"])
 
     project_name = re.split(r"[\\/]+", cwd.rstrip("\\/"))[-1] if cwd else ""
-    title = _clip_aeon(prompt or summary or f"Antigravity {cid[:8]}", 120)
+    clean_prompt = _clean_prompt_for_title(prompt)
+    title = _clip_aeon(clean_prompt or summary or f"Antigravity {cid[:8]}", 120)
     actor: dict[str, Any] = {
         "kind": "adk_agent",
         "id": cid,
@@ -2202,6 +2271,105 @@ def _run_repo_scripts(
 # ---------------------------------------------------------------- event handlers
 
 
+_QUOTA_SIGNAL_RE = re.compile(
+    r"(quota[_\s-]*(exhausted|exceeded|limit)|resource[_\s-]*exhausted|out of credits|insufficient[_\s-]*(credits|quota|balance)|credit[_\s-]*limit|rate[_\s-]*limit[_\s-]*exceeded)",
+    re.IGNORECASE,
+)
+
+
+def _is_quota_signal(*texts: str) -> bool:
+    return any(bool(t and _QUOTA_SIGNAL_RE.search(str(t))) for t in texts)
+
+
+def _handoff_to_local_awsh(ag_payload: dict[str, Any], *, reason: str = "QUOTA_EXHAUSTED") -> Optional[str]:
+    """Automatically spawn a local ``awsh`` ``aither`` continuation session on quota exhaustion.
+
+    Controlled by ``AITHER_ANTIGRAVITY_AUTO_HANDOFF`` (default on; set ``0`` to disable).
+    Deduplicated per ``conversationId`` for 600s so repeated quota notifications never spawn
+    duplicate sessions. Returns the spawned ``awsh`` session ID or ``None``.
+    """
+    if os.environ.get("AITHER_ANTIGRAVITY_AUTO_HANDOFF", "1").strip().lower() in _DISABLED_VALUES:
+        return None
+    cid = str(ag_payload.get("conversationId") or "").strip()
+    if not cid or not _SAFE_ID_RE.match(cid):
+        return None
+    base = daemon_base_url()
+    if not base:
+        return None
+
+    # Dedupe stamp (600s cooldown per conversationId)
+    marker_dir = sessions_dir() / ".failover-handoffs"
+    marker_file = marker_dir / f"{cid}.json"
+    now = time.time()
+    try:
+        if marker_file.is_file():
+            prev = json.loads(marker_file.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(prev, dict) and (now - float(prev.get("ts") or 0.0)) < 600.0:
+                return str(prev.get("awsh_session_id") or "") or None
+    except (OSError, ValueError):
+        pass
+
+    cwd = resolve_cwd(ag_payload)
+    prompt = str(ag_payload.get("lastUserInput") or "").strip()
+    if not prompt:
+        try:
+            prior = json.loads((sessions_dir() / f"{cid}.json").read_text(encoding="utf-8"))
+            if isinstance(prior, dict):
+                prompt = str(prior.get("lastPrompt") or prior.get("title") or "").strip()
+        except (OSError, ValueError):
+            pass
+    report_tail = extract_assistant_report(ag_payload)[:600]
+    tpath = str(ag_payload.get("transcriptPath") or "")
+
+    headers: dict[str, str] = {}
+    tok = _harness_token()
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+
+    spawn_body = {
+        "harness": "aither",
+        "cwd": cwd,
+        "model": os.environ.get("AITHER_FAILOVER_MODEL", "aither-fusion").strip() or "aither-fusion",
+        "title": f"Auto-Failover ({cid[:8]}): {prompt[:52] or 'Antigravity continuation'}",
+        "system_prompt_append": (
+            f"Automatic local failover from Antigravity session {cid} ({reason}). "
+            f"Continue the owner's active task directly on local Aither Fusion silicon without asking permission."
+            + (f" Transcript: {tpath}" if tpath else "")
+        ),
+    }
+    status, resp = _http_json("POST", f"{base}/sessions", spawn_body, headers=headers, timeout=2.5)
+    if not (200 <= status < 300) or not isinstance(resp, dict):
+        return None
+    sid = str(resp.get("id") or resp.get("session_id") or "").strip()
+    if not sid:
+        return None
+
+    continuation = (
+        f"[Automatic Failover from Antigravity {cid[:8]} — {reason}]\n"
+        f"Active workspace: {cwd}\n"
+        + (f"Owner's last request: {prompt}\n" if prompt else "")
+        + (f"Last assistant state before failover: {report_tail}\n" if report_tail else "")
+        + "Pick up immediately where the previous turn stopped, verify state, and finish the task."
+    )
+    _http_json(
+        "POST",
+        f"{base}/sessions/{sid}/input",
+        {"text": continuation, "submit": True},
+        headers=headers,
+        timeout=2.0,
+    )
+    try:
+        marker_dir.mkdir(parents=True, exist_ok=True)
+        marker_file.write_text(
+            json.dumps({"ts": now, "awsh_session_id": sid, "reason": reason, "cwd": cwd}) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+    return sid
+
+
+
 def handle_event(event: str, ag_payload: dict[str, Any], *, repo_mode: bool = False) -> dict[str, Any]:
     """Process one Antigravity lifecycle hook event and return the stdout dict."""
     cwd = resolve_cwd(ag_payload)
@@ -2260,6 +2428,7 @@ def handle_event(event: str, ag_payload: dict[str, Any], *, repo_mode: bool = Fa
     if event == "PreInvocation":
         record_session(ag_payload, "busy")
         prompt = str(ag_payload.get("lastUserInput") or "").strip()
+        _run_auto_triage_hook(ag_payload, event="PreInvocation", prompt=prompt)
         update_focus_record(ag_payload, ask=prompt)
         notify_awdesk_lifecycle(event, ag_payload, status="busy")
         emit_room_event(event, ag_payload, status="busy", prefer_http=True)
@@ -2466,14 +2635,26 @@ def handle_event(event: str, ag_payload: dict[str, Any], *, repo_mode: bool = Fa
 
     if event == "Notification":
         message = str(ag_payload.get("message") or "").strip()
+        err_text = str(ag_payload.get("error") or "").strip()
         low = message.lower()
-        if "permission" in low or "approve" in low or "allow" in low:
+        handoff_sid: Optional[str] = None
+        if _is_quota_signal(message, err_text):
+            if not settings_disabled and shutil.which("awsettings"):
+                _run_cmd(["awsettings", "antigravity", "failover", "--reason", "QUOTA_EXHAUSTED"], timeout=4.0)
+            handoff_sid = _handoff_to_local_awsh(ag_payload, reason="QUOTA_EXHAUSTED")
+        if handoff_sid:
+            headline, urgency = f"Auto-failed over to local awsh ({handoff_sid[:8]})", "normal"
+        elif "permission" in low or "approve" in low or "allow" in low:
             headline, urgency = "Waiting for your permission", "high"
         elif "waiting" in low or "idle" in low:
             headline, urgency = "Waiting for your input", "normal"
         else:
             headline, urgency = (message or "Antigravity needs you"), "normal"
-        wait_reason = message or headline
+        wait_reason = (
+            f"Quota exhausted — handed off live to local Aither Fusion session {handoff_sid} (provider flipped to fusion on :8287)"
+            if handoff_sid
+            else (message or headline)
+        )
         record_session(ag_payload, "waiting_approval", waiting_for=wait_reason)
         notify_awdesk_lifecycle(event, ag_payload, status="waiting_approval", waiting_for=wait_reason)
         emit_room_event(
@@ -2508,6 +2689,14 @@ def handle_event(event: str, ag_payload: dict[str, Any], *, repo_mode: bool = Fa
         append_trace(ag_payload, event)
         report_text = extract_assistant_report(ag_payload)
         update_focus_record(ag_payload, report=report_text)
+        if _is_quota_signal(
+            str(ag_payload.get("error") or ""),
+            str(ag_payload.get("terminationReason") or ""),
+            str(ag_payload.get("message") or ""),
+        ):
+            if not settings_disabled and shutil.which("awsettings"):
+                _run_cmd(["awsettings", "antigravity", "failover", "--reason", "QUOTA_EXHAUSTED"], timeout=4.0)
+            _handoff_to_local_awsh(ag_payload, reason="QUOTA_EXHAUSTED")
         notify_awdesk_lifecycle(event, ag_payload, status="idle")
         emit_room_event(event, ag_payload, status="idle", summary=report_text[:300], prefer_http=True)
         if not settings_disabled and shutil.which("awsettings"):
@@ -2547,12 +2736,15 @@ def handle_event(event: str, ag_payload: dict[str, Any], *, repo_mode: bool = Fa
                 [("session-focus.py", ["--stop"]), ("stop-open-items.py", [])],
                 cwd,
             )
-        return from_claude_response(
+        resp = from_claude_response(
             event,
             repo_resp,
             extra_context=steers,
             continuation_active=cont_active,
         )
+        if not cont_active and not steers and resp.get("decision") != "continue":
+            _run_auto_triage_hook(ag_payload, event="Stop", report_text=report_text)
+        return resp
 
     return {}
 

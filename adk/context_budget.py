@@ -70,15 +70,38 @@ _CONTEXT_LIMITS: tuple[tuple[str, int], ...] = (
     ("kimi", 128_000),
     ("llama3", 128_000),
     ("mistral", 32_768),
+    # AitherZeal 35B (1.75-bit / sub-bit MoE, 3B active params): surgical 16K-24K
+    # working window prevents 3B active attention from drowning in 60K+ raw log spam.
+    ("aitherzeal-35b", 24_000),
+    ("aitherzeal", 24_000),
+    ("qwen4-35b-a3b-ptq1", 24_000),
+    ("ptq1_0", 24_000),
+    ("lb2", 24_000),
     ("aither-orchestrator", 32_768),
     # Aither Zeal (awzeal :8098, Ternary Bonsai 2.5 27B) serves n_ctx=32,768 per slot.
-    ("aither-zeal", 32_768),
+    ("aither-zeal", 24_000),
     ("zeal-27b", 32_768),
     # Bonsai 2 27B on the fleet serves `-c 32768 -np 2` = 16,384 PER SLOT. With
     # no entry it fell to the 32k fallback, so compaction fired at twice the real
     # window and a long turn died in a 400 instead of compacting (2026-09-21).
     ("bonsai", 16_384),
 )
+
+_SURGICAL_MODEL_TOKENS: tuple[str, ...] = (
+    "aitherzeal",
+    "aither-zeal",
+    "qwen4-35b-a3b-ptq1",
+    "ptq1_0",
+    "lb2",
+)
+
+
+def is_surgical_context_model(model: Any) -> bool:
+    """True for local 1.75-bit / sub-bit / ternary models that need a 16K-24K surgical window."""
+    if not isinstance(model, str) or not model.strip():
+        return False
+    low = model.lower()
+    return any(tok in low for tok in _SURGICAL_MODEL_TOKENS)
 
 # Fallback when the model id matches nothing known. Low on purpose: compacting a
 # turn that did not need it costs one cheap summary call, whereas assuming a big

@@ -88,6 +88,8 @@ final class AitherSay {
         int at = gen;
         List<String> parts = lines(text);
         if (parts.isEmpty()) return;
+        // Reveal Aither's spoken words progressively in the floating Obsidian bubble (parity with desktop/awnix).
+        FairyOverlayService.showSpeechBubble(text, Math.max(1400L, text.trim().split("\\s+").length * 320L));
         new Thread(() -> {
             List<Future<byte[]>> got = new ArrayList<>();
             for (String p : parts) got.add(fetcher.submit(() -> at == gen ? fetch(p) : null));

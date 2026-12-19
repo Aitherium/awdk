@@ -10,6 +10,7 @@ One page per provider, each covering the same three surfaces:
 |---|---|---|---|
 | Moonshot **Kimi K3 / K2.7 / K2.6** | [kimi.md](kimi.md) | `moonshot` | native — no bridge |
 | **DeepSeek** V4 | [deepseek.md](deepseek.md) | `deepseek` | via the bridge |
+| **awzeal / AitherZeal-35B v2** (1.75 bpw + 1207 MTP + SSD-LRU PLE) | [awzeal.md](awzeal.md) | `openai` (`:8126`) | via the bridge |
 | **Local AitherOS fleet** (qwen3.6, gemma4, bonsai, orchestrator) | [local-aitheros.md](local-aitheros.md) | `aither` / gateway | via the bridge |
 | Anthropic Claude | — | `anthropic` | default, no config |
 | OpenAI / any OpenAI-compatible | [openai-compatible.md](openai-compatible.md) | `openai` | via the bridge |

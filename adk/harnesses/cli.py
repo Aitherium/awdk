@@ -18,7 +18,12 @@ import urllib.request
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
-from adk.harnesses.daemon import DEFAULT_HOST, DEFAULT_PORT, resolve_token
+from adk.harnesses.daemon import (
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    resolve_token,
+    resolve_windows_bind_port,
+)
 
 _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 DEFAULT_AUTOSTART_TIMEOUT_S = float(
@@ -30,7 +35,8 @@ def _base_url(args: Any) -> str:
     explicit = getattr(args, "url", "") or os.environ.get("AITHER_HARNESS_URL", "")
     if explicit:
         return explicit.rstrip("/")
-    return f"http://{DEFAULT_HOST}:{DEFAULT_PORT}"
+    port, _ = resolve_windows_bind_port(0)
+    return f"http://{DEFAULT_HOST}:{port}"
 
 
 def is_local_loopback_url(url: str) -> bool:
@@ -84,8 +90,19 @@ def ensure_local_daemon(args: Any, *, timeout_s: float = DEFAULT_AUTOSTART_TIMEO
         "--port",
         str(port),
     ]
+    extra_env: dict[str, str] = {}
+    if not os.environ.get("AITHER_ADK_URL", "").strip():
+        ok_9001, _ = probe_http("http://127.0.0.1:9001/health", timeout=0.6)
+        if not ok_9001:
+            ok_8099, _ = probe_http("http://127.0.0.1:8099/health", timeout=0.6)
+            if ok_8099:
+                extra_env["AITHER_ADK_URL"] = "http://127.0.0.1:8099"
+    if not os.environ.get("AITHER_GENESIS_URL", "").strip():
+        ok_gen_https, _ = probe_http("https://127.0.0.1:8001/health", timeout=0.6)
+        if ok_gen_https:
+            extra_env["AITHER_GENESIS_URL"] = "https://127.0.0.1:8001"
     pid_path = _run_dir() / ("awsh-daemon.pid" if port == DEFAULT_PORT else f"awsh-daemon-{port}.pid")
-    spawned, spawn_detail = _spawn_detached(argv, pid_path)
+    spawned, spawn_detail = _spawn_detached(argv, pid_path, env=extra_env or None)
     if not spawned:
         return False, f"failed to spawn harness daemon: {spawn_detail}"
     up_now, wait_detail = _wait_health(health_url, timeout_s=timeout_s)
@@ -161,10 +178,12 @@ def cmd_shell(args: Any) -> int:
         "attach": _cmd_attach,
         "kill": _cmd_kill,
         "wrap": _cmd_wrap,
+        "agy-accounts": _cmd_agy_accounts,
         "tell": _cmd_tell,
         "mod": _cmd_mod,
         "pair": _cmd_pair,
         "parts": _cmd_parts,
+        "install": _cmd_install,
         "up": _cmd_up,
     }.get(command)
     if handler is None:
@@ -211,6 +230,26 @@ def _cmd_parts(args: Any) -> int:
     """The composed harness as this machine has it. No daemon involved."""
     from adk.harness_parts import main as parts_main
     return parts_main(["--json"] if getattr(args, "json", False) else [])
+
+
+def _cmd_install(args: Any) -> int:
+    """Install missing composed umbrella bricks via uv tool / pip."""
+    from adk.harness_parts import install_main
+
+    argv: list[str] = []
+    if getattr(args, "dry_run", False):
+        argv.append("--dry-run")
+    if getattr(args, "upgrade", False):
+        argv.append("--upgrade")
+    if getattr(args, "only", ""):
+        argv += ["--only", str(args.only)]
+    if getattr(args, "installer", ""):
+        argv += ["--installer", str(args.installer)]
+    if getattr(args, "yes", False):
+        argv.append("--yes")
+    if getattr(args, "json", False):
+        argv.append("--json")
+    return install_main(argv)
 
 
 def _cmd_up(args: Any) -> int:
@@ -345,6 +384,7 @@ def _cmd_new(args: Any) -> int:
         "skill": getattr(args, "skill", "") or "",
         "skill_arguments": getattr(args, "skill_arguments", "") or "",
         "target": getattr(args, "target", "") or "",
+        "account": getattr(args, "account", "") or "",
         "participants": [p for p in (getattr(args, "participants", "") or "").split(",") if p],
         "extra_args": [str(a) for a in (getattr(args, "extra_args", None) or [])],
     }
@@ -384,6 +424,35 @@ def _cmd_kill(args: Any) -> int:
     _die_if_down(status, payload)
     print(f"stopped {args.session_id} (exit {payload.get('exit_code')})")
     return 0
+
+
+def _cmd_agy_accounts(args: Any) -> int:
+    """Inspect or rotate Antigravity accounts managed by ``agy-swap-rs``."""
+    action = (getattr(args, "agy_action", "") or "summary").strip().lower()
+    refresh = bool(getattr(args, "refresh", False))
+    family = (getattr(args, "family", "") or "").strip()
+    if action == "summary":
+        qs = []
+        if refresh:
+            qs.append("refresh=true")
+        if family:
+            qs.append(f"family={_quote(family)}")
+        path = "/antigravity/accounts" + (f"?{'&'.join(qs)}" if qs else "")
+        status, payload = _request(args, path)
+    else:
+        body = {
+            "action": action,
+            "account": (getattr(args, "account", "") or "").strip(),
+            "family": family,
+            "reason": (getattr(args, "reason", "") or "").strip(),
+            "refresh": refresh,
+            "force": bool(getattr(args, "force", False)),
+            "apply": bool(getattr(args, "apply", False)),
+        }
+        status, payload = _request(args, "/antigravity/accounts", "POST", body)
+    _die_if_down(status, payload)
+    print(json.dumps(payload, indent=2))
+    return 0 if payload.get("ok", True) else 1
 
 
 def _cmd_wrap(args: Any) -> int:
@@ -472,7 +541,8 @@ def _print_help() -> None:
   adk harness profiles                        model profiles (per-session)
   adk harness list                            live sessions
   adk harness new --harness claude [--model-profile deepseek-flash]
-                [--cwd .] [--title T] [--attach]
+                [--cwd .] [--title T] [--account <slot|alias|email|auto>] [--attach]
+  adk harness agy-accounts [summary|status|list|limits|recommend|resolve-route|next|rotate-after-failure|switch]
   adk harness new --harness terminal          a REAL pty terminal
   adk harness new --harness sandbox --target <container>
   adk harness new --harness group --participants aither,atlas
@@ -481,6 +551,8 @@ def _print_help() -> None:
   adk harness kill <id>
   adk harness parts [--json]                  which parts of the composed harness
                                               are installed here, and what is missing
+  adk harness install [--dry-run] [--only X]  install missing composed bricks (uv/pip)
+  adk harness up [--status] [--dry-run]       bring up local harness daemons & plugins
 
 Sessions live in the daemon, so one started here is the same session the
 browser at aitherium.com attaches to."""

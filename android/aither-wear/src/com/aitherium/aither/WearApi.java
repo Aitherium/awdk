@@ -39,9 +39,10 @@ import java.util.Map;
  */
 final class WearApi {
     static final String API = "https://api.aitherium.com";
+    static final String APP = "https://app.aitherium.com";
     /** Where the owner enters the code when the answer names no verification_uri. */
     static final String VERIFY = "idp.aitherium.com/link";
-    static final String CLIENT = "Aither on Wear OS";
+    static final String CLIENT = "AitherOS on Wear OS";
     /** Who answers unless the owner picks another (the web desktop's default). */
     static final String AGENT = "aither";
     /** The owner's agents the watch offers: id, name. */
@@ -485,6 +486,124 @@ final class WearApi {
             return -1;
         } finally {
             if (c != null) c.disconnect();
+        }
+    }
+
+    // ------------------------------------------------------------------ sprite (Tamagotchi)
+
+    private Resp callApp(String method, String path, JSONObject body, int readMs) {
+        byte[] bytes = body == null ? null : body.toString().getBytes(StandardCharsets.UTF_8);
+        Resp r = callFull(method, APP + path, bytes, body == null ? null : "application/json", readMs);
+        if (r.code != 401) return r;
+        int s = confirmSession();
+        if (s == 200) return callFull(method, APP + path, bytes, body == null ? null : "application/json", readMs);
+        return WearRules.sessionRefused(s) ? r : new Resp(503, null, "");
+    }
+
+    private Resp callFull(String method, String fullUrl, byte[] body, String type, int readMs) {
+        String bearer = token();
+        if (bearer.isEmpty()) return new Resp(401, null, "");
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(fullUrl).openConnection();
+            c.setRequestMethod(method);
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(readMs);
+            c.setRequestProperty("Origin", "https://aitherium.com");
+            c.setRequestProperty("Authorization", "Bearer " + bearer);
+            if (body != null) {
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", type);
+                c.setFixedLengthStreamingMode(body.length);
+                try (OutputStream o = c.getOutputStream()) { o.write(body); }
+            }
+            int code = c.getResponseCode();
+            StringBuilder sb = new StringBuilder();
+            try (InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream()) {
+                if (in != null) {
+                    byte[] b = new byte[8192];
+                    int n;
+                    while ((n = in.read(b)) > 0 && sb.length() < 512_000) {
+                        sb.append(new String(b, 0, n, StandardCharsets.UTF_8));
+                    }
+                }
+            }
+            JSONObject j = null;
+            try { j = new JSONObject(sb.toString()); } catch (Exception e) { /* non-JSON */ }
+            return new Resp(code, j, sb.toString());
+        } catch (Exception e) {
+            return new Resp(0, null, "");
+        }
+    }
+
+    static WearSprite parseSprite(JSONObject j) {
+        if (j == null) return null;
+        JSONObject needs = j.optJSONObject("needs");
+        double hunger = needs == null ? 0.5 : needs.optDouble("hunger", 0.5);
+        double energy = needs == null ? 0.5 : needs.optDouble("energy", 0.5);
+        double hygiene = needs == null ? 0.5 : needs.optDouble("hygiene", 0.5);
+        double bond = needs == null ? 0.5 : needs.optDouble("bond", 0.5);
+        return new WearSprite(
+                j.optString("name", "Sprite"),
+                j.optString("stage", "egg"),
+                j.optString("mood_label", "curious"),
+                j.optDouble("age_days", 0.0),
+                j.optInt("knowledge_count", 0),
+                j.optBoolean("dormant", false),
+                j.optString("dormant_reason", ""),
+                j.optBoolean("missed_you", false),
+                hunger, energy, hygiene, bond);
+    }
+
+    /** Fetch the owner's live AitherSprite status (GET /api/sprite/me/status). */
+    WearSprite spriteStatus(int[] status) {
+        Resp r = callApp("GET", "/api/sprite/me/status", null, 15000);
+        if (status != null && status.length > 0) status[0] = r.code;
+        if (r.code != 200 || r.json == null) return null;
+        return parseSprite(r.json);
+    }
+
+    /** Perform a Tamagotchi care action (play, clean, rest, pet). */
+    WearSprite spriteCare(String action, int[] status) {
+        if (!WearSprite.validCareAction(action)) {
+            if (status != null && status.length > 0) status[0] = 400;
+            return null;
+        }
+        try {
+            Resp r = callApp("POST", "/api/sprite/me/care", new JSONObject().put("action", action), 15000);
+            if (status != null && status.length > 0) status[0] = r.code;
+            return r.code == 200 ? parseSprite(r.json) : null;
+        } catch (Exception e) {
+            if (status != null && status.length > 0) status[0] = 0;
+            return null;
+        }
+    }
+
+    /** Wake / revive a dormant Sprite. */
+    WearSprite spriteRevive(int[] status) {
+        Resp r = callApp("POST", "/api/sprite/me/revive", new JSONObject(), 15000);
+        if (status != null && status.length > 0) status[0] = r.code;
+        return r.code == 200 ? parseSprite(r.json) : null;
+    }
+
+    /** Teach (feed) the Sprite a concept or note spoken on the watch. */
+    Resp spriteTeach(String title, String content) {
+        try {
+            JSONObject body = new JSONObject()
+                    .put("kind", "fact")
+                    .put("title", title)
+                    .put("content", content);
+            return callApp("POST", "/api/sprite/me/teach", body, 20000);
+        } catch (Exception e) {
+            return new Resp(0, null, "");
+        }
+    }
+
+    /** Talk directly to the Sprite (POST /api/sprite/me/talk). */
+    Resp spriteTalk(String message) {
+        try {
+            return callApp("POST", "/api/sprite/me/talk", new JSONObject().put("message", message), 25000);
+        } catch (Exception e) {
+            return new Resp(0, null, "");
         }
     }
 }

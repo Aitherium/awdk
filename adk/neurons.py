@@ -825,6 +825,42 @@ class AutoNeuronFire:
         return self._pool
 
 
+class AwNeuronSwarmBridge(BaseNeuron):
+    """Bridges an ``awneuron.BaseNeuron`` directly into ``adk.neurons.NeuronPool``."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.name = f"aw_{getattr(inner, 'name', 'neuron')}"
+        self.description = str(getattr(inner, "description", ""))
+        self.budget_s = float(getattr(inner, "budget_s", 3.0))
+
+    async def fire(self, query: str, **kwargs: Any) -> NeuronResult:
+        res = await self._inner.fire(query, **kwargs)
+        return NeuronResult(
+            neuron=self.name,
+            content=str(getattr(res, "content", "")),
+            relevance=float(getattr(res, "relevance", 0.0)),
+            latency_ms=float(getattr(res, "latency_ms", 0.0)),
+            source=str(getattr(res, "source", "")),
+            metadata=dict(getattr(res, "metadata", {}) or {}),
+        )
+
+
+def attach_awneuron_bricks(pool: NeuronPool) -> int:
+    """Register all ``awneuron`` default cognitive + MicroSec neurons into ``pool``."""
+    try:
+        from awneuron import default_brick_neurons  # type: ignore[import-not-found]
+    except ImportError:
+        logger.debug("awneuron package not installed; skipping cognitive brick neurons")
+        return 0
+    count = 0
+    for brick_neuron in default_brick_neurons():
+        bridged = AwNeuronSwarmBridge(brick_neuron)
+        pool.register(bridged)
+        count += 1
+    return count
+
+
 def _fill_budget(
     results: list[NeuronResult], max_chars: int,
 ) -> tuple[str, int, int, list[str]]:

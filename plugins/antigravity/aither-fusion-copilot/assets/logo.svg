@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Aither Fusion Copilot">
+  <defs>
+    <linearGradient id="afg" x1="14" y1="14" x2="114" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="50%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#EC4899"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="#0B1120" stroke="url(#afg)" stroke-width="4"/>
+  <ellipse cx="64" cy="64" rx="40" ry="18" fill="none" stroke="#22D3EE" stroke-width="3.5" transform="rotate(-32 64 64)"/>
+  <ellipse cx="64" cy="64" rx="40" ry="18" fill="none" stroke="#EC4899" stroke-width="3.5" transform="rotate(32 64 64)"/>
+  <polygon points="64,34 73,55 94,64 73,73 64,94 55,73 34,64 55,55" fill="url(#afg)"/>
+  <circle cx="64" cy="64" r="6" fill="#F8FAFC"/>
+</svg>

@@ -99,13 +99,20 @@ _RETRYABLE_STATUS = frozenset({408, 429, 500, 502, 503, 504, 529})
 # a prompt that could not fit, then a dead instance. The BODY names the class.
 _OVERFLOW_MARKERS = (
     "exceeds the available context size",
+    "exceeds context limit",
     "maximum context length",
     "context_length_exceeded",
     "exceed_context",
     "context window",
 )
-_OVERFLOW_TOKENS = re.compile(r"request \((\d+) tokens\)|(\d+) tokens\b.*?exceeds", re.I)
-_OVERFLOW_LIMIT = re.compile(r"context size \((\d+) tokens\)|maximum context length is (\d+)", re.I)
+_OVERFLOW_TOKENS = re.compile(
+    r"request \((\d+) tokens\)|Prompt \((\d+) tokens\)|(\d+) tokens\b.*?exceeds",
+    re.I,
+)
+_OVERFLOW_LIMIT = re.compile(
+    r"context size \((\d+) tokens\)|maximum context length is (\d+)|context limit \((\d+)\)",
+    re.I,
+)
 
 
 class ContextOverflowError(httpx.HTTPStatusError):
@@ -339,19 +346,29 @@ def _content_or_reasoning(msg: dict) -> str:
     return (msg.get("reasoning_content") or msg.get("reasoning") or "") or ""
 
 
-def _read_cached_tokens(usage: dict) -> int:
+def _read_cached_tokens(usage: dict, timings: dict | None = None) -> int:
     """Pull the cached-prompt-token count out of an OpenAI-compatible usage block.
 
     OpenAI nests it as ``prompt_tokens_details.cached_tokens``; DeepSeek reports
-    ``prompt_cache_hit_tokens`` at the top level. Both are automatic server-side
-    caches — we don't request them, we just surface the savings to the meter.
+    ``prompt_cache_hit_tokens`` at the top level; llama.cpp reports
+    ``timings.cache_n``. All are automatic server-side caches — we surface the
+    savings uniformly.
     """
+    if not isinstance(usage, dict):
+        usage = {}
     details = usage.get("prompt_tokens_details") or {}
-    return int(
+    if not isinstance(details, dict):
+        details = {}
+    val = int(
         details.get("cached_tokens", 0)
         or usage.get("prompt_cache_hit_tokens", 0)
+        or usage.get("cached_tokens", 0)
+        or usage.get("cache_read_input_tokens", 0)
         or 0
     )
+    if not val and isinstance(timings, dict):
+        val = int(timings.get("cache_n", 0) or 0)
+    return val
 
 
 _DEFAULT_TIMEOUT_S = 120.0
@@ -387,7 +404,7 @@ class ModelFamilyProfile:
 _BUILTIN_MODEL_FAMILY_PROFILES: tuple[ModelFamilyProfile, ...] = (
     ModelFamilyProfile(
         family="bonsai",
-        patterns=("bonsai", "aither-zeal", "zeal-27b", "qwen35", "qwen3.5", "qwen3_5"),
+        patterns=("bonsai", "aither-zeal", "aitherzeal", "zeal-27b", "qwen4", "qwen35", "qwen3.5", "qwen3_5"),
         temperature=0.2,
         top_p=0.95,
         top_k=20,
@@ -948,6 +965,7 @@ async def _accumulate_sse_response(
     tool_acc = _ToolCallDeltaAccumulator()
     finish_reason: str | None = None
     usage: dict = {}
+    timings: dict = {}
     saw_sse = False
     raw_lines: list[str] = []
 
@@ -979,6 +997,8 @@ async def _accumulate_sse_response(
             acc_model = str(chunk["model"])
         if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
             usage = chunk["usage"]
+        if isinstance(chunk.get("timings"), dict) and chunk["timings"]:
+            timings = chunk["timings"]
 
         # AitherOS-typed SSE dialect (MicroScheduler /v1 facade, Genesis)
         if "choices" not in chunk and "type" in chunk:
@@ -1040,7 +1060,7 @@ async def _accumulate_sse_response(
         if finish_reason is None:
             finish_reason = "tool_calls"
 
-    return {
+    out = {
         "model": acc_model,
         "choices": [{
             "index": 0,
@@ -1049,6 +1069,9 @@ async def _accumulate_sse_response(
         }],
         "usage": usage,
     }
+    if timings:
+        out["timings"] = timings
+    return out
 
 
 class OpenAIProvider(LLMProvider):
@@ -1063,7 +1086,7 @@ class OpenAIProvider(LLMProvider):
         self,
         base_url: str = "https://api.openai.com/v1",
         api_key: str = "",
-        default_model: str = "",
+        default_model: str = "gpt-4o-mini",
         timeout: float | None = None,
         ctk_by_model: dict[str, dict] | None = None,
         verify: "bool | str | None" = None,
@@ -1073,14 +1096,7 @@ class OpenAIProvider(LLMProvider):
     ):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
-        if default_model:
-            self.default_model = default_model
-        else:
-            self.default_model = (
-                "gpt-4o-mini"
-                if self.base_url.startswith("https://api.openai.com")
-                else "default"
-            )
+        self.default_model = default_model
         self._timeout = _resolve_timeout(timeout)
         self._stream_chat = stream_chat
         self._chunk_idle_timeout_override = chunk_idle_timeout
@@ -1250,6 +1266,8 @@ class OpenAIProvider(LLMProvider):
             payload["presence_penalty"] = resolved_presence
         if resolved_rb is not None:
             payload["reasoning_budget"] = resolved_rb
+            if resolved_rb > 0:
+                payload["reasoning_budget_tokens"] = resolved_rb
 
         if reasoning_effort is not None:
             payload["reasoning_effort"] = str(reasoning_effort)
@@ -1295,6 +1313,114 @@ class OpenAIProvider(LLMProvider):
             payload["metadata"] = _md
         return payload
 
+    async def _apply_awzeal_lora(
+        self,
+        client: Any,
+        payload: dict,
+        *,
+        lora: Any = None,
+        metadata: dict | None = None,
+    ) -> list[dict] | None:
+        """Fail-soft per-slot ``awzeal-d --lora`` routing.
+
+        Resolves explicit ``lora`` / ``self._default_lora`` / ``metadata`` against
+        ``GET {root}/lora-adapters`` via ``lib.inference.awzeal_lora_router`` (with
+        a lightweight built-in fallback when ``AitherOS/lib`` is not on ``sys.path``).
+        Never raises and omits ``payload["lora"]`` whenever the backend does not
+        advertise the requested adapter.
+        """
+        req_lora = lora if lora is not None else getattr(self, "_default_lora", None)
+        md = dict(metadata or {}) if isinstance(metadata, dict) else {}
+        if req_lora is not None:
+            md["lora"] = req_lora
+        if not any(k in md for k in ("lora", "lora_adapters", "lora_adapter", "lora_role", "lora_auto")):
+            return None
+        if not _is_local_endpoint(self.base_url):
+            return None
+
+        # Always propagate lora_adapter in metadata for MicroScheduler (:8150) routing too.
+        if isinstance(req_lora, str) and req_lora.strip():
+            p_md = dict(payload.get("metadata") or {}) if isinstance(payload.get("metadata"), dict) else {}
+            p_md.setdefault("lora_adapter", req_lora.strip())
+            payload["metadata"] = p_md
+
+        # Root URL for awzeal-d `/lora-adapters` (strip trailing `/v1`).
+        root = str(self.base_url or "").rstrip("/")
+        if root.endswith("/v1"):
+            root = root[:-3]
+
+        try:
+            from lib.inference.awzeal_lora_router import apply_awzeal_lora_to_payload
+
+            return await apply_awzeal_lora_to_payload(
+                payload,
+                md,
+                "awzeal_local",
+                root,
+                http_client=client,
+            )
+        except ImportError:
+            pass
+        except Exception as exc:  # noqa: BLE001 - strict fail-soft
+            logger.debug("[awzeal-lora] router skipped: %s", type(exc).__name__)
+            return None
+
+        # Standalone awdk fallback (when AitherOS/lib is not on sys.path): TTL-cached
+        # GET {root}/lora-adapters + stem/alias matching.
+        try:
+            cache = getattr(self, "_lora_adapters_cache", None)
+            now = _timer()
+            if cache is None or (now - cache[0]) > 30.0:
+                resp = await client.get(f"{root}/lora-adapters", timeout=1.5)
+                rows = resp.json() if getattr(resp, "status_code", 0) == 200 else []
+                adapters = [r for r in rows if isinstance(r, dict) and "id" in r] if isinstance(rows, list) else []
+                self._lora_adapters_cache = (now, adapters)
+            else:
+                adapters = cache[1]
+            if not adapters:
+                return None
+
+            specs: list[tuple[Any, float]] = []
+            if isinstance(req_lora, list):
+                for item in req_lora:
+                    if isinstance(item, dict):
+                        t = item.get("id") if item.get("id") is not None else (item.get("name") or item.get("adapter") or item.get("path"))
+                        if t is not None:
+                            specs.append((t, float(item.get("scale", 1.0))))
+                    elif isinstance(item, (int, str)) and not isinstance(item, bool):
+                        specs.append((item, 1.0))
+            elif isinstance(req_lora, str) and req_lora.strip():
+                specs.append((req_lora.strip(), 1.0))
+            elif isinstance(md.get("lora_adapter"), str) and md["lora_adapter"].strip():
+                specs.append((md["lora_adapter"].strip(), 1.0))
+
+            resolved: list[dict] = []
+            for target, scale in specs:
+                if isinstance(target, int) and not isinstance(target, bool):
+                    if any(r.get("id") == target for r in adapters):
+                        resolved.append({"id": int(target), "scale": float(scale)})
+                    continue
+                wanted = str(target).strip().lower().replace("_", "-")
+                if wanted.endswith(".gguf"):
+                    wanted = wanted[:-5]
+                matched_id = None
+                for r in adapters:
+                    rpath = str(r.get("path") or "").rsplit("/", 1)[-1].lower().replace("_", "-")
+                    if rpath.endswith(".gguf"):
+                        rpath = rpath[:-5]
+                    rname = str(r.get("name") or "").lower().replace("_", "-")
+                    if wanted == rpath or wanted == rname or (wanted and (wanted in rpath or wanted in rname)):
+                        matched_id = int(r["id"])
+                        break
+                if matched_id is not None:
+                    resolved.append({"id": matched_id, "scale": float(scale)})
+            if resolved:
+                payload["lora"] = resolved
+                return resolved
+        except Exception as exc:  # noqa: BLE001 - strict fail-soft
+            logger.debug("[awzeal-lora] fallback discovery skipped: %s", type(exc).__name__)
+        return None
+
     async def chat(
         self,
         messages: list[Message],
@@ -1318,6 +1444,7 @@ class OpenAIProvider(LLMProvider):
         call_top_k = kwargs.pop("top_k", None)
         call_min_p = kwargs.pop("min_p", None)
         call_reasoning_effort = kwargs.pop("reasoning_effort", None)
+        call_lora = kwargs.pop("lora", None)
         payload = self._build_chat_payload(
             messages,
             model=model,
@@ -1341,6 +1468,12 @@ class OpenAIProvider(LLMProvider):
         start = _timer()
         async with self._client() as client:
             self._apply_call_priority(client, call_priority)
+            await self._apply_awzeal_lora(
+                client,
+                payload,
+                lora=call_lora,
+                metadata=kwargs.get("metadata"),
+            )
             if self._should_stream_chat():
                 stream_payload = {
                     **payload,
@@ -1405,7 +1538,8 @@ class OpenAIProvider(LLMProvider):
             if whole is not None:
                 tool_calls, content = [whole], ""
 
-        cache_read = _read_cached_tokens(usage)
+        cache_read = _read_cached_tokens(usage, data.get("timings") if isinstance(data, dict) else None)
+        self.last_cache_read_tokens = cache_read
         return LLMResponse(
             content=content,
             model=data.get("model", model),
@@ -1480,6 +1614,8 @@ class OpenAIProvider(LLMProvider):
                 tool_acc = _ToolCallDeltaAccumulator()
                 last_finish_reason = ""
                 emitted_done = False
+                stream_usage: dict = {}
+                stream_timings: dict = {}
                 async for line in _iter_lines_with_idle_timeout(resp, idle_timeout):
                     line = line.strip()
                     if not line or not line.startswith("data:"):
@@ -1495,17 +1631,25 @@ class OpenAIProvider(LLMProvider):
                             reasoning_buf.clear()
                         pending_calls = tool_acc.as_tool_calls() if tool_acc else []
                         tool_acc.clear()
-                        yield StreamChunk(
+                        _cache_read = _read_cached_tokens(stream_usage, stream_timings)
+                        self.last_cache_read_tokens = _cache_read
+                        _done_chunk = StreamChunk(
                             done=True,
                             model=model,
                             tool_calls=pending_calls,
                             finish_reason=last_finish_reason or ("tool_calls" if pending_calls else ""),
                         )
+                        _done_chunk.cache_read_tokens = _cache_read  # type: ignore[attr-defined]
+                        yield _done_chunk
                         emitted_done = True
                         return
                     data = json.loads(data_str)
                     if isinstance(data, dict):
                         _raise_on_sse_error(data, resp)
+                        if isinstance(data.get("usage"), dict) and data["usage"]:
+                            stream_usage = data["usage"]
+                        if isinstance(data.get("timings"), dict) and data["timings"]:
+                            stream_timings = data["timings"]
                     # Some AitherOS backends (MicroScheduler's /v1 facade, Genesis)
                     # answer stream=true with AitherOS-typed SSE events
                     # ({"type": "token", "t": ...}) instead of OpenAI chunks
@@ -1526,7 +1670,15 @@ class OpenAIProvider(LLMProvider):
                                 saw_content = True
                                 yield StreamChunk(content=ans, model=data.get("model", model))
                         elif ev == "complete":
-                            yield StreamChunk(done=True, model=data.get("model", model))
+                            if isinstance(data.get("usage"), dict) and data["usage"]:
+                                stream_usage = data["usage"]
+                            if isinstance(data.get("timings"), dict) and data["timings"]:
+                                stream_timings = data["timings"]
+                            _cache_read = _read_cached_tokens(stream_usage, stream_timings)
+                            self.last_cache_read_tokens = _cache_read
+                            _done_chunk = StreamChunk(done=True, model=data.get("model", model))
+                            _done_chunk.cache_read_tokens = _cache_read  # type: ignore[attr-defined]
+                            yield _done_chunk
                             emitted_done = True
                             return
                         continue
@@ -1564,23 +1716,32 @@ class OpenAIProvider(LLMProvider):
                         reasoning_buf.clear()
                     if _finished:
                         emitted_done = True
-                    yield StreamChunk(
+                    _chunk = StreamChunk(
                         content=chunk_content,
                         done=_finished,
                         model=data.get("model", model),
                         tool_calls=emitted_calls,
                         finish_reason=str(_fr) if _finished else "",
                     )
+                    if _finished:
+                        _cache_read = _read_cached_tokens(stream_usage, stream_timings)
+                        self.last_cache_read_tokens = _cache_read
+                        _chunk.cache_read_tokens = _cache_read  # type: ignore[attr-defined]
+                    yield _chunk
                 if not emitted_done:
                     if not saw_content and not saw_tool_calls and reasoning_buf:
                         yield StreamChunk(content="".join(reasoning_buf), model=model)
                     pending_calls = tool_acc.as_tool_calls() if tool_acc else []
-                    yield StreamChunk(
+                    _cache_read = _read_cached_tokens(stream_usage, stream_timings)
+                    self.last_cache_read_tokens = _cache_read
+                    _done_chunk = StreamChunk(
                         done=True,
                         model=model,
                         tool_calls=pending_calls,
                         finish_reason=last_finish_reason or ("tool_calls" if pending_calls else "stop"),
                     )
+                    _done_chunk.cache_read_tokens = _cache_read  # type: ignore[attr-defined]
+                    yield _done_chunk
 
     async def _post_stream_with_retry(
         self, client: httpx.AsyncClient, url: str, payload: dict, default_model: str
@@ -1594,6 +1755,7 @@ class OpenAIProvider(LLMProvider):
         optional_fields = (
             "stream_options",
             "reasoning_budget",
+            "reasoning_budget_tokens",
             "reasoning_effort",
             "top_k",
             "min_p",

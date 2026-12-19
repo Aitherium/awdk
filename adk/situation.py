@@ -148,7 +148,42 @@ def sanitize_additions(additions) -> list[str]:
     return out
 
 
-def situation_block(system_additions=None, *, env: dict[str, str] | None = None) -> str:
+_SESSION_HOST_BLOCKS: dict[str, str] = {}
+_MAX_SESSION_HOST_BLOCKS = 256
+
+
+def session_host_block(
+    session_key: str,
+    *,
+    env: dict[str, str] | None = None,
+    reset: bool = False,
+) -> str:
+    """Return a session-frozen ``[AGENT HOST]`` block for prefix-cache stability.
+
+    Bounded LRU-like cache (evicts oldest key past ``_MAX_SESSION_HOST_BLOCKS``).
+    """
+    if not situation_enabled(env):
+        return ""
+    if reset:
+        _SESSION_HOST_BLOCKS.pop(session_key, None)
+    cached = _SESSION_HOST_BLOCKS.get(session_key)
+    if cached is not None:
+        return cached
+    block = render_host_block()
+    if len(_SESSION_HOST_BLOCKS) >= _MAX_SESSION_HOST_BLOCKS:
+        oldest = next(iter(_SESSION_HOST_BLOCKS), None)
+        if oldest is not None:
+            _SESSION_HOST_BLOCKS.pop(oldest, None)
+    _SESSION_HOST_BLOCKS[session_key] = block
+    return block
+
+
+def situation_block(
+    system_additions=None,
+    *,
+    env: dict[str, str] | None = None,
+    host_override: str | None = None,
+) -> str:
     """The text to append to a turn's system prompt: host block + caller additions.
 
     Returns ``""`` when disabled AND nothing was supplied, so callers can do
@@ -156,7 +191,7 @@ def situation_block(system_additions=None, *, env: dict[str, str] | None = None)
     """
     parts: list[str] = []
     if situation_enabled(env):
-        parts.append(render_host_block())
+        parts.append(host_override if host_override is not None else render_host_block())
     parts.extend(sanitize_additions(system_additions))
     if not parts:
         return ""

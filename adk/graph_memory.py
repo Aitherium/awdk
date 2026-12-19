@@ -356,6 +356,26 @@ def _record_fleet_sync_status(target: str, pushed: int, failed: int,
         logger.debug("graph sync status write failed: %s", exc)
 
 
+def _strip_voice_envelope(text: str) -> str:
+    """Extract the user's utterance when text carries a '[Voice mode on ...]' wrapper.
+
+    Voice/fairy wrappers repeat an instruction header and ambient blocks on every
+    turn; indexing or querying on that boilerplate cross-links unrelated alerts in
+    the knowledge graph and causes false authoritative recalls on short replies.
+    """
+    s = (text or "").strip()
+    if not s.startswith("[Voice mode on "):
+        return text
+    lines = [ln.strip() for ln in s.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    last = lines[-1]
+    for prefix in ("User reply to this notification:", "User reply:"):
+        if last.lower().startswith(prefix.lower()):
+            return last[len(prefix):].strip()
+    return last
+
+
 class GraphMemory:
     """Local knowledge graph with embedding-based search.
 
@@ -1611,6 +1631,7 @@ class GraphMemory:
         reinforcement-bonus math reads — so recalled memories decay slower and
         unrecalled ones age out (see :meth:`sweep`).
         """
+        query = _strip_voice_envelope(query)
         if not query.strip():
             return []
         try:
@@ -2065,6 +2086,7 @@ class GraphMemory:
         node_type: str | None = None,
     ) -> list[GraphNode]:
         """Hybrid search: keyword + semantic, weighted by query type."""
+        query = _strip_voice_envelope(query)
         if not query.strip():
             return []
 
@@ -2140,11 +2162,17 @@ class GraphMemory:
         Returns number of nodes created/updated.
         """
         count = 0
-        all_text = " ".join(m.get("content", "") for m in messages)
+        cleaned_messages = [
+            {**m, "content": _strip_voice_envelope(str(m.get("content", "")))}
+            for m in messages
+        ]
+        all_text = " ".join(m.get("content", "") for m in cleaned_messages)
         # Strip <think>/<thinking> reasoning blocks before storing
         all_text = re.sub(r'<think(?:ing)?>[\s\S]*?</think(?:ing)?>', '', all_text, flags=re.IGNORECASE)
         all_text = re.sub(r'<think(?:ing)?>[^<]*$', '', all_text, flags=re.IGNORECASE)
         all_text = all_text.strip()
+        if not all_text:
+            return 0
 
         # Extract and store entities
         entities = extract_entities(all_text)
@@ -2172,7 +2200,11 @@ class GraphMemory:
 
         # Store conversation as a session node
         try:
-            user_msgs = [m["content"] for m in messages if m.get("role") == "user"]
+            user_msgs = [
+                m["content"]
+                for m in cleaned_messages
+                if m.get("role") == "user" and m.get("content")
+            ]
             summary = "; ".join(user_msgs)[:300]
             await self.add_node(
                 label=f"session:{session_id[:8]}",

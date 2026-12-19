@@ -316,3 +316,29 @@ def mesh_deploy_agent(node_host: str, ssh_user: str, ssh_key_path: str,
         return {"error": "timeout", "detail": f"deploy exceeded {timeout_s}s"}
     except Exception as e:  # noqa: BLE001
         return {"error": "deploy failed", "detail": str(e)}
+
+
+def mesh_ssh_sync(
+    namespace: str = "",
+    peers_only: list[str] | None = None,
+    verify: bool = True,
+    dry_run: bool = False,
+) -> dict:
+    """Repeatable N×N SSH key trust & ~/.ssh/config sync across all AitherMesh endpoints.
+
+    Discovers same-namespace online peers via Tailscale/Headscale, ensures every
+    SSH-capable peer has an ed25519 keypair, merges the union of mesh public
+    keys into ~/.ssh/authorized_keys, writes managed ~/.ssh/config Tailnet host
+    aliases, and verifies live N×N SSH connectivity.
+    """
+    try:
+        from adk.mesh_ssh import sync_mesh_ssh
+
+        return sync_mesh_ssh(
+            namespace=namespace.strip() or None,
+            peers_only=peers_only,
+            verify=verify,
+            dry_run=dry_run,
+        )
+    except Exception as e:
+        return {"ok": False, "error": "mesh_ssh_sync failed", "detail": str(e)}

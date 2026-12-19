@@ -528,3 +528,44 @@ class TestQdrantProxyHeaders:
                             lambda: {"bearer_token": "enrolled-bearer"})
         graph._qdrant_url = "https://mesh.example:8125/proxy/qdrant"
         assert graph._qdrant_headers()["Authorization"] == "Bearer enrolled-bearer"
+
+
+# ─── Voice envelope isolation ───────────────────────────────────────────────
+
+class TestVoiceEnvelopeIsolation:
+    """Voice/fairy prompt wrappers must never poison GraphMemory or trigger
+    false matches against unrelated historical alerts."""
+
+    @pytest.mark.asyncio
+    async def test_ingest_strips_voice_mode_boilerplate(self, graph):
+        wrapped = (
+            "[Voice mode on awnix0 — reply in 1-3 crisp spoken sentences, zero markdown.]\n"
+            "[ACTIVE WORKSPACE & ANTIGRAVITY SESSION CONTEXT]\n"
+            "Active card [d-99mg]: Garg path unjudged\n"
+            "User reply to this notification: World Models v2 is healthy."
+        )
+        await graph.ingest_conversation("fairy-test", [{"role": "user", "content": wrapped}])
+        with graph._connect() as conn:
+            rows = conn.execute("SELECT label, content FROM nodes").fetchall()
+        assert rows, "expected utterance node to be stored"
+        for label, content in rows:
+            assert "[Voice mode on " not in (content or ""), f"boilerplate leaked: {content!r}"
+            assert "Garg path" not in (content or ""), f"ambient preamble leaked: {content!r}"
+            assert "Garg" not in (label or ""), f"ambient entity leaked: {label!r}"
+
+    @pytest.mark.asyncio
+    async def test_search_and_recall_ignore_voice_envelope_preamble(self, graph):
+        await graph.add_node(
+            label="GargProbe",
+            node_type="entity",
+            content="Garg path probes timed out on desktop",
+            source_session="old",
+        )
+        wrapped_query = (
+            "[Voice mode on awnix0 — reply in 1-3 crisp spoken sentences, zero markdown.]\n"
+            "[FAIRY NOTIFICATION JUST SHOWN TO USER]\n"
+            "Message: Garg path check succeeded\n"
+            "User reply to this notification: good."
+        )
+        assert await graph.search(wrapped_query, limit=5) == []
+        assert await graph.recall_with_activation(wrapped_query, limit=5) == []

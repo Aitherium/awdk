@@ -251,13 +251,14 @@ def test_pack_registration() -> None:
     count = world_model.register(registry)
 
     assert count >= 0, f"register() should return count >= 0, got {count}"
-    # 4 tools: wm_observe, wm_surprise, wm_status, env_enroll
+    # 7 tools: wm_observe, wm_surprise, wm_status, env_enroll, wm_imagine,
+    # wm_hypothesize, wm_enroll_check
     tool_names = [
         fn.__name__ if hasattr(fn, "__name__") else str(fn)
         for fn in registry.tools
     ]
-    assert count == 4, (
-        f"Expected 4 tools registered, got {count}. "
+    assert count == 7, (
+        f"Expected 7 tools registered, got {count}. "
         f"Registered: {tool_names}"
     )
 

@@ -47,12 +47,13 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from adk.decisions.quiet import is_quiet, quiet_reason
 from adk.decisions.render import human_age, render_summary
@@ -428,6 +429,16 @@ DESK_START_WAIT_SECONDS = float(os.getenv("AITHER_DESK_START_WAIT", "60"))
 _LINUX_DESKTOP_ID = "aither-desk.desktop"
 _MAC_AGENT_LABEL = "com.aitherium.desk"
 
+#: Opt-in AitherOS Shell Next (apps/shell-next) companion controls.
+#: Default remains apps/desk (awdesk) unless the operator explicitly opts in.
+SHELL_COMPANION_ENV = "AITHER_DESKTOP_COMPANION"
+SHELL_NEXT_OPT_IN_ENV = "AITHER_USE_SHELL_NEXT"
+SHELL_NEXT_START_ENV = "AITHER_SHELL_START_CMD"
+_SHELL_NEXT_LINUX_DESKTOP_ID = "aitheros-shell.desktop"
+_SHELL_NEXT_MAC_AGENT_LABEL = "com.aitherium.shell-next"
+_SHELL_NEXT_COMPANION_VALUES = frozenset({"aitheros-shell", "shell-next"})
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+
 #: CREATE_NO_WINDOW alone, never with DETACHED_PROCESS: a console launcher gets a
 #: console with NO window, and the console programs IT runs inherit that hidden console
 #: instead of each being handed a new, visible one (a detached parent has none to give).
@@ -480,24 +491,103 @@ def _desktop_entry_argv(path: Path) -> Optional[list[str]]:
     return None
 
 
-def desk_launcher(env: Optional[dict] = None, home: Optional[Path] = None,
-                  platform: Optional[str] = None) -> Optional[DeskLauncher]:
-    """How THIS machine normally starts awdesk, or None when it is not installed.
+def shell_next_opted_in(env: Optional[dict] = None) -> bool:
+    """True only when the operator explicitly opted into ``aitheros-shell`` (apps/shell-next).
 
-    In order: the explicit ``AWDESK_START_CMD``; on Windows the logon launcher in the
-    Startup folder (``*awdesk*.vbs``, the same bytes that start it at every logon, run
-    by cscript in a hidden console) and then the installed ``Desk.exe``; on macOS the desk's
-    LaunchAgent; on Linux its autostart entry, then its menu entry. None is "not
-    installed here", never a guessed path.
+    ``apps/desk`` (awdesk) remains the default companion unless
+    ``AITHER_DESKTOP_COMPANION=aitheros-shell`` (or ``shell-next``) or a truthy
+    ``AITHER_USE_SHELL_NEXT`` is set.
     """
+    env = os.environ if env is None else env
+    companion = (env.get(SHELL_COMPANION_ENV) or "").strip().lower()
+    if companion in _SHELL_NEXT_COMPANION_VALUES:
+        return True
+    if companion in ("desk", "awdesk", "apps/desk"):
+        return False
+    flag = (env.get(SHELL_NEXT_OPT_IN_ENV) or "").strip().lower()
+    return flag in _TRUTHY_ENV_VALUES
+
+
+def shell_next_launcher(
+    env: Optional[dict] = None,
+    home: Optional[Path] = None,
+    platform: Optional[str] = None,
+    which: Optional[Callable[[str], Optional[str]]] = None,
+) -> Optional[DeskLauncher]:
+    """Locate the opt-in ``aitheros-shell`` (apps/shell-next) companion launcher, or None."""
     env = os.environ if env is None else env
     plat = platform or sys.platform
     home = Path(home) if home is not None else Path.home()
     windows = plat.startswith("win")
-    explicit = (env.get(DESK_START_ENV) or "").strip()
+    which_fn = shutil.which if which is None else which
+
+    explicit = (env.get(SHELL_NEXT_START_ENV) or "").strip()
     if explicit:
         argv = _split_command(explicit, windows=windows)
-        return DeskLauncher(argv, f"{DESK_START_ENV} command") if argv else None
+        return DeskLauncher(argv, f"{SHELL_NEXT_START_ENV} command") if argv else None
+
+    if windows:
+        appdata = (env.get("APPDATA") or "").strip()
+        startup = (Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+                   / "Startup") if appdata else None
+        shims = sorted(startup.glob("*aitheros-shell*.vbs")) if startup and startup.is_dir() else []
+        if shims:
+            system_root = (env.get("SystemRoot") or env.get("SYSTEMROOT") or r"C:\Windows")
+            cscript = str(Path(system_root) / "System32" / "cscript.exe")
+            return DeskLauncher([cscript, "//B", "//Nologo", str(shims[0])],
+                                f"aitheros-shell logon launcher {shims[0].name}")
+        candidates: list[Path] = []
+        local_app = (env.get("LOCALAPPDATA") or "").strip()
+        if local_app:
+            base = Path(local_app)
+            candidates.extend([
+                base / "AitherOS" / "shell-next" / "aitheros-shell.exe",
+                base / "AitherOS" / "aitheros-shell.exe",
+                base / "Programs" / "aitheros-shell" / "aitheros-shell.exe",
+            ])
+        user_profile = (env.get("USERPROFILE") or "").strip()
+        profile_root = Path(user_profile) if user_profile else home
+        candidates.append(profile_root / ".aither" / "bin" / "aitheros-shell.exe")
+        for cand in candidates:
+            if cand.is_file():
+                return DeskLauncher([str(cand)], f"aitheros-shell binary {cand.name}")
+        found_bin = which_fn("aitheros-shell.exe") or which_fn("aitheros-shell")
+        if found_bin:
+            return DeskLauncher([found_bin], "aitheros-shell on PATH")
+        return None
+
+    if plat == "darwin":
+        agent = home / "Library" / "LaunchAgents" / f"{_SHELL_NEXT_MAC_AGENT_LABEL}.plist"
+        if agent.is_file() and hasattr(os, "getuid"):
+            return DeskLauncher(["launchctl", "kickstart",
+                                 f"gui/{os.getuid()}/{_SHELL_NEXT_MAC_AGENT_LABEL}"],
+                                f"aitheros-shell LaunchAgent {_SHELL_NEXT_MAC_AGENT_LABEL}")
+        for cand in (home / ".aither" / "bin" / "aitheros-shell",):
+            if cand.is_file():
+                return DeskLauncher([str(cand)], f"aitheros-shell binary {cand.name}")
+        found_bin = which_fn("aitheros-shell")
+        return DeskLauncher([found_bin], "aitheros-shell on PATH") if found_bin else None
+
+    for entry in (home / ".config" / "autostart" / _SHELL_NEXT_LINUX_DESKTOP_ID,
+                  home / ".local" / "share" / "applications" / _SHELL_NEXT_LINUX_DESKTOP_ID):
+        argv = _desktop_entry_argv(entry) if entry.is_file() else None
+        if argv:
+            return DeskLauncher(argv, f"aitheros-shell desktop entry {entry.name}")
+    for cand in (home / ".local" / "bin" / "awnix-shell-next",
+                 home / ".local" / "bin" / "aitheros-shell",
+                 home / ".aither" / "bin" / "aitheros-shell"):
+        if cand.is_file():
+            return DeskLauncher([str(cand)], f"aitheros-shell binary {cand.name}")
+    found_bin = which_fn("aitheros-shell")
+    return DeskLauncher([found_bin], "aitheros-shell on PATH") if found_bin else None
+
+
+def _default_desk_launcher(
+    env: dict,
+    home: Path,
+    plat: str,
+    windows: bool,
+) -> Optional[DeskLauncher]:
     if windows:
         appdata = (env.get("APPDATA") or "").strip()
         startup = (Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
@@ -533,6 +623,78 @@ def desk_launcher(env: Optional[dict] = None, home: Optional[Path] = None,
         if argv:
             return DeskLauncher(argv, f"desktop entry {entry.name}")
     return None
+
+
+def resolve_desktop_companion(
+    env: Optional[dict] = None,
+    home: Optional[Path] = None,
+    platform: Optional[str] = None,
+    which: Optional[Callable[[str], Optional[str]]] = None,
+) -> dict[str, Any]:
+    """Resolve the active desktop companion (default ``apps/desk``, opt-in ``aitheros-shell``)."""
+    env_map = os.environ if env is None else env
+    plat = platform or sys.platform
+    home_dir = Path(home) if home is not None else Path.home()
+    windows = plat.startswith("win")
+    opted_in = shell_next_opted_in(env_map)
+
+    explicit = (env_map.get(DESK_START_ENV) or "").strip()
+    if explicit:
+        argv = _split_command(explicit, windows=windows)
+        launcher = DeskLauncher(argv, f"{DESK_START_ENV} command") if argv else None
+        return {
+            "companion": "desk",
+            "source_subdir": "apps/desk",
+            "opted_in": opted_in,
+            "fallback_to_desk": False,
+            "launcher": launcher,
+        }
+
+    if opted_in:
+        shell_found = shell_next_launcher(
+            env=env_map, home=home_dir, platform=plat, which=which
+        )
+        if shell_found is not None:
+            return {
+                "companion": "aitheros-shell",
+                "source_subdir": "apps/shell-next",
+                "opted_in": True,
+                "fallback_to_desk": False,
+                "launcher": shell_found,
+            }
+        desk_fallback = _default_desk_launcher(env_map, home_dir, plat, windows)
+        return {
+            "companion": "desk",
+            "source_subdir": "apps/desk",
+            "opted_in": True,
+            "fallback_to_desk": desk_fallback is not None,
+            "launcher": desk_fallback,
+        }
+
+    desk_found = _default_desk_launcher(env_map, home_dir, plat, windows)
+    return {
+        "companion": "desk",
+        "source_subdir": "apps/desk",
+        "opted_in": False,
+        "fallback_to_desk": False,
+        "launcher": desk_found,
+    }
+
+
+def desk_launcher(env: Optional[dict] = None, home: Optional[Path] = None,
+                  platform: Optional[str] = None) -> Optional[DeskLauncher]:
+    """How THIS machine normally starts its desktop companion, or None when not installed.
+
+    Defaults to ``apps/desk`` (awdesk). In order: the explicit ``AWDESK_START_CMD``;
+    when explicitly opted into ``aitheros-shell`` (``AITHER_DESKTOP_COMPANION=aitheros-shell``
+    or ``AITHER_USE_SHELL_NEXT=1``), tries ``aitheros-shell`` first and falls back to
+    ``apps/desk`` if not installed; on Windows the logon launcher in the Startup folder
+    (``*awdesk*.vbs``, the same bytes that start it at every logon, run by cscript in a
+    hidden console) and then the installed ``Desk.exe``; on macOS the desk's LaunchAgent;
+    on Linux its autostart entry, then its menu entry. None is "not installed here",
+    never a guessed path.
+    """
+    return resolve_desktop_companion(env=env, home=home, platform=platform)["launcher"]
 
 
 def _spawn_detached(argv: list[str]) -> Optional[str]:
@@ -723,18 +885,103 @@ DM_FANOUT_ENV = "AITHER_DECISIONS_DM_FANOUT"
 DM_NOW_KINDS = frozenset({"blocked", "credential"})
 DM_NOW_URGENCIES = frozenset({"high", "critical"})
 
+#: Interactive coding-session agents where the owner is actively working in-session.
+#: Owner ruling (2026-12-08): personal Discord DMs are reserved for real platform
+#: escalations, credentials, passkey approvals, and critical alerts — never
+#: redundant dev-session prompts from an editor/terminal the owner is already using.
+DEV_SESSION_AGENTS = frozenset({
+    "antigravity",
+    "claude-code",
+    "claude",
+    "codex",
+    "cursor",
+    "opencode",
+    "aider",
+    "gemini",
+    "gemini-cli",
+    "windsurf",
+    "awsh",
+    "adk-cli",
+    "dev-session",
+})
+DEV_SESSION_DEDUPE_PREFIXES = ("antigravity:", "cc-waiting:")
+DEV_SESSION_DMS_ENV = "AITHER_DEV_SESSION_DMS"
+
+#: Routine/automated background emitters whose low/normal cards stay in awdesk and
+#: #decisions instead of escalating into personal Discord DMs.
+ROUTINE_NON_URGENT_AGENTS = frozenset({
+    "awrise",
+    "dream-cycle",
+    "uptime-monitor",
+})
+_DM_URGENCY_RANK = {"low": 0, "normal": 1, "high": 2, "critical": 3}
+
 #: Never kick the desk launcher more often than this from raise paths.
 DESK_KICK_MIN_GAP_SECONDS = 120.0
+
+
+def _card_source_agent(card: DecisionCard) -> str:
+    """Normalized agent/emitter identifier for ``card``, or ''."""
+    src = getattr(card, "source", None)
+    agent = ""
+    if isinstance(src, dict):
+        agent = str(src.get("agent") or "").strip().lower()
+    elif src is not None:
+        agent = str(getattr(src, "agent", "") or "").strip().lower()
+    if not agent:
+        agent = str(getattr(card, "raised_by", "") or "").strip().lower()
+    return agent
+
+
+def is_dev_session_card(card: DecisionCard) -> bool:
+    """True when ``card`` came from an interactive dev session and must not DM Discord.
+
+    Credentials, passkey ``agent-approval:`` cards, and ``critical`` escalations
+    bypass this filter so genuine platform escalations still reach the owner.
+    Set ``AITHER_DEV_SESSION_DMS=1`` to explicitly opt back into dev-session DMs.
+    """
+    if os.getenv(DEV_SESSION_DMS_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
+        return False
+    kind = str(getattr(card, "kind", "") or "").strip().lower()
+    urgency = str(getattr(card, "urgency", "") or "normal").strip().lower()
+    dedupe = str(getattr(card, "dedupe_key", "") or "").strip().lower()
+    if kind == "credential" or urgency == "critical" or dedupe.startswith("agent-approval:"):
+        return False
+    if any(dedupe.startswith(prefix) for prefix in DEV_SESSION_DEDUPE_PREFIXES):
+        return True
+    return _card_source_agent(card) in DEV_SESSION_AGENTS
+
+
+def is_routine_below_floor(card: DecisionCard, min_urgency: str = "high") -> bool:
+    """True for low/normal routine wake/housekeeping cards below ``min_urgency``."""
+    kind = str(getattr(card, "kind", "") or "").strip().lower()
+    dedupe = str(getattr(card, "dedupe_key", "") or "").strip().lower()
+    if kind == "credential" or dedupe.startswith("agent-approval:"):
+        return False
+    urgency = str(getattr(card, "urgency", "") or "normal").strip().lower()
+    if _DM_URGENCY_RANK.get(urgency, 1) >= _DM_URGENCY_RANK.get((min_urgency or "high").lower(), 2):
+        return False
+    agent = _card_source_agent(card)
+    if agent in ROUTINE_NON_URGENT_AGENTS or agent.endswith("-uptime"):
+        return True
+    extra = {
+        a.strip().lower()
+        for a in os.environ.get("AITHER_ROUTINE_AGENTS", "").split(",")
+        if a.strip()
+    }
+    return agent in extra
 
 
 def dm_now(card: DecisionCard) -> bool:
     """Should this raise reach the owner's DM immediately? Pure.
 
-    High/critical cards and blocked/credential kinds: the owner's 2026-08-31 floor
-    (DMs only for high and above) still holds for ordinary normal cards, which reach
-    the DM through the escalator's re-ping instead (30 minutes unanswered).
+    High/critical platform cards and blocked/credential kinds reach Discord DM at
+    raise time. Interactive dev-session cards (Antigravity, Claude Code, etc.) stay
+    in the active session, awdesk, and #decisions unless critical or credential.
     """
     if not card.is_open:
+        return False
+    if is_dev_session_card(card):
         return False
     if (card.kind or "").strip().lower() in DM_NOW_KINDS:
         return True
@@ -996,6 +1243,8 @@ def notify(card: DecisionCard, store: Optional[DecisionStore] = None) -> NotifyR
             delivered.append("discord DM (queued)")
         else:
             skipped.append(f"discord DM ({dm_error})")
+    elif card.is_open and is_dev_session_card(card):
+        skipped.append("discord DM (interactive dev session — kept in session/awdesk)")
 
     return NotifyResult(delivered=delivered, skipped=skipped, errors=errors)
 

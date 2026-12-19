@@ -245,8 +245,6 @@ def _unit_env() -> dict:
 
 
 def test_unit_carries_the_spine_env():
-    if not UNIT.is_file():
-        pytest.skip("monorepo-only .DEPLOYMENT/standalone/systemd/awdk-demo.service not present")
     env = _unit_env()
     assert env["AITHER_LOCAL_LLM_URL"] == "https://127.0.0.1:8150"
     md = json.loads(env["ADK_SCHEDULER_METADATA"])
@@ -255,8 +253,6 @@ def test_unit_carries_the_spine_env():
 
 
 def test_installer_never_uninstalls_before_a_flag_the_host_may_reject():
-    if not INSTALLER.is_file():
-        pytest.skip("monorepo-only .DEPLOYMENT/scripts/install-awdk-demo.sh not present")
     text = INSTALLER.read_text(encoding="utf-8")
     code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
     assert "pip uninstall" not in code
@@ -353,3 +349,26 @@ def test_llm_router_cloud_keys_need_the_paid_opt_in():
     step4 = src[src.index("# 4. Cloud API keys"):src.index("# 5. PicoLM")]
     gate = step4.index("ADK_ALLOW_PAID_CLOUD\") or")
     assert gate < step4.index("ANTHROPIC_API_KEY")
+
+
+def test_adk_start_offline_guides_newcomer_all_three_paths(tmp_path, clean_env, capsys):
+    """Newcomer journey step 4 regression (d-ebcf): bare `adk` with no key,
+    no local model, no spine, and closed stdin must exit cleanly and name all
+    three ways forward (local, BYO API key, and Aitherium gateway)."""
+    import builtins
+    import types
+
+    cli = _cli_offline(tmp_path, clean_env, {})
+    info = cli._detect_llm_backend()
+    assert info["base_url"] == "https://127.0.0.1:8150/v1"
+    assert info["reachable"] is False
+
+    clean_env.setattr(builtins, "input", lambda _prompt="": (_ for _ in ()).throw(EOFError()))
+    args = types.SimpleNamespace(path=str(tmp_path), model=None, provider=None)
+    rc = cli.cmd_start(args)
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "adk quickstart-local" in out
+    assert "adk login" in out and "aitherium.com" in out
+    assert "ANTHROPIC_API_KEY" in out and "OPENAI_API_KEY" in out
+    assert "Ready! I can" not in out

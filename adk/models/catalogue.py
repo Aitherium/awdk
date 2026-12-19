@@ -252,3 +252,148 @@ def beyond_ladder_choices(cat: Dict[str, Any], budget_mb: int,
     if len(sets) <= 1:
         out.sort(key=lambda o: (o["score"] is not None, o["score"] or 0.0), reverse=True)
     return out
+
+
+def _free_disk_mb(path: Optional[Path] = None) -> int:
+    import shutil
+
+    target = path or Path.home()
+    try:
+        while not target.exists() and target.parent != target:
+            target = target.parent
+        return int(shutil.disk_usage(target).free // (1024 * 1024))
+    except OSError:
+        return 0
+
+
+def classify_fit(
+    cat: Dict[str, Any],
+    model: Dict[str, Any],
+    *,
+    vram_mb: int = 0,
+    ram_mb: int = 0,
+    free_disk_mb: int = 0,
+    cpu_only: bool = False,
+) -> Dict[str, Any]:
+    """3-tier cartridge fit check: VRAM, system RAM, and free disk."""
+    size_mb = int(model.get("size_mb") or 0)
+    min_vram = int(model.get("min_vram_mb") or 0)
+    min_ram = int(model.get("min_ram_mb") or max(size_mb * 2, int(cat.get("min_budget_mb") or 0)))
+    min_disk = int(model.get("min_disk_mb") or int(size_mb * 1.25))
+    runtime = str(model.get("runtime") or "llama.cpp")
+    verdict = licence_verdict(model)
+
+    if free_disk_mb > 0 and min_disk > 0 and free_disk_mb < min_disk:
+        fit, mode = "disk_full", "none"
+        reason = f"needs {min_disk} MB free disk (have {free_disk_mb} MB)"
+    elif not cpu_only and vram_mb > 0 and min_vram > 0:
+        if vram_mb >= int(min_vram * 1.15) and (ram_mb == 0 or ram_mb >= min_ram):
+            fit, mode = "perfect", "gpu"
+            reason = f"fits {vram_mb} MiB VRAM with headroom (needs {min_vram} MiB)"
+        elif vram_mb >= min_vram and (ram_mb == 0 or ram_mb >= min_ram):
+            fit, mode = "tight", "gpu"
+            reason = f"fits {vram_mb} MiB VRAM tightly (needs {min_vram} MiB)"
+        elif runtime != "awzeal-qwen4-v2" and ram_mb >= min_ram and size_mb <= 6500:
+            fit, mode = "cpu_only", "cpu"
+            reason = f"exceeds {vram_mb} MiB VRAM; runs on {ram_mb} MiB system RAM"
+        else:
+            fit, mode = "too_large", "none"
+            reason = f"needs {min_vram} MiB VRAM (have {vram_mb} MiB)"
+    elif not cpu_only and vram_mb > 0 and min_vram == 0:
+        fl = floor_mb(cat, model)
+        if vram_mb >= fl:
+            fit, mode = "perfect", "gpu"
+            reason = f"fits {vram_mb} MiB VRAM (floor {fl} MiB)"
+        elif ram_mb >= fl and size_mb <= CPU_RECOMMEND_MAX_MB:
+            fit, mode = "cpu_only", "cpu"
+            reason = f"fits {ram_mb} MiB system RAM (CPU mode)"
+        else:
+            fit, mode = "too_large", "none"
+            reason = f"needs {fl} MiB memory (have {vram_mb} MiB)"
+    else:
+        if runtime == "awzeal-qwen4-v2":
+            fit, mode = "too_large", "none"
+            reason = f"requires NVIDIA GPU ({min_vram} MiB VRAM)"
+        elif ram_mb >= min_ram and size_mb <= 6500:
+            fit, mode = "cpu_only", "cpu"
+            reason = f"runs on CPU with {ram_mb} MiB RAM (needs {min_ram} MiB)"
+        else:
+            fit, mode = "too_large", "none"
+            reason = f"needs {min_ram} MiB RAM (have {ram_mb} MiB)"
+
+    return {
+        "id": str(model.get("id") or ""),
+        "role": str(model.get("role") or "chat"),
+        "roles": list(model.get("roles") or []),
+        "runtime": runtime,
+        "quant": str(model.get("quant") or ""),
+        "size_mb": size_mb,
+        "min_vram_mb": min_vram,
+        "min_ram_mb": min_ram,
+        "min_disk_mb": min_disk,
+        "supports_tools": bool(model.get("supports_tools", False)),
+        "supports_vision": bool(model.get("supports_vision", False)),
+        "supports_thinking": bool(model.get("supports_thinking", False)),
+        "fit": fit,
+        "mode": mode,
+        "reason": reason,
+        "allowed": verdict.allowed,
+        "licence_reason": verdict.reason,
+        "purpose": str(model.get("purpose") or ""),
+        "ple_attachment": model.get("ple_attachment"),
+        "vision_attachment": model.get("vision_attachment"),
+        "drafter_attachment": model.get("drafter_attachment"),
+    }
+
+
+def fit_matrix(
+    cat: Dict[str, Any],
+    *,
+    vram_mb: int = 0,
+    ram_mb: int = 0,
+    free_disk_mb: Optional[int] = None,
+    preset: str = "flagship",
+    cpu_only: bool = False,
+) -> Dict[str, Any]:
+    """Compute 3-tier fit classifications and preset recommendations for all models."""
+    disk_mb = _free_disk_mb() if free_disk_mb is None else int(free_disk_mb)
+    models = cat.get("models") or {}
+    classified: Dict[str, Dict[str, Any]] = {}
+    for mid, m in sorted(models.items()):
+        if m.get("role", "chat") != "chat":
+            continue
+        classified[mid] = classify_fit(
+            cat, m, vram_mb=vram_mb, ram_mb=ram_mb, free_disk_mb=disk_mb, cpu_only=cpu_only
+        )
+
+    presets_out: Dict[str, Dict[str, Any]] = {}
+    for pid, pcfg in (cat.get("presets") or {}).items():
+        if not isinstance(pcfg, dict):
+            continue
+        order = [str(x) for x in (pcfg.get("order") or []) if str(x) in classified]
+        pick = None
+        for mid in order:
+            row = classified[mid]
+            if row["allowed"] and row["fit"] in ("perfect", "tight", "cpu_only"):
+                pick = mid
+                break
+        presets_out[str(pid)] = {
+            "id": str(pid),
+            "label": str(pcfg.get("label") or pid),
+            "blurb": str(pcfg.get("blurb") or ""),
+            "recommended": pick,
+            "order": order,
+            "default_companions": list(pcfg.get("default_companions") or []),
+        }
+
+    chosen = (presets_out.get(preset) or {}).get("recommended")
+    if not chosen:
+        budget = ram_mb if (cpu_only or vram_mb <= 0) else vram_mb
+        chosen = recommend(cat, budget, cpu_only=cpu_only)
+
+    return {
+        "preset": preset,
+        "recommended": chosen,
+        "presets": presets_out,
+        "models": list(classified.values()),
+    }

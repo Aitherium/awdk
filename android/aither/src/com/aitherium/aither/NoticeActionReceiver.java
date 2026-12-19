@@ -15,7 +15,7 @@ import org.json.JSONObject;
 public class NoticeActionReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context ctx, Intent i) {
-        if (!Notices.ACTION_DECIDE.equals(i.getAction())) return;
+        if (i == null || !Notices.ACTION_DECIDE.equals(i.getAction())) return;
         String id = i.getStringExtra(Notices.EXTRA_ID);
         String digest = i.getStringExtra(Notices.EXTRA_DIGEST);
         boolean allow = i.getBooleanExtra(Notices.EXTRA_ALLOW, false);
@@ -42,6 +42,8 @@ public class NoticeActionReceiver extends BroadcastReceiver {
                 }
                 String detail = j == null ? "" : j.optString("detail", "");
                 Notices.show(ctx, sent, ApprovalCard.refusal(code, detail));
+            } catch (Throwable t) {
+                Notices.show(ctx, sent, ApprovalCard.refusal(0, ""));
             } finally {
                 async.finish();
             }

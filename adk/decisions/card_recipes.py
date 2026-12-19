@@ -137,21 +137,22 @@ CARD_RECIPES: dict[str, dict[str, Any]] = {
         "facts": ("job: {job}", "first failure: {first_failure_ts}",
                   "last wake: {last_wake_id}", "streak: {n}"),
         "options": (
-            {"key": "disable", "label": "Disable this wake",
-             "consequence": "awrise disable --name {job}; nothing runs until you re-enable"},
-            {"key": "keep", "label": "Keep it scheduled",
-             "consequence": "no change; this streak is not re-raised - a new streak "
-                            "(new first failure) raises a new card",
-             "recommended": True},
-            {"key": "run_now", "label": "Run it once now",
-             "consequence": "awrise run --name {job} is started detached (pid recorded on "
-                            "the card); read the outcome in the wake list; the schedule and "
-                            "streak are unchanged unless it succeeds"},
-            {"key": "fix", "label": "Dispatch a fix agent",
+            {"key": "fix", "label": "Investigate & fix with Aither",
              "consequence": "awrise investigate --name {job} --dispatch is started detached: "
                             "an agent session on the harness daemon gets this wake's why, "
                             "cause and output tail and fixes the cause; the schedule is "
-                            "unchanged"},
+                            "unchanged",
+             "recommended": True},
+            {"key": "run_now", "label": "Retry once now",
+             "consequence": "awrise run --name {job} is started detached (pid recorded on "
+                            "the card); read the outcome in the wake list; the schedule and "
+                            "streak are unchanged unless it succeeds"},
+            {"key": "keep", "label": "Acknowledge (keep scheduled)",
+             "consequence": "no change; this streak is not re-raised - a new streak "
+                            "(new first failure) raises a new card"},
+            {"key": "disable", "label": "Disable this wake (retire)",
+             "consequence": "only if retiring this job: awrise disable --name {job} stops "
+                            "waking it until you re-enable"},
         ),
         #: The default is what a free-text reply and a deadline both apply, so it
         #: is the ONLY branch that may be reached by accident — and its argv is
@@ -171,6 +172,67 @@ CARD_RECIPES: dict[str, dict[str, Any]] = {
         #: stalls the channel, and a timeout kill would abort the very run the
         #: owner just asked for.
         "detach": ("run_now", "fix"),
+    },
+    "wake-proposal": {
+        "producer": "awrise",
+        #: Answering this card spawns `awrise investigate --dispatch --apply-proposal`
+        #: or `awrise disable` on the owner's host, spending `wakes:mutate`.
+        "entitlement": "wakes:mutate",
+        "required": ("job", "root_cause", "proposal"),
+        "optional": ("tried", "first_failure_ts", "n", "pr_url", "every", "home"),
+        #: Only the job name reaches an argv element — validated at RAISE time
+        #: and re-validated at APPLY time against `_NAME_RE`.
+        "name_vars": ("job",),
+        "defaults": {
+            "tried": "(checked failure ledger and local service health)",
+            "first_failure_ts": "current",
+            "n": "3",
+            "pr_url": "(none)",
+            "every": "its schedule",
+            "home": "~/.aither/awrise",
+        },
+        "truncate": {"root_cause": 220, "proposal": 400, "tried": 600, "pr_url": 200},
+        "kind": "decision",
+        "urgency": "high",
+        "deadline_seconds": 48 * 3600,
+        #: One proposal per failing streak, and at most one open proposal per job.
+        "dedupe_key": "awrise:wake-proposal:{job}:{first_failure_ts}",
+        "dedupe_prefix": "awrise:wake-proposal:{job}:",
+        "subject": "routine:{job}",
+        "title": "Proposal to fix wake '{job}'",
+        "summary": "Root cause: {root_cause} — Proposal: {proposal}",
+        "detail": (
+            "Root cause:\n{root_cause}\n\n"
+            "Proposed solution:\n{proposal}\n\n"
+            "What Aither already checked / tried:\n{tried}\n\n"
+            "PR / artifact: {pr_url}\n"
+            "Schedule: {every} · streak: {n}x since {first_failure_ts}\n"
+            "Ledger: {home}/ledger/"
+        ),
+        "facts": (
+            "job: {job}",
+            "cause: {root_cause}",
+            "streak: {n}x since {first_failure_ts}",
+        ),
+        "options": (
+            {"key": "approve", "label": "Approve & apply proposal",
+             "consequence": "awrise investigate --name {job} --dispatch --apply-proposal runs "
+                            "detached to apply the approved fix and verify with awrise run",
+             "recommended": True},
+            {"key": "disable", "label": "Retire (disable) this wake",
+             "consequence": "awrise disable --name {job} stops scheduling this job until "
+                            "re-enabled"},
+            {"key": "snooze", "label": "Defer (keep scheduled as-is)",
+             "consequence": "no change now; this streak will not re-raise another proposal"},
+        ),
+        #: Default never spawns — an ignored or expired proposal stays safe.
+        "default_key": "snooze",
+        "steerback": {
+            "approve": (BIN_NAME, "investigate", "--name", "{job}", "--dispatch", "--apply-proposal"),
+            "disable": (BIN_NAME, "disable", "--name", "{job}"),
+            "snooze": None,
+        },
+        "detach": ("approve",),
     },
     "wakes-add": {
         "producer": "wakes-api",
@@ -259,6 +321,78 @@ CARD_RECIPES: dict[str, dict[str, Any]] = {
         "default_key": "deny",
         "steerback": {
             "apply": BUILDER_PREFIX + "wakes_set",
+            "deny": None,
+        },
+    },
+    "ring-promote": {
+        "producer": "fleet-ops",
+        #: Answering "approve" triggers POST /ops/fleet/promote-apply on the
+        #: harness daemon, which can fast-forward aitheros-ui release, retag
+        #: prod OCI images, and publish tenant portals — gated on `fleet:promote`.
+        "entitlement": "fleet:promote",
+        "required": ("source_ring", "target_ring", "promotion_id"),
+        "optional": ("ui_sha", "oci_digest", "tenants", "requested_by"),
+        "name_vars": ("source_ring", "target_ring", "promotion_id"),
+        "defaults": {
+            "ui_sha": "(head)",
+            "oci_digest": "(latest)",
+            "tenants": "all",
+            "requested_by": "api",
+        },
+        "truncate": {
+            "ui_sha": 40,
+            "oci_digest": 80,
+            "tenants": 120,
+            "requested_by": 80,
+        },
+        "kind": "decision",
+        "urgency": "high",
+        "deadline_seconds": 24 * 3600,
+        "dedupe_key": "fleet:ring-promote:{source_ring}:{target_ring}:{promotion_id}",
+        "dedupe_prefix": "fleet:ring-promote:{source_ring}:{target_ring}:",
+        "subject": "fleet:{target_ring}",
+        "title": "Promote ring '{source_ring}' -> '{target_ring}'?",
+        "summary": (
+            "{requested_by} requested ring promotion {source_ring} -> {target_ring} "
+            "(id: {promotion_id}, tenants: {tenants})."
+        ),
+        "detail": (
+            "promotion_id: {promotion_id}\n"
+            "source_ring: {source_ring}\n"
+            "target_ring: {target_ring}\n"
+            "ui_sha: {ui_sha}\n"
+            "oci_digest: {oci_digest}\n"
+            "tenants: {tenants}"
+        ),
+        "facts": (
+            "source: {source_ring}",
+            "target: {target_ring}",
+            "promotion_id: {promotion_id}",
+            "ui_sha: {ui_sha}",
+        ),
+        "options": (
+            {
+                "key": "approve",
+                "label": "Approve & promote {source_ring} -> {target_ring}",
+                "consequence": (
+                    "POST /ops/fleet/promote-apply runs asynchronously to fast-forward "
+                    "aitheros-ui, tag ghcr.io/aitherium/awnix:{target_ring}, and publish "
+                    "tenant portals"
+                ),
+                "recommended": False,
+            },
+            {
+                "key": "deny",
+                "label": "Reject / keep {target_ring} unchanged",
+                "consequence": "no change; {target_ring} remains unchanged",
+                "recommended": True,
+            },
+        ),
+        #: Expired or free-text replies MUST default to deny — never promote.
+        "default_key": "deny",
+        "detach": ("approve",),
+        "steerback": {
+            "approve": BUILDER_PREFIX + "ring_promote",
             "deny": None,
         },
     },
@@ -511,8 +645,83 @@ def _detached(argv: list[str]) -> "subprocess.Popen[bytes]":
     return subprocess.Popen(argv, **kwargs)
 
 
+_NON_AWRISE_BUILDERS = frozenset({"ring_promote"})
+_VALID_RING_TRANSITIONS = frozenset({("dev", "staging"), ("staging", "prod")})
+
+
+def _read_harness_token() -> str:
+    env_tok = os.environ.get("AITHER_HARNESS_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    from pathlib import Path
+
+    token_path = Path.home() / ".aither" / "harness_token"
+    try:
+        return token_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _apply_ring_promote(safe: dict[str, str], card: DecisionCard) -> tuple[bool, str]:
+    """Dispatch an approved ``ring-promote`` Decision Card to ``/ops/fleet/promote-apply``.
+
+    Reads the harness bearer token at apply time (never stored in card JSON) and
+    re-validates ``source_ring``, ``target_ring``, and ``promotion_id`` at apply time.
+    """
+    import json
+    import urllib.error
+    import urllib.request
+
+    source_ring = (safe.get("source_ring") or "").strip()
+    target_ring = (safe.get("target_ring") or "").strip()
+    promotion_id = (safe.get("promotion_id") or "").strip()
+
+    if (source_ring, target_ring) not in _VALID_RING_TRANSITIONS:
+        return False, (
+            f"refused: invalid ring transition {source_ring!r} -> {target_ring!r} at apply time"
+        )
+    if not promotion_id or not _NAME_RE.match(promotion_id):
+        return False, "refused: promotion_id invalid at apply time"
+
+    token = _read_harness_token()
+    if not token:
+        return False, "refused: harness token missing at apply time"
+
+    base_url = (os.environ.get("AITHER_HARNESS_URL") or "http://127.0.0.1:8362").strip().rstrip("/")
+    url = f"{base_url}/ops/fleet/promote-apply"
+    payload = json.dumps({
+        "source": source_ring,
+        "target": target_ring,
+        "promotion_id": promotion_id,
+        "card_id": getattr(card, "id", "") or "",
+        "async": True,
+    }).encode("utf-8")
+
+    req = urllib.request.Request(url, data=payload, method="POST")
+    req.add_header("Content-Type", "application/json")
+    req.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=10.0) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            return (
+                200 <= status < 300,
+                f"POST /ops/fleet/promote-apply {source_ring}->{target_ring} "
+                f"({promotion_id}) -> HTTP {status}",
+            )
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")[:200]
+        except OSError:
+            pass
+        return False, f"promote-apply HTTP {exc.code}: {body}"
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return False, f"promote-apply error: {exc}"
+
+
 def _apply_builder(builder_name: str, binary: str, safe: dict[str, str],
-                    variables: dict[str, Any]) -> tuple[bool, str]:
+                    variables: dict[str, Any],
+                    *, card: Optional[DecisionCard] = None) -> tuple[bool, str]:
     """Build and run argv through a NAMED ``adk.wakes`` builder rather than
     ``str.format`` substitution — for a recipe whose free-text vars are a
     shell COMMAND that must never be treated as a format template. Every
@@ -525,6 +734,11 @@ def _apply_builder(builder_name: str, binary: str, safe: dict[str, str],
     — these two recipes deliberately never truncate command/every/cwd, because
     a truncated value here would silently register or apply a CUT command).
     """
+    if builder_name == "ring_promote":
+        if card is None:
+            return False, "refused: card missing at apply time"
+        return _apply_ring_promote(safe, card)
+
     from adk.wakes import build_add_argv, build_set_argv
 
     name = safe.get("name")
@@ -610,13 +824,18 @@ def apply_answer(card: DecisionCard) -> tuple[bool, str]:
                 return False, f"refused: {name} name invalid at apply time"
             safe[name] = value
 
+        if isinstance(template, str) and template.startswith(BUILDER_PREFIX):
+            builder_name = template[len(BUILDER_PREFIX):]
+            if builder_name in _NON_AWRISE_BUILDERS:
+                return _apply_builder(builder_name, "", safe, variables, card=card)
+            binary = resolve_bin()
+            if not binary:
+                return False, "refused: awrise binary not found"
+            return _apply_builder(builder_name, binary, safe, variables, card=card)
+
         binary = resolve_bin()
         if not binary:
             return False, "refused: awrise binary not found"
-
-        if isinstance(template, str) and template.startswith(BUILDER_PREFIX):
-            builder_name = template[len(BUILDER_PREFIX):]
-            return _apply_builder(builder_name, binary, safe, variables)
 
         try:
             argv = [binary] + [str(part).format(**safe) for part in template[1:]]
@@ -862,6 +1081,32 @@ def _self_test() -> int:
         check("a second OPEN card for the same job is refused", fifth.id == fourth.id,
               f"{fourth.id} vs {fifth.id}")
 
+        # (i) wake-proposal: diagnose-first proposal card invariants and dedupe.
+        prop_vars = {
+            "job": "nightly-sync",
+            "root_cause": "endpoint /v1/usage/fleet removed in router v2",
+            "proposal": "switch wake URL to /api/router/usage and verify 200",
+            "tried": "probed :8126 (404) and :8150 (200)",
+            "first_failure_ts": "2026-12-10T05:00:00+00:00",
+            "n": "3",
+        }
+        check("wake-proposal names wakes:mutate entitlement",
+              recipe_entitlement("wake-proposal") == "wakes:mutate",
+              recipe_entitlement("wake-proposal"))
+        pcard = build_card("wake-proposal", prop_vars)
+        check("wake-proposal default is snooze (no-op)",
+              pcard.default_key == "snooze" and not spawns_on("wake-proposal", "snooze"),
+              pcard.default_key)
+        check("wake-proposal title names proposal", "Proposal" in pcard.title, pcard.title)
+        pcard.answer = "snooze"
+        applied, why = apply_answer(pcard)
+        check("wake-proposal snooze applies nothing", applied and why == "no-op", why)
+        p1 = store.create(build_card("wake-proposal", prop_vars))
+        p2 = store.create(build_card("wake-proposal", {
+            **prop_vars, "first_failure_ts": "2026-12-10T06:00:00+00:00",
+        }))
+        check("only one open wake-proposal per job", p2.id == p1.id, f"{p1.id} vs {p2.id}")
+
         # The recorded answer really becomes an action, on a card with NO session.
         marker.unlink(missing_ok=True)
         answered = store.answer(fourth.id, "disable", via="selftest", deliver=True)
@@ -869,6 +1114,97 @@ def _self_test() -> int:
         check("the outcome is recorded on the card",
               any("Steerback" in n.text for n in answered.notes),
               json.dumps([n.text for n in answered.notes]))
+
+        # (j) ring-promote: Decision Card gated ring promotion (HTTP builder, no awrise bin).
+        import http.server
+        import threading
+
+        check("ring-promote names fleet:promote entitlement",
+              recipe_entitlement("ring-promote") == "fleet:promote",
+              recipe_entitlement("ring-promote"))
+        check("spawns_on is true only for approve on ring-promote",
+              spawns_on("ring-promote", "approve") and not spawns_on("ring-promote", "deny"))
+        rp_vars = {
+            "source_ring": "staging",
+            "target_ring": "prod",
+            "promotion_id": "prom-selftest-1",
+            "ui_sha": "abc1234",
+        }
+        rp_card = build_card("ring-promote", rp_vars)
+        check("ring-promote default is deny", rp_card.default_key == "deny", rp_card.default_key)
+        rp_card.answer = "deny"
+        applied, why = apply_answer(rp_card)
+        check("ring-promote deny is a no-op", applied and why == "no-op", why)
+
+        received: list[dict[str, Any]] = []
+
+        class _PromoteHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(length).decode("utf-8", errors="replace")
+                received.append({
+                    "path": self.path,
+                    "auth": self.headers.get("Authorization", ""),
+                    "body": json.loads(raw) if raw else {},
+                })
+                self.send_response(202)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"ok":true,"status":"running"}')
+
+            def log_message(self, fmt: str, *args: Any) -> None:
+                return
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _PromoteHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        prev_url = os.environ.get("AITHER_HARNESS_URL")
+        prev_tok = os.environ.get("AITHER_HARNESS_TOKEN")
+        prev_awrise = os.environ.get("AWRISE_BIN")
+        try:
+            os.environ["AITHER_HARNESS_URL"] = f"http://127.0.0.1:{srv.server_address[1]}"
+            os.environ["AITHER_HARNESS_TOKEN"] = "selftest-harness-token"
+            # Prove ring-promote bypasses resolve_bin() (awrise not required).
+            os.environ["AWRISE_BIN"] = str(tmp / "nonexistent-awrise")
+
+            tampered = build_card("ring-promote", rp_vars)
+            tampered.id = "d-tamper"
+            tampered.answer = "approve"
+            tampered.recipe_vars = {**tampered.recipe_vars, "target_ring": "dev"}
+            applied, why = apply_answer(tampered)
+            check("ring-promote refuses invalid transition at apply time",
+                  not applied and "invalid ring transition" in why, why)
+            check("tampered transition made no HTTP call", len(received) == 0)
+
+            good_rp = build_card("ring-promote", rp_vars)
+            good_rp.id = "d-rp1"
+            good_rp.answer = "approve"
+            applied, why = apply_answer(good_rp)
+            check("ring-promote approve posts to /ops/fleet/promote-apply",
+                  applied and "HTTP 202" in why and len(received) == 1, why)
+            if received:
+                req_rec = received[0]
+                check("promote-apply payload carries async=true and card_id",
+                      req_rec["path"] == "/ops/fleet/promote-apply"
+                      and req_rec["auth"] == "Bearer selftest-harness-token"
+                      and req_rec["body"].get("async") is True
+                      and req_rec["body"].get("card_id") == "d-rp1"
+                      and req_rec["body"].get("source") == "staging"
+                      and req_rec["body"].get("target") == "prod",
+                      repr(req_rec))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            if prev_url is None:
+                os.environ.pop("AITHER_HARNESS_URL", None)
+            else:
+                os.environ["AITHER_HARNESS_URL"] = prev_url
+            if prev_tok is None:
+                os.environ.pop("AITHER_HARNESS_TOKEN", None)
+            else:
+                os.environ["AITHER_HARNESS_TOKEN"] = prev_tok
+            if prev_awrise is not None:
+                os.environ["AWRISE_BIN"] = prev_awrise
 
     print()
     if failures:

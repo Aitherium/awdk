@@ -26,6 +26,7 @@ _TOOL_NAMES = [
     "mesh_register_endpoint",
     "mesh_enroll_node",
     "mesh_deploy_agent",
+    "mesh_ssh_sync",
 ]
 
 

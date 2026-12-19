@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "aither-router": {
+      "command": "/usr/bin/python3.11",
+      "args": [
+        "/root/.gemini/config/plugins/aither-router/mcp_server.py"
+      ]
+    }
+  }
+}

@@ -18,7 +18,7 @@ describe a command that does not exist, and cannot omit one that does.
 Run `adk <command> --help` for the authoritative, always-current detail.
 
 
-**147 commands.**
+**153 commands.**
 
 | command | what it does |
 |---|---|
@@ -32,12 +32,14 @@ Run `adk <command> --help` for the authoritative, always-current detail.
 | [`adk ambient`](#adk-ambient) | Make the agent an expert on what you're doing in this terminal |
 | [`adk antigravity`](#adk-antigravity) | Install and audit the Google Antigravity AitherOS integration (setup/doctor) |
 | [`adk approvals`](#adk-approvals) | List/approve/deny A2A permission cards blocking federated agents |
+| [`adk auth`](#adk-auth) | Approve device logins and authenticate external OAuth providers |
 | [`adk autoupdate`](#adk-autoupdate) | opt in/out of daemons restarting onto validated new code (status\|on\|off\|apply) |
 | [`adk awconnect`](#adk-awconnect) | Install / check the Awconnect browser extension |
 | [`adk backend`](#adk-backend) | Manage LLM backends (list, set, test, switch, status) |
 | [`adk backup`](#adk-backup) | Backup all agent data (memory, graphs, config) |
 | [`adk balance`](#adk-balance) | Your Aitherium wallet: balance, bought/earned/spent, how to buy |
 | [`adk baseline`](#adk-baseline) | Report the ready-to-code component baseline (--json, --sync) |
+| [`adk bench`](#adk-bench) | Empirical model benchmarking and capability-profile calibration |
 | [`adk bonsai`](#adk-bonsai) | Small on-device Bonsai model (llama.cpp, CPU; phone-friendly) |
 | [`adk bonsai-local`](#adk-bonsai-local) | Run a Bonsai model on your own computer (:8090), natively — any size, GPU or CPU, no container needed |
 | [`adk bot`](#adk-bot) | Scaffold, validate, dev-serve, chat, verify (awseal.json), and deploy (awzeal/zero-libc, awrun confinement) Gemini/OpenAI bots |
@@ -76,6 +78,7 @@ Run `adk <command> --help` for the authoritative, always-current detail.
 | [`adk fleet-host`](#adk-fleet-host) | awnix fleet host (WSL2): status, start/stop/restart, reattach data, migrate (dry-run default) |
 | [`adk forge`](#adk-forge) | Dispatch tasks to agent forge (Genesis) |
 | [`adk free-cloud`](#adk-free-cloud) | Free cloud (your own free-tier keys): run/detect FreeLLMAPI as the non-local route |
+| [`adk fusion`](#adk-fusion) | AitherOS Fusion — local-first multi-tier presets, policy, usage & task runs |
 | [`adk gateway`](#adk-gateway) | Run agent across messaging platforms |
 | [`adk gobbonet`](#adk-gobbonet) | Run GobboNet with keyless web search (clones the UI if needed) |
 | [`adk gpu`](#adk-gpu) | the desktop GPU: status \| sleep (= inference dgx) \| wake (= inference on) -- fleet_verbs.py, dry-run default |
@@ -91,7 +94,7 @@ Run `adk <command> --help` for the authoritative, always-current detail.
 | [`adk init`](#adk-init) | Scaffold a new agent project |
 | [`adk install`](#adk-install) | Install an agent pack (e.g. adk install pack:openclaw) |
 | [`adk instance`](#adk-instance) | Create & manage Aitherium Instances (always-on agent with a stable URL) |
-| [`adk integrate`](#adk-integrate) | Connect external tools (OpenClaw, etc.) |
+| [`adk integrate`](#adk-integrate) | Connect external tools (Hermes, OpenClaw, etc.) |
 | [`adk intel`](#adk-intel) | Contribute open-source intel from feeds you choose (scout, schedule) |
 | [`adk invoke`](#adk-invoke) | Invoke a tool on a mesh agent over signed A2A (adk invoke <agent> <skill>) |
 | [`adk jobs`](#adk-jobs) | Manage background jobs — LOCAL by default, --remote for the portal/cloud |
@@ -132,6 +135,7 @@ Run `adk <command> --help` for the authoritative, always-current detail.
 | [`adk register`](#adk-register) | Create a new Aitherium account |
 | [`adk relay`](#adk-relay) | Connect this agent to AitherRelay chat (join + serve DMs) |
 | [`adk reregister`](#adk-reregister) | Re-register endpoint(s) with A2A public keys (backfill for existing endpoints) |
+| [`adk router`](#adk-router) | Zero-Docker local multi-model router (OpenAI + Anthropic Messages API) |
 | [`adk routing`](#adk-routing) | Manage per-intent model routing (which model handles which task) |
 | [`adk run`](#adk-run) | Start the agent server |
 | [`adk sandbox`](#adk-sandbox) | Self-host AitherSandbox + link it to your portal (optional safe-testing) |
@@ -140,7 +144,7 @@ Run `adk <command> --help` for the authoritative, always-current detail.
 | [`adk setup-all`](#adk-setup-all) | Install/set up all AitherOS client products (adk + shell + node + connect) |
 | [`adk shell`](#adk-shell) | Launch AitherShell interactive terminal |
 | [`adk skills`](#adk-skills) | Skills: learned (saved prompts) and installable (awskills) |
-| [`adk solve`](#adk-solve) | Run the reasoning loop on an environment (toy or ARC-AGI-3) with a model backend |
+| [`adk solve`](#adk-solve) | Run the reasoning loop on an environment (toy, debug, system, or ARC-AGI-3) |
 | [`adk soul`](#adk-soul) | Import/export SOUL.md identity files |
 | [`adk spec`](#adk-spec) | Spec-driven change workflow: proposal -> delta specs -> tasks -> archive |
 | [`adk spend`](#adk-spend) | Cloud LLM spend: totals, per provider/model, top callers, DeepSeek balance |
@@ -152,10 +156,12 @@ Run `adk <command> --help` for the authoritative, always-current detail.
 | [`adk storage`](#adk-storage) | Storage inventory — scan a drive, rank what fills it, diff, propose, apply |
 | [`adk support`](#adk-support) | Get help — Discord, GitHub, docs |
 | [`adk sync`](#adk-sync) | Sync local directory with AitherOS platform |
+| [`adk teleport`](#adk-teleport) | Bidirectional sovereign agent migration (pack, inspect, unpack, push, pull) |
 | [`adk tenant`](#adk-tenant) | Company app helpers (watch an Inbox folder) |
 | [`adk test`](#adk-test) | Run agent tests |
 | [`adk tools`](#adk-tools) | Manage available tools (list, sync from platform) |
 | [`adk train`](#adk-train) | Manage model training (launch, monitor, cancel) |
+| [`adk tui`](#adk-tui) | Launch the Aither interactive TUI (awsh-tui), installing via uv on first run |
 | [`adk ui`](#adk-ui) | Manage the agent's web UI pack (ls / set / path) |
 | [`adk up`](#adk-up) | Run a persistent agent connected to your AitherOS fleet (one command) |
 | [`adk upgrade`](#adk-upgrade) | Open upgrade/checkout page for a pack or plan |
@@ -276,6 +282,7 @@ Install and audit the Google Antigravity AitherOS integration (setup/doctor)
 - `adk antigravity setup` — Install the AitherOS Antigravity plugin (MCP, hooks, rules, skills)
 - `adk antigravity doctor` — Audit the Antigravity AitherOS plugin and hook bridge
 - `adk antigravity local` — Configure & run the local multi-protocol bridge (Gemini v1beta + Anthropic + OpenAI) for agy/SDK/awsh/awharness
+- `adk antigravity triage` — Triage, retitle, and auto-archive clean automated Antigravity sessions via ConversationService
 
 ## `adk approvals`
 
@@ -291,6 +298,15 @@ List/approve/deny A2A permission cards blocking federated agents
 |---|---|---|---|---|
 | `--url` | str |  |  | A2A gateway base URL (default $AITHER_A2A_URL or https://127.0.0.1:8766) |
 | `--json` | str |  | `false` | Emit raw JSON |
+
+## `adk auth`
+
+Approve device logins and authenticate external OAuth providers
+
+**Subcommands**
+
+- `adk auth approve` — Approve a pending device-login code (XXXX-XXXX or URL) from this already-signed-in machine
+- `adk auth google-ai-plan` — Sign in with Google AI Plan (Desktop PKCE + RFC 9449 DPoP)
 
 ## `adk autoupdate`
 
@@ -310,6 +326,8 @@ Install / check the Awconnect browser extension
 - `adk awconnect status` — Is Awconnect loaded, enabled and current in any browser?
 - `adk awconnect path` — Print the folder to Load unpacked
 - `adk awconnect pair` — Pair the Awconnect extension with this machine's daemon: approve a code it shows, list pending requests, or revoke every paired token
+- `adk awconnect native-host` — Run the Chromium Native Messaging host stdio bridge (or --install-manifest)
+- `adk awconnect handoff-url` — Upgrade an aitherium.com URL via local daemon SSO handoff (fail-soft)
 
 ## `adk backend`
 
@@ -353,6 +371,14 @@ Report the ready-to-code component baseline (--json, --sync)
 |---|---|---|---|---|
 | `--json` | str |  | `false` | Emit rows as JSON |
 | `--sync` | str |  | `false` | Compare installed components with ~/.aither/baseline.json (0 match, 1 drift, 2 no record) |
+
+## `adk bench`
+
+Empirical model benchmarking and capability-profile calibration
+
+**Subcommands**
+
+- `adk bench calibrate` — Ingest benchmark JSONs or run aitherbench to build capability_profiles.json
 
 ## `adk bonsai`
 
@@ -431,6 +457,7 @@ Chat with a mesh agent by name (adk chat <agent> [msg])
 |---|---|---|---|---|
 | `<agent>` | str | yes |  | Agent name from `adk agents ls` |
 | `<message>` | str |  |  | Message (omit for an interactive loop) |
+| `--refresh` | str |  | `false` | Force cloud mesh refresh instead of local agents.json fast-path |
 
 ## `adk claude`
 
@@ -468,6 +495,7 @@ Switch Claude Code between DeepSeek, Kimi, local AitherOS models, and Anthropic
 - `adk claude-model list` — Show available model profiles
 - `adk claude-model use` — Switch Claude Code to a profile
 - `adk claude-model status` — Show the active profile
+- `adk claude-model restore` — Flip back to the previously saved profile
 - `adk claude-model check` — Prove the active profile answers a real turn
 - `adk claude-model bridge` — Manage the translation bridge
 - `adk claude-model auto` — One-shot: start bridge + switch + verify
@@ -635,6 +663,7 @@ Interact with awdesk bridge: send commands, view history
 - `adk desk desktop` — Desktop surfaces via awdesk: overlay \| app \| status
 - `adk desk commands` — List the desk's commands (palette rows)
 - `adk desk run` — Run one desk command by id (see `adk desk commands`)
+- `adk desk gate` — Permissioned remote desktop access gate (on \| off \| status, Decision Card enforced)
 
 ## `adk devices`
 
@@ -643,7 +672,7 @@ List, add, inspect and remove the devices enrolled in your workspace
 **Subcommands**
 
 - `adk devices list` — List enrolled devices
-- `adk devices add` — Add a device: mint a pairing code, show it with a QR, wait for it
+- `adk devices add` — Add a device: mint a pairing code, show it with a QR, wait for it (or --adb for zero-touch Android)
 - `adk devices status` — Show one device (default: this one)
 - `adk devices rename` — Name a device (shown instead of its hostname; "" clears)
 - `adk devices rm` — Remove a device from the workspace
@@ -814,6 +843,25 @@ Free cloud (your own free-tier keys): run/detect FreeLLMAPI as the non-local rou
 - `adk free-cloud disable` — Stop routing to FreeLLMAPI
 - `adk free-cloud models` — Models FreeLLMAPI can serve now
 
+## `adk fusion`
+
+AitherOS Fusion — local-first multi-tier presets, policy, usage & task runs
+
+**Subcommands**
+
+- `adk fusion presets` — List available Fusion presets and cost baselines
+- `adk fusion policy` — Inspect or update active Fusion routing/spend policy
+- `adk fusion usage` — Show Fusion token/spend usage and daily budget
+- `adk fusion run` — Run a coding or QA task through AitherOS Fusion
+
+| option | type | required | default | description |
+|---|---|---|---|---|
+| `--router-url` | str |  |  | Aither Router URL (default: $AITHER_ROUTER_URL or https://127.0.0.1:8150) |
+| `--harness-url` | str |  |  | Fallback awsh harness URL (default: $AITHER_HARNESS_URL or http://127.0.0.1:8362) |
+| `--tenant` | str |  |  | Optional tenant id header |
+| `--workspace` | str |  |  | Optional workspace id header |
+| `--json` | str |  | `false` | Machine-readable JSON output |
+
 ## `adk gateway`
 
 Run agent across messaging platforms
@@ -905,10 +953,12 @@ AitherShell — drive Claude Code, other coding harnesses, agents and real termi
 - `adk harness send` — Send a turn to a session
 - `adk harness attach` — Follow a session's event stream
 - `adk harness kill` — Stop a session
+- `adk harness agy-accounts` — Inspect or rotate multi-account Antigravity pools via agy-swap-rs
 - `adk harness tell` — Say something to ONE named session (nick, session id or prefix)
 - `adk harness wrap` — Terminal-resident daemon session (bridge stdin/stdout to daemon)
 - `adk harness mod` — The Claude Code mod: run any harness as a native Claude Code subagent
 - `adk harness parts` — Which parts of the composed harness are installed here, at what version, and the install line for each missing one
+- `adk harness install` — Install missing composed harness bricks via uv tool / pip
 - `adk harness up` — Bring up the local Aither World harness stack (bricks, daemons, agent plugins)
 - `adk harness pair` — Pair the awconnect browser extension: approve a code, list, revoke
 
@@ -1061,15 +1111,23 @@ Create & manage Aitherium Instances (always-on agent with a stable URL)
 
 ## `adk integrate`
 
-Connect external tools (OpenClaw, etc.)
+Connect external tools (Hermes, OpenClaw, etc.)
 
 | option | type | required | default | description |
 |---|---|---|---|---|
-| `<target>` | str |  | `list` | Integration target: openclaw, list |
+| `<target>` | str |  | `list` | Integration target: hermes, openclaw, list |
 | `--mode` | str |  |  | Integration mode (default: auto-detect) |
 | `--api-key` | str |  |  | AITHER_API_KEY for cloud mode |
+| `--base-url` | str |  |  | Override OpenAI-compatible model endpoint URL (Hermes) |
+| `--model` | str |  |  | Override default model name (Hermes, default: aitherzeal-35b) |
+| `--mcp-url` | str |  |  | Override AitherOS MCP server URL (Hermes) |
+| `--hermes-dir` | str |  |  | Path to Hermes config directory (default: ~/.hermes) |
+| `--skills-src` | str |  |  | Path to awskills directory to sync into Hermes |
+| `--no-model` | str |  | `false` | Do not modify Hermes model config |
+| `--no-skills` | str |  | `false` | Skip syncing awskills into Hermes |
 | `--dry-run` | str |  | `false` | Show config without writing |
 | `--force` | str |  | `false` | Overwrite existing integration config |
+| `--json` | str |  | `false` | Machine-readable JSON output |
 
 ## `adk intel`
 
@@ -1209,6 +1267,9 @@ Authenticate with Aitherium (browser device flow)
 |---|---|---|---|---|
 | `--email` | str |  |  | Use email/password instead of browser flow |
 | `--password` | str |  |  | Password (prompted if --email given without it) |
+| `--tenant`, `-t` | str |  |  | Required tenant slug or ID (e.g. tnt_garg, aitherium); fails closed on mismatch |
+| `--workspace` | str |  |  | Optional workspace ID or slug to bind this session to |
+| `--scope` | str |  |  | Requested scope(s), space/comma-separated or repeatable (default: least-privilege 'whoami chat packs:read'; e.g. --scope 'whoami chat film-desk') |
 | `--github` | str |  | `false` | Sign in with your GitHub identity (device flow) |
 | `--api-key` | str |  |  | Save an API key directly (no login flow) |
 | `--no-sync` | str |  | `false` | Skip auto-syncing your secrets vault after login |
@@ -1264,6 +1325,7 @@ AitherMesh overlay operations (onboard, list peers)
 
 - `adk mesh join` — Join this signed-in device to your mesh (Headscale/Tailscale, NAT-friendly)
 - `adk mesh status` — Is this device on your mesh right now (reads tailscale itself)
+- `adk mesh roster` — Unified multi-machine @handle roster across AitherMesh peers
 - `adk mesh lend` — Lend this machine's spare RAM to the mesh's pooled model (one command)
 - `adk mesh worker` — Serve a small model to your fleet as a parallel worker (on \| off \| status; tailnet only, keyed)
 - `adk mesh onboard` — Onboard this node into AitherMesh overlay (operator path; a signed-in laptop uses 'adk mesh join')
@@ -1275,6 +1337,9 @@ AitherMesh overlay operations (onboard, list peers)
 - `adk mesh flux-node` — Start a Flux event-plane listener on this node (participates in AitherMesh)
 - `adk mesh create` — Create your OWN isolated mesh (per-tenant overlay CIDR + Headscale key + registry)
 - `adk mesh link` — Link your mesh with another (both owners consent -> shared inference pool)
+- `adk mesh pxe` — Portable bare-metal PXE / iPXE / UEFI HTTP Boot server & Obsidian UI over Ethernet
+- `adk mesh bridge` — Zero-secret off-LAN AitherMesh Headscale & fleet bridge via bridge.a30.services
+- `adk mesh ssh-sync` — Repeatable N×N SSH key trust & ~/.ssh/config sync across all endpoints in your mesh
 
 ## `adk mobile`
 
@@ -1399,7 +1464,7 @@ Manage ToolPack extensions (list, search, install, enable, remove, info)
 
 - `adk pack list` — List available and installed packs
 - `adk pack search` — Search packs by name, description, or tags
-- `adk pack install` — Install a tool pack (a bought listing: community:<listing-id>; a local bundle: <path>.tar.gz)
+- `adk pack install` — Install a pack (<org>/<pack> from signed registry, community:<listing-id>, or a local <path>.tar.gz)
 - `adk pack sync` — Install every entitled pack not already present (license-driven)
 - `adk pack buy` — Autonomously buy a pack with Aitherium credits (no Stripe)
 - `adk pack negotiate` — Haggle with the seller Broker for a better price
@@ -1573,6 +1638,17 @@ Re-register endpoint(s) with A2A public keys (backfill for existing endpoints)
 | `--token` | str |  |  | Portal token (or $AITHER_PORTAL_TOKEN / 'adk login') |
 | `--portal` | str |  | `https://api.aitherium.com` | Portal URL (default: veil.aitherium.com) |
 
+## `adk router`
+
+Zero-Docker local multi-model router (OpenAI + Anthropic Messages API)
+
+**Subcommands**
+
+- `adk router up` — Start the local multi-model HTTP router
+- `adk router connect` — Point a coding agent (claude/codex/cursor/aider/cline/opencode/all) at adk router
+- `adk router status` — Show discovered backends, lane winners, and connected clients
+- `adk router calibrate` — Calibrate discovered backends for MCTS capability routing
+
 ## `adk routing`
 
 Manage per-intent model routing (which model handles which task)
@@ -1627,6 +1703,7 @@ Manage secrets (list, get, set, pull, push, sync)
 - `adk secret pull` — Pull secrets from platform vault
 - `adk secret push` — Push a secret to the platform vault
 - `adk secret sync` — Bidirectional sync (pull + push local-only)
+- `adk secret sync-targets` — Sync declared vault keys to GitHub Actions / local keyring with live scope checks
 
 ## `adk setup`
 
@@ -1692,13 +1769,25 @@ Skills: learned (saved prompts) and installable (awskills)
 
 ## `adk solve`
 
-Run the reasoning loop on an environment (toy or ARC-AGI-3) with a model backend
+Run the reasoning loop on an environment (toy, debug, system, or ARC-AGI-3)
 
 | option | type | required | default | description |
 |---|---|---|---|---|
+| `<prompt>` | str |  |  | Optional goal/prompt text (used by --fusion or mapped to --goal when omitted) |
+| `--fusion` | str |  | `false` | Run the multi-agent FusionCenter pipeline (Lyra->Atlas->MCTS->Demiurge->Ignis->Closer) |
+| `--preset` | str |  | `balanced` | Fusion preset when --fusion is enabled (sovereign\|balanced\|max\|pinned; default: balanced) |
+| `--base-url` | str |  |  | OpenAI-compatible base URL for --fusion --preset pinned (defaults to $OPENAI_BASE_URL) |
+| `--work-dir` | str |  | `.` | Target workspace directory for --fusion (default: .) |
+| `--resume-flow` | str |  |  | Optional awflow run_id to resume or inspect |
+| `--flow-script` | str |  |  | Optional Python workflow script path for --resume-flow |
+| `--flow-entrypoint` | str |  | `main` | Callable entrypoint inside --flow-script (default: main) |
+| `--journal-dir` | str |  |  | Override awflow journal root directory (default: AWFLOW_JOURNAL_ROOT / /data/workflows) |
 | `--env` | str |  | `counter` | Environment adapter (default: counter) |
 | `--game` | str |  |  | --env arc: game id (e.g. ls20) |
 | `--spec` | str |  |  | --env system: a YAML/JSON spec (prompt, parameters, tools, resources, skills, context, goal) for the system to explore |
+| `--root` | str |  |  | --env debug: source tree directory to copy into scratch and debug (omit to run the built-in failing-test demo) |
+| `--test-cmd` | str |  |  | --env debug: test command run after each patch (e.g. 'pytest -q'; default: python -m unittest -q) |
+| `--test-timeout` | float |  | `60.0` | --env debug: per-run test timeout in seconds (default: 60) |
 | `--seed` | int |  | `0` | --env arc: seed (10-69 is held out) |
 | `--env-dir` | str |  |  | --env arc: games directory (default $ADK_ARC_ENV_DIR) |
 | `--backend` | str |  | `microscheduler` | Model backend profile: microscheduler (default, :8150) or a reasoning.json tier (fast\|orchestrator\|reasoning) |
@@ -1711,8 +1800,15 @@ Run the reasoning loop on an environment (toy or ARC-AGI-3) with a model backend
 | `--max-actions` | int |  |  | Max environment actions |
 | `--wall-s` | float |  |  | Max wall-clock seconds |
 | `--goal` | str |  |  | Goal text appended to the environment primer |
+| `--effort` | str |  |  | Effort 1-10 (or low\|medium\|high\|max\|xhigh for --fusion --preset pinned; default: ADK_AUTO_EFFORT=1) |
 | `--run-dir` | str |  |  | Write the JSONL turn log here |
 | `--json` | str |  | `false` | Print the SolveResult as JSON |
+| `--task` | str |  |  | --env debug: a built-in multi-bug suite task (adk.reasoning.solve.envs.debug_suite: rle, roman, lru, intervals, bank, duration, toposort, csvstats, matrix, wordfreq) |
+| `--rollout` | str |  |  | --env debug: batched P3 MCTS rollout (k parallel patch branches per expansion, UCB1 over test-verified branches). auto = only at effort L7-L10 (default; $ADK_SOLVE_ROLLOUT overrides), mcts = always, off = the sase loop |
+| `--rollout-k` | int |  | `4` | Branches per expansion (default 4) |
+| `--rollout-expansions` | int |  | `4` | Max expansions (model batches) per rollout; capped by --budget // K (default 4) |
+| `--value-head` | str |  | `auto` | --rollout: learned value/prior head from awpredict (adapters.code_value_head.rollout_hooks); auto = use it when installed, on = required (default: auto) |
+| `--crystal` | str |  |  | Append verified winning rollout trajectories here as P6 crystallization JSONL (default $AITHER_SOLVE_CRYSTAL) |
 | `--live-url` | str |  |  | --env arc: stream the run to the ARC Theater (default $ADK_ARC_LIVE_URL; 'off' disables); token from $ADK_ARC_LIVE_TOKEN or $ARC_THEATER_INGEST_TOKEN |
 
 ## `adk soul`
@@ -1832,6 +1928,18 @@ Sync local directory with AitherOS platform
 - `adk sync config` — Show sync configuration
 - `adk sync packs` — Sync your workspace's agent/skill/tool packs and apps to this machine
 
+## `adk teleport`
+
+Bidirectional sovereign agent migration (pack, inspect, unpack, push, pull)
+
+**Subcommands**
+
+- `adk teleport pack` — Pack portable agent state (memory, skills, wakes, soul) with secret stripping
+- `adk teleport inspect` — Verify SHA-256 digests and secret hygiene of a teleport bundle
+- `adk teleport unpack` — Verify and unpack a teleport bundle onto this machine
+- `adk teleport push` — Push a bundle to a mesh peer (ssh://), cloud URL (https://), or path
+- `adk teleport pull` — Pull a bundle from a mesh peer (ssh://), cloud URL (https://), or path
+
 ## `adk tenant`
 
 Company app helpers (watch an Inbox folder)
@@ -1872,6 +1980,15 @@ Manage model training (launch, monitor, cancel)
 - `adk train runs` — List recent training runs
 - `adk train register-gpu` — Register your local GPU for training
 
+## `adk tui`
+
+Launch the Aither interactive TUI (awsh-tui), installing via uv on first run
+
+| option | type | required | default | description |
+|---|---|---|---|---|
+| `--lite` | str |  | `false` | Launch minimal Node aither-shell instead of the full TUI |
+| `<tui_args>` | str |  |  | Extra arguments forwarded directly to awsh-tui |
+
 ## `adk ui`
 
 Manage the agent's web UI pack (ls / set / path)
@@ -1911,7 +2028,7 @@ Run a persistent agent connected to your AitherOS fleet (one command)
 | `--portal` | str |  | `https://api.aitherium.com` | Control-plane base URL |
 | `--login-url` | str |  |  | Device-flow login base URL |
 | `--register-url` | str |  |  | Full fleet-register URL (overrides --portal) |
-| `--reach` | str |  | `tunnel` | Connectivity mode: tunnel (Cloudflare, default) or mesh (overlay IP) |
+| `--reach` | str |  | `auto` | Connectivity mode: auto (prefer Tailnet mesh IP, else Cloudflare tunnel), mesh, or tunnel |
 | `--dry-run` | str |  | `false` | Show what would happen without starting anything |
 
 ## `adk upgrade`
@@ -1937,6 +2054,8 @@ Lockbox for the live secrets vault (setup, ls, get, search, rotate, lock)
 - `adk vault scope` — Re-file a secret's scope/owner (overlay — non-destructive)
 - `adk vault rotate` — Mint a fresh strong value for a secret and store it
 - `adk vault lock` — Drop the PIN session (--forget wipes the sealed key)
+- `adk vault audit` — Run zero-cost live liveness & scope checks on vault provider tokens (never prints values)
+- `adk vault pass` — Personal E2EE password, login, username, and TOTP vault
 
 ## `adk voice`
 
@@ -1984,6 +2103,17 @@ First-run wizard — hardware detection, setup recommendations, auth token
 | `--yes` | str |  | `false` | Non-interactive mode: accept defaults without prompts |
 | `--gui` | str |  | `false` | Launch the point-and-click wizard window (no terminal needed) |
 
+## `adk pool`
+
+Pool spare unlocked Android phones and your PC into one local OpenAI-compatible inference endpoint (`http://127.0.0.1:8080/v1`) over LAN or Tailscale VPN — interactive web wizard at [https://aitherium.com/pool](https://aitherium.com/pool).
+
+**Subcommands**
+
+- `adk pool worker [--port 50052] [--bind auto|<ip>] [--dry-run]` — Start prebuilt `rpc-server` on an Android phone or spare host (prefers Tailscale IP, falls back to LAN) and print a one-click `https://aitherium.com/pool?peer=<ip>:50052&ram=<gb>` join link.
+- `adk pool hub --peers <ip:port,...> [--model auto|bonsai-1.7b|bonsai-4b|bonsai-8b|qwen3-30b-a3b-q2k] [--port 8080] [--ctx 4096] [--local-only] [--dry-run]` — Live-probe every RPC worker (fails closed if any peer is unreachable), fetch the selected GGUF, and serve `llama-server --rpc` on `127.0.0.1:8080/v1`.
+- `adk pool status [--port 8080] [--peers ...] [--json]` — Probe the local hub (`/health`, `/v1/models`) and every configured RPC worker `:50052`.
+- `adk pool plan --phones <gb,gb,...> [--pc-ram 8] [--json]` — Calculate usable pooled RAM, recommend the best pooled RPC model, and surface `Aitherium/AitherBits-4B-v3-Omni` (`1.91 GiB` native voice + vision on `awzeal-core`).
+
 ## `adk wm`
 
 World model management (status, inspect, train, reset, dream)
@@ -2026,3 +2156,17 @@ Bootstrap the autonomous X poster's logged-in session
 
 - `adk x-session import` — Verify and store an exported logged-in x.com session
 - `adk x-session status` — Is the stored X session logged in right now?
+
+## `adk integrate grokbot`
+
+Configure a GrokBot Linux desktop VM as a full AitherOS Power Pack workstation (`https://aitherium.com/grokbot`)
+
+**Options**
+
+- `--provider <slug>` — Model provider (`aitherium`, `xai`, `deepseek`, `google`, `google-ai-ultra`, `openrouter`, `openai`, `anthropic`)
+- `--model <id>` — Default model name
+- `--workspace <dir>` — Starter bridge workspace (default: `/workspace/aither-grokbot` or `~/aither-grokbot`)
+- `--no-daemons` — Skip starting local `127.0.0.1:8362` harness daemon
+- `--no-autostart` — Skip writing `~/.config/autostart/*.desktop` entries
+- `--dry-run` — Preview actions without modifying files
+- `--json` — Emit machine-readable setup receipt JSON

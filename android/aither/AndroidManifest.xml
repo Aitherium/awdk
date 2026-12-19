@@ -1,14 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.aitherium.aither"
-    android:versionCode="51"
-    android:versionName="0.5.8">
+    android:versionCode="56"
+    android:versionName="0.5.13">
 
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- Home Presence & Hearth 3D Indoor RF Scanner (802.11mc Wi-Fi RTT + multi-BSSID RSSI):
+         optional runtime opt-in only; raw SSIDs/MACs are SHA-256 hashed on-device. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" />
+    <uses-feature android:name="android.hardware.wifi.rtt" android:required="false" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -62,7 +70,7 @@
 
     <application
         android:name=".AitherApp"
-        android:label="Aither"
+        android:label="AitherOS"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
@@ -75,7 +83,7 @@
              bar; the system one stacked a second gray "Aither" bar above it (owner, 2026-10-07) -->
         <activity
             android:name=".MainActivity"
-            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:theme="@style/Theme.AitherOS"
             android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
@@ -115,7 +123,7 @@
         <!-- this phone's extras: lend memory, local AI, pairing links -->
         <activity
             android:name=".SettingsActivity"
-            android:label="Aither on this phone"
+            android:label="AitherOS on this phone"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
             android:exported="true"
             android:launchMode="singleTask">
@@ -125,6 +133,36 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="aitherkv" android:host="pair" />
+            </intent-filter>
+        </activity>
+
+        <!-- Shared native Android Radial & Voice OS mode (aitheros / uprizeos / gargbot skin presets):
+             touch-first concentric Radial Quick Menu + 1-tap Voice + native Activity/Card launcher
+             (OS Basics, Agents/BeadSpace, ShadowBroker, ZeroAuthy/SalesCompel). Zero WebView to uprize.aitherium.com. -->
+        <activity
+            android:name=".UprizeActivity"
+            android:label="Radial &amp; Voice OS"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="aither" android:host="radial" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="aither" android:host="uprize" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="uprize.aitherium.com" />
             </intent-filter>
         </activity>
 
@@ -142,6 +180,22 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="aither" android:host="mesh" />
+            </intent-filter>
+        </activity>
+
+        <!-- Aither Hearth 3D Indoor Scanner: 802.11mc Wi-Fi RTT (Nest Wifi) + multi-BSSID RSSI + 9-DOF PDR -->
+        <activity
+            android:name=".HearthScanActivity"
+            android:label="Hearth 3D Home Scanner"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="aither" android:host="hearth-scan" />
             </intent-filter>
         </activity>
 
@@ -421,7 +475,7 @@
              the system delivers APPWIDGET_UPDATE regardless, and no other app needs it -->
         <receiver
             android:name=".AitherWidget"
-            android:label="Aither"
+            android:label="AitherOS"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

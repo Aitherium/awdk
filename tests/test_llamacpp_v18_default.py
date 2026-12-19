@@ -17,12 +17,18 @@ from adk import llamacpp_setup as lc
 from adk.models import mirror
 
 V18_Q8 = "aither-orchestrator-v18-Q8_0.gguf"
+V18_Q8_BYTES = 8_709_518_176  # awrtifact orchestrator-v18-q8 total == mirror Content-Range
 V18_Q4 = "aither-orchestrator-v18-Q4_K_M.gguf"
 V18_Q4_BYTES = 5_027_783_520  # awrtifact orchestrator-v18-q4 total == mirror Content-Range
 
 
 def test_mirror_catalogue_carries_both_v18_quants():
     assert mirror.V18_ORCHESTRATOR_FILES == {"Q8_0": V18_Q8, "Q4_K_M": V18_Q4}
+    q8 = mirror.CATALOG[V18_Q8]
+    assert q8.approx_size_bytes == V18_Q8_BYTES
+    assert q8.quantization == "Q8_0"
+    # Matches aitherkvcache release fleet-orchestrator-v18-q8 manifest.json.
+    assert q8.sha256 == "1005a1ef64e1cc623827746d159619043ba65331e3e6350fc0d2be2a25dc09dc"
     q4 = mirror.CATALOG[V18_Q4]
     assert q4.approx_size_bytes == V18_Q4_BYTES
     assert q4.quantization == "Q4_K_M"
@@ -30,7 +36,7 @@ def test_mirror_catalogue_carries_both_v18_quants():
     # resume/size work via the derived-artifact regen, #11875). Pin it exactly:
     # any change here must follow a re-published artifact, never invention.
     assert q4.sha256 == "8a99577cd97222294d88e5957c4151adc114f59937b84866a6f4e1e2ac0a2d52"
-    assert q4.min_vram_gb < mirror.CATALOG[V18_Q8].min_vram_gb
+    assert q4.min_vram_gb < q8.min_vram_gb
 
 
 @pytest.mark.parametrize(

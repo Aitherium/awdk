@@ -304,3 +304,22 @@ def test_status_before_any_attempt_is_starting():
     assert link.status()["state"] == "starting"
     link.connected = True
     assert link.status()["state"] == "connected"
+
+
+def test_rc_url_tracks_tunnel_fallback_on_ssl_error(monkeypatch):
+    import ssl
+
+    monkeypatch.delenv("AITHER_TUNNEL_URL", raising=False)
+    link = NL.NodeLink(
+        tunnel_url="https://a30.link",
+        node_id="n",
+        token="tok",
+        instance_id="swift-falcon-7",
+    )
+    assert link.rc_url == "https://a30.link/r/swift-falcon-7"
+    assert link._tunnel_fallback is False
+
+    _drive(monkeypatch, link, [ssl.SSLError("record layer failure")])
+    assert link.tunnel_url == "https://tunnel.aitherium.com"
+    assert link._tunnel_fallback is True
+    assert link.rc_url == "https://tunnel.aitherium.com/r/swift-falcon-7"

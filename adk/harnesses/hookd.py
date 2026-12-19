@@ -856,6 +856,101 @@ def _pdp_api():
     return _PDP["api"]
 
 
+# ------------------------------------------------------- World Models v2 hooks
+
+_WM_HOOKS: dict = {"loaded": False, "mod": None}
+
+
+def _wm_hooks_mod():
+    """Lazily load sibling ``wm_hooks`` without dragging in heavy ``adk`` deps."""
+    if not _WM_HOOKS["loaded"]:
+        _WM_HOOKS["loaded"] = True
+        try:
+            from adk.harnesses import wm_hooks as mod  # type: ignore[import-not-found]
+            _WM_HOOKS["mod"] = mod
+        except ImportError:
+            import importlib.util as _ilu
+
+            sibling = Path(__file__).with_name("wm_hooks.py")
+            if sibling.is_file():
+                try:
+                    spec = _ilu.spec_from_file_location("wm_hooks", sibling)
+                    if spec is not None and spec.loader is not None:
+                        mod = _ilu.module_from_spec(spec)
+                        sys.modules.setdefault("wm_hooks", mod)
+                        spec.loader.exec_module(mod)
+                        _WM_HOOKS["mod"] = mod
+                except Exception as exc:  # noqa: BLE001 -- fail-open, never crash hookd
+                    _log("wm_hooks load failed: %s: %s" % (type(exc).__name__, exc))
+                    _WM_HOOKS["mod"] = None
+    return _WM_HOOKS["mod"]
+
+
+def _merge_wm_pretool(resp: dict, wm_res: dict) -> dict:
+    """Fold a PreToolUse World Model ``warn`` or ``card`` response into ``resp``."""
+    hook_resp = wm_res.get("hook_response")
+    if not isinstance(hook_resp, dict):
+        return resp
+    sysmsg = str(hook_resp.get("systemMessage") or "").strip()
+    if sysmsg:
+        prev_msg = str(resp.get("systemMessage") or "").strip()
+        resp["systemMessage"] = f"{prev_msg}\n{sysmsg}" if prev_msg else sysmsg
+    wm_hso = hook_resp.get("hookSpecificOutput")
+    if isinstance(wm_hso, dict):
+        hso = dict(resp.get("hookSpecificOutput") or {})
+        hso.setdefault("hookEventName", "PreToolUse")
+        wm_ctx = str(wm_hso.get("additionalContext") or "").strip()
+        if wm_ctx:
+            prev_ctx = str(hso.get("additionalContext") or "").strip()
+            hso["additionalContext"] = f"{prev_ctx}\n\n{wm_ctx}" if prev_ctx else wm_ctx
+        for k, v in wm_hso.items():
+            if k not in ("hookEventName", "additionalContext"):
+                hso[k] = v
+        resp["hookSpecificOutput"] = hso
+    return resp
+
+
+def _run_wm_hooks_for_event(
+    event: str,
+    event_json: dict,
+    qparams: dict,
+    resp: dict,
+    stats: "_Stats",
+) -> dict:
+    """Run optional World Models v2 PreToolUse gate or PostToolUse tap for ``/run``."""
+    mod = _wm_hooks_mod()
+    if mod is None:
+        return resp
+    override: dict = {}
+    q_mode = (qparams.get("wm", [""])[0] or "").strip().lower()
+    if q_mode in ("off", "warn", "card"):
+        override["wm_pretool_mode"] = q_mode
+    cfg = mod.load_wm_hooks_config(override or None)
+
+    if event == "PreToolUse" and cfg.wm_pretool_mode != "off":
+        wm_res = mod.pre_tool_use_wm_check(event_json, cfg)
+        status = wm_res.get("status")
+        with stats.lock:
+            stats.wm_checks += 1
+            if status == "warn":
+                stats.wm_warnings += 1
+            elif status == "card":
+                stats.wm_cards += 1
+            elif status == "fail_open":
+                stats.wm_fail_open += 1
+        if status in ("warn", "card"):
+            resp = _merge_wm_pretool(resp, wm_res)
+        elif status == "fail_open":
+            _log("wm_pretool fail-open (%s): %s" % (
+                wm_res.get("error_type", "error"), wm_res.get("error", "")))
+    elif event == "PostToolUse" and cfg.wm_tap_enabled:
+        tap_res = mod.post_tool_use_wm_tap(event_json, cfg)
+        if tap_res.get("queued"):
+            with stats.lock:
+                stats.wm_taps += 1
+    return resp
+
+
 # ---------------------------------------------------------------- http
 
 
@@ -869,6 +964,11 @@ class _Stats:
         self.pdp_requests = 0
         self.pdp_denies_shadow = 0  # verdicts shadow WOULD have denied (deny or needs_owner)
         self.pdp_errors = 0  # requests answered without a decision (import/route failure)
+        self.wm_checks = 0
+        self.wm_warnings = 0
+        self.wm_cards = 0
+        self.wm_fail_open = 0
+        self.wm_taps = 0
 
 
 def _log(line: str) -> None:
@@ -903,7 +1003,12 @@ def make_handler(pool: Pool, stats: _Stats):
                                      "errors": stats.errors, "workers_spawned": pool.spawned,
                                      "pdp_requests": stats.pdp_requests,
                                      "pdp_denies_shadow": stats.pdp_denies_shadow,
-                                     "pdp_errors": stats.pdp_errors})
+                                     "pdp_errors": stats.pdp_errors,
+                                     "wm_checks": stats.wm_checks,
+                                     "wm_warnings": stats.wm_warnings,
+                                     "wm_cards": stats.wm_cards,
+                                     "wm_fail_open": stats.wm_fail_open,
+                                     "wm_taps": stats.wm_taps})
             else:
                 self._send(404, {"error": "not found"})
 
@@ -1039,6 +1144,7 @@ def make_handler(pool: Pool, stats: _Stats):
                 t.join()
             qparams = urllib.parse.parse_qs(url.query)
             resp = merge(event, results, fail_closed=is_fail_closed(qparams))
+            resp = _run_wm_hooks_for_event(event, event_json, qparams, resp, stats)
             if qparams.get("raw") == ["1"]:
                 resp["_raw"] = results  # per-hook code/out/err for the equivalence check
             with stats.lock:

@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import os
 from typing import Any
 
@@ -31,7 +32,10 @@ app = FastAPI(title="AitherADK Voice Server", docs_url=None, openapi_url=None)
 @app.post("/voice/synthesize")
 async def synthesize(body: dict[str, Any]) -> dict[str, Any]:
     """Text-to-speech. Returns audio_base64."""
-    text = body.get("text", "").strip()
+    raw_text = body.get("text")
+    if not isinstance(raw_text, str):
+        raise HTTPException(status_code=400, detail="text must be a string")
+    text = raw_text.strip()
     if not text:
         return {
             "success": False,
@@ -42,15 +46,22 @@ async def synthesize(body: dict[str, Any]) -> dict[str, Any]:
         }
 
     voice = body.get("voice", "nova")
+    if not isinstance(voice, str):
+        raise HTTPException(status_code=400, detail="voice must be a string")
     speed = body.get("speed", 1.0)
+    if (
+        isinstance(speed, bool)
+        or not isinstance(speed, (int, float))
+        or not math.isfinite(float(speed))
+        or float(speed) <= 0
+    ):
+        raise HTTPException(status_code=400, detail="speed must be a finite positive number")
     return_base64 = body.get("return_base64", True)
-    ear_qa = body.get("ear_qa")
-    max_rerolls = body.get("max_rerolls")
+    if not isinstance(return_base64, bool):
+        raise HTTPException(status_code=400, detail="return_base64 must be a boolean")
 
     client = get_voice_client()
-    result = await client.synthesize(
-        text, voice=voice, ear_qa=ear_qa, max_rerolls=max_rerolls
-    )
+    result = await client.synthesize(text, voice=voice)
 
     if not result.success or not result.audio_data:
         return {
@@ -65,21 +76,20 @@ async def synthesize(body: dict[str, Any]) -> dict[str, Any]:
     # Estimate duration: ~15 chars/sec default.
     duration = max(0.5, len(text) / 15.0)
 
-    out: dict[str, Any] = {
+    return {
         "success": True,
         "audio_base64": audio_b64,
         "format": "wav",
         "duration_seconds": duration,
     }
-    if result.ear_verdict is not None:
-        out["ear_verdict"] = result.ear_verdict
-    return out
 
 
 @app.post("/voice/transcribe")
 async def transcribe(body: dict[str, Any]) -> dict[str, Any]:
     """Speech-to-text. Expects audio_base64."""
     audio_b64 = body.get("audio_base64", "")
+    if not isinstance(audio_b64, str):
+        raise HTTPException(status_code=400, detail="audio_base64 must be a string")
     if not audio_b64:
         return {
             "success": False,
@@ -90,6 +100,8 @@ async def transcribe(body: dict[str, Any]) -> dict[str, Any]:
         }
 
     language = body.get("language")
+    if language is not None and not isinstance(language, str):
+        raise HTTPException(status_code=400, detail="language must be a string")
 
     try:
         audio_bytes = base64.b64decode(audio_b64)

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "aither-fusion-copilot": {
+      "command": "/usr/bin/python3.11",
+      "args": [
+        "/root/.gemini/config/plugins/aither-fusion-copilot/mcp_server.py"
+      ]
+    }
+  }
+}

@@ -232,26 +232,39 @@ _REGISTRY_KEYS_TTL = float(os.getenv("AITHER_A2A_TRUST_CACHE_TTL", "60") or "60"
 
 
 async def _fetch_registry_trusted_keys() -> set[str]:
-    """Set of a2a public keys from the AUTHORITATIVE platform A2A fleet.
+    """Set of a2a public keys from the AUTHORITATIVE platform A2A fleet + tenant registry.
 
-    Uses ``mesh_discovery._fetch_a2a_fleet`` — the server-side A2A fleet endpoint
-    ``{portal}/api/genesis/a2a/fleet``, which is the ONLY discovery source that
-    actually carries each agent's ``public_key`` (the sibling ``_fetch_registry``
-    at ``/agent-endpoints`` deliberately does NOT return pubkeys, so using it here
-    would make this lookup INERT — an empty set that silently rejects everything).
-    The fleet is served by genesis (not the calling peer), so it cannot be forged.
+    Unions public keys returned by:
+      1. ``mesh_discovery._fetch_a2a_fleet`` (``{portal}/api/genesis/a2a/fleet``)
+      2. ``mesh_discovery._fetch_registry`` (``{portal}/api/genesis/v1/agent/agent-endpoints``)
+
+    Both are server-side Genesis responses authenticated with the owner bearer
+    (not self-served peer cards, so a caller cannot forge trust). Querying both
+    ensures trust works even when the public portal proxy restricts ``/a2a/fleet``
+    while serving ``/v1/agent/agent-endpoints`` with each endpoint's ``public_key``.
     Fail-CLOSED: unreachable / no token / no pubkeys -> empty set -> nothing trusted."""
     try:
-        from adk.mesh_discovery import _fetch_a2a_fleet
+        from adk import mesh_discovery
     except Exception:
         return set()
-    warnings: list = []
-    try:
-        agents = await _fetch_a2a_fleet(warnings)
-    except Exception as e:  # already best-effort, but be safe on the hot path
-        logger.debug("a2a-fleet trusted-key fetch failed: %s", e)
-        return set()
-    return {a.public_key for a in agents if getattr(a, "public_key", "")}
+    keys: set[str] = set()
+    for fn_name in ("_fetch_a2a_fleet", "_fetch_registry"):
+        fn = getattr(mesh_discovery, fn_name, None)
+        if fn is None:
+            continue
+        warnings: list = []
+        try:
+            agents = await fn(warnings)
+        except Exception as e:  # already best-effort, but be safe on the hot path
+            logger.debug("%s trusted-key fetch failed: %s", fn_name, e)
+            continue
+        for a in agents or ():
+            pk = str(getattr(a, "public_key", "") or "").strip()
+            if pk:
+                keys.add(pk)
+        if keys:
+            break
+    return keys
 
 
 async def _get_registry_trusted_keys() -> set[str]:

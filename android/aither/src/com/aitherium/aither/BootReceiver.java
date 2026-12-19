@@ -12,8 +12,12 @@ public class BootReceiver extends BroadcastReceiver {
         // a new version reloads AitherOS fresh: no cached page from the old build (old logo)
         if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(i.getAction())) cfg.set("refresh_app", true);
         HeartbeatJob.schedule(c);
-        if (cfg.enabled()) c.startForegroundService(new Intent(c, HolderService.class));
-        if (cfg.llmEnabled()) c.startForegroundService(new Intent(c, LlmService.class));
+        if (cfg.enabled()) {
+            try { c.startForegroundService(new Intent(c, HolderService.class)); } catch (RuntimeException ignored) {}
+        }
+        if (cfg.llmEnabled()) {
+            try { c.startForegroundService(new Intent(c, LlmService.class)); } catch (RuntimeException ignored) {}
+        }
         if (cfg.workerOn()) WorkerService.sync(c); // "Help my fleet", when the owner left it on
         ShieldVpnService.sync(c); // Family Shield, when the household turned it on (arms its watch)
         DutyService.sync(c); // on duty for approvals, when this phone's guardian left it on

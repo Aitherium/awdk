@@ -114,6 +114,10 @@ def test_nudge_hands_back_a_copyable_call():
 def test_daemon_stream_budget_follows_effort_and_fails_open():
     from adk import server
 
+    # A short non-agentic line is classified by keyword (no LLM); this test is about the
+    # LLM classifier's verdict, so it sends a line the keyword pass calls agentic.
+    _AGENTIC_MSG = "investigate why the deploy failed"
+
     class _Mem:
         async def get_history(self, sid, limit=50):
             return []
@@ -130,10 +134,10 @@ def test_daemon_stream_budget_follows_effort_and_fails_open():
         return a
 
     events: list = []
-    assert asyncio.run(server._effort_step_budget(_agent_with(8), "m", "s", events.append)) == 14
+    assert asyncio.run(server._effort_step_budget(_agent_with(8), _AGENTIC_MSG, "s", events.append)) == 14
     assert events[0]["type"] == "effort" and events[0]["max_steps"] == 14
-    assert asyncio.run(server._effort_step_budget(_agent_with(3), "m", "s", events.append)) == 6
-    assert asyncio.run(server._effort_step_budget(_agent_with(boom=True), "m", "s",
+    assert asyncio.run(server._effort_step_budget(_agent_with(3), _AGENTIC_MSG, "s", events.append)) == 6
+    assert asyncio.run(server._effort_step_budget(_agent_with(boom=True), _AGENTIC_MSG, "s",
                                                   events.append)) == 6
 
 

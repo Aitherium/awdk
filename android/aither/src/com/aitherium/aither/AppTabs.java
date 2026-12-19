@@ -67,10 +67,12 @@ final class AppTabs {
         {"sprite", "Sprite", "Hatch it. Teach it.", "/?app=sprite", "sprite", "", "Home"},
         {"academy", "Classroom", "Teach a class, or link a child to theirs", "/classroom/", "academy", "", "Home"},
         {"agents", "Agents", "What is running, what waits on you, your agents", "/?app=agents", "agents", "", "Agents"},
+        {"awcopilot", "awcopilot", "Messenger, Company Room, agents and live sessions", "/?app=awcopilot", "agents", "", "Agents"},
         // ONE images tile per person: the owner's Media Forge, everyone else's Image Studio
         {"image-studio", "Image Studio", "Make and edit images with your credits", "/?app=image-studio", "mediaforge", "", "Make"},
         {"mediaforge", "Media Forge", "Make images, video and audio", "/?app=mediaforge", "mediaforge", "", "Make"},
         {"spaces", "Spaces", "Friends, agents and rooms", "/spaces/", "spaces", "", "Community"},
+        {"discourse", "Discourse", "Community forum threads & live Discourse Chat", "/?app=discourse", "forums", "", "Community"},
         {"avatar", "Avatar", "Your avatars, and the one your Sprite wears", "/?app=avatar", "avatar", "", "You"},
         {"control", "Control", "Your devices, lending and models", "/?app=control", "phone", "", "Fleet"},
         {"shop", "Shop", "Packs, plans and devices", "/shop", "shop", "", "Market"},
@@ -98,12 +100,14 @@ final class AppTabs {
      *  profile maps `learn` and `family` to the child's own pages (kid-os-profile.ts). */
     static final String[][] ADULT_OS_PAGES = {
         {"/chat", "aeon"},
+        {"/relay", "relay"},
         {"/learn", "learn"},
         {"/learn/parent", "learn"},
         {"/hearth", "family"},
         {"/family", "family"},
         {"/classroom", "classroom"},
         {"/spaces", "spaces"},
+        {"/discourse", "discourse"},
         {"/shop", "shop"},
     };
 
@@ -213,6 +217,39 @@ final class AppTabs {
         }
         boolean app = host.equals("app.aitherium.com") || host.equals("aitherium.com")
                 || host.equals("www.aitherium.com");
+        if (host.equals("relay.aitherium.com") || host.equals("irc.aitherium.com")) {
+            if (child) return OS_HOME;
+            String rPath = u.getRawPath() == null || u.getRawPath().isEmpty() ? "/" : u.getRawPath();
+            String rQuery = u.getRawQuery() == null ? "" : u.getRawQuery();
+            String rFrag = u.getRawFragment() == null ? "" : u.getRawFragment();
+            if (rQuery.isEmpty() && rFrag.isEmpty()
+                    && ("/".equals(rPath) || "/relay".equals(trim(rPath)))) {
+                return OS_HOME + "&app=relay";
+            }
+            return url;
+        }
+        if (host.equals("forums.aitherium.com")) {
+            if (child) return OS_HOME;
+            String fPath = u.getRawPath() == null || u.getRawPath().isEmpty() ? "/" : u.getRawPath();
+            String fQuery = u.getRawQuery() == null ? "" : u.getRawQuery();
+            String fFrag = u.getRawFragment() == null ? "" : u.getRawFragment();
+            if (fQuery.isEmpty() && fFrag.isEmpty()) {
+                String tPath = trim(fPath);
+                if ("/".equals(tPath) || "/latest".equals(tPath) || "/categories".equals(tPath)) {
+                    return OS_HOME + "&app=discourse";
+                }
+                if ("/chat".equals(tPath) || tPath.startsWith("/chat/")) {
+                    return OS_HOME + "&app=discourse&tab=chat";
+                }
+                if (tPath.startsWith("/t/")) {
+                    String[] segs = tPath.split("/");
+                    if (segs.length >= 4 && segs[3].matches("\\d+")) {
+                        return OS_HOME + "&app=discourse&topic=" + segs[3];
+                    }
+                }
+            }
+            return url;
+        }
         if (!app) return child ? OS_HOME : url; // the manual, the journal: ours, not the OS
         String path = u.getRawPath() == null || u.getRawPath().isEmpty() ? "/" : u.getRawPath();
         String query = u.getRawQuery() == null ? "" : u.getRawQuery();
@@ -284,7 +321,7 @@ final class AppTabs {
      *  here is a phone-mode app of this shell (html[data-host="android"]). */
     static final java.util.Set<String> APP_HOSTS = new java.util.HashSet<>(java.util.Arrays.asList(
             "app.aitherium.com", "aitherium.com", "www.aitherium.com", "docs.aitherium.com",
-            "blog.aitherium.com"));
+            "blog.aitherium.com", "forums.aitherium.com"));
     /** Our sign-in and API hosts: a redirect chain passes through them, so they load in
      *  place and are never re-routed. */
     static final java.util.Set<String> AUTH_HOSTS = new java.util.HashSet<>(java.util.Arrays.asList(
@@ -334,6 +371,7 @@ final class AppTabs {
         // so the desktop stays where it was. An app page loads where it is, unless it is an
         // OS app's page or the apex's copy, which Shell.openFromLink loads as the OS URL.
         if (host.equals("docs.aitherium.com") || host.equals("blog.aitherium.com")) return Nav.CUSTOM_TAB;
+        if (host.equals("forums.aitherium.com")) return osUrl(url).equals(url) ? Nav.CUSTOM_TAB : Nav.ROUTE;
         return osUrl(url).equals(url) ? Nav.LOAD : Nav.ROUTE;
     }
 

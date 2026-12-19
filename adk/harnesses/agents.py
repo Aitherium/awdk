@@ -436,7 +436,7 @@ def _brain_dirs() -> list:
     return out
 
 
-def local_workforce(brain_dirs: Optional[Iterable[Any]] = None) -> Optional[list[dict[str, str]]]:
+def local_workforce(brain_dirs: Optional[Iterable[Any]] = None) -> Optional[list[dict[str, Any]]]:
     """The Workforce roster read from the brain pack on THIS machine, or None.
 
     The brain is Markdown + YAML in the checkout (``brain/pack/<agent>/agent.yaml``),
@@ -452,7 +452,7 @@ def local_workforce(brain_dirs: Optional[Iterable[Any]] = None) -> Optional[list
         pack = Path(d) / "pack"
         if not pack.is_dir():
             continue
-        roster: list[dict[str, str]] = []
+        roster: list[dict[str, Any]] = []
         for entry in sorted(pack.iterdir()):
             spec_file = entry / "agent.yaml"
             if (not entry.is_dir() or entry.name.startswith((".", "_"))
@@ -467,11 +467,23 @@ def local_workforce(brain_dirs: Optional[Iterable[Any]] = None) -> Optional[list
             if not isinstance(spec, dict):
                 spec = {}
             agent_id = str(spec.get("name") or entry.name).strip()
-            roster.append({
+            entry_rec: dict[str, Any] = {
                 "id": agent_id,
                 "label": str(spec.get("title") or spec.get("display_name") or agent_id.title()),
                 "role": " ".join(str(spec.get("description") or "").split()),
-            })
+            }
+            runtime = ((spec.get("spec") or {}).get("runtime") or {}) if isinstance(spec.get("spec"), dict) else {}
+            bound_model = str(spec.get("model") or runtime.get("model") or "").strip()
+            forge_cfg = (
+                spec.get("forge")
+                if isinstance(spec.get("forge"), dict)
+                else (runtime.get("forge") if isinstance(runtime.get("forge"), dict) else None)
+            )
+            if bound_model:
+                entry_rec["model"] = bound_model
+            if forge_cfg:
+                entry_rec["forge"] = dict(forge_cfg)
+            roster.append(entry_rec)
         return roster
     return None
 
@@ -755,7 +767,7 @@ class AgentRelaySession(HarnessSession):
             response = httpx.post(
                 url, json={"session_id": self.harness_session_id or self.id,
                            "action": "cancel", "message": ""},
-                headers=headers_for(url), timeout=10.0)
+                headers=self._relay_headers(url, headers_for(url)), timeout=10.0)
             done = response.status_code == 200 and bool(response.json().get("cancelled"))
         except Exception as exc:  # noqa: BLE001 -- an honest "could not", never a raise
             self.interrupt_note = (
@@ -898,6 +910,19 @@ class AgentRelaySession(HarnessSession):
             return True
         return False
 
+    def _relay_headers(self, url: str, base_headers: dict[str, str]) -> dict[str, str]:
+        """Attach local auth headers plus the active Genesis Bearer token when relaying to Genesis."""
+        headers = dict(base_headers or {})
+        if not self._on_local_loop and "Authorization" not in headers and "authorization" not in headers:
+            try:
+                from adk.shell.auth import AuthStore
+                token = AuthStore.get_active_token()
+                if token:
+                    headers["Authorization"] = f"Bearer {token}"
+            except Exception:
+                pass
+        return headers
+
     def _stream_turn(self, httpx: Any, body: dict[str, Any], turn: int) -> None:
         """POST one turn to ``self.base_url`` and emit its events."""
         self._stream_opened = False
@@ -914,7 +939,7 @@ class AgentRelaySession(HarnessSession):
         from adk.local_auth import headers_for
 
         with httpx.Client(timeout=httpx.Timeout(600.0, connect=15.0)) as client:
-            with client.stream("POST", url, json=body, headers=headers_for(url)) as response:
+            with client.stream("POST", url, json=body, headers=self._relay_headers(url, headers_for(url))) as response:
                 if response.status_code >= 400:
                     response.read()
                     self._emit(

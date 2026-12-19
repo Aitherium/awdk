@@ -32,10 +32,25 @@ logger = logging.getLogger("world_model_pack.enroll")
 PROOF_PATH = Path(os.environ.get(
     "ADK_SANDBOX_PROOF_PATH",
     str(Path.home() / ".aither" / "sandbox_proofs.json")))
+_DEFAULT_PROOF_PATH = PROOF_PATH
 
 _REQUIRED = ("observe", "actions", "step")
 MIN_TRANSITIONS = 20
 TRAILING_MEAN_MAX = 0.3
+
+
+def _get_proof_path() -> Path:
+    """Resolve the active proof registry path.
+
+    Honors direct monkeypatches to ``PROOF_PATH`` first, then dynamic
+    ``ADK_SANDBOX_PROOF_PATH`` environment overrides, then the default path.
+    """
+    if PROOF_PATH != _DEFAULT_PROOF_PATH:
+        return Path(PROOF_PATH)
+    env_path = os.environ.get("ADK_SANDBOX_PROOF_PATH", "").strip()
+    if env_path:
+        return Path(env_path)
+    return Path(PROOF_PATH)
 
 
 def _load_adapter(spec: str, kwargs: Optional[Dict[str, Any]] = None) -> Any:
@@ -58,22 +73,26 @@ def _validate(adapter: Any) -> list:
 
 
 def _read_proofs() -> Dict[str, Any]:
+    path = _get_proof_path()
     try:
-        with open(PROOF_PATH, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, json.JSONDecodeError):
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.debug("env_enroll: proof registry %s unavailable: %s", path, exc)
         return {}
 
 
 def _write_proof(name: str, record: Dict[str, Any]) -> bool:
+    path = _get_proof_path()
     try:
-        PROOF_PATH.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         proofs = _read_proofs()
         proofs[name] = record
-        tmp = PROOF_PATH.with_suffix(".json.tmp")
+        tmp = path.with_suffix(".json.tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(proofs, f, indent=1)
-        os.replace(tmp, PROOF_PATH)
+        os.replace(tmp, path)
         return True
     except OSError as exc:
         logger.error("env_enroll: could not persist proof for %s: %s", name, exc)
@@ -168,11 +187,90 @@ def env_enroll(
         "trailing_mean_surprise": trailing_mean,
         "proven": proven,
         "proof_persisted": persisted,
-        "proof_path": str(PROOF_PATH),
+        "proof_path": str(_get_proof_path()),
     }
+
+
+def get_sandbox_proof(name: str) -> Optional[Dict[str, Any]]:
+    """Return the persisted proof record for ``name``, or ``None`` if absent."""
+    if not isinstance(name, str) or not name.strip():
+        return None
+    rec = _read_proofs().get(name)
+    return dict(rec) if isinstance(rec, dict) else None
 
 
 def is_sandbox_proven(name: str) -> bool:
     """Registry read used by adk.tool_readiness._check_sandbox_proven."""
-    rec = _read_proofs().get(name)
+    rec = get_sandbox_proof(name)
     return bool(rec and rec.get("proven"))
+
+
+def check_enrollment_readiness(
+    env_name: str,
+    require_proven: bool = True,
+) -> Dict[str, Any]:
+    """Evaluate structured readiness verdict for gating mutating tools.
+
+    Returns ``{ok, env_name, proven, ready, require_proven, reason, proof}``.
+    """
+    if not isinstance(env_name, str) or not env_name.strip():
+        return {
+            "ok": False,
+            "env_name": str(env_name or ""),
+            "proven": False,
+            "ready": False,
+            "require_proven": bool(require_proven),
+            "reason": "env_name must be a non-empty string",
+            "proof": None,
+        }
+
+    key = env_name.strip()
+    record = get_sandbox_proof(key)
+    proven = bool(is_sandbox_proven(key))
+    req = bool(require_proven)
+
+    if proven:
+        transitions = record.get("transitions") if isinstance(record, dict) else None
+        trailing = (
+            record.get("trailing_mean_surprise") if isinstance(record, dict) else None
+        )
+        if transitions is not None and trailing is not None:
+            reason = (
+                f"Environment '{key}' is sandbox-proven "
+                f"({transitions} transitions, trailing_mean_surprise={trailing:.4f})"
+            )
+        else:
+            reason = f"Environment '{key}' is sandbox-proven"
+        ready = True
+    elif not req:
+        reason = (
+            f"Environment '{key}' is not sandbox-proven, "
+            "but require_proven=False permits execution"
+        )
+        ready = True
+    else:
+        ready = False
+        if isinstance(record, dict):
+            transitions = record.get("transitions", 0)
+            trailing = record.get("trailing_mean_surprise")
+            reason = (
+                f"Environment '{key}' failed sandbox proof criteria "
+                f"(transitions={transitions}, required>={MIN_TRANSITIONS}; "
+                f"trailing_mean_surprise={trailing}, max<={TRAILING_MEAN_MAX})"
+            )
+        else:
+            reason = (
+                f"Environment '{key}' is not sandbox-proven: no enrollment proof "
+                f"recorded (requires >= {MIN_TRANSITIONS} transitions with "
+                f"trailing-10 mean surprise <= {TRAILING_MEAN_MAX})"
+            )
+
+    return {
+        "ok": True,
+        "env_name": key,
+        "proven": proven,
+        "ready": ready,
+        "require_proven": req,
+        "reason": reason,
+        "proof": record,
+    }

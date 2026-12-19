@@ -4,8 +4,8 @@
      phone/watch pair. Built by ../aither/build.py with the wear flag. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.aitherium.aither"
-    android:versionCode="35"
-    android:versionName="0.5.8">
+    android:versionCode="40"
+    android:versionName="0.5.13">
 
     <!-- Wear OS 3 (API 30) and up; Pixel Watch 4 ships Wear OS 6 (API 36) -->
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="36" />
@@ -14,6 +14,10 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Optional runtime opt-in for Home Presence geofence & Find My Watch on ShadowBroker -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!-- Talk to Aither: asked for on the first Talk; heard by the on-device recognizer only -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- a short tick on the wrist when the mic re-opens for the next turn of a conversation -->
@@ -46,7 +50,7 @@
     </queries>
 
     <application
-        android:label="Aither"
+        android:label="AitherOS"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
@@ -84,7 +88,7 @@
              Bound only by the system's tile host (BIND_TILE_PROVIDER). -->
         <service
             android:name=".WearTile"
-            android:label="Aither"
+            android:label="AitherOS"
             android:icon="@mipmap/ic_launcher"
             android:exported="true"
             android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER">

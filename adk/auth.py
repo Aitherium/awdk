@@ -320,12 +320,22 @@ class AuthStore:
         store["active_profile"] = name
         self.save(store)
 
-    def get_active_profile(self) -> dict[str, Any] | None:
+    def get_active_profile(self, tenant: str = "") -> dict[str, Any] | None:
         store = self.load()
         if not store:
             return None
+        profiles = store.get("profiles", {})
         active = store.get("active_profile", "local")
-        return store.get("profiles", {}).get(active)
+        prof = profiles.get(active)
+        if not tenant:
+            return prof
+        from adk.credentials import profile_matches_tenant
+        if prof and profile_matches_tenant(prof, tenant):
+            return prof
+        for name, cand in profiles.items():
+            if name != "local" and isinstance(cand, dict) and profile_matches_tenant(cand, tenant):
+                return cand
+        return None
 
     def clear_profile(self, name: str) -> None:
         store = self.load()
@@ -359,8 +369,9 @@ def resolve_credentials(
     *,
     store: AuthStore | None = None,
     env_key: str = "AITHERIUM_API_KEY",
+    tenant: str = "",
 ) -> Credentials:
-    """Resolve credentials in order: env var → auth.json → local root."""
+    """Resolve credentials in order: env var → auth.json (tenant-scoped) → local root."""
     api_key = os.environ.get(env_key, "").strip()
     if api_key:
         token_type = "acta" if api_key.startswith("aither_sk_") else "bearer"
@@ -372,8 +383,17 @@ def resolve_credentials(
             ).rstrip("/"),
         )
 
+    want_tenant = (tenant or os.environ.get("AITHER_TENANT_ID") or os.environ.get("AITHER_TENANT") or "").strip()
     s = store or AuthStore()
-    profile = s.get_active_profile() or s.ensure_root()
+    if want_tenant:
+        profile = s.get_active_profile(tenant=want_tenant)
+        if not profile:
+            raise AuthError(
+                f"No stored credentials for tenant '{want_tenant}' in {s.path}. "
+                f"Run: adk login --tenant {want_tenant}"
+            )
+    else:
+        profile = s.get_active_profile() or s.ensure_root()
     return Credentials(
         access_token=profile.get("access_token", ""),
         token_type=profile.get("token_type", "bearer"),
@@ -402,7 +422,9 @@ async def begin_device_login(
     *,
     identity_url: str | None = None,
     client_id: str | None = None,
-    scope: str = "openid profile email agents",
+    scope: str = "whoami chat packs:read",
+    expected_tenant: str = "",
+    workspace: str = "",
 ) -> DeviceCodeChallenge:
     """Kick off RFC 8628 device-code flow against AitherIdentity.
 
@@ -420,16 +442,16 @@ async def begin_device_login(
     ).rstrip("/")
     cid = client_id or os.environ.get("AITHER_OIDC_CLIENT_ID", DEFAULT_CLIENT_ID)
 
+    payload: dict[str, Any] = {"client_id": cid, "scope": scope, "scopes": scope}
+    if expected_tenant:
+        payload["expected_tenant"] = expected_tenant.strip()
+    if workspace:
+        payload["workspace"] = workspace.strip()
+
     async with httpx.AsyncClient(timeout=15) as client:
-        # `/auth/device/code`, JSON body. Both were wrong here until 2026-08-07:
-        # the RFC-8628-style `/oauth/device/code` 404s on AitherIdentity, and a
-        # form-encoded body is rejected 422 ("Input should be a valid dictionary")
-        # because the endpoint is a FastAPI model. Its sibling
-        # `autonomous_agent_login` in this same file has always used the right
-        # shape — the two had silently diverged.
         resp = await client.post(
             f"{url}/auth/device/code",
-            json={"client_id": cid, "scope": scope},
+            json=payload,
         )
         if resp.status_code >= 400:
             raise AuthError(
@@ -456,6 +478,7 @@ async def finish_device_login(
     client_id: str | None = None,
     store: AuthStore | None = None,
     profile_name: str = "portal",
+    expected_tenant: str = "",
 ) -> Credentials:
     """Poll the token endpoint until the user finishes the device flow.
 
@@ -533,15 +556,30 @@ async def finish_device_login(
                 user = me.json()
         except Exception as e:  # noqa: BLE001
             _log.warning("auth.me.failed", extra={"err": str(e)})
-    creds.user = user
+    creds.user = user or (body.get("user") if isinstance(body.get("user"), dict) else {})
+    if expected_tenant:
+        from adk.credentials import tenant_matches
+        if not tenant_matches(
+            expected_tenant,
+            creds.user.get("tenant_id", ""),
+            creds.user.get("tenant_slug", ""),
+        ):
+            raise AuthError(
+                f"Tenant mismatch: expected '{expected_tenant}', but approved account "
+                f"belongs to '{creds.user.get('tenant_id') or creds.user.get('tenant_slug') or 'unknown'}'. "
+                "Token was NOT stored."
+            )
 
     profile = {
         "endpoint": url,
-        "genesis_url": user.get("genesis_url", ""),
+        "genesis_url": creds.user.get("genesis_url", ""),
         "token_type": creds.token_type,
         "access_token": creds.access_token,
         "expires_at": creds.expires_at,
-        "user": user,
+        "tenant_id": creds.user.get("tenant_id", ""),
+        "tenant_slug": creds.user.get("tenant_slug", ""),
+        "scopes": body.get("scopes") or creds.user.get("scopes") or [],
+        "user": creds.user,
     }
     _persist(store, profile_name, profile)
     return creds

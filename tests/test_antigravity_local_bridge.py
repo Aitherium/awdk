@@ -261,3 +261,132 @@ def test_configure_local_antigravity_enable_and_disable(tmp_path: Path) -> None:
     res_off = configure_local_antigravity(cli_settings_path=cfg, enable=False)
     assert res_off["enabled"] is False
     assert "modelProvider" not in json.loads(cfg.read_text(encoding="utf-8"))
+
+
+def test_fusion_auto_failover_cloud_429_to_local_with_cooldown() -> None:
+    """Prove Copilot-Fusion-style mid-request failover: cloud 429 -> instant local 200 + cooldown."""
+    upstreams = [
+        UpstreamSpec(
+            name="aitherzeal-35b-5090",
+            base_url="http://127.0.0.1:8126",
+            default_model="aitherzeal-35b",
+            aliases=("aitherzeal-35b", "aither-fusion", "default"),
+            context_window=65536,
+            priority=1,
+        ),
+        UpstreamSpec(
+            name="aitherzeal-35b-dgx",
+            base_url="http://100.64.0.1:8124",
+            default_model="aitherzeal-35b-dgx",
+            aliases=("aitherzeal-35b-dgx", "long-context"),
+            context_window=1048576,
+            priority=2,
+        ),
+        UpstreamSpec(
+            name="bonsai2.5",
+            base_url="http://127.0.0.1:8098",
+            default_model="bonsai2.5-27b",
+            aliases=("bonsai2.5-27b",),
+            context_window=32768,
+            priority=3,
+            multimodal=True,
+        ),
+        UpstreamSpec(
+            name="deepseek-api",
+            base_url="https://api.deepseek.com",
+            default_model="deepseek-flash",
+            aliases=("deepseek-flash", "aither-fusion-max", "cloud"),
+            context_window=1048576,
+            priority=50,
+            is_cloud=True,
+        ),
+    ]
+    calls: List[Tuple[str, str]] = []
+
+    def flaky_cloud_transport(
+        spec: UpstreamSpec, path: str, payload: Optional[Dict[str, Any]], stream: bool
+    ) -> Tuple[int, Dict[str, str], Any]:
+        calls.append((spec.name, str((payload or {}).get("model") or "")))
+        if spec.name == "deepseek-api":
+            return 429, {"content-type": "application/json"}, b'{"error": {"message": "QUOTA_EXHAUSTED: out of credits"}}'
+        body = json.dumps({
+            "id": f"chatcmpl-{spec.name}",
+            "model": spec.default_model,
+            "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": f"SERVED_BY:{spec.name}"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14},
+        }).encode("utf-8")
+        return 200, {"content-type": "application/json"}, body
+
+    rt = BridgeRuntime(upstreams=upstreams, fusion_mode="fusion", transport=flaky_cloud_transport)
+    rt._health_cache = {u.name: True for u in upstreams}
+    srv = create_server("127.0.0.1", 0, runtime=rt)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+
+        # 1. Fusion-max tries cloud first, hits 429 quota_exhausted, seamlessly fails over to local 35B
+        req1 = urllib.request.Request(
+            f"{base}/v1/chat/completions",
+            data=json.dumps({"model": "aither-fusion-max", "messages": [{"role": "user", "content": "solve hard bug"}]}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req1, timeout=5) as r:
+            assert r.status == 200
+            assert r.headers.get("X-Aither-Lane") == "aitherzeal-35b-5090"
+            assert "deepseek-api->aitherzeal-35b-5090" in (r.headers.get("X-Aither-Failover") or "")
+            doc1 = json.loads(r.read().decode())
+        assert doc1["choices"][0]["message"]["content"] == "SERVED_BY:aitherzeal-35b-5090"
+        assert [c[0] for c in calls] == ["deepseek-api", "aitherzeal-35b-5090"]
+
+        # 2. Second fusion-max request skips deepseek-api completely because circuit breaker is open (0 wasted cloud calls)
+        calls.clear()
+        req2 = urllib.request.Request(
+            f"{base}/v1/v1/chat/completions",
+            data=json.dumps({"model": "aither-fusion-max", "messages": [{"role": "user", "content": "follow-up"}]}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req2, timeout=5) as r:
+            assert r.status == 200
+            assert r.headers.get("X-Aither-Lane") == "aitherzeal-35b-5090"
+        assert [c[0] for c in calls] == ["aitherzeal-35b-5090"]
+
+        # 3. Multimodal image request routes directly to bonsai2.5
+        calls.clear()
+        req_mm = urllib.request.Request(
+            f"{base}/v1/chat/completions",
+            data=json.dumps({
+                "model": "aither-fusion",
+                "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]}],
+            }).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_mm, timeout=5) as r:
+            assert r.status == 200
+            assert r.headers.get("X-Aither-Lane") == "bonsai2.5"
+        assert [c[0] for c in calls] == ["bonsai2.5"]
+
+        # 4. /fusion/status reports failover count + active cloud cooldown; POST /fusion/mode switches live
+        with urllib.request.urlopen(f"{base}/fusion/status", timeout=5) as r:
+            st = json.loads(r.read().decode())
+        assert st["failover_count"] == 1
+        assert "deepseek-api" in st["active_cooldowns"]
+        assert st["local_requests"] == 3
+
+        req_mode = urllib.request.Request(
+            f"{base}/fusion/mode",
+            data=json.dumps({"mode": "local", "clear_cooldowns": True}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_mode, timeout=5) as r:
+            st2 = json.loads(r.read().decode())
+        assert st2["mode"] == "local"
+        assert st2["active_cooldowns"] == {}
+    finally:
+        srv.shutdown()
+        srv.server_close()

@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -60,15 +61,24 @@ def _keypair_path(agent_name: str) -> Path:
     return aither_dir / f"agent_key.{agent_name}.pem"
 
 
+#: Node-level identities that share the canonical per-host A2A Ed25519 keypair
+#: persisted by ``adk.a2a_identity`` (~/.aither/a2a/{private,public}_key).
+#: Unifying these ensures the Genesis-registered pubkey, agent-card pubkey, and
+#: outbound `adk invoke` signing key are identical on every mesh node.
+_NODE_IDENTITY_ALIASES = frozenset({"", "aither", "cli", "adk-client", "adk-agent"})
+
+
 def load_or_generate_keypair(agent_name: str) -> tuple:
     """Load or generate this agent's Ed25519 keypair.
 
     Returns (private_key_obj, public_key_hex) where public_key_hex is a 64-char
     hex string.
 
-    - First tries to load existing PEM file at ~/.aither/agent_key.{name}.pem
-    - If missing, generates a new Ed25519 keypair and persists it (mode 0o600)
-    - Returns the private key object and public key as 64-char hex
+    - For canonical node-level identities (``aither``, ``cli``, ``adk-client``,
+      ``adk-agent``, or empty), delegates to ``adk.a2a_identity`` so the
+      registered key, agent-card key, and CLI signing key are one unified keypair.
+    - For distinct named agents/personas, loads or generates
+      ``~/.aither/agent_key.{name}.pem`` (mode 0o600).
     """
     try:
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -81,6 +91,13 @@ def load_or_generate_keypair(agent_name: str) -> tuple:
             "cryptography library required for A2A signing. "
             "Install with: pip install cryptography"
         ) from e
+
+    if (agent_name or "").strip().lower() in _NODE_IDENTITY_ALIASES:
+        from adk.a2a_identity import _ensure_a2a_identity
+
+        priv_hex, pub_hex = _ensure_a2a_identity()
+        private_key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(priv_hex))
+        return private_key, pub_hex
 
     path = _keypair_path(agent_name)
 
@@ -214,10 +231,12 @@ async def invoke_skill_at_url(
         }
 
     # POST to remote agent's /a2a endpoint
+    node_id = os.environ.get("AITHER_NODE_ID", "").strip() or socket.gethostname()
     headers = {
         "Content-Type": "application/json",
         "X-Signature": signature_hex,
         "X-Public-Key": public_key_hex,
+        "X-Node-ID": node_id,
     }
 
     try:
@@ -438,10 +457,12 @@ async def send_message(
         }
 
     # POST to remote agent
+    node_id = os.environ.get("AITHER_NODE_ID", "").strip() or socket.gethostname()
     headers = {
         "Content-Type": "application/json",
         "X-Signature": signature_hex,
         "X-Public-Key": public_key_hex,
+        "X-Node-ID": node_id,
     }
 
     try:

@@ -193,3 +193,33 @@ is a daemon that starts and refuses everyone.
   drift this design exists to prevent.
 - **Do not pass prompts in argv.** The runner feeds them over stdin on purpose —
   argv is visible in the process table.
+
+---
+
+## Local Phone + PC Pool & `AitherBits-4B-v3-Omni` Backends
+
+`awsh` can run 100% locally against a pooled Phone + PC `llama.cpp` RPC hub (`:8080`) or a
+single-device `AitherBits-4B-v3-Omni` (`:10000`, `1.91 GiB` native voice + vision):
+
+```bash
+# Pool spare unlocked Android phones + this PC (wizard: https://aitherium.com/pool)
+adk pool hub --peers "100.64.0.10:50052,100.64.0.11:50052" --model auto
+
+# Point awsh at http://127.0.0.1:8080/v1 (or :10000/v1 for AitherBits-4B-v3-Omni)
+awsh model
+```
+
+Model weights: [`Aitherium/AitherBits-4B-v3-Omni`](https://huggingface.co/Aitherium/AitherBits-4B-v3-Omni) (`awzeal-core`) and [`Aitherium/AitherBits-4B-v2-PTQ1_0`](https://huggingface.co/Aitherium/AitherBits-4B-v2-PTQ1_0).
+
+---
+
+## GrokBot Power Pack (`https://aitherium.com/grokbot`)
+
+Run the full `awsh-tui v4.5.1+` + `awdk` workstation inside a GrokBot Xfce VM with local terminal/file tools enabled, persistent `:8362` + gateway Xfce autostart entries, and the live X-research → `awsh` draft handoff workspace:
+
+```bash
+curl -fsSL https://aitherium.com/grokbot.sh | bash
+# Or directly via awdk:
+adk integrate grokbot --provider xai --workspace /workspace/aither-grokbot
+adk harness health && awsh cron doctor
+```

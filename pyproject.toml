@@ -24,7 +24,7 @@ name = "awdk"
 #
 # Continue the existing line, never restart it: a user moving across a
 # downgrade gets a silently older package.
-version = "4.1.1"
+version = "4.2.8"
 description = "Build AI agents with real memory + faculties on any backend, local or cloud. Open-core: free local runtime with typed memory, knowledge graph, code graph and ReAct; paid tiers (api.aitherium.com) unlock fleets, channels, reasoning and marketplace packs."
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -122,10 +122,20 @@ dependencies = [
     # drifted (it never synced `sandbox`, so its sandbox.credentials guard was
     # unreachable). Published on PyPI and pure-python, so hard like awreport.
     "awsettings>=0.3.1",
+    # awpredict - World Models v2 (H-JEPA, LV-JEPA CVaR, Slot-JEPA, Causal planner).
+    # Published on PyPI with zero mandatory runtime deps (torch/numpy stay optional
+    # and all adk/wm_runtime/world_model imports are strictly lazy so CLI/daemon
+    # startup never eagerly imports torch).
+    "awpredict>=0.3.0",
     # Windows ships no IANA time-zone database, so zoneinfo cannot resolve the TZID
     # of a subscribed calendar (adk/home/ics.py) there without it: every event of a
     # Google / Outlook feed would silently fall back to the machine's own zone.
     "tzdata>=2024.1; sys_platform == 'win32'",
+    # Real PTY-backed harness sessions (`aither-tui`, `awsh`, `terminal`) in `adk harness serve`.
+    # Without ptyprocess on Linux/macOS/Android VM, every terminal session immediately exits with
+    # "ptyprocess is required for terminal sessions: pip install ptyprocess".
+    "ptyprocess>=0.7.0; sys_platform != 'win32'",
+    "pywinpty>=2.0.10; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
@@ -173,7 +183,43 @@ mail = ["awmail>=0.1.0"]
 # as "pip install awnboard", so this is an extra rather than a hard dependency.
 pool = ["awnboard>=0.1.0"]
 # Everything the family offers, for an agent that wants the lot.
-aw = ["awm>=0.1.0", "awrecover>=0.1.0", "awseal>=0.1.0", "awshare>=0.1.0", "awnest>=0.1.0", "awfind>=0.1.0", "awbrowse>=0.1.0", "awrun>=0.1.0", "awtunnel>=0.2.0", "awmail>=0.1.0", "aitherium-awflow>=0.2.2"]
+world-model = ["awpredict>=0.3.0", "awmodel>=0.1.0", "awengine>=0.1.0"]
+cognition = [
+    "awpredict>=0.3.0",
+    "awm>=0.1.0",
+    "awgraph>=1.1.0",
+    "awrepl>=0.1.0",
+    "awrecurse>=0.1.0",
+    "awgit>=1.2.0",
+    "awrise>=0.4.1",
+    "awneuron>=0.1.0",
+    "awmodel>=0.1.0",
+    "awharness>=0.1.0",
+    "awengine>=0.1.0",
+    "awpatch>=0.1.0",
+]
+aw = [
+    "awm>=0.1.0",
+    "awrecover>=0.1.0",
+    "awseal>=0.1.0",
+    "awshare>=0.1.0",
+    "awnest>=0.1.0",
+    "awfind>=0.1.0",
+    "awbrowse>=0.1.0",
+    "awrun>=0.1.0",
+    "awtunnel>=0.2.0",
+    "awmail>=0.1.0",
+    "aitherium-awflow>=0.2.2",
+    "awpredict>=0.3.0",
+    "awrepl>=0.1.0",
+    "awrecurse>=0.1.0",
+    "awrise>=0.4.1",
+    "awneuron>=0.1.0",
+    "awmodel>=0.1.0",
+    "awharness>=0.1.0",
+    "awengine>=0.1.0",
+    "awpatch>=0.1.0",
+]
 
 anthropic = ["anthropic>=0.18.0"]
 openai = ["openai>=1.0.0"]
@@ -327,6 +373,9 @@ adk-bug = "adk.bugreport:main"
 # stdlib-only and must start with -S (no site-packages).
 adk-awdelegate = "adk.awdelegate:main"
 adk-shell = "adk.shell.cli:entry"
+# Aither TUI: Hermes v1.0 / awsh-tui + Aitherium Obsidian skin + native aitheros orchestration plugin.
+aither-tui = "adk.packs.hermes.tui:main"
+adk-awconnect-host = "adk.awconnect_setup:native_host_main"
 # Aither Hearth (the product; its pack id stays `agent-home`): the desktop, awdesk
 # and awsh launchers look for this name first. The same CLI as `adk home`.
 aither-hearth = "adk.home.cli:main"

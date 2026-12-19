@@ -87,12 +87,96 @@ final class WearNodeLink {
                     .put("inference_kind", "none").put("reach_kind", "none");
             Resp r = call("/v1/nodes/device/heartbeat", p.getString("bearer", ""), beat);
             android.util.Log.i("AitherWearNode", "heartbeat " + r.code);
+            // Piggyback home-aware presence, GPS/Wi-Fi geofence, and Find My Watch buzz check-in
+            reportHomePresence(false);
             if (r.code == 200) return true;
         } catch (Exception e) {
             android.util.Log.w("AitherWearNode", "heartbeat failed: " + e.getClass().getSimpleName());
         }
         p.edit().putLong("beat_at", 0).apply(); // try again next time
         return false;
+    }
+
+    /** Optional Home Presence & Find My Watch check-in using the watch's OAuth bearer token. */
+    void reportHomePresence(boolean ackRing) {
+        try {
+            String tok = new WearApi(app).token();
+            if (tok == null || tok.isEmpty()) return;
+            JSONObject body = new JSONObject()
+                    .put("device_id", nodeId())
+                    .put("label", android.os.Build.MODEL == null ? "Wear OS Watch" : android.os.Build.MODEL)
+                    .put("device_kind", "watch")
+                    .put("ack_ring", ackRing);
+
+            // Battery % + charging
+            android.content.Intent bat = app.registerReceiver(null, new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED));
+            if (bat != null) {
+                int lvl = bat.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
+                int scale = bat.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100);
+                if (lvl >= 0 && scale > 0) body.put("battery_pct", Math.max(0, Math.min(100, (lvl * 100) / scale)));
+                body.put("charging", bat.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) != 0);
+            }
+
+            // Optional last-known GPS/Network fix when location permission has been granted
+            boolean fine = app.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            boolean coarse = app.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (fine || coarse) {
+                android.location.LocationManager lm = app.getSystemService(android.location.LocationManager.class);
+                if (lm != null) {
+                    android.location.Location best = null;
+                    for (String prov : lm.getProviders(true)) {
+                        try {
+                            android.location.Location l = lm.getLastKnownLocation(prov);
+                            if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
+                        } catch (SecurityException ignored) { /* */ }
+                    }
+                    if (best != null) {
+                        body.put("lat", best.getLatitude()).put("lon", best.getLongitude()).put("accuracy_m", best.getAccuracy());
+                    }
+                }
+            }
+
+            // Hashed Wi-Fi SSID (never raw SSID)
+            try {
+                android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) app.getSystemService(Context.WIFI_SERVICE);
+                android.net.wifi.WifiInfo wi = wm == null ? null : wm.getConnectionInfo();
+                String ssid = wi == null ? "" : String.valueOf(wi.getSSID()).trim();
+                if (ssid.startsWith("\"") && ssid.endsWith("\"") && ssid.length() >= 2) ssid = ssid.substring(1, ssid.length() - 1).trim();
+                if (!ssid.isEmpty() && !"<unknown ssid>".equalsIgnoreCase(ssid)) {
+                    byte[] dig = java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(("aither-wifi-v1:" + ssid.toLowerCase(java.util.Locale.ROOT)).getBytes(StandardCharsets.UTF_8));
+                    body.put("wifi_hash", WearJoin.hex(dig));
+                }
+            } catch (Exception ignored) { /* */ }
+
+            HttpURLConnection c = (HttpURLConnection) new URL(WearApi.APP + "/api/tutor/me/home/checkin").openConnection();
+            c.setRequestMethod("POST");
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(12000);
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("Authorization", "Bearer " + tok);
+            c.setRequestProperty("User-Agent", UA);
+            try (OutputStream o = c.getOutputStream()) {
+                o.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            if (c.getResponseCode() >= 200 && c.getResponseCode() < 300) {
+                try (InputStream is = c.getInputStream()) {
+                    ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                    byte[] buf = new byte[1024];
+                    int n;
+                    while ((n = is.read(buf)) > 0) bo.write(buf, 0, n);
+                    JSONObject reply = new JSONObject(bo.toString("UTF-8"));
+                    if (reply.optBoolean("ring_requested", false) && !ackRing) {
+                        android.os.Vibrator v = app.getSystemService(android.os.Vibrator.class);
+                        if (v != null && v.hasVibrator()) {
+                            v.vibrate(android.os.VibrationEffect.createWaveform(new long[] {0, 400, 150, 400, 150, 600}, -1));
+                        }
+                        reportHomePresence(true);
+                    }
+                }
+            }
+        } catch (Exception ignored) { /* best-effort background check-in */ }
     }
 
     /** This watch's node id: made once, kept (a re-join keeps the same device row). */

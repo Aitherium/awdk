@@ -41,24 +41,32 @@ except ImportError:
 
 logger = logging.getLogger("adk.local_inference")
 
+# Default local runtime & flagship model (2026-12-08):
+# awzeal (AWZ zero-libc minimal-TCB runtime) + AitherZeal-35B v2 (8.81 GiB GPU,
+# 60–179 tok/s) replaces legacy llama.cpp as the default local inference plane.
+DEFAULT_LOCAL_RUNTIME: str = "awzeal"
+DEFAULT_AWZEAL_PORT: int = 8126
+DEFAULT_AWZEAL_MODEL: str = "aitherzeal-35b"
+DEFAULT_AWZEAL_GGUF: str = "AitherZeal-35B-v2-PTQ1_0-MoTE.gguf"
+
 # Loopback ports a self-hosted OpenAI-compatible server is known to bind, in
-# probe order. Same ladder aitherium.com's local-node probe uses
-# (AitherVeil use-local-node.ts), so the browser and the agent agree on what
-# "your local node" means:
-#   8080  aitherium.com/install-bonsai.sh, phone.sh (llama-server --alias bonsai-selfhost)
+# probe order. awzeal (AWZ) ports lead the ladder ahead of legacy llama.cpp:
+#   8126  awzeal-qwen4-v2 (RTX 5090 / desktop flagship: aitherzeal-35b)
+#   8124  awzeal-35b (DGX Spark / LAN tunnel: aitherzeal-35b-dgx)
+#   8125  awzeal-qwen4-v2 4-bit architect lane (qwen4-35b-q4-dgx)
+#   8098  awzeal-bonsai-c (Bonsai 2.5 27B vision/companion lane)
+#   8080  legacy llama-server (install-bonsai.sh / phone.sh)
 #   8090  `adk bonsai-local` (Docker), awnode gateway
-#   8092  the Bonsai llama.cpp container
+#   8092  legacy Bonsai llama.cpp container
 #   8889  selfhost-bonsai skill
-#   8081  install-bonsai.sh --port 8081 (the port it suggests when 8080 is taken)
+#   8081  install-bonsai.sh --port 8081
 #   8000  bare vllm / adk server
-#   (11434, the Ollama port, was removed 2026-11-12: Ollama is never a backend here)
-#   1234  LM Studio's local server (OpenAI-compatible; added 2026-09-21 from the
-#         Personal-AI-Router intake -- it was the one desktop engine no ladder here probed)
-#   8199  the awnix image's own local model server (base / ai-full variants)
-#   8089  the appliance variant's llama-server
+#   1234  LM Studio's local server
+#   8199  awnix image local model server
+#   8089  appliance llama-server fallback
 # Edit this tuple, not the callers.
 SELFHOST_PORTS: tuple[int, ...] = (
-    8080, 8090, 8092, 8889, 8081, 8000, 1234, 8199, 8089,
+    8126, 8124, 8125, 8098, 8080, 8090, 8092, 8889, 8081, 8000, 1234, 8199, 8089,
 )
 
 
@@ -99,19 +107,34 @@ SCHEDULER_URLS = ("https://127.0.0.1:8150",)
 async def _probe_scheduler(scheduler_url: str) -> Optional["LocalInferenceDiscovery"]:
     """Return a discovery for a MicroScheduler with healthy backends, else None.
 
-    Never raises: a refused, reset or TLS-failed probe is logged at debug and
-    reads as "not here".
+    Probes ``scheduler_url`` first; if a TLS/protocol mismatch indicates a
+    plain-HTTP standby (or vice versa), retries the alternate scheme cleanly.
     """
+    from adk._router_probe import alternate_router_scheme_url, should_retry_alternate_scheme
+
     logger.debug(f"Probing MicroScheduler at {scheduler_url}")
-    try:
-        async with AsyncClient(timeout=2.0, verify=tls_verify()) as client:
-            resp = await client.get(f"{scheduler_url}/llm/backends/snapshot")
-    except Exception as e:
-        logger.debug(
-            f"MicroScheduler probe failed ({type(e).__name__}): {str(e)[:60]}"
-        )
-        return None
-    if resp.status_code != 200:
+    candidates = [scheduler_url]
+    alt = alternate_router_scheme_url(scheduler_url)
+    if alt:
+        candidates.append(alt)
+
+    active_url = scheduler_url
+    resp = None
+    for idx, cand in enumerate(candidates):
+        try:
+            verify = tls_verify() if cand.startswith("https://") else True
+            async with AsyncClient(timeout=2.0, verify=verify) as client:
+                resp = await client.get(f"{cand}/llm/backends/snapshot")
+            active_url = cand
+            break
+        except Exception as e:
+            logger.debug(
+                f"MicroScheduler probe failed ({type(e).__name__}): {str(e)[:60]}"
+            )
+            if idx == 0 and len(candidates) > 1 and should_retry_alternate_scheme(cand, e):
+                continue
+            return None
+    if resp is None or resp.status_code != 200:
         return None
     backends = resp.json().get("backends", {})
     if not backends:
@@ -124,7 +147,7 @@ async def _probe_scheduler(scheduler_url: str) -> Optional["LocalInferenceDiscov
     model = first_backend.get("served_model") or first_backend_name
     return LocalInferenceDiscovery(
         found=True,
-        endpoint_url=scheduler_url,
+        endpoint_url=active_url,
         model=model,
         source="microscheduler",
         details=f"MicroScheduler with {len(backends)} healthy backends",
@@ -134,15 +157,23 @@ async def _probe_scheduler(scheduler_url: str) -> Optional["LocalInferenceDiscov
 async def _post_to_scheduler(client, path: str, payload: dict, headers: dict):
     """POST to the first scheduler URL that accepts a connection (https first).
 
-    Only a transport failure moves on to the next scheme; an HTTP answer of
+    Retries the alternate scheme on TLS/protocol mismatch; an HTTP answer of
     any status is returned as-is. The last transport error is re-raised.
     """
+    from adk._router_probe import alternate_router_scheme_url, should_retry_alternate_scheme
+
     last_error: Exception = ConnectionError("no scheduler URL configured")
     for base in SCHEDULER_URLS:
         try:
             return await client.post(f"{base}{path}", json=payload, headers=headers)
         except (HTTPError, OSError) as e:
             last_error = e
+            alt = alternate_router_scheme_url(base)
+            if alt and should_retry_alternate_scheme(base, e):
+                try:
+                    return await client.post(f"{alt}{path}", json=payload, headers=headers)
+                except (HTTPError, OSError) as alt_e:
+                    last_error = alt_e
     raise last_error
 
 

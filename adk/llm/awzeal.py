@@ -31,6 +31,8 @@ from .base import (
     ToolCall,
     _timer,
     messages_to_dicts,
+    normalize_message_objects,
+    normalize_system_messages,
 )
 
 logger = logging.getLogger("adk.llm.awzeal")
@@ -83,7 +85,7 @@ def _is_allowed_model_file(candidate: str) -> bool:
 def _build_chatml(messages: list[Message]) -> str:
     """Convert ``Message`` objects into ChatML format for zero-libc stdin."""
     parts: list[str] = []
-    for msg in messages:
+    for msg in normalize_message_objects(messages):
         if isinstance(msg.content, str):
             text = msg.content
         else:
@@ -482,7 +484,7 @@ class AwzealZeroLibcProvider(LLMProvider):
         chosen_model = (model or "").strip() or self.default_model
         payload: dict[str, Any] = {
             "model": chosen_model,
-            "messages": messages_to_dicts(messages),
+            "messages": normalize_system_messages(messages_to_dicts(messages)),
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
@@ -549,7 +551,7 @@ class AwzealZeroLibcProvider(LLMProvider):
         messages: list[Message],
         model: str | None = None,
         temperature: float = 0.7,
-        max_tokens: int = 1024,
+        max_tokens: int = 4096,
         tools: list[dict] | None = None,
         tool_choice: str | dict | None = None,
         top_p: float | None = None,
@@ -586,7 +588,7 @@ class AwzealZeroLibcProvider(LLMProvider):
         messages: list[Message],
         model: str | None = None,
         temperature: float = 0.7,
-        max_tokens: int = 1024,
+        max_tokens: int = 4096,
         tools: list[dict] | None = None,
         tool_choice: str | dict | None = None,
         top_p: float | None = None,

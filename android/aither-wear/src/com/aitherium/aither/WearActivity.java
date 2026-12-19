@@ -71,6 +71,21 @@ public class WearActivity extends Activity {
     private volatile AudioRecord omniRec;
     private String lastNitrousSid = "";
     private String lastNitrousResumeTok = "";
+    /** Canonical continuous mesh thread state (synced live while screen is active). */
+    private volatile String primaryThreadId = "";
+    private volatile long primaryThreadSeq = 0L;
+    private volatile String activeSpeakerMode = "";
+    private volatile String activeSpeakerDeviceId = "";
+    private volatile String inFlightPrompt = "";
+    private volatile boolean askInFlight;
+    private volatile String lastMeshBadge = "";
+    private volatile String lastAlertText = "";
+    private volatile boolean lastAlertUrgent;
+    private TextView liveMeshPill;
+    private TextView liveAlertBanner;
+    private volatile java.util.concurrent.atomic.AtomicBoolean activeMeshSyncFlag;
+    private final java.util.concurrent.atomic.AtomicInteger meshSyncGen = new java.util.concurrent.atomic.AtomicInteger(0);
+    private volatile Thread meshSyncThread;
     /** Bumped on every screen change, so a late answer for an old screen is dropped. */
     private volatile int screen;
     private boolean home = true;
@@ -107,6 +122,7 @@ public class WearActivity extends Activity {
     private Object modeListener;
     private final android.content.BroadcastReceiver screenOff = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context c, Intent i) {
+            maybeDetachInFlight();
             endConversation("screen off");
         }
     };
@@ -171,6 +187,9 @@ public class WearActivity extends Activity {
         } else if (home && (col.getChildCount() == 0 || SystemClock.elapsedRealtime() - homeAt > 60_000)) {
             render();
         }
+        if (!api.token().isEmpty() && mesh.paired() && !isMeshSyncActive()) {
+            startMeshThreadSync();
+        }
     }
 
     @Override
@@ -178,12 +197,32 @@ public class WearActivity extends Activity {
         super.onPause();
         resumed = false;
         watchCalls(false);
+        stopMeshThreadSync();
+        maybeDetachInFlight();
+        if (mesh != null && mesh.paired() && !primaryThreadId.isEmpty()) {
+            final String sid = primaryThreadId;
+            work(() -> mesh.postPresence(sid, false, false));
+        }
         // wrist down, a swipe away, another app: never keep listening (or talking) unseen
         endConversation("left the screen");
     }
 
+    /** Idempotent call-detach when lowering wrist or turning off screen with a request in flight. */
+    private synchronized void maybeDetachInFlight() {
+        String pending = inFlightPrompt;
+        if (!MeshThreadClient.shouldDetachOnPause(askInFlight || omniActive, pending)) return;
+        inFlightPrompt = "";
+        askInFlight = false;
+        if (mesh == null || !mesh.paired()) return;
+        final String sid = !primaryThreadId.isEmpty() ? primaryThreadId : convo;
+        String rawTarget = mesh.target();
+        final String targetNode = ("phone".equals(rawTarget) || "cloud".equals(rawTarget)) ? "auto" : rawTarget;
+        work(() -> mesh.detachErrand(sid, pending, targetNode, "voice"));
+    }
+
     @Override
     protected void onDestroy() {
+        stopMeshThreadSync();
         try { unregisterReceiver(screenOff); } catch (Exception e) { /* not registered */ }
         if (recognizer != null) recognizer.destroy();
         if (voice != null) voice.shutdown();
@@ -213,6 +252,8 @@ public class WearActivity extends Activity {
         // a conversation keeps the screen on (the answer is read while it is spoken)
         if (isHome) getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        liveMeshPill = null;
+        liveAlertBanner = null;
         col.removeAllViews();
         scroll.scrollTo(0, 0);
         return ++screen;
@@ -280,11 +321,11 @@ public class WearActivity extends Activity {
         }
     }
 
-    /** The wordmark: "aither" with the accent dot, as on the watch face. */
+    /** The wordmark: "aitherOS" with the accent dot, as on the watch face. */
     private void brand() {
-        SpannableStringBuilder b = new SpannableStringBuilder("aither •");
-        b.setSpan(new ForegroundColorSpan(th.accent), 7, 8, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        TextView t = line("", 18, th.ink);
+        SpannableStringBuilder b = new SpannableStringBuilder("aitherOS •");
+        b.setSpan(new ForegroundColorSpan(th.accent), 9, 10, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        TextView t = line("", 17, th.ink);
         t.setText(b);
         t.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
         t.setLetterSpacing(0.08f);
@@ -402,19 +443,53 @@ public class WearActivity extends Activity {
         col.addView(orb, olp);
         TextView who = line(WearApi.agentName(agent()) + "  ›", 13, th.accent);
         who.setOnClickListener(v -> agents());
-        who.setMinHeight(Ui.dp(this, 40));
+        who.setMinHeight(Ui.dp(this, 34));
         who.setGravity(Gravity.CENTER);
-        TextView nodeChip = line("Node: " + mesh.targetLabel() + "  ›", 12, th.dim);
-        nodeChip.setOnClickListener(v -> meshScreen());
-        nodeChip.setMinHeight(Ui.dp(this, 36));
-        nodeChip.setGravity(Gravity.CENTER);
+        // 1-tap Fleet Target Bar right under the Talk Orb (Auto / Phone / Spark / 5090 / 5070 / Cloud)
+        addQuickTargetBar(mesh.target());
+        // Live continuous mesh thread activity pill + proactive briefing/nudge/errand alert banner
+        TextView meshPill = line("", 11, th.accent);
+        meshPill.setVisibility(View.GONE);
+        liveMeshPill = meshPill;
+        TextView alertBanner = Ui.text(this, "", 11, th.ink);
+        alertBanner.setGravity(Gravity.CENTER_HORIZONTAL);
+        alertBanner.setPadding(Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6));
+        alertBanner.setVisibility(View.GONE);
+        alertBanner.setOnClickListener(v -> {
+            lastAlertText = "";
+            lastAlertUrgent = false;
+            alertBanner.setVisibility(View.GONE);
+        });
+        LinearLayout.LayoutParams alertLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        alertLp.topMargin = Ui.dp(this, 4);
+        col.addView(alertBanner, alertLp);
+        liveAlertBanner = alertBanner;
+        applyLiveMeshViews();
+        if (resumed && mesh.paired() && !isMeshSyncActive()) {
+            startMeshThreadSync();
+        }
+        TextView spriteBtn = button("✦ Sprite  ›", false, v -> spriteScreen(null, null));
         voiceOffNote("home");
+
+        work(() -> {
+            int[] st = {0};
+            WearSprite sp = api.spriteStatus(st);
+            if (sp != null) {
+                onUi(at, () -> {
+                    spriteBtn.setText(sp.watchChip() + "  ›");
+                    spriteBtn.setOnClickListener(v -> spriteScreen(sp, null));
+                });
+            }
+        });
 
         label("Quick asks");
         for (String[] q : WearApi.QUICK) {
             button(q[0], false, v -> {
                 if (convo.isEmpty()) {
-                    convo = "wear-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 20);
+                    convo = !primaryThreadId.isEmpty()
+                            ? primaryThreadId
+                            : "wear-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 20);
                     turn = 0;
                 }
                 ask(q[1], q[2].isEmpty() ? agent() : q[2]);
@@ -546,6 +621,47 @@ public class WearActivity extends Activity {
         button("Back", false, v -> render());
     }
 
+    /** Compact 2-row 1-tap machine selector directly under the watch Talk Orb. */
+    private void addQuickTargetBar(String activeId) {
+        String[][] items = WearMesh.QUICK_TARGETS;
+        for (int rowStart = 0; rowStart < items.length; rowStart += 3) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rlp.topMargin = Ui.dp(this, rowStart == 0 ? 4 : 5);
+            for (int i = rowStart; i < Math.min(rowStart + 3, items.length); i++) {
+                final String id = items[i][0];
+                final String labelText = items[i][1];
+                boolean on = id.equals(activeId);
+                TextView pill = new TextView(this);
+                pill.setText(labelText);
+                pill.setTextSize(11);
+                pill.setGravity(Gravity.CENTER);
+                pill.setTextColor(on ? 0xFF05070B : th.ink);
+                pill.setPadding(Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6));
+                pill.setMinHeight(Ui.dp(this, 30));
+                android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                bg.setCornerRadius(Ui.dp(this, 14));
+                bg.setColor(on ? th.accent : 0xFF141821);
+                bg.setStroke(Ui.dp(this, 1), on ? th.accent : 0x33FFFFFF);
+                pill.setBackground(bg);
+                pill.setOnClickListener(v -> {
+                    mesh.setTarget(id);
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                    signedIn();
+                });
+                LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                int gap = Ui.dp(this, 2);
+                plp.setMargins(gap, 0, gap, 0);
+                row.addView(pill, plp);
+            }
+            col.addView(row, rlp);
+        }
+    }
+
     /** AitherMesh target picker, live node status, posture switcher, and hub pairing on the wrist. */
     private void meshScreen() {
         int at = clear(false);
@@ -557,7 +673,7 @@ public class WearActivity extends Activity {
         for (String[] t : WearMesh.TARGETS) {
             button(t[1] + (t[0].equals(cur) ? "  ✓" : ""), t[0].equals(cur), v -> {
                 mesh.setTarget(t[0]);
-                meshScreen();
+                signedIn();
             });
         }
         label("Switch posture");
@@ -846,7 +962,9 @@ public class WearActivity extends Activity {
     /** Start talking: a new conversation (the orb, the Talk tile, the launcher shortcut). */
     private void talk() {
         if (convo.isEmpty()) {
-            convo = "wear-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 20);
+            convo = !primaryThreadId.isEmpty()
+                    ? primaryThreadId
+                    : "wear-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 20);
             turn = 0;
             lastAnswer = "";
             Log.i(LAT, "conversation started");
@@ -889,9 +1007,138 @@ public class WearActivity extends Activity {
         if (onDeviceListening()) listen(at, heard, self); else listenAither(at, heard, followUp, self);
     }
 
+    /** Paint the latest live continuous-mesh pill and briefing/nudge/errand alert on the home screen. */
+    private void applyLiveMeshViews() {
+        TextView pill = liveMeshPill;
+        if (pill != null) {
+            if (!lastMeshBadge.isEmpty()) {
+                pill.setText(lastMeshBadge);
+                pill.setVisibility(View.VISIBLE);
+            } else {
+                pill.setVisibility(View.GONE);
+            }
+        }
+        TextView alert = liveAlertBanner;
+        if (alert != null) {
+            if (!lastAlertText.isEmpty()) {
+                alert.setText(lastAlertText);
+                alert.setBackground(Ui.round(this, th.card, Ui.RADIUS_SM, lastAlertUrgent ? th.accent : th.line));
+                alert.setVisibility(View.VISIBLE);
+            } else {
+                alert.setVisibility(View.GONE);
+            }
+        }
+    }
+
+    private boolean isMeshSyncActive() {
+        java.util.concurrent.atomic.AtomicBoolean f = activeMeshSyncFlag;
+        return f != null && f.get();
+    }
+
+    /**
+     * Battery-friendly continuous mesh sync while the watch screen is active:
+     * hydrates primary-<uid> (direct Tailscale mesh -> off-LAN app.aitherium.com fallback),
+     * listens for live SSE `thread_activity` pills, `thread_briefing`/`thread_nudge`/`errand_done`
+     * alerts (with gentle wrist haptics), and falls back to periodic polling if SSE drops.
+     * Stopped immediately in {@link #onPause()}.
+     */
+    private void startMeshThreadSync() {
+        if (mesh == null || !mesh.paired()) return;
+        stopMeshThreadSync();
+        final java.util.concurrent.atomic.AtomicBoolean genRunning = new java.util.concurrent.atomic.AtomicBoolean(true);
+        activeMeshSyncFlag = genRunning;
+        final int gen = meshSyncGen.incrementAndGet();
+        Thread t = new Thread(() -> {
+            long pollBackoffMs = 12_000L;
+            while (genRunning.get() && meshSyncGen.get() == gen && resumed) {
+                MeshThreadClient.Snapshot snap = mesh.fetchPrimaryThread(6);
+                if (!genRunning.get() || meshSyncGen.get() != gen) break;
+                if (snap != null && !snap.sessionId.isEmpty()) {
+                    primaryThreadId = snap.sessionId;
+                    primaryThreadSeq = Math.max(primaryThreadSeq, snap.latestSeq);
+                    activeSpeakerMode = snap.activeSpeakerMode;
+                    activeSpeakerDeviceId = snap.activeSpeakerDeviceId;
+                    if (convo.isEmpty()) convo = snap.sessionId;
+                    mesh.postPresence(primaryThreadId, true, mic != null || omniActive);
+                    String badge = MeshThreadClient.compactBadge(snap, 64);
+                    if (!badge.isEmpty()) {
+                        lastMeshBadge = badge;
+                        runOnUiThread(this::applyLiveMeshViews);
+                    }
+                    boolean streamed = mesh.streamThreadEvents(primaryThreadId, primaryThreadSeq, genRunning,
+                            new WearMesh.ThreadEventListener() {
+                                @Override public void onTurn(MeshThreadClient.Turn turn, long seq) {
+                                    if (!genRunning.get() || meshSyncGen.get() != gen) return;
+                                    primaryThreadSeq = Math.max(primaryThreadSeq, seq);
+                                    String line = MeshThreadClient.firstLine(turn.content);
+                                    if (!line.isEmpty()) {
+                                        lastMeshBadge = MeshThreadClient.clip("Mesh · " + line, 64);
+                                        runOnUiThread(WearActivity.this::applyLiveMeshViews);
+                                    }
+                                }
+                                @Override public void onPill(MeshThreadClient.Pill pill, long seq) {
+                                    if (!genRunning.get() || meshSyncGen.get() != gen) return;
+                                    primaryThreadSeq = Math.max(primaryThreadSeq, seq);
+                                    lastMeshBadge = MeshThreadClient.clip(pill.displayLine(), 64);
+                                    final boolean cue = "done".equals(pill.state) || "needs_approval".equals(pill.state);
+                                    runOnUiThread(() -> {
+                                        applyLiveMeshViews();
+                                        if (cue && resumed) hapticTick(18);
+                                    });
+                                }
+                                @Override public void onAlert(MeshThreadClient.Alert alert, long seq) {
+                                    if (!genRunning.get() || meshSyncGen.get() != gen) return;
+                                    primaryThreadSeq = Math.max(primaryThreadSeq, seq);
+                                    lastAlertText = MeshThreadClient.clip(alert.displayLine(), 80);
+                                    lastAlertUrgent = alert.urgent;
+                                    if ("errand_done".equals(alert.kind)) {
+                                        lastMeshBadge = MeshThreadClient.clip(alert.displayLine(), 64);
+                                    }
+                                    final int ms = alert.hapticMs();
+                                    runOnUiThread(() -> {
+                                        applyLiveMeshViews();
+                                        if (resumed && ms > 0) hapticTick(ms);
+                                    });
+                                }
+                                @Override public void onPresence(String mode, String devId) {
+                                    if (!genRunning.get() || meshSyncGen.get() != gen) return;
+                                    activeSpeakerMode = mode;
+                                    activeSpeakerDeviceId = devId;
+                                }
+                            });
+                    pollBackoffMs = streamed ? 8_000L : Math.min(25_000L, pollBackoffMs + 5_000L);
+                } else {
+                    pollBackoffMs = Math.min(25_000L, pollBackoffMs + 5_000L);
+                }
+                if (!genRunning.get() || meshSyncGen.get() != gen || !resumed) break;
+                try {
+                    Thread.sleep(pollBackoffMs);
+                } catch (InterruptedException ignored) {
+                    break;
+                }
+            }
+        }, "wear-mesh-sync");
+        t.setDaemon(true);
+        meshSyncThread = t;
+        t.start();
+    }
+
+    private void stopMeshThreadSync() {
+        java.util.concurrent.atomic.AtomicBoolean prev = activeMeshSyncFlag;
+        activeMeshSyncFlag = null;
+        if (prev != null) prev.set(false);
+        meshSyncGen.incrementAndGet();
+        if (mesh != null) mesh.closeEventStream();
+        Thread t = meshSyncThread;
+        meshSyncThread = null;
+        if (t != null) t.interrupt();
+    }
+
     /** End the conversation: the mic closes, the voice stops, the next Talk starts fresh. */
     private void endConversation(String why) {
         stopOmniRant();
+        askInFlight = false;
+        inFlightPrompt = "";
         WearMic m = mic;
         mic = null;
         if (m != null) m.cancel();
@@ -1121,7 +1368,10 @@ public class WearActivity extends Activity {
                         if (text != null && !text.isEmpty()) onUi(at, () -> heard.setText("🎙 " + text));
                     }
                     @Override public void onFinal(String text) {
-                        if (text != null && !text.isEmpty()) onUi(at, () -> heard.setText("✓ " + text));
+                        if (text != null && !text.isEmpty()) {
+                            inFlightPrompt = text;
+                            onUi(at, () -> heard.setText("✓ " + text));
+                        }
                     }
                     @Override public void onBackchannel(String phrase, byte[] wav, boolean cached) {
                         onUi(at, () -> {
@@ -1137,6 +1387,7 @@ public class WearActivity extends Activity {
                         if (actionable) onUi(at, () -> { hapticTick(28); status.setText("⚡ Acting on rant…"); });
                     }
                     @Override public void onTtsChunk(String text, byte[] wav) {
+                        inFlightPrompt = "";
                         onUi(at, () -> {
                             if (text != null && !text.isEmpty()) {
                                 String prev = reply.getText().toString();
@@ -1307,7 +1558,14 @@ public class WearActivity extends Activity {
         voice.stop();
         int at = clear(false);
         turn++;
+        if (convo.isEmpty() && !primaryThreadId.isEmpty()) convo = primaryThreadId;
         String session = convo;
+        inFlightPrompt = q;
+        askInFlight = true;
+        if (mesh != null && mesh.paired() && !primaryThreadId.isEmpty()) {
+            final String sid = primaryThreadId;
+            work(() -> mesh.postPresence(sid, true, true));
+        }
         if (heardAt == 0) heardAt = SystemClock.elapsedRealtime();
         long t0 = heardAt;
         heardAt = 0;
@@ -1381,6 +1639,10 @@ public class WearActivity extends Activity {
                         : ("cloud".equals(target) ? "auto" : target);
                 WearMesh.Reply mr = mesh.chat(q, routeNode, speaking);
                 if (mr.ok && !mr.reply.isEmpty()) {
+                    if (at == screen) {
+                        askInFlight = false;
+                        inFlightPrompt = "";
+                    }
                     onUi(at, () -> {
                         who.setText(MeshRemote.nodeLabel(mr.node)
                                 + (mr.model.isEmpty() ? "" : " · " + mr.model));
@@ -1440,6 +1702,10 @@ public class WearActivity extends Activity {
                 @Override public void error(String why) { err[0] = why; }
             }, () -> at == screen);
             Log.i(LAT, "stream_closed ms=" + (SystemClock.elapsedRealtime() - t0) + " code=" + code);
+            if (at == screen) {
+                askInFlight = false;
+                inFlightPrompt = "";
+            }
             onUi(at, () -> {
                 voice.addAll(feed.flush());
                 closed[0] = true;
@@ -1485,6 +1751,181 @@ public class WearActivity extends Activity {
                 }, "wear-handoff").start();
             });
         }
+    }
+
+    // ------------------------------------------------------------------ sprite tamagotchi
+
+    /** Round-watch Tamagotchi screen: animated Luminous Fairy with 4 radial vital arcs,
+     *  tap-to-pet haptics, care actions, voice teaching, and Sprite chat (Aither-only STT/TTS). */
+    private void spriteScreen(WearSprite initial, String banner) {
+        int at = clear(false);
+        if (initial == null) {
+            label("Sprite");
+            TextView loading = line("Waking your Sprite…", 13, th.dim);
+            button("Back", false, v -> render());
+            work(() -> {
+                int[] st = {0};
+                WearSprite sp = api.spriteStatus(st);
+                onUi(at, () -> {
+                    if (sp != null) {
+                        spriteScreen(sp, banner);
+                    } else if (st[0] == 404) {
+                        loading.setText("Hatch your Sprite on your phone first.");
+                    } else if (st[0] == 401) {
+                        render();
+                    } else {
+                        loading.setText(st[0] == 0 ? "No connection." : "Couldn't reach Sprite (" + st[0] + ").");
+                    }
+                });
+            });
+            return;
+        }
+
+        final WearSprite[] cur = {initial};
+        TextView title = line(initial.name, 16, th.ink);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        TextView sub = line(initial.subtitle(), 11, th.accent);
+
+        TextView msg = line(banner != null && !banner.isEmpty() ? banner : initial.lowestHint(), 12, th.dim);
+
+        int dialSide = Math.min(Ui.dp(this, 164), Math.round(getResources().getDisplayMetrics().widthPixels * 0.70f));
+        WearSpriteView[] dialHolder = new WearSpriteView[1];
+        WearSpriteView dial = new WearSpriteView(this, initial, () -> {
+            micOpenCue();
+            if (cur[0].dormant) return;
+            msg.setText("✦ " + cur[0].name + " fluttered happily!");
+            work(() -> {
+                int[] st = {0};
+                WearSprite next = api.spriteCare("pet", st);
+                if (next != null) {
+                    onUi(at, () -> {
+                        cur[0] = next;
+                        dialHolder[0].update(next);
+                        sub.setText(next.subtitle());
+                    });
+                }
+            });
+        });
+        dialHolder[0] = dial;
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dialSide, dialSide);
+        dlp.gravity = Gravity.CENTER_HORIZONTAL;
+        dlp.topMargin = Ui.dp(this, 4);
+        dlp.bottomMargin = Ui.dp(this, 4);
+        col.addView(dial, dlp);
+
+        TextView vitals = line(initial.vitalsLine(), 10, th.faint);
+        vitals.setTypeface(Typeface.create("monospace", Typeface.NORMAL));
+        line(initial.nextStageLabel() + " · " + initial.knowledgeCount + " / " + initial.nextStageTarget(), 10, th.dim);
+
+        if (initial.dormant) {
+            button(initial.wakeLabel(), true, v -> {
+                micOpenCue();
+                msg.setText("Waking " + cur[0].name + "…");
+                work(() -> {
+                    int[] st = {0};
+                    WearSprite next = api.spriteRevive(st);
+                    onUi(at, () -> {
+                        if (next != null) spriteScreen(next, "✦ " + next.name + " woke up!");
+                        else msg.setText(st[0] == 0 ? "No connection." : "Couldn't wake (" + st[0] + ").");
+                    });
+                });
+            });
+        } else {
+            button("✦ Voice Teach", true, v -> spriteVoiceAction(cur[0], true));
+            button("Talk to " + initial.name, false, v -> spriteVoiceAction(cur[0], false));
+
+            label("Care");
+            button("◎ Play", false, v -> spriteCareAction(at, cur, dial, sub, vitals, msg, "play", 0xFF34D399, "Played with "));
+            button("✧ Clean", false, v -> spriteCareAction(at, cur, dial, sub, vitals, msg, "clean", 0xFF38BDF8, "Refreshed "));
+            button("☾ Rest", false, v -> spriteCareAction(at, cur, dial, sub, vitals, msg, "rest", 0xFFA78BFA, "Rested "));
+        }
+        button("Refresh", false, v -> spriteScreen(null, null));
+        button("Back", false, v -> render());
+    }
+
+    private void spriteCareAction(
+            int at,
+            WearSprite[] cur,
+            WearSpriteView dial,
+            TextView sub,
+            TextView vitals,
+            TextView msg,
+            String action,
+            int pulseColor,
+            String verb) {
+        micOpenCue();
+        dial.pulse(pulseColor);
+        msg.setText(verb + cur[0].name + "…");
+        work(() -> {
+            int[] st = {0};
+            WearSprite next = api.spriteCare(action, st);
+            onUi(at, () -> {
+                if (next != null) {
+                    cur[0] = next;
+                    dial.update(next);
+                    sub.setText(next.subtitle());
+                    vitals.setText(next.vitalsLine());
+                    msg.setText("✦ " + verb + next.name + "!");
+                } else {
+                    msg.setText(st[0] == 0 ? "No connection." : "Care failed (" + st[0] + ").");
+                }
+            });
+        });
+    }
+
+    private void spriteVoiceAction(WearSprite sp, boolean teachMode) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, ASK_MIC);
+            return;
+        }
+        int at = clear(false);
+        label(teachMode ? "Teach " + sp.name : "Talk to " + sp.name);
+        TextView heard = line(teachMode ? "Speak a fact or concept…" : "Listening…", 13, th.accent);
+        WearMic m = new WearMic(WearMicRules.NO_SPEECH_MS);
+        this.mic = m;
+        button("Tap to send now", false, v -> m.stop());
+        button("Cancel", false, v -> { m.stop(); spriteScreen(sp, null); });
+        work(() -> {
+            String[] err = {null};
+            String spoken = m.hear(api, new WearMic.Listener() {
+                @Override public void level(float v) { /* steady */ }
+                @Override public void sending() { onUi(at, () -> heard.setText("Hearing you…")); }
+                @Override public void open() { onUi(at, WearActivity.this::micOpenCue); }
+            }, err);
+            if (WearActivity.this.mic == m) WearActivity.this.mic = null;
+            if (spoken == null || spoken.trim().isEmpty()) {
+                onUi(at, () -> spriteScreen(sp, err[0] != null ? err[0] : "Didn't catch that."));
+                return;
+            }
+            String text = spoken.trim();
+            if (teachMode) {
+                onUi(at, () -> heard.setText("Teaching: " + ApprovalCard.clip(text, 64)));
+                String title = ApprovalCard.clip(text, 48);
+                WearApi.Resp r = api.spriteTeach(title, text);
+                WearSprite next = api.spriteStatus(new int[1]);
+                onUi(at, () -> spriteScreen(next != null ? next : sp,
+                        r.code == 200 || r.code == 201
+                                ? "✦ Taught " + sp.name + ": " + ApprovalCard.clip(title, 36)
+                                : "Couldn't store (" + r.code + ")."));
+            } else {
+                onUi(at, () -> heard.setText("Asking " + sp.name + "…"));
+                WearApi.Resp r = api.spriteTalk(text);
+                String reply = r.json != null ? r.json.optString("reply", "") : "";
+                WearSprite next = r.json != null && r.json.optJSONObject("sprite") != null
+                        ? WearApi.parseSprite(r.json.optJSONObject("sprite"))
+                        : sp;
+                onUi(at, () -> {
+                    if (!reply.isEmpty() && voice.on()) {
+                        WearFeed f = new WearFeed();
+                        f.segment("initial");
+                        voice.addAll(f.last(reply));
+                        voice.addAll(f.flush());
+                    }
+                    spriteScreen(next != null ? next : sp,
+                            !reply.isEmpty() ? reply : "Couldn't reach " + sp.name + " (" + r.code + ").");
+                });
+            }
+        });
     }
 
     /**

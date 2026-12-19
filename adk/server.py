@@ -14,12 +14,13 @@ import hmac
 import inspect
 import json
 import logging
+import math
 import os
 import re
 import socket
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any, Optional
 from adk.device_class import resolve_stored  # noqa: E402
@@ -53,6 +54,7 @@ from adk.agent import AitherAgent, AgentResponse
 from adk.config import Config
 from adk.identity import list_identities, load_identity
 from adk.llm import LLMRouter, Message
+from adk.llm.base import normalize_message_objects, normalize_system_messages
 from adk.metrics import get_metrics
 from adk.trace import TraceMiddleware, get_trace_id, new_trace
 
@@ -81,6 +83,126 @@ _SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 # enumerated and had to carry retired names to keep old profiles working.
 _PUBLIC_DOMAIN = "aitherium.com"
 _PUBLIC_IDP_HOST = "idp.aitherium.com"
+_CLIENT_DISCONNECTED = object()
+_PROXY_HEADERS = frozenset({
+    "x-forwarded-for",
+    "cf-connecting-ip",
+    "forwarded",
+    "x-real-ip",
+    "true-client-ip",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "via",
+})
+
+
+def _asgi_spec_version(request: Request) -> tuple[int, ...]:
+    """Return ``scope['asgi']['spec_version']`` as a tuple of ints, e.g. ``(2, 3)``."""
+    scope = getattr(request, "scope", None)
+    if not isinstance(scope, dict):
+        return (2, 0)
+    asgi_info = scope.get("asgi")
+    if not isinstance(asgi_info, dict):
+        return (2, 0)
+    raw = str(asgi_info.get("spec_version") or "2.0")
+    parts: list[int] = []
+    for tok in raw.split(".")[:2]:
+        try:
+            parts.append(int(tok))
+        except ValueError:
+            parts.append(0)
+    while len(parts) < 2:
+        parts.append(0)
+    return tuple(parts)
+
+
+async def _wait_for_http_disconnect(request: Request) -> None:
+    """Wait until the ASGI connection delivers ``http.disconnect``."""
+    receive = getattr(request, "receive", None)
+    if receive is None:
+        await asyncio.Event().wait()
+        return
+    while True:
+        try:
+            message = await receive()
+        except asyncio.CancelledError:
+            raise
+        except TypeError:
+            # Non-ASGI mock request in unit tests: wait until cancelled.
+            await asyncio.Event().wait()
+            return
+        except (OSError, RuntimeError) as exc:
+            logger.debug("request.receive() ended during disconnect watch: %s", exc)
+            return
+        if not isinstance(message, dict) or message.get("type") == "http.disconnect":
+            return
+
+
+async def _run_until_disconnect(request: Request, coro):
+    """Await *coro* and cancel it immediately if *request* disconnects."""
+    receive = getattr(request, "receive", None)
+    if receive is None:
+        return await coro
+
+    work_task = asyncio.ensure_future(coro)
+    disc_task = asyncio.ensure_future(_wait_for_http_disconnect(request))
+    try:
+        done, _ = await asyncio.wait(
+            {work_task, disc_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if work_task in done:
+            return work_task.result()
+        work_task.cancel()
+        await asyncio.gather(work_task, return_exceptions=True)
+        return _CLIENT_DISCONNECTED
+    except asyncio.CancelledError:
+        if not work_task.done():
+            work_task.cancel()
+            await asyncio.gather(work_task, return_exceptions=True)
+        raise
+    finally:
+        if not disc_task.done():
+            disc_task.cancel()
+        await asyncio.gather(disc_task, return_exceptions=True)
+
+
+async def _stream_until_disconnect(request: Request, agen):
+    """Ensure a streaming generator closes on disconnect (incl. ASGI >= 2.4)."""
+    if _asgi_spec_version(request) < (2, 4) or getattr(request, "receive", None) is None:
+        try:
+            async for item in agen:
+                yield item
+        finally:
+            aclose = getattr(agen, "aclose", None)
+            if aclose is not None:
+                await aclose()
+        return
+
+    disc_task = asyncio.ensure_future(_wait_for_http_disconnect(request))
+    try:
+        while True:
+            next_task = asyncio.ensure_future(agen.__anext__())
+            done, _ = await asyncio.wait(
+                {next_task, disc_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if next_task in done:
+                try:
+                    yield next_task.result()
+                except StopAsyncIteration:
+                    break
+            else:
+                next_task.cancel()
+                await asyncio.gather(next_task, return_exceptions=True)
+                break
+    finally:
+        if not disc_task.done():
+            disc_task.cancel()
+        await asyncio.gather(disc_task, return_exceptions=True)
+        aclose = getattr(agen, "aclose", None)
+        if aclose is not None:
+            await aclose()
 
 
 def _pna_kwargs() -> dict:
@@ -124,6 +246,13 @@ def _gateway_attach_policy(raw: str) -> dict:
     if not raw:
         out["refuse"] = "no MCP gateway configured (AITHER_MCP_GATEWAY unset): built-in tools only"
         return out
+    if "${AWNIX_HUB_PORT}" in raw or "${AW_HUB_PORT}" in raw:
+        hub_port = (
+            os.getenv("AWNIX_HUB_PORT", "").strip()
+            or os.getenv("AW_HUB_PORT", "").strip()
+            or "10003"
+        )
+        raw = raw.replace("${AWNIX_HUB_PORT}", hub_port).replace("${AW_HUB_PORT}", hub_port)
     url = raw if "://" in raw else f"http://{raw}"
     try:
         parts = _up.urlsplit(url)
@@ -232,6 +361,55 @@ def _local_gateway_api_key(config, account_ok: bool = True) -> str:
 
 # Resolved base URL per fleet service, so the probe cost is paid once.
 _OPERATOR_BASE_CACHE: dict[str, str] = {}
+
+# ─── /flux/emit: what a LOCAL client may publish to this node's own Flux ──────
+# The daemon forwards with the node's internal key, so the route must not be a way
+# to forge fleet events: only the `game.` namespace, a small JSON object, no
+# underscore-prefixed keys (Flux reserves `_original_event_type` and friends), and
+# a per-minute cap. Anything else is refused before a request leaves the daemon.
+_FLUX_EMIT_TYPE = re.compile(r"^game\.[a-z0-9][a-z0-9_.-]{0,62}$")
+_FLUX_EMIT_SOURCE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+_FLUX_EMIT_MAX_BYTES = 4096
+_FLUX_EMIT_PER_MIN = 60
+
+
+def _flux_emit_problem(body: Any) -> Optional[str]:
+    """Why a /flux/emit body is refused, or None when it may be forwarded."""
+    if not isinstance(body, dict):
+        return "body_not_object"
+    if set(body) - {"event_type", "source", "data"}:
+        return "unknown_field"
+    event_type, source, data = body.get("event_type"), body.get("source"), body.get("data", {})
+    if not isinstance(event_type, str) or not _FLUX_EMIT_TYPE.match(event_type):
+        return "event_type_not_allowed"
+    if not isinstance(source, str) or not _FLUX_EMIT_SOURCE.match(source):
+        return "bad_source"
+    if not isinstance(data, dict):
+        return "data_not_object"
+    if any((not isinstance(k, str)) or k.startswith("_") for k in data):
+        return "reserved_key"
+    try:
+        size = len(json.dumps(data, separators=(",", ":")).encode("utf-8"))
+    except (TypeError, ValueError):
+        return "data_not_json"
+    if size > _FLUX_EMIT_MAX_BYTES:
+        return "data_too_large"
+    return None
+
+
+class _FluxEmitGate:
+    """At most `per_min` forwards in any rolling minute (monotonic clock handed in)."""
+
+    def __init__(self, per_min: int = _FLUX_EMIT_PER_MIN) -> None:
+        self.per_min = per_min
+        self._starts: list[float] = []
+
+    def admit(self, now: float) -> bool:
+        self._starts = [t for t in self._starts if now - t < 60.0]
+        if len(self._starts) >= self.per_min:
+            return False
+        self._starts.append(now)
+        return True
 
 
 def _operator_bases(service: str, port: int) -> list[str]:
@@ -1350,6 +1528,263 @@ def _installed_agents(root: Path | None = None,
     return out
 
 
+async def read_json_dict(
+    request: Request,
+    *,
+    allow_empty: bool = False,
+) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+    """Read and validate a JSON object request body, returning HTTP 400 on failure."""
+    raw = await request.body()
+    if not raw or not raw.strip():
+        if allow_empty:
+            return {}, None
+        return None, JSONResponse(
+            {
+                "ok": False,
+                "error": "invalid_json",
+                "message": "request body must be valid JSON",
+            },
+            status_code=400,
+        )
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None, JSONResponse(
+            {
+                "ok": False,
+                "error": "invalid_json",
+                "message": "request body must be valid JSON",
+            },
+            status_code=400,
+        )
+    if not isinstance(body, dict):
+        return None, JSONResponse(
+            {
+                "ok": False,
+                "error": "invalid_payload",
+                "message": "request body must be a JSON object",
+            },
+            status_code=400,
+        )
+    return body, None
+
+
+def _invalid_payload(message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=400,
+        content={"ok": False, "error": "invalid_payload", "message": message},
+    )
+
+
+def _opt_str(body: dict[str, Any], *keys: str) -> tuple[str, JSONResponse | None]:
+    """Return the first present key's stripped string value, or a 400 JSONResponse if non-str."""
+    first: str | None = None
+    for key in keys:
+        if key in body and body[key] is not None:
+            val = body[key]
+            if not isinstance(val, str):
+                return "", JSONResponse(
+                    status_code=400,
+                    content={"ok": False, "error": f"{key} must be a string"},
+                )
+            if first is None:
+                first = val.strip()
+    return first or "", None
+
+
+def _parse_bool_opt(
+    body: dict[str, Any], key: str, default: bool
+) -> tuple[bool, JSONResponse | None]:
+    if key not in body or body[key] is None:
+        return default, None
+    val = body[key]
+    if not isinstance(val, bool):
+        return default, _invalid_payload(f"{key} must be a boolean")
+    return val, None
+
+
+def _parse_int_opt(
+    body: dict[str, Any],
+    key: str,
+    default: int | None,
+    *,
+    minimum: int | None = None,
+    maximum: int | None = None,
+) -> tuple[int | None, JSONResponse | None]:
+    if key not in body or body[key] is None:
+        return default, None
+    val = body[key]
+    if isinstance(val, bool) or not isinstance(val, int):
+        return default, _invalid_payload(f"{key} must be an integer")
+    if minimum is not None and val < minimum:
+        return default, _invalid_payload(f"{key} must be >= {minimum}")
+    if maximum is not None and val > maximum:
+        return default, _invalid_payload(f"{key} must be <= {maximum}")
+    return val, None
+
+
+def _parse_float_opt(
+    body: dict[str, Any],
+    key: str,
+    default: float | None,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+    gt_zero: bool = False,
+) -> tuple[float | None, JSONResponse | None]:
+    if key not in body or body[key] is None:
+        return default, None
+    val = body[key]
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return default, _invalid_payload(f"{key} must be a number")
+    num = float(val)
+    if not math.isfinite(num):
+        return default, _invalid_payload(f"{key} must be finite")
+    if gt_zero and num <= 0.0:
+        return default, _invalid_payload(f"{key} must be > 0")
+    if minimum is not None and num < minimum:
+        return default, _invalid_payload(f"{key} must be >= {minimum}")
+    if maximum is not None and num > maximum:
+        return default, _invalid_payload(f"{key} must be <= {maximum}")
+    return num, None
+
+
+def _parse_str_list_opt(
+    body: dict[str, Any], key: str, *, allow_empty_items: bool = False
+) -> tuple[list[str] | None, JSONResponse | None]:
+    if key not in body or body[key] is None:
+        return None, None
+    val = body[key]
+    if not isinstance(val, list):
+        return None, _invalid_payload(f"{key} must be a list of strings")
+    out: list[str] = []
+    for item in val:
+        if not isinstance(item, str):
+            return None, _invalid_payload(f"{key} must be a list of strings")
+        if not allow_empty_items and not item.strip():
+            return None, _invalid_payload(f"{key} items must be non-empty strings")
+        out.append(item)
+    return out, None
+
+
+def _validate_chat_fields(body: dict[str, Any]) -> tuple[str, JSONResponse | None]:
+    """Validate message/content/messages types on chat-like payloads."""
+    raw_msg = body.get("message") if "message" in body else body.get("content")
+    if raw_msg is not None and not isinstance(raw_msg, str):
+        return "", JSONResponse(
+            status_code=400,
+            content={
+                "ok": False,
+                "error": "invalid_payload",
+                "message": "message must be a string",
+            },
+        )
+    if "messages" in body and body["messages"] is not None:
+        msgs = body["messages"]
+        if not isinstance(msgs, list) or not all(isinstance(m, dict) for m in msgs):
+            return "", JSONResponse(
+                status_code=400,
+                content={
+                    "ok": False,
+                    "error": "invalid_payload",
+                    "message": "messages must be a list of objects",
+                },
+            )
+    for skey in ("session_id", "agent", "persona", "model"):
+        if skey in body and body[skey] is not None and not isinstance(body[skey], str):
+            return "", JSONResponse(
+                status_code=400,
+                content={
+                    "ok": False,
+                    "error": "invalid_payload",
+                    "message": f"{skey} must be a string",
+                },
+            )
+    return (raw_msg or ""), None
+
+
+_PACK_UI_ASSET_PATH_RE = re.compile(r"^/packs/[A-Za-z0-9][A-Za-z0-9._-]*/ui/")
+_SAFE_SINGLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SAFE_AGENT_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
+_MAX_CACHED_AGENTS = 64
+
+
+def _valid_agent_name(name: object) -> bool:
+    return (
+        isinstance(name, str)
+        and name not in (".", "..")
+        and ".." not in name
+        and bool(_SAFE_AGENT_NAME_RE.match(name))
+    )
+_MAIL_CONFIG_KEYS = frozenset({
+    "host", "port", "username", "password",
+    "use_tls", "use_ssl", "from_addr", "provider",
+})
+
+
+def _str_opt(
+    body: dict[str, Any], *keys: str, strip: bool = False
+) -> tuple[str, JSONResponse | None]:
+    """Validate any present non-None *keys* are strings; return first value."""
+    first: str | None = None
+    for key in keys:
+        if key in body and body[key] is not None:
+            val = body[key]
+            if not isinstance(val, str):
+                return "", _invalid_payload(f"{key} must be a string")
+            if first is None:
+                first = val.strip() if strip else val
+    return first if first is not None else "", None
+
+
+def _validate_content_blocks(blocks: list[Any]) -> JSONResponse | None:
+    """Validate OpenAI-style message content part list."""
+    for block in blocks:
+        if not isinstance(block, dict):
+            return _invalid_payload("message content list items must be objects")
+        btype = block.get("type")
+        if not isinstance(btype, str) or not btype.strip():
+            return _invalid_payload("content block type must be a non-empty string")
+        if btype in ("text", "input_text"):
+            if not isinstance(block.get("text"), str):
+                return _invalid_payload(f"{btype} block requires string text")
+        elif btype == "image_url":
+            img = block.get("image_url")
+            valid_img = isinstance(img, str) or (
+                isinstance(img, dict) and isinstance(img.get("url"), str)
+            )
+            if not valid_img:
+                return _invalid_payload("image_url block requires a url string")
+    return None
+
+
+def _flatten_content_to_text(content: Any) -> str:
+    """Extract clean text from string or validated OpenAI content block list."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        has_media = False
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            btype = block.get("type", "")
+            if btype in ("text", "input_text"):
+                txt = block.get("text")
+                if isinstance(txt, str) and txt:
+                    parts.append(txt)
+            elif btype in ("image_url", "image", "input_audio", "file"):
+                has_media = True
+        if parts:
+            return "\n".join(parts)
+        if has_media:
+            return "[image]"
+        return ""
+    return str(content)
+
+
 def create_app(
     agent: AitherAgent | None = None,
     identity: str = "aither",
@@ -1404,24 +1839,14 @@ def create_app(
         # "run with 7 built-in tools" — a LOCAL MCP gateway (127.0.0.1:8182) is not the
         # cloud, so connecting to it is fully consistent with the sovereign posture and is
         # what closes the parity gap against genesis's ~1500 platform tools.
-        if offline:
-            # BIND FIRST. This used to `await` attach attempt #1 right here, ahead of
-            # uvicorn serving anything. Measured 2026-09-19 with the gateway mid-rebuild:
-            # that attempt took ~30 s to fail, the awnode/LLM probes below added ~10 s more,
-            # and the :9001 watchdog task ticks every 60 s and kills any `adk.server` that
-            # is not LISTENING -- so every daemon was executed mid-boot: 15 relaunches in
-            # 30 min, none ever logging "Application startup complete", and every awsh
-            # turn fell through to the cloud sign-in dead end. The supervisor below
-            # already owns re-attach; it now owns attempt #1 as well. `mcp_retry_now` is
-            # pre-set so that attempt starts immediately in the background instead of
-            # after the loop's first 5 s backoff. /health reports `tools.mode` honestly
-            # (builtin-only until the attach lands), which is what the capability probe
-            # and its 90 s grace were written for.
+        local_mcp_target = os.getenv("AITHER_MCP_GATEWAY", "").strip()
+        if offline or local_mcp_target:
             _state["mcp_retry_now"] = asyncio.Event()
             _state["mcp_retry_now"].set()
             _state["mcp_supervisor_task"] = asyncio.create_task(_supervise_local_mcp())
         if not offline:
-            await _connect_gateway_mcp()
+            if not local_mcp_target:
+                await _connect_gateway_mcp()
             await _register_with_gateway()
             await _sync_secrets()
             await _join_aithernet()
@@ -1774,6 +2199,8 @@ def create_app(
     # Similarly, "/aeon" serves the group-chat UI; "/aeon/stream" is bearer-gated.
     _skip_auth_paths = {"/", "/chat", "/aeon", "/ui", "/local", "/health", "/docs",
                         "/openapi.json", "/metrics", "/demo", "/redoc",
+                        # Canonical A2A v0.3.0 read-only Agent Card discovery.
+                        "/.well-known/agent-card.json", "/.well-known/agent.json",
                         # The landpage's community shelf. Public by construction:
                         # it proxies a directory that is already public, holds no
                         # secret, and is read by visitors with no session. Listed
@@ -1831,7 +2258,11 @@ def create_app(
         /admin/packs/*/tools/*/invoke bridge. Deliberately narrow match: the
         pack-UI prefix and the bridge SDK, nothing else under /packs/.
         """
-        return path == "/packs/_sdk.js" or (path.startswith("/packs/") and "/ui/" in path)
+        if path == "/packs/_sdk.js":
+            return True
+        if ".." in path or "\\" in path or "%2e" in path.lower():
+            return False
+        return bool(_PACK_UI_ASSET_PATH_RE.match(path))
 
     # Valid caller types for header validation (prevents spoofing)
     _valid_caller_types = {"PLATFORM", "PUBLIC", "DEMO", "TENANT", "ANONYMOUS"}
@@ -1874,6 +2305,10 @@ def create_app(
             return await call_next(request)
         origin = request.headers.get("origin")
         if origin is None:
+            if (request.headers.get("sec-fetch-site") or "").strip().lower() == "cross-site":
+                return JSONResponse(
+                    status_code=403, content={"error": "cross-site request refused"}
+                )
             return await call_next(request)
         # The browser-pair door and the paths a browser token opens admit the first-party
         # page OFFLINE too (see _grant_door_cors): the auth gate, not the Origin, decides
@@ -1903,6 +2338,8 @@ def create_app(
         origin = headers.get("origin")
         if origin is not None and not _csrf_origin_ok(origin):
             return "cross-origin websocket refused"
+        if origin is None and (headers.get("sec-fetch-site") or "").strip().lower() == "cross-site":
+            return "cross-site websocket refused"
         if _local_auth_required:
             given = _local_auth.presented(headers)
             if _local_auth.matches(given, _local_token):
@@ -1910,6 +2347,17 @@ def create_app(
             if _server_api_key and _local_auth.matches(given, _server_api_key):
                 return ""
             return "local credential required (X-Aither-Local-Token)"
+        if _server_api_key:
+            client = scope.get("client")
+            client_host = client[0] if isinstance(client, (tuple, list)) and client else ""
+            forwarded = any((headers.get(h) or "").strip() for h in _PROXY_HEADERS)
+            if client_host in ("127.0.0.1", "::1") and not forwarded:
+                return ""
+            auth_header = headers.get("authorization", "")
+            token = auth_header[7:] if auth_header.startswith("Bearer ") else ""
+            if token and _local_auth.matches(token, _server_api_key):
+                return ""
+            return "Missing or invalid Authorization header"
         return ""
 
     class _WebSocketGuard:
@@ -1994,11 +2442,29 @@ def create_app(
                     origin=request.headers.get("origin")):
                 request.state.extension_paired = True
                 return await call_next(request)
+            # A2A JSON-RPC enforces its own Ed25519 signature + registry trust gate
+            # (fail-closed 403 on skills/invoke and on all methods when
+            # AITHER_A2A_REQUIRE_TRUST=true). Allow signed A2A requests (or any
+            # /a2a call when A2A trust enforcement is active) to reach that gate
+            # instead of failing with 401 local-token before Ed25519 verification.
+            if request.url.path == "/a2a" and request.method == "POST":
+                from adk.a2a_trust import should_require_a2a_trust
+                if (
+                    (request.headers.get("x-signature") and request.headers.get("x-public-key"))
+                    or should_require_a2a_trust()
+                ):
+                    return await call_next(request)
             return JSONResponse(status_code=401, content={
                 "error": "local credential required: send X-Aither-Local-Token with the "
                          "contents of ~/.aither/daemon-token (AITHER_LOCAL_AUTH=required)"})
 
         if not _server_api_key:
+            auth_header = request.headers.get("authorization", "")
+            tok = auth_header[7:] if auth_header.startswith("Bearer ") else ""
+            if tok and _extension_pair.token_allows(
+                    tok, request.url.path, request.method,
+                    origin=request.headers.get("origin")):
+                request.state.extension_paired = True
             return await call_next(request)
 
         # Genuine local access is trusted — no token needed when you're on the box.
@@ -2009,11 +2475,7 @@ def create_app(
         # bearer-gated. This is what makes "open my own agent" seamless in the mesh
         # without pasting a token into the URL.
         client_host = request.client.host if request.client else ""
-        forwarded = (
-            request.headers.get("x-forwarded-for")
-            or request.headers.get("cf-connecting-ip")
-            or request.headers.get("forwarded")
-        )
+        forwarded = any((request.headers.get(h) or "").strip() for h in _PROXY_HEADERS)
         if client_host in ("127.0.0.1", "::1") and not forwarded:
             return await call_next(request)
 
@@ -2060,6 +2522,8 @@ def create_app(
         on a daemon started with its own ``--identity`` that persona is answered by
         the primary agent instead of a second, thinner one (see below).
         """
+        if name is not None and name != "" and not _valid_agent_name(name):
+            raise HTTPException(status_code=400, detail="invalid_agent_name")
         if is_fleet:
             fleet = await _init_fleet()
             if name and name in fleet.registry:
@@ -2089,6 +2553,7 @@ def create_app(
                 "name": identity,
                 "identity": identity,
                 "config": _state["config"],
+                "load_packs": True,
             }
             if agent_spec.get("system_prompt"):
                 kwargs["system_prompt"] = agent_spec["system_prompt"]
@@ -2118,8 +2583,9 @@ def create_app(
         # to the same named agent fast instead of paying that tax again.
         if name and name != agent.name:
             cache: dict[str, AitherAgent] = _state["agents_by_name"]
-            cached = cache.get(name)
+            cached = cache.pop(name, None)
             if cached is not None:
+                cache[name] = cached
                 _ensure_platform_tools_on(cached)
                 return cached
 
@@ -2135,6 +2601,7 @@ def create_app(
                 "name": name,
                 "identity": name,
                 "config": _state["config"],
+                "load_packs": True,
             }
             if agent_spec.get("system_prompt"):
                 kwargs["system_prompt"] = agent_spec["system_prompt"]
@@ -2146,6 +2613,8 @@ def create_app(
 
             built = AitherAgent(**kwargs)
             _wire_daemon_agent(built)
+            while len(cache) >= _MAX_CACHED_AGENTS:
+                cache.pop(next(iter(cache)))
             cache[name] = built
             # Platform tools are PER-AGENT: a freshly built agent starts from its
             # built-ins, and the startup attach registered on the default agent only.
@@ -2255,7 +2724,10 @@ def create_app(
         """Prometheus-compatible metrics export. Requires auth token or localhost."""
         # Allow localhost and container-internal access without auth
         client_host = request.client.host if request.client else ""
-        is_local = client_host in ("127.0.0.1", "::1", "localhost", "")
+        forwarded = any((request.headers.get(h) or "").strip() for h in _PROXY_HEADERS)
+        is_local = (
+            client_host in ("127.0.0.1", "::1", "localhost", "") and not forwarded
+        )
         if not is_local:
             auth = request.headers.get("authorization", "")
             metrics_token = os.getenv("AITHER_METRICS_TOKEN", "")
@@ -2441,12 +2913,34 @@ def create_app(
                 "ok": False, "error": "x-session import is not available offline "
                                       "(AITHER_OFFLINE): it needs the fleet gateway"})
         import httpx
-        try:
-            body = await request.json()
-        except Exception:
-            return JSONResponse(status_code=400, content={"ok": False, "error": "invalid JSON"})
-        cookies = (body or {}).get("cookies") or []
-        names = {c.get("name") for c in cookies if isinstance(c, dict)}
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        cookies = body.get("cookies")
+        if cookies is None:
+            cookies = []
+        if not isinstance(cookies, list):
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "error": "cookies must be a list"},
+            )
+        for c in cookies:
+            if not isinstance(c, dict) or not isinstance(c.get("name"), str):
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "ok": False,
+                        "error": "each cookie must be an object with a string name",
+                    },
+                )
+            for opt_key in ("domain", "value"):
+                val = c.get(opt_key)
+                if opt_key in c and val is not None and not isinstance(val, str):
+                    return JSONResponse(
+                        status_code=400,
+                        content={"ok": False, "error": f"cookie {opt_key} must be a string"},
+                    )
+        names = {c["name"] for c in cookies}
         if "auth_token" not in names or "ct0" not in names:
             return JSONResponse(status_code=400, content={
                 "ok": False, "error": "missing auth_token/ct0 — log into x.com in this browser first"})
@@ -2523,13 +3017,29 @@ def create_app(
     _handoff_origins = frozenset({
         "https://aitherium.com",
         "https://www.aitherium.com",
+        "https://www.openaw.org",
+        "https://openaw.org",
+        "https://aionyn.com",
         "http://localhost:3000",
         "http://127.0.0.1:3000",
     })
     _handoff_origin_rule = re.compile(r"^https://[a-z0-9][a-z0-9-]*\.aitherium\.com$")
     _handoff_loopback = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 
-    def _handoff_mint_guard(request: Request, always: bool = True) -> str:
+    def _handoff_mode() -> str:
+        raw = os.getenv("AITHER_BROWSER_HANDOFF", "1").strip().lower()
+        if raw in {"0", "false", "no", "off"}:
+            return "off"
+        if raw in {"extension", "ext", "extension-only"}:
+            return "extension"
+        return "on"
+
+    def _valid_handoff_target_origin(origin: str) -> bool:
+        return bool(origin and (origin in _handoff_origins or _handoff_origin_rule.match(origin)))
+
+    def _handoff_mint_guard(
+        request: Request, always: bool = True, *, allow_empty_origin: bool = False
+    ) -> str:
         """The handoff guard PLUS the owner's local credential.
 
         These routes spend the signed-in account (a browser ticket, a mesh key). An
@@ -2547,7 +3057,7 @@ def create_app(
         approved THAT browser, and its ticket is stamped with its own extension
         audience, which Identity only redeems for that extension.
         """
-        audience = _handoff_guard(request)
+        audience = _handoff_guard(request, allow_empty_origin=allow_empty_origin)
         if getattr(request.state, "extension_paired", False):
             return audience
         if not always and not _local_auth_required and not _local_auth.is_offline():
@@ -2559,14 +3069,26 @@ def create_app(
                        "(X-Aither-Local-Token from ~/.aither/daemon-token)")
         return audience
 
-    def _handoff_guard(request: Request) -> str:
+    def _handoff_guard(request: Request, *, allow_empty_origin: bool = False) -> str:
         """Refuse anything but a loopback peer on a first-party origin; return the origin."""
-        if os.getenv("AITHER_BROWSER_HANDOFF", "1").strip().lower() in {"0", "false", "no", "off"}:
+        mode = _handoff_mode()
+        if mode == "off":
             raise HTTPException(status_code=404, detail="browser handoff disabled on this node")
         peer = getattr(getattr(request, "client", None), "host", None)
         if peer not in _handoff_loopback:
             raise HTTPException(status_code=403, detail="identity handoff is loopback-only")
+        local_tok = _local_token_ok(request)
+        paired_ext = bool(getattr(request.state, "extension_paired", False))
+        if mode == "extension" and not paired_ext and not local_tok:
+            raise HTTPException(
+                status_code=403,
+                detail="browser handoff is restricted to paired extensions on this node",
+            )
         origin = request.headers.get("origin", "")
+        if not origin:
+            if allow_empty_origin and (local_tok or paired_ext):
+                return ""
+            raise HTTPException(status_code=403, detail="origin not allowed for identity handoff")
         if origin not in _handoff_origins and not _handoff_origin_rule.match(origin) \
                 and origin not in _trusted_extension_origins():
             raise HTTPException(status_code=403, detail="origin not allowed for identity handoff")
@@ -2622,17 +3144,17 @@ def create_app(
         extension can read who is signed in. A PAIRED extension (adk.extension_pair)
         is the owner's own software answering its own gate: it is admitted with no
         Origin at all, the shape a Chrome extension's GET arrives in."""
-        if getattr(request.state, "extension_paired", False):
+        if _handoff_mode() == "off":
+            raise HTTPException(status_code=404, detail="browser handoff disabled on this node")
+        peer = getattr(getattr(request, "client", None), "host", None)
+        if getattr(request.state, "extension_paired", False) or _local_token_ok(request):
+            if peer not in _handoff_loopback:
+                raise HTTPException(status_code=403, detail="identity handoff is loopback-only")
             return
         origin = request.headers.get("origin", "")
         if origin.startswith("chrome-extension://"):
             from adk.extension_id import allowed_extension_origins
             if origin in allowed_extension_origins():
-                if os.getenv("AITHER_BROWSER_HANDOFF", "1").strip().lower() in {
-                        "0", "false", "no", "off"}:
-                    raise HTTPException(status_code=404,
-                                        detail="browser handoff disabled on this node")
-                peer = getattr(getattr(request, "client", None), "host", None)
                 if peer not in _handoff_loopback:
                     raise HTTPException(status_code=403,
                                         detail="identity handoff is loopback-only")
@@ -2667,7 +3189,36 @@ def create_app(
         Called from a click on the apex. The daemon's bearer stays here; the
         page gets a 60-second single-use ticket to redeem at Veil.
         """
-        audience = _handoff_mint_guard(request, always=False)
+        audience = _handoff_mint_guard(
+            request,
+            always=False,
+            allow_empty_origin=(
+                _local_token_ok(request) or bool(getattr(request.state, "extension_paired", False))
+            ),
+        )
+        target_origin = ""
+        raw_body = await request.body()
+        if raw_body:
+            try:
+                parsed_body = json.loads(raw_body.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                raise HTTPException(status_code=400, detail="invalid JSON body")
+            if isinstance(parsed_body, dict) and parsed_body.get("target_origin"):
+                target_origin = str(parsed_body["target_origin"]).strip()
+        if target_origin:
+            if not (getattr(request.state, "extension_paired", False) or _local_token_ok(request)):
+                raise HTTPException(
+                    status_code=403,
+                    detail="target_origin requires a paired extension or local credential",
+                )
+            if not _valid_handoff_target_origin(target_origin):
+                raise HTTPException(
+                    status_code=403,
+                    detail="target_origin not allowed for identity handoff",
+                )
+            audience = target_origin
+        if not audience:
+            raise HTTPException(status_code=403, detail="origin not allowed for identity handoff")
         prof = _handoff_profile()
         if not prof:
             raise HTTPException(
@@ -3036,11 +3587,10 @@ def create_app(
         _whoami_guard(request)
         from adk import contribute as _ctb
 
-        try:
-            body = await request.json()
-        except ValueError:
-            body = {}
-        if not isinstance(body, dict) or not isinstance(body.get("on"), bool):
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        if not isinstance(body.get("on"), bool):
             raise HTTPException(status_code=400, detail='body must be {"on": true|false, '
                                                         '"categories": [...]}')
         cats = body.get("categories") or []
@@ -3100,11 +3650,10 @@ def create_app(
         from adk.fleet_enroll import _load_node_auth
 
         node_id = str((_load_node_auth() or {}).get("node_id") or "")
-        try:
-            body = await request.json()
-        except ValueError:
-            body = {}
-        grant = body.get("grant") if isinstance(body, dict) else None
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        grant = body.get("grant")
         key = node_commands.load_key(node_id) if node_id else ""
         if node_id and not key:
             key = await asyncio.to_thread(_browser_grant_fetch_key, node_id)
@@ -3252,11 +3801,13 @@ def create_app(
     async def extension_pair_poll(request: Request):
         """The token, ONCE, and only after the owner approved this pair_id."""
         _extension_pair_gate(request)
-        try:
-            body = await request.json()
-        except ValueError:
-            body = {}
-        pair_id = str((body or {}).get("pair_id") or "")
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        raw_pair_id = body.get("pair_id")
+        if raw_pair_id is not None and not isinstance(raw_pair_id, str):
+            raise HTTPException(status_code=400, detail="pair_id must be a string")
+        pair_id = raw_pair_id or ""
         entry = _extension_pair_book.peek(pair_id)
         if not entry:
             raise HTTPException(status_code=410, detail="pairing expired or unknown")
@@ -3293,11 +3844,10 @@ def create_app(
         from adk.fleet_enroll import _load_node_auth
 
         node_id = str((_load_node_auth() or {}).get("node_id") or "")
-        try:
-            body = await request.json()
-        except ValueError:
-            body = {}
-        grant = body.get("grant") if isinstance(body, dict) else None
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        grant = body.get("grant")
         key = node_commands.load_key(node_id) if node_id else ""
         if node_id and not key:
             key = await asyncio.to_thread(_browser_grant_fetch_key, node_id)
@@ -3315,11 +3865,13 @@ def create_app(
     async def extension_pair_approve(request: Request):
         """The owner's approval, by code. Demands the local token in EVERY mode."""
         _extension_pair_owner_guard(request)
-        try:
-            body = await request.json()
-        except ValueError:
-            body = {}
-        code = str((body or {}).get("code") or "").strip()
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        raw_code = body.get("code")
+        if raw_code is not None and not isinstance(raw_code, str):
+            raise HTTPException(status_code=400, detail="code must be a string")
+        code = (raw_code or "").strip()
         origin = _extension_pair_book.approve(code) if code else None
         if origin is None:
             raise HTTPException(status_code=404, detail="no pending pairing with that code")
@@ -3908,15 +4460,22 @@ def create_app(
         """Configure backup target (GitHub). Stores token + repo + salt locally only."""
         import json as _json
         import secrets
-        try:
-            body = await request.json()
-        except Exception:
-            return JSONResponse(status_code=400, content={"ok": False, "error": "invalid JSON"})
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
 
-        target = body.get("target", "").strip()
-        github_repo = body.get("github_repo", "").strip()
-        github_token = body.get("github_token", "").strip()
-        passphrase = body.get("passphrase", "").strip()
+        target, err = _opt_str(body, "target")
+        if err is not None:
+            return err
+        github_repo, err = _opt_str(body, "github_repo")
+        if err is not None:
+            return err
+        github_token, err = _opt_str(body, "github_token")
+        if err is not None:
+            return err
+        passphrase, err = _opt_str(body, "passphrase")
+        if err is not None:
+            return err
 
         if not target or target != "github":
             return JSONResponse(status_code=400, content={
@@ -4033,12 +4592,16 @@ def create_app(
                 status_code=503,
                 content={"error": f"vault unavailable: {type(exc).__name__}"},
             )
-        try:
-            body = await request.json()
-        except Exception:  # noqa: BLE001
-            return JSONResponse(status_code=400, content={"error": "invalid JSON body"})
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
 
-        name = str(body.get("name") or body.get("key") or "").strip()
+        name, err = _opt_str(body, "name", "key")
+        if err is not None:
+            return err
+        secret_type, err = _opt_str(body, "secret_type")
+        if err is not None:
+            return err
         value = body.get("value")
         if not name:
             return JSONResponse(status_code=400, content={"error": "name is required"})
@@ -4056,7 +4619,7 @@ def create_app(
             )
         try:
             ok = vault_lockbox.set_secret(
-                name, value, str(body.get("secret_type") or "generic")
+                name, value, secret_type or "generic"
             )
         except Exception as exc:  # noqa: BLE001
             return JSONResponse(
@@ -4208,12 +4771,13 @@ def create_app(
             return JSONResponse({"ok": False, "error": "backup not configured"},
                                status_code=400)
 
-        try:
-            body = await request.json()
-        except Exception:
-            body = {}
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
 
-        passphrase = body.get("passphrase", "").strip()
+        passphrase, err = _opt_str(body, "passphrase")
+        if err is not None:
+            return err
         if not passphrase:
             return JSONResponse({"ok": False, "error": "passphrase required"},
                                status_code=400)
@@ -4316,11 +4880,12 @@ def create_app(
             return JSONResponse({"ok": False, "error": "backup not configured"},
                                status_code=400)
 
-        try:
-            body = await request.json()
-        except Exception:
-            body = {}
-        passphrase = body.get("passphrase", "").strip()
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        passphrase, err = _opt_str(body, "passphrase")
+        if err is not None:
+            return err
         if not passphrase:
             return JSONResponse({"ok": False, "error": "passphrase required"},
                                status_code=400)
@@ -4373,16 +4938,21 @@ def create_app(
             return JSONResponse({"ok": False, "error": "backup not configured"},
                                status_code=400)
 
-        try:
-            body = await request.json()
-        except Exception:
-            return JSONResponse(status_code=400, content={"ok": False, "error": "invalid JSON"})
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
 
-        backup_id = body.get("backup_id", "").strip()
-        passphrase = body.get("passphrase", "").strip()
+        backup_id, err = _opt_str(body, "backup_id")
+        if err is not None:
+            return err
+        passphrase, err = _opt_str(body, "passphrase")
+        if err is not None:
+            return err
 
         if not backup_id:
             return JSONResponse({"ok": False, "error": "backup_id required"}, status_code=400)
+        if ".." in backup_id or not _SAFE_SINGLE_ID_RE.match(backup_id):
+            return JSONResponse({"ok": False, "error": "invalid backup_id"}, status_code=400)
         if not passphrase:
             return JSONResponse({"ok": False, "error": "passphrase required"}, status_code=400)
 
@@ -4438,8 +5008,11 @@ def create_app(
                                    status_code=400)
 
             # Extract to ~/.aither-restore/<backup_id>/
-            home = os.path.expanduser("~")
-            restore_dir = os.path.join(home, ".aither-restore", backup_id)
+            restore_root = Path(os.path.expanduser("~"), ".aither-restore").resolve()
+            restore_path = (restore_root / backup_id).resolve()
+            if not restore_path.is_relative_to(restore_root) or restore_path == restore_root:
+                return JSONResponse({"ok": False, "error": "invalid backup_id"}, status_code=400)
+            restore_dir = str(restore_path)
             os.makedirs(restore_dir, exist_ok=True, mode=0o700)
 
             tar_io = io.BytesIO(tar_data)
@@ -4838,6 +5411,52 @@ def create_app(
             )
         return JSONResponse({**result, "errors": errors, "degraded": bool(errors)})
 
+    _flux_emit_gate = _FluxEmitGate()
+
+    @app.post("/flux/emit")
+    async def flux_emit(request: Request):
+        """Publish one event to THIS node's own Flux on behalf of a local client
+        (a game, a desktop app). Body: {event_type: "game.<name>", source, data}.
+        Behind the daemon's local credential like every other route. Refused
+        bodies never leave the daemon (_flux_emit_problem). 503 no_flux when this
+        node has no Flux to forward to: never a hosted fallback."""
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 - any unreadable body is the same answer
+            return JSONResponse(status_code=400, content={"error": "bad_json"})
+        problem = _flux_emit_problem(body)
+        if problem:
+            return JSONResponse(status_code=400, content={"error": problem})
+        if not _flux_emit_gate.admit(time.monotonic()):
+            return JSONResponse(status_code=429, content={"error": "rate"})
+
+        internal_key = os.getenv("AITHER_INTERNAL_SECRET", "")
+        headers = {"X-Internal-Key": internal_key} if internal_key else {}
+        payload = {
+            "event_type": body["event_type"],
+            "source": body["source"],
+            "data": body.get("data", {}),
+            "origin": "awdk_local",
+        }
+        try:
+            async with httpx.AsyncClient(
+                timeout=5.0, verify=ssl_context(tls_verify()), http2=False,
+            ) as client:
+                base_url = await _resolve_operator_base(client, "flux", 8117)
+                if base_url is None:
+                    return JSONResponse(status_code=503, content={"error": "no_flux"})
+                r = await client.post(f"{base_url}/emit", json=payload, headers=headers)
+        except Exception as exc:  # noqa: BLE001 - a dead Flux is "no_flux", not a 500
+            return JSONResponse(
+                status_code=503,
+                content={"error": "no_flux", "detail": type(exc).__name__},
+            )
+        if r.status_code != 200:
+            return JSONResponse(
+                status_code=503, content={"error": "no_flux", "status": r.status_code},
+            )
+        return JSONResponse({"success": True, "event_type": payload["event_type"]})
+
     # ─── Built-in streaming chat page (so a human has somewhere to talk) ───
 
     def _pack_html(name: str | None = None) -> HTMLResponse:
@@ -5058,15 +5677,32 @@ def create_app(
         Traversal is refused, and an asset that does not exist is a 404 — never
         a fallback to the index (a missing worker must be loud, not a page).
         """
-        if not asset_path or ".." in asset_path or "\\" in asset_path or asset_path.startswith("/"):
+        from adk.pack_scope import valid_pack_id
+
+        if not valid_pack_id(pack_name):
             raise HTTPException(status_code=404, detail="no such asset")
-        base = _ui_packs_dir()
-        cand = os.path.join(base, pack_name, asset_path)
-        if not os.path.isfile(cand):
-            cand = os.path.join(os.path.dirname(__file__), "webui", "packs", pack_name, asset_path)
-        if not os.path.isfile(cand):
+        if (
+            not asset_path
+            or ".." in asset_path
+            or "\\" in asset_path
+            or asset_path.startswith("/")
+            or ":" in asset_path
+        ):
             raise HTTPException(status_code=404, detail="no such asset")
-        return FileResponse(cand)
+        roots = [
+            Path(_ui_packs_dir()).resolve(),
+            (Path(__file__).resolve().parent / "webui" / "packs").resolve(),
+        ]
+        for base_root in roots:
+            pack_root = (base_root / pack_name).resolve()
+            if not pack_root.is_relative_to(base_root) or pack_root == base_root:
+                continue
+            cand_path = (pack_root / asset_path).resolve()
+            if not cand_path.is_relative_to(pack_root):
+                continue
+            if cand_path.is_file():
+                return FileResponse(str(cand_path))
+        raise HTTPException(status_code=404, detail="no such asset")
 
 
     # ─── Admin/settings console API (all under /admin/*, bearer-gated) ───
@@ -5121,6 +5757,8 @@ def create_app(
             },
         )
 
+    _read_json_dict = read_json_dict
+
     # ─── Fleet endpoints ───
 
     @app.get("/agents")
@@ -5151,8 +5789,16 @@ def create_app(
     @app.post("/agents/{agent_name}/chat")
     async def agent_chat(agent_name: str, request: Request):
         """Chat with a specific agent in the fleet."""
-        body = await request.json()
-        message = body.get("message", body.get("content", ""))
+        if not _valid_agent_name(agent_name):
+            raise HTTPException(status_code=400, detail="invalid_agent_name")
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        message, msg_err = _validate_chat_fields(body)
+        if msg_err is not None:
+            return msg_err
+        if not (message or "").strip():
+            raise HTTPException(status_code=400, detail="empty_message")
         session_id = body.get("session_id")
         request_id = get_trace_id()
 
@@ -5259,13 +5905,32 @@ def create_app(
     async def forge_dispatch(request: Request):
         """Dispatch a task via AgentForge."""
         from adk.forge import ForgeSpec, get_forge
-        body = await request.json()
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        agent_type, e = _opt_str(body, "agent", "agent_type")
+        if e is not None:
+            return e
+        task, e = _opt_str(body, "task", "message")
+        if e is not None:
+            return e
+        if not task:
+            return _invalid_payload("task must be a non-empty string")
+        context, e = _opt_str(body, "context")
+        if e is not None:
+            return e
+        timeout, e = _parse_float_opt(body, "timeout", 120.0, gt_zero=True)
+        if e is not None:
+            return e
+        effort, e = _parse_int_opt(body, "effort", 5, minimum=1, maximum=10)
+        if e is not None:
+            return e
         spec = ForgeSpec(
-            agent_type=body.get("agent", body.get("agent_type", "auto")),
-            task=body.get("task", body.get("message", "")),
-            timeout=body.get("timeout", 120.0),
-            effort=body.get("effort", 5),
-            context=body.get("context", ""),
+            agent_type=agent_type or "auto",
+            task=task,
+            timeout=float(timeout if timeout is not None else 120.0),
+            effort=int(effort if effort is not None else 5),
+            context=context,
         )
         forge = get_forge()
         result = await forge.dispatch(spec)
@@ -5289,8 +5954,12 @@ def create_app(
     @app.post("/chat")
     async def chat(request: Request):
         _nudge_mcp_attach()
-        body = await request.json()
-        message = body.get("message", body.get("content", ""))
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        message, msg_err = _validate_chat_fields(body)
+        if msg_err is not None:
+            return msg_err
         session_id = body.get("session_id")
         # The platform gateway's ask_agent sends `persona` (Genesis's field name);
         # reading only `agent` silently answered with the default agent instead.
@@ -5308,20 +5977,40 @@ def create_app(
 
         # Inference controls (null=auto pattern — only pass if explicitly set)
         chat_kwargs: dict[str, Any] = {}
-        if body.get("effort") is not None:
-            chat_kwargs["effort"] = int(body["effort"])
-        if body.get("temperature") is not None:
-            chat_kwargs["temperature"] = float(body["temperature"])
-        if body.get("top_p") is not None:
-            chat_kwargs["top_p"] = float(body["top_p"])
-        if body.get("repetition_penalty") is not None:
-            chat_kwargs["repetition_penalty"] = float(body["repetition_penalty"])
-        if body.get("max_tokens") is not None:
-            chat_kwargs["max_tokens"] = int(body["max_tokens"])
+        eff_val, e = _parse_int_opt(body, "effort", None, minimum=1, maximum=10)
+        if e is not None:
+            return e
+        if eff_val is not None:
+            chat_kwargs["effort"] = eff_val
+        temp_val, e = _parse_float_opt(body, "temperature", None, minimum=0.0, maximum=2.0)
+        if e is not None:
+            return e
+        if temp_val is not None:
+            chat_kwargs["temperature"] = temp_val
+        top_p_val, e = _parse_float_opt(body, "top_p", None, minimum=0.0, maximum=1.0, gt_zero=True)
+        if e is not None:
+            return e
+        if top_p_val is not None:
+            chat_kwargs["top_p"] = top_p_val
+        rep_val, e = _parse_float_opt(body, "repetition_penalty", None, gt_zero=True)
+        if e is not None:
+            return e
+        if rep_val is not None:
+            chat_kwargs["repetition_penalty"] = rep_val
+        max_tok_val, e = _parse_int_opt(body, "max_tokens", None, minimum=1)
+        if e is not None:
+            return e
+        if max_tok_val is not None:
+            chat_kwargs["max_tokens"] = max(2048, max_tok_val)
+        else:
+            chat_kwargs["max_tokens"] = 4096
         if body.get("model") is not None:
             chat_kwargs["model"] = body["model"]
         if body.get("tool_choice") is not None:
-            chat_kwargs["tool_choice"] = body["tool_choice"]
+            tc = body["tool_choice"]
+            if isinstance(tc, bool) or not isinstance(tc, (str, dict)):
+                return _invalid_payload("tool_choice must be a string or object")
+            chat_kwargs["tool_choice"] = tc
 
         a = await get_agent(agent_name)
         start = time.time()
@@ -5380,18 +6069,37 @@ def create_app(
         token, answer, complete — matching the Genesis/MicroScheduler protocol
         so shell-core's useAitherStream works identically against ADK and Genesis.
         """
-        body = await request.json()
-        message = body.get("message", body.get("content", ""))
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        message, msg_err = _validate_chat_fields(body)
+        if msg_err is not None:
+            return msg_err
+        if not (message or "").strip():
+            raise HTTPException(status_code=400, detail="empty_message")
         session_id = body.get("session_id") or f"adk-{uuid.uuid4().hex[:8]}"
         agent_name = body.get("agent") or body.get("persona")  # same alias as /chat
-        reasoning = body.get("reasoning", False)
+        reasoning, e = _parse_bool_opt(body, "reasoning", False)
+        if e is not None:
+            return e
         mcp_endpoints = body.get("mcp_endpoints")
-        system_additions = body.get("system_additions")
+        if mcp_endpoints is not None and not isinstance(mcp_endpoints, list):
+            return _invalid_payload("mcp_endpoints must be a list")
+        system_additions, e = _parse_str_list_opt(
+            body, "system_additions", allow_empty_items=True
+        )
+        if e is not None:
+            return e
         gateway_allow = turn_gateway_allow(body.get("allowed_gateway_tools"))
 
         return StreamingResponse(
-            _aitheros_stream(get_agent, message, session_id, agent_name, reasoning, mcp_endpoints,
-                             system_additions=system_additions, gateway_allow=gateway_allow),
+            _stream_until_disconnect(
+                request,
+                _aitheros_stream(
+                    get_agent, message, session_id, agent_name, reasoning, mcp_endpoints,
+                    system_additions=system_additions, gateway_allow=gateway_allow,
+                ),
+            ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -5404,8 +6112,12 @@ def create_app(
         Maps the Genesis body shape to the ADK handler so `adk shell`
         and any AitherShell pointing at an ADK server works out of the box.
         """
-        body = await request.json()
-        message = body.get("message", body.get("content", ""))
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        message, msg_err = _validate_chat_fields(body)
+        if msg_err is not None:
+            return msg_err
         session_id = body.get("session_id") or f"adk-{uuid.uuid4().hex[:8]}"
         agent_name = body.get("agent") or body.get("persona")
 
@@ -5417,22 +6129,36 @@ def create_app(
         # 133.8s, ending in a greeting to a question that never reached the model.
         if not (message or "").strip():
             raise HTTPException(status_code=400, detail="empty_message")
-        reasoning = body.get("reasoning", False)
+        reasoning, e = _parse_bool_opt(body, "reasoning", False)
+        if e is not None:
+            return e
+        is_local, e = _parse_bool_opt(body, "is_local", False)
+        if e is not None:
+            return e
         mcp_endpoints = body.get("mcp_endpoints")
+        if mcp_endpoints is not None and not isinstance(mcp_endpoints, list):
+            return _invalid_payload("mcp_endpoints must be a list")
         # Extra SYSTEM content for this turn — the same `system_additions` list
         # genesis honours. AitherShell sends a pack prompt and its live
         # [USER'S SHELL] block (clock, cwd, shell) here. Until 2026-08-23 this
         # handler silently DROPPED the field, so the shell's pack persona and
         # situation reached genesis and never the daemon — the body looked right
         # in every log and changed nothing. Bounded in adk.situation.
-        system_additions = body.get("system_additions")
+        system_additions, e = _parse_str_list_opt(
+            body, "system_additions", allow_empty_items=True
+        )
+        if e is not None:
+            return e
         # `session_context.summary` is the genesis-protocol channel AitherShell
         # uses to replay a resumed transcript ("Conversation so far"). Until
         # 2026-08-23 this handler dropped it too, so every --resume'd or
         # omnibox follow-up line reached the agent cold: the owner typed
         # "what time is it", then "how do you know that?", and got an essay on
         # epistemology. Folded into the system additions, after the caller's.
-        _sc = body.get("session_context") or {}
+        raw_sc = body.get("session_context")
+        if raw_sc is not None and not isinstance(raw_sc, dict):
+            return _invalid_payload("session_context must be an object")
+        _sc = raw_sc or {}
         _summary = str(_sc.get("summary") or "").strip() if isinstance(_sc, dict) else ""
         if _summary:
             # The TAIL, not the head: the block is labelled "most recent last" and a
@@ -5448,31 +6174,41 @@ def create_app(
         # providers). Only forward what the caller actually set + what is valid,
         # so a UI's settings drawer really takes effect instead of being decorative.
         gen_params: dict[str, Any] = {}
-        try:
-            if body.get("temperature") is not None:
-                gen_params["temperature"] = float(body["temperature"])
-            if body.get("max_tokens") is not None:
-                gen_params["max_tokens"] = int(body["max_tokens"])
-        except (TypeError, ValueError):
-            gen_params = {}
+        temp_val, e = _parse_float_opt(body, "temperature", None, minimum=0.0, maximum=2.0)
+        if e is not None:
+            return e
+        if temp_val is not None:
+            gen_params["temperature"] = temp_val
+        max_tok_val, e = _parse_int_opt(body, "max_tokens", None, minimum=1)
+        if e is not None:
+            return e
+        gen_params["max_tokens"] = max(2048, max_tok_val) if max_tok_val is not None else 4096
 
         # The caller's working directory (an awsh session's spawn cwd). Bound for
         # the turn so the built-in tools resolve relative paths there, and named
         # to the model. Until 2026-11-12 the awdk harness accepted a cwd and the
         # turn ran in whatever directory this server was started from.
+        raw_cwd = body.get("cwd")
+        if raw_cwd is not None and not isinstance(raw_cwd, str):
+            return _invalid_payload("cwd must be a string")
         from adk.turn_cwd import usable as _usable_cwd
-        turn_cwd = _usable_cwd(body.get("cwd"))
+        turn_cwd = _usable_cwd(raw_cwd)
         if turn_cwd:
             system_additions = list(system_additions or []) + [
                 f"[SESSION CWD] This session's working directory is {turn_cwd}. "
                 "Relative paths in file, search, git and shell tools resolve there."]
 
         return StreamingResponse(
-            _aitheros_stream(get_agent, message, session_id, agent_name, reasoning,
-                             mcp_endpoints, gen_params=gen_params or None,
-                             system_additions=system_additions,
-                             is_local=bool(body.get("is_local", False)),
-                             cwd=turn_cwd),
+            _stream_until_disconnect(
+                request,
+                _aitheros_stream(
+                    get_agent, message, session_id, agent_name, reasoning,
+                    mcp_endpoints, gen_params=gen_params or None,
+                    system_additions=system_additions,
+                    is_local=is_local,
+                    cwd=turn_cwd,
+                ),
+            ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -5501,13 +6237,21 @@ def create_app(
                      with a typed ``error`` (``interrupted: true``) + ``complete``
                      and the turn journal records the turn as abandoned.
         """
-        body = await request.json()
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
         session_id = body.get("session_id", "")
-        message = body.get("message", "")
-        action = body.get("action", "append")
-
-        if not session_id:
-            return JSONResponse({"ok": False, "error": "session_id required"}, status_code=400)
+        if not isinstance(session_id, str) or not session_id.strip():
+            return _invalid_payload("session_id must be a non-empty string")
+        session_id = session_id.strip()
+        raw_message = body.get("message", "")
+        if not isinstance(raw_message, str):
+            return _invalid_payload("message must be a string")
+        message = raw_message
+        raw_action = body.get("action", "append")
+        if not isinstance(raw_action, str) or not raw_action.strip():
+            return _invalid_payload("action must be a non-empty string")
+        action = raw_action.strip()
 
         if action == "cancel":
             _running = _TURN_TASKS.get(session_id)
@@ -5549,19 +6293,40 @@ def create_app(
         Body: {message, preset?, agents?, rounds?, session_id?, temperature?, max_tokens?}
         Response: SSE with agent_message events per participant + synthesis.
         """
-        body = await request.json()
-        message = body.get("message", "")
-        preset = body.get("preset", "balanced")
-        agents = body.get("agents")
-        rounds = body.get("rounds", 1)
-        session_id = body.get("session_id") or f"aeon-{uuid.uuid4().hex[:8]}"
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        message, e = _opt_str(body, "message")
+        if e is not None:
+            return e
+        if not message:
+            return _invalid_payload("message must be a non-empty string")
+        preset, e = _opt_str(body, "preset")
+        if e is not None:
+            return e
+        preset = preset or "balanced"
+        agents, e = _parse_str_list_opt(body, "agents")
+        if e is not None:
+            return e
+        participants, e = _parse_str_list_opt(body, "participants")
+        if e is not None:
+            return e
+        if agents is None and participants is not None:
+            agents = participants
+        rounds, e = _parse_int_opt(body, "rounds", 1, minimum=1, maximum=20)
+        if e is not None:
+            return e
+        sess_raw, e = _opt_str(body, "session_id")
+        if e is not None:
+            return e
+        session_id = sess_raw or f"aeon-{uuid.uuid4().hex[:8]}"
 
         # NOTE: no per-turn temperature/max_tokens here — AeonSession.chat() runs a
         # multi-agent round and does not thread per-call generation params, so
         # accepting them would be a silent no-op. Omitted deliberately.
 
         return StreamingResponse(
-            _aeon_stream(message, preset, agents, rounds, session_id),
+            _aeon_stream(message, preset, agents, int(rounds or 1), session_id),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -5620,8 +6385,22 @@ def create_app(
         Records the decisions then re-runs the paused turn, streaming the continuation as
         the same SSE trace (``session_start`` → … → ``complete``). 409 if nothing paused."""
         from adk.approval import get_approval_store
-        body = await request.json()
-        decisions = body.get("decisions", []) or []
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        if "decisions" in body and body["decisions"] is not None:
+            raw_decisions = body["decisions"]
+            if not isinstance(raw_decisions, list) or not all(
+                isinstance(d, dict) for d in raw_decisions
+            ):
+                return _invalid_payload("decisions must be a list of objects")
+            for dec in raw_decisions:
+                for k in ("tool_use_id", "tool", "result", "deny_message"):
+                    if k in dec and dec[k] is not None and not isinstance(dec[k], str):
+                        return _invalid_payload(f"decision {k} must be a string")
+            decisions = raw_decisions
+        else:
+            decisions = []
         store = get_approval_store()
         paused = store.get(session_id)
         if not paused:
@@ -5634,7 +6413,10 @@ def create_app(
         message = paused.get("user_message", "")
         agent_name = paused.get("agent")
         return StreamingResponse(
-            _aitheros_stream(get_agent, message, session_id, agent_name, False),
+            _stream_until_disconnect(
+                request,
+                _aitheros_stream(get_agent, message, session_id, agent_name, False),
+            ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -5645,16 +6427,65 @@ def create_app(
 
     @_chat_completions_route
     async def chat_completions(request: Request):
-        body = await request.json()
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        _, msg_err = _validate_chat_fields(body)
+        if msg_err is not None:
+            return msg_err
+        raw_msgs = body.get("messages")
+        if not isinstance(raw_msgs, list) or len(raw_msgs) == 0:
+            return _invalid_payload("messages must be a non-empty list")
+        for m in raw_msgs:
+            role = m.get("role")
+            if not isinstance(role, str) or not role:
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "ok": False,
+                        "error": "invalid_payload",
+                        "message": "each message role must be a non-empty string",
+                    },
+                )
+            m_content = m.get("content")
+            if m_content is not None and not isinstance(m_content, (str, list)):
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "ok": False,
+                        "error": "invalid_payload",
+                        "message": "each message content must be a string or list",
+                    },
+                )
+            if isinstance(m_content, list):
+                blk_err = _validate_content_blocks(m_content)
+                if blk_err is not None:
+                    return blk_err
+        temp_val, e = _parse_float_opt(body, "temperature", None, minimum=0.0, maximum=2.0)
+        if e is not None:
+            return e
+        max_tok_val, e = _parse_int_opt(body, "max_tokens", None, minimum=1)
+        if e is not None:
+            return e
+        stream, e = _parse_bool_opt(body, "stream", False)
+        if e is not None:
+            return e
+        plain, e = _parse_bool_opt(body, "plain", False)
+        if e is not None:
+            return e
         if getattr(request.state, "browser_scope", None):
             # A browser token (scope `node`) gets inference, never the agent loop: the
             # loop runs tools on this machine, and a page token is not that trust.
-            body["plain"] = True
-        messages_raw = body.get("messages", [])
+            plain = True
+        messages_raw = normalize_system_messages(list(raw_msgs or []))
         model = body.get("model")
-        temperature = body.get("temperature", 0.7)
-        max_tokens = body.get("max_tokens", 4096)
-        stream = body.get("stream", False)
+        temperature = temp_val if temp_val is not None else 0.7
+        max_tokens = max_tok_val if max_tok_val is not None else 4096
+        opt_gen: dict[str, Any] = {}
+        if temp_val is not None:
+            opt_gen["temperature"] = temp_val
+        if max_tok_val is not None:
+            opt_gen["max_tokens"] = max_tok_val
 
         a = await get_agent()
 
@@ -5665,30 +6496,65 @@ def create_app(
         # and is the reliable path for casual questions. Agentic paths
         # (Tasks/Build) keep the loop. OpenAI shape on purpose, like the rest
         # of this route.
-        if body.get("plain"):
-            msgs = [Message(role=m["role"], content=m.get("content", ""))
-                    for m in messages_raw]
+        if plain:
+            msgs = normalize_message_objects(
+                [
+                    Message(
+                        role=m["role"],
+                        content=(
+                            m.get("content") if m.get("content") is not None else ""
+                        ),
+                    )
+                    for m in messages_raw
+                ]
+            )
 
             if stream:
                 async def plain_stream():
-                    async for chunk in a.llm.chat_stream(msgs, model=model or None):
-                        if chunk.content:
-                            yield "data: " + json.dumps({
-                                "id": "chatcmpl-plain", "object": "chat.completion.chunk",
-                                "created": int(time.time()), "model": chunk.model or "",
-                                "choices": [{"index": 0, "delta": {"content": chunk.content},
-                                             "finish_reason": None}],
-                            }) + "\n\n"
-                    yield "data: " + json.dumps({
-                        "id": "chatcmpl-plain", "object": "chat.completion.chunk",
-                        "created": int(time.time()), "model": "",
+                    llm_stream = None
+                    try:
+                        llm_stream = a.llm.chat_stream(
+                            msgs, model=model or None, **opt_gen
+                        )
+                        async for chunk in llm_stream:
+                            if chunk.content:
+                                payload = {
+                                    "id": "chatcmpl-plain",
+                                    "object": "chat.completion.chunk",
+                                    "created": int(time.time()),
+                                    "model": chunk.model or "",
+                                    "choices": [{
+                                        "index": 0,
+                                        "delta": {"content": chunk.content},
+                                        "finish_reason": None,
+                                    }],
+                                }
+                                yield "data: " + json.dumps(payload) + "\n\n"
+                    finally:
+                        aclose = getattr(llm_stream, "aclose", None)
+                        if aclose is not None:
+                            await aclose()
+                    stop_payload = {
+                        "id": "chatcmpl-plain",
+                        "object": "chat.completion.chunk",
+                        "created": int(time.time()),
+                        "model": "",
                         "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-                    }) + "\n\n"
+                    }
+                    yield "data: " + json.dumps(stop_payload) + "\n\n"
                     yield "data: [DONE]\n\n"
 
-                return StreamingResponse(plain_stream(), media_type="text/event-stream")
+                return StreamingResponse(
+                    _stream_until_disconnect(request, plain_stream()),
+                    media_type="text/event-stream",
+                )
 
-            resp = await a.llm.chat(msgs, model=model or None)
+            resp = await _run_until_disconnect(
+                request,
+                a.llm.chat(msgs, model=model or None, **opt_gen),
+            )
+            if resp is _CLIENT_DISCONNECTED:
+                return Response(status_code=499)
             return {
                 "id": "chatcmpl-plain",
                 "object": "chat.completion",
@@ -5703,23 +6569,37 @@ def create_app(
             }
 
         # Convert to Message objects
-        messages = [Message(role=m["role"], content=m.get("content", "")) for m in messages_raw]
+        messages = normalize_message_objects(
+            [
+                Message(
+                    role=m["role"],
+                    content=(m.get("content") if m.get("content") is not None else ""),
+                )
+                for m in messages_raw
+            ]
+        )
 
         if stream:
             # Extract last user message for agent.chat_stream()
             last_user_msg = ""
             history_for_stream = []
             for m in messages_raw:
+                flat_content = _flatten_content_to_text(m.get("content"))
                 if m.get("role") == "user":
-                    last_user_msg = m.get("content", "")
+                    last_user_msg = flat_content
                 if m.get("role") in ("user", "assistant"):
-                    history_for_stream.append({"role": m["role"], "content": m.get("content", "")})
+                    history_for_stream.append({"role": m["role"], "content": flat_content})
             # Remove last user message from history (chat_stream takes it separately)
             if history_for_stream and history_for_stream[-1]["role"] == "user":
                 history_for_stream = history_for_stream[:-1]
 
             return StreamingResponse(
-                _stream_agent_response(a, last_user_msg, history_for_stream, model),
+                _stream_until_disconnect(
+                    request,
+                    _stream_agent_response(
+                        a, last_user_msg, history_for_stream, model, **opt_gen
+                    ),
+                ),
                 media_type="text/event-stream",
             )
 
@@ -5732,16 +6612,36 @@ def create_app(
         # act on. `x_tool_calls` is the envelope's only honest tell ("a fabricated
         # URL and a fetched one are the same string shape").
         last_user = ""
+        history_for_chat: list[dict[str, Any]] = []
         for m in messages_raw:
-            if m.get("role") == "user":
-                last_user = str(m.get("content") or "")
+            role = m.get("role")
+            content = _flatten_content_to_text(m.get("content"))
+            if role == "user":
+                last_user = content
+            if role in ("user", "assistant"):
+                history_for_chat.append({"role": role, "content": content})
+        if history_for_chat and history_for_chat[-1]["role"] == "user":
+            history_for_chat = history_for_chat[:-1]
+
         if last_user:
-            resp = await a.chat(last_user)
+            chat_kw: dict[str, Any] = dict(opt_gen)
+            if history_for_chat:
+                chat_kw["history"] = history_for_chat
+            if model:
+                chat_kw["model"] = model
+            resp = await _run_until_disconnect(request, a.chat(last_user, **chat_kw))
+            if resp is _CLIENT_DISCONNECTED:
+                return Response(status_code=499)
             x_tool_calls = list(getattr(resp, "tool_calls_made", None) or [])
         else:
-            resp = await a.llm.chat(
-                messages, model=model, temperature=temperature, max_tokens=max_tokens
+            resp = await _run_until_disconnect(
+                request,
+                a.llm.chat(
+                    messages, model=model, temperature=temperature, max_tokens=max_tokens
+                ),
             )
+            if resp is _CLIENT_DISCONNECTED:
+                return Response(status_code=499)
             x_tool_calls = []
 
         return {
@@ -5902,11 +6802,12 @@ def create_app(
         }
 
     async def _generate_via_comfy(prompt: str, width: int, height: int,
-                                  budget: float, req: dict):
+                                  budget: float, req: dict,
+                                  steps: int = 24, cfg: float = 7.0,
+                                  seed: int | None = None):
         """Drive ComfyUI directly. Returns {"images": [...]} or a JSONResponse error."""
-        steps = int((req or {}).get("steps") or 24)
-        cfg = float((req or {}).get("cfg") or 7.0)
-        seed = int((req or {}).get("seed") or int(time.time() * 1000) % 2**31)
+        if seed is None:
+            seed = int(time.time() * 1000) % 2**31
         async with httpx.AsyncClient(verify=ssl_context(True), timeout=30.0) as client:
             ckpt = await _comfy_checkpoint(client, str((req or {}).get("checkpoint") or ""))
             wf = _comfy_workflow(ckpt, prompt, width, height, steps, cfg, seed)
@@ -5957,7 +6858,7 @@ def create_app(
             "hint": "the run is still queued in ComfyUI; it is not lost"})
 
     @app.post("/v1/generate")
-    async def generate_image_endpoint(req: dict):
+    async def generate_image_endpoint(request: Request):
         """Generate an image on the USER'S OWN hardware, for a browser that cannot.
 
         WHY THIS LIVES HERE and not in media-forge. The browser tool's contract is
@@ -5986,17 +6887,51 @@ def create_app(
         path works while the API path did not. The gobbonet image mod accepts a
         loopback URL for exactly this reason.
         """
-        prompt = str((req or {}).get("prompt") or "").strip()
+        req, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        prompt, e = _opt_str(req, "prompt")
+        if e is not None:
+            return e
         if not prompt:
             return JSONResponse(status_code=400,
                                 content={"error": "prompt is required"})
-        width = int((req or {}).get("width") or 1024)
-        height = int((req or {}).get("height") or 1024)
+        width, e = _parse_int_opt(req, "width", 1024, minimum=1, maximum=8192)
+        if e is not None:
+            return e
+        height, e = _parse_int_opt(req, "height", 1024, minimum=1, maximum=8192)
+        if e is not None:
+            return e
         # `fast` unless asked otherwise: this is a browser waiting on a person, and the
         # difference between presets here is minutes.
-        preset = str((req or {}).get("preset") or "fast")
-        style = str((req or {}).get("style") or "photoreal")
-        budget = float((req or {}).get("timeout") or 600)
+        preset, e = _opt_str(req, "preset")
+        if e is not None:
+            return e
+        preset = preset or "fast"
+        style, e = _opt_str(req, "style")
+        if e is not None:
+            return e
+        style = style or "photoreal"
+        _, e = _opt_str(req, "checkpoint")
+        if e is not None:
+            return e
+        budget, e = _parse_float_opt(req, "timeout", 600.0, gt_zero=True)
+        if e is not None:
+            return e
+        steps, e = _parse_int_opt(req, "steps", 24, minimum=1, maximum=200)
+        if e is not None:
+            return e
+        cfg, e = _parse_float_opt(req, "cfg", 7.0, minimum=0.0, maximum=50.0)
+        if e is not None:
+            return e
+        seed, e = _parse_int_opt(req, "seed", None, minimum=0)
+        if e is not None:
+            return e
+        width = int(width or 1024)
+        height = int(height or 1024)
+        budget = float(budget or 600.0)
+        steps = int(steps or 24)
+        cfg = float(cfg if cfg is not None else 7.0)
 
         body = {"prompt": prompt, "style": style, "count": 1, "width": width,
                 "height": height, "preset": preset, "timeout": int(budget)}
@@ -6059,7 +6994,9 @@ def create_app(
             # user was never told to install.
             pass
         try:
-            return await _generate_via_comfy(prompt, width, height, budget, req)
+            return await _generate_via_comfy(
+                prompt, width, height, budget, req, steps=steps, cfg=cfg, seed=seed
+            )
         except (httpx.HTTPError, RuntimeError, KeyError) as e:
             return JSONResponse(status_code=503, content={
                 "error": "no local image backend answered",
@@ -6156,7 +7093,17 @@ def create_app(
             from adk.a2a import A2AServer
 
             a = _state.get("agent")
-            base_url = f"http://localhost:{config.server_port}"
+            overlay_ip = ""
+            try:
+                from adk.mesh_discovery import detect_tailnet_overlay_ip
+                overlay_ip = detect_tailnet_overlay_ip()
+            except Exception:  # noqa: BLE001
+                overlay_ip = ""
+            base_url = (
+                f"http://{overlay_ip}:{config.server_port}"
+                if overlay_ip
+                else f"http://localhost:{config.server_port}"
+            )
 
             a2a = A2AServer(
                 agent=a,
@@ -6287,12 +7234,18 @@ def create_app(
         if not api_key:
             logger.debug("Fleet endpoint registration skipped (no API key)")
             return
-        # Determine reach mode and invoke_url (tunnel vs mesh overlay)
+        # Determine reach mode and invoke_url (prefer live Tailnet mesh IP over tunnel)
         reach_mode = "tunnel"
         invoke_url = os.getenv("AITHER_INVOKE_URL", "")
         if not invoke_url:
-            # Check for mesh mode (overlay IP registration)
+            # Check for mesh mode (explicit env var or live Tailnet overlay IP)
             mesh_overlay_ip = os.getenv("AITHER_MESH_OVERLAY_IP", "").strip()
+            if not mesh_overlay_ip:
+                try:
+                    from adk.mesh_discovery import detect_tailnet_overlay_ip
+                    mesh_overlay_ip = detect_tailnet_overlay_ip()
+                except Exception:  # noqa: BLE001
+                    mesh_overlay_ip = ""
             if mesh_overlay_ip:
                 reach_mode = "mesh"
                 invoke_url = f"http://{mesh_overlay_ip}:{config.server_port}"
@@ -7345,9 +8298,23 @@ def create_app(
         try:
             # Wait for join message with nick
             init_data = await asyncio.wait_for(websocket.receive_json(), timeout=10)
+            if not isinstance(init_data, dict):
+                await websocket.close(code=1008, reason="join payload must be an object")
+                return
             if init_data.get("type") == "join":
-                nick = init_data.get("nick", nick)
-                channel = init_data.get("channel", "#general")
+                raw_nick = init_data.get("nick")
+                raw_ch = init_data.get("channel")
+                if raw_nick is not None and not isinstance(raw_nick, str):
+                    await websocket.close(code=1008, reason="nick must be a string")
+                    return
+                if raw_ch is not None and not isinstance(raw_ch, str):
+                    await websocket.close(code=1008, reason="channel must be a string")
+                    return
+                if isinstance(raw_nick, str) and raw_nick.strip():
+                    nick = raw_nick.strip()
+                channel = (
+                    raw_ch.strip() if isinstance(raw_ch, str) and raw_ch.strip() else "#general"
+                )
             else:
                 channel = "#general"
 
@@ -7361,13 +8328,18 @@ def create_app(
             # Message loop
             while True:
                 data = await websocket.receive_json()
+                if not isinstance(data, dict):
+                    await websocket.send_json(
+                        {"type": "error", "error": "message payload must be an object"}
+                    )
+                    continue
                 await chat.handle_ws_message(nick, data)
 
         except WebSocketDisconnect:
             pass
         except asyncio.TimeoutError:
             pass
-        except (RuntimeError, OSError, ConnectionError) as exc:
+        except (RuntimeError, OSError, ConnectionError, ValueError) as exc:
             logger.debug("WebSocket chat error: %s", exc)
         finally:
             chat.disconnect_ws(nick)
@@ -7411,11 +8383,19 @@ def create_app(
         chat = _state.get("chat_relay")
         if not chat:
             return JSONResponse({"error": "Chat relay not initialized"}, status_code=503)
-        body = await request.json()
-        nick = body.get("nick", body.get("from", "api"))
-        content = body.get("content", body.get("message", ""))
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        nick, e = _str_opt(body, "nick", "from", strip=True)
+        if e is not None:
+            return e
+        if not nick:
+            nick = "api"
+        content, e = _str_opt(body, "content", "message")
+        if e is not None:
+            return e
         if not content:
-            return JSONResponse({"error": "content is required"}, status_code=400)
+            return _invalid_payload("content is required")
 
         ch = f"#{channel}" if not channel.startswith("#") else channel
         msg = chat.post(ch, nick, content)
@@ -7458,15 +8438,48 @@ def create_app(
         mail = _state.get("mail_relay")
         if not mail:
             return JSONResponse({"error": "Mail relay not initialized"}, status_code=503)
-        body = await request.json()
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        to, e = _str_opt(body, "to", strip=True)
+        if e is not None:
+            return e
+        subject, e = _str_opt(body, "subject")
+        if e is not None:
+            return e
+        mail_body, e = _str_opt(body, "body")
+        if e is not None:
+            return e
+        html, e = _str_opt(body, "html")
+        if e is not None:
+            return e
+        from_addr, e = _str_opt(body, "from", strip=True)
+        if e is not None:
+            return e
+        agent_name, e = _str_opt(body, "agent", strip=True)
+        if e is not None:
+            return e
+        attachments = body.get("attachments")
+        if attachments is not None:
+            if not isinstance(attachments, list):
+                return _invalid_payload("attachments must be a list of objects")
+            for att in attachments:
+                if not isinstance(att, dict):
+                    return _invalid_payload("each attachment must be an object")
+                for ak in ("filename", "content_base64", "mime_type"):
+                    if ak in att and att[ak] is not None and not isinstance(att[ak], str):
+                        return _invalid_payload(f"attachment {ak} must be a string")
+                mt = att.get("mime_type")
+                if isinstance(mt, str) and mt and "/" not in mt:
+                    return _invalid_payload("attachment mime_type must be type/subtype")
         result = await mail.send(
-            to=body.get("to", ""),
-            subject=body.get("subject", ""),
-            body=body.get("body", ""),
-            html=body.get("html", ""),
-            from_addr=body.get("from", ""),
-            agent=body.get("agent", ""),
-            attachments=body.get("attachments"),
+            to=to,
+            subject=subject,
+            body=mail_body,
+            html=html,
+            from_addr=from_addr,
+            agent=agent_name,
+            attachments=attachments,
         )
         return result
 
@@ -7503,8 +8516,31 @@ def create_app(
         mail = _state.get("mail_relay")
         if not mail:
             return JSONResponse({"error": "Mail relay not initialized"}, status_code=503)
-        body = await request.json()
-        mail.configure(**body)
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        unknown = [k for k in body if k not in _MAIL_CONFIG_KEYS]
+        if unknown:
+            bad_keys = ", ".join(sorted(str(k) for k in unknown))
+            return _invalid_payload(f"unknown mail config field(s): {bad_keys}")
+        cfg_kwargs: dict[str, Any] = {}
+        for sk in ("host", "username", "password", "from_addr", "provider"):
+            if sk in body and body[sk] is not None:
+                if not isinstance(body[sk], str):
+                    return _invalid_payload(f"{sk} must be a string")
+                cfg_kwargs[sk] = body[sk]
+        port_val, e = _parse_int_opt(body, "port", None, minimum=1, maximum=65535)
+        if e is not None:
+            return e
+        if port_val is not None:
+            cfg_kwargs["port"] = port_val
+        for bk in ("use_tls", "use_ssl"):
+            if bk in body and body[bk] is not None:
+                bval, e = _parse_bool_opt(body, bk, False)
+                if e is not None:
+                    return e
+                cfg_kwargs[bk] = bval
+        mail.configure(**cfg_kwargs)
         return {"ok": True, "config": mail.get_config()}
 
     @app.get("/mail/config")
@@ -7527,12 +8563,28 @@ def create_app(
         mail = _state.get("mail_relay")
         if not mail:
             return JSONResponse({"error": "Mail relay not initialized"}, status_code=503)
-        body = await request.json()
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        username, e = _str_opt(body, "username", strip=True)
+        if e is not None:
+            return e
+        if not username:
+            return _invalid_payload("username is required")
+        email_address, e = _str_opt(body, "email_address", strip=True)
+        if e is not None:
+            return e
+        display_name, e = _str_opt(body, "display_name")
+        if e is not None:
+            return e
+        domain, e = _str_opt(body, "domain", strip=True)
+        if e is not None:
+            return e
         return mail.provision_mailbox(
-            username=body.get("username", ""),
-            email_address=body.get("email_address", ""),
-            display_name=body.get("display_name", ""),
-            domain=body.get("domain", ""),
+            username=username,
+            email_address=email_address,
+            display_name=display_name,
+            domain=domain,
         )
 
     @app.get("/mail/mailboxes")
@@ -7618,12 +8670,24 @@ def create_app(
         relay = _state.get("relay")
         if not relay:
             return JSONResponse({"error": "Not connected to AitherNet"}, status_code=503)
-        body = await request.json()
-        to_node = body.get("to_node", "")
-        msg_type = body.get("msg_type", "chat")
-        payload = body.get("payload", {})
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        to_node, e = _str_opt(body, "to_node", strip=True)
+        if e is not None:
+            return e
         if not to_node:
-            return JSONResponse({"error": "to_node is required"}, status_code=400)
+            return _invalid_payload("to_node is required")
+        msg_type, e = _str_opt(body, "msg_type", strip=True)
+        if e is not None:
+            return e
+        if not msg_type:
+            msg_type = "chat"
+        payload = body.get("payload")
+        if payload is None:
+            payload = {}
+        elif not isinstance(payload, dict):
+            return _invalid_payload("payload must be an object")
         ok = await relay.send(to_node, msg_type, payload)
         return {"ok": ok, "relayed_to": to_node, "msg_type": msg_type}
 
@@ -7685,13 +8749,13 @@ def create_app(
                 prov = OpenAIProvider(base_url=base, default_model=ref.model or "")
                 got = False
                 async for chunk in prov.chat_stream([Message(role="user", content=message)],
-                                                    max_tokens=1024):
+                                                    max_tokens=4096):
                     text = getattr(chunk, "content", "") or ""
                     if text:
                         got = True
                         yield f"data: {json.dumps({'type': 'token', 't': text})}\n\n"
                 if not got:
-                    resp = await prov.chat([Message(role="user", content=message)], max_tokens=1024)
+                    resp = await prov.chat([Message(role="user", content=message)], max_tokens=4096)
                     yield f"data: {json.dumps({'type': 'answer', 'answer': getattr(resp, 'content', '') or ''})}\n\n"
             elif ref.chat_protocol == "aitheros":
                 from adk.aitheros_chat import chat as _aitheros_chat
@@ -7713,6 +8777,14 @@ def create_app(
         """Proxy a streaming chat to the named mesh agent — it replies on its OWN
         inference. Auth-gated (server bearer); the remote agent's URL/creds stay
         server-side."""
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        message, e = _str_opt(body, "message", "content")
+        if e is not None:
+            return e
+        if not message:
+            return _invalid_payload("message is required")
         from adk.mesh_discovery import resolve_agent
         ref = await resolve_agent(name)
         if ref is None or not ref.invoke_url:
@@ -7721,8 +8793,6 @@ def create_app(
         if not _is_safe_proxy_url(ref.invoke_url):
             logger.warning("mesh chat proxy: refusing unsafe invoke_url for %s", name)
             return JSONResponse({"error": "agent has an unsafe invoke_url"}, status_code=502)
-        body = await request.json()
-        message = body.get("message", body.get("content", ""))
         return StreamingResponse(
             _proxy_agent_stream(ref, message),
             media_type="text/event-stream",
@@ -7793,12 +8863,22 @@ def create_app(
         relay = _state.get("relay")
         if not relay:
             return JSONResponse({"error": "Not connected to AitherNet"}, status_code=503)
-        body = await request.json()
-        node_id = body.get("node_id", "")
-        tool_name = body.get("name", body.get("tool", ""))
-        arguments = body.get("arguments", {})
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        node_id, e = _str_opt(body, "node_id", strip=True)
+        if e is not None:
+            return e
+        tool_name, e = _str_opt(body, "name", "tool", strip=True)
+        if e is not None:
+            return e
         if not node_id or not tool_name:
-            return JSONResponse({"error": "node_id and name are required"}, status_code=400)
+            return _invalid_payload("node_id and name are required")
+        arguments = body.get("arguments")
+        if arguments is None:
+            arguments = {}
+        elif not isinstance(arguments, dict):
+            return _invalid_payload("arguments must be an object")
         result = await relay.call_remote_tool(node_id, tool_name, arguments)
         return result
 
@@ -7820,12 +8900,20 @@ def create_app(
         relay = _state.get("relay")
         if not relay:
             return JSONResponse({"error": "Not connected to AitherNet"}, status_code=503)
-        body = await request.json()
-        agent_name = body.get("agent", "")
-        message = body.get("message", body.get("content", ""))
-        target_node = body.get("node_id", "")
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        agent_name, e = _str_opt(body, "agent", strip=True)
+        if e is not None:
+            return e
+        message, e = _str_opt(body, "message", "content")
+        if e is not None:
+            return e
+        target_node, e = _str_opt(body, "node_id", strip=True)
+        if e is not None:
+            return e
         if not agent_name or not message:
-            return JSONResponse({"error": "agent and message are required"}, status_code=400)
+            return _invalid_payload("agent and message are required")
         result = await relay.call_remote_agent(agent_name, message, target_node=target_node)
         return result
 
@@ -7848,16 +8936,32 @@ def create_app(
         """Multi-agent group chat. Creates or reuses an AeonSession."""
         from adk.aeon import AeonSession, AEON_PRESETS
 
-        body = await request.json()
-        message = body.get("message", "")
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        message, e = _opt_str(body, "message")
+        if e is not None:
+            return e
         if not message:
             return JSONResponse({"error": "message is required"}, status_code=400)
 
-        session_id = body.get("session_id")
-        preset = body.get("preset", "balanced")
-        participants = body.get("participants")
-        rounds = body.get("rounds", 1)
-        synthesize = body.get("synthesize", True)
+        session_id, e = _opt_str(body, "session_id")
+        if e is not None:
+            return e
+        session_id = session_id or None
+        preset, e = _opt_str(body, "preset")
+        if e is not None:
+            return e
+        preset = preset or "balanced"
+        participants, e = _parse_str_list_opt(body, "participants")
+        if e is not None:
+            return e
+        rounds, e = _parse_int_opt(body, "rounds", 1, minimum=1, maximum=20)
+        if e is not None:
+            return e
+        synthesize, e = _parse_bool_opt(body, "synthesize", True)
+        if e is not None:
+            return e
 
         # Reuse existing session or create new
         sessions = _state["aeon_sessions"]
@@ -7867,7 +8971,7 @@ def create_app(
             session = AeonSession(
                 participants=participants,
                 preset=preset,
-                rounds=rounds,
+                rounds=int(rounds or 1),
                 synthesize=synthesize,
                 config=config,
             )
@@ -7905,6 +9009,42 @@ def create_app(
             "total_messages": len(session.history),
         }
 
+    @app.get("/config/live")
+    async def config_live(request: Request):
+        """What AitherShell's ``/config`` prints: the daemon's live turn configuration.
+
+        Daemon URL, the model alias and what it LAST resolved to (real model + backend),
+        thinking mode, auto-effort, priority lane, loaded tools and the per-turn hooks.
+        """
+        from adk import turn_lane as _tl
+        a = await get_agent()
+        try:
+            names = [t.name for t in a._tools.list_tools()]
+        except Exception:  # noqa: BLE001 -- the rest of the report still stands
+            names = []
+        hooks = [
+            {"name": "safety.input_check", "on": getattr(a, "_safety", None) is not None},
+            {"name": "crystal.recall", "on": getattr(a, "crystal", None) is not None},
+            {"name": "typed_memory.recall", "on": bool(getattr(a, "_typed", None))},
+            {"name": "auto_neurons", "on": getattr(a, "_auto_neurons", None) is not None},
+            {"name": "supervisor", "on": os.environ.get("AITHER_ADK_SUPERVISOR", "1")
+             not in ("0", "false", "False")},
+            {"name": "turn_control.escalation", "on": True},
+            {"name": "strata.ingest", "on": True},
+        ]
+        base = ""
+        try:
+            base = getattr(await a.llm.get_provider(), "base_url", "") or ""
+        except Exception:  # noqa: BLE001
+            pass
+        return _tl.config_live_payload(
+            daemon_url=str(request.base_url).rstrip("/"),
+            identity=a.name,
+            model_alias=str(getattr(a.llm, "model", "") or ""),
+            last_route=_LAST_ROUTE, tool_names=names, hooks=hooks,
+            version=__version__, inference_url=base,
+            fast_model=_tl.fast_turn_model(base))
+
     # ─── Slash-command manifest for AitherShell auto-discovery ───
 
     @app.get("/slash-commands")
@@ -7934,10 +9074,19 @@ def create_app(
         """
         import asyncio
         import subprocess
+        import sys
 
-        body = await request.json()
-        command = body.get("command", "")
-        args = body.get("args", [])
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        command, cmd_err = _opt_str(body, "command")
+        if cmd_err is not None:
+            return cmd_err
+        args = body.get("args")
+        if args is None:
+            args = []
+        if not isinstance(args, list):
+            return JSONResponse({"error": "args must be a list"}, status_code=400)
 
         if not command:
             return JSONResponse({"error": "command is required"}, status_code=400)
@@ -7951,7 +9100,7 @@ def create_app(
                 status_code=400,
             )
 
-        cmd = ["python", "-m", "adk.cli", command] + [str(a) for a in args]
+        cmd = [sys.executable, "-m", "adk.cli", command] + [str(a) for a in args]
         try:
             result = await asyncio.to_thread(
                 subprocess.run, cmd,
@@ -8255,10 +9404,22 @@ class _TurnRouting:
 
 async def _classify_turn(agent, message: str, session_id: str):
     """``agent.classify_intent`` within ``ADK_INTENT_TIMEOUT_S``; None when it cannot."""
+    # Keyword first: a short non-agentic line ("hi", "what time is it?") is classified in
+    # microseconds. Sending it to the LLM classifier instead cost 2-6 s on EVERY greeting
+    # (measured 2026-12-05, behind the same router ladder as the turn itself) before the
+    # turn had even started, and a classifier timeout left the turn with no verdict.
     try:
-        timeout = float(os.environ.get("ADK_INTENT_TIMEOUT_S", "6"))
+        from adk.intent import keyword_intent
+        kw = keyword_intent(message or "")
+        if not kw.agentic and len((message or "").strip()) < 280:
+            return kw
+    except Exception:  # noqa: BLE001 -- fall through to the LLM classifier
+        pass
+    try:
+        _fast_intent = os.environ.get("ADK_DAEMON_FAST_FAILOVER", "").strip().lower() in ("1", "true", "yes", "on")
+        timeout = float(os.environ.get("ADK_INTENT_TIMEOUT_S", "2.5" if _fast_intent else "6"))
     except ValueError:
-        timeout = 6.0
+        timeout = 2.5
     try:
         hist = await agent.memory.get_history(session_id, limit=6)
         return await asyncio.wait_for(agent.classify_intent(message, history=hist),
@@ -8379,6 +9540,10 @@ def _tool_result_ok(result) -> bool:
 #: ``POST /chat/steer {action: "cancel"}`` cancels.
 _TURN_TASKS: "dict[str, asyncio.Future]" = {}
 
+#: The most recent turn's ``route`` (alias -> real model/backend). ``GET /config/live``
+#: reports it so a shell can show what ``aither-orchestrator`` currently resolves to.
+_LAST_ROUTE: dict = {}
+
 
 async def _aitheros_stream(
     get_agent_fn, message: str, session_id: str, agent_name: str | None, reasoning: bool,
@@ -8405,6 +9570,10 @@ async def _aitheros_stream(
     # This turn's gateway tool whitelist. Set unconditionally (None clears it) so a
     # restriction can never leak from one turn into the next on a reused context.
     _TURN_GATEWAY_ALLOW.set(gateway_allow)
+    _sup_task: Optional[asyncio.Task] = None
+    _routing_task: Optional[asyncio.Future] = None
+    _turn_task: Optional[asyncio.Future] = None
+    _no_tools_stream = None
     try:
         # Only a local client's flag is passed on, so a get_agent written against the
         # one-argument form keeps working for every other caller.
@@ -8422,7 +9591,6 @@ async def _aitheros_stream(
         # disables. The daemon has no ReasoningSession of its own, so the supervisor
         # steers through queue_steering_message — the same channel POST /chat/steer
         # uses, and the one stream_react now drains (see _drain_steering below).
-        _sup_task: Optional[asyncio.Task] = None
         _sup_sess = None
         _sup = None
         if os.environ.get("AITHER_ADK_SUPERVISOR", "1") not in ("0", "false", "False"):
@@ -8570,6 +9738,7 @@ async def _aitheros_stream(
                                                 _FAIL_OPEN_STEPS)
                     if _sup is not None:
                         _sup.drift_steps = max(2, _routing.max_steps - 2)
+                    _sr_kw = {"max_tokens": int(_gp["max_tokens"])} if "max_tokens" in _gp else {}
                     return await agent.stream_react(
                         message,
                         on_event=_on_stream_event,
@@ -8579,6 +9748,7 @@ async def _aitheros_stream(
                         steering=_drain_steering,
                         decision=_routing.decision,
                         effort=_routing.effort,
+                        **_sr_kw,
                     )
                 finally:
                     unregister_steering_queue(session_id)
@@ -8600,6 +9770,14 @@ async def _aitheros_stream(
             # non-thinking event or the turn's end arrives.
             _think_buf = ""
             _think_cap = 4000
+            _streamed_parts: list[str] = []
+            # What the turn is doing right now, for the heartbeat (a quiet 2 s must still
+            # say WHAT it is waiting on) and the last `route` for the terminal event.
+            _live = {"phase": "routing", "detail": "classifying intent", "tokens": 0}
+            _route_seen: dict = {}
+            yield ("event: phase\ndata: " + json.dumps(
+                {"type": "phase", "phase": "routing", "detail": "classifying intent",
+                 "tokens": 0, "elapsed_ms": int((time.time() - start) * 1000)}) + "\n\n")
 
             def _think_event(buf: str) -> str:
                 return (f"event: thinking\ndata: "
@@ -8609,7 +9787,11 @@ async def _aitheros_stream(
                 try:
                     ev = await asyncio.wait_for(_q.get(), timeout=2.0)
                 except asyncio.TimeoutError:
-                    _hb = {'type': 'heartbeat', 'elapsed_ms': int((time.time() - start) * 1000)}
+                    _hb = {'type': 'heartbeat', 'elapsed_ms': int((time.time() - start) * 1000),
+                           'phase': _live["phase"], 'detail': _live["detail"],
+                           'tokens': _live["tokens"]}
+                    if _route_seen.get("served_by"):
+                        _hb['served_by'] = _route_seen["served_by"]
                     yield f"event: heartbeat\ndata: {json.dumps(_hb)}\n\n"
                     continue
                 if ev is _done:
@@ -8633,7 +9815,23 @@ async def _aitheros_stream(
                 elif ev_type == "token":
                     text = ev.get("text", "")
                     if text:
+                        _streamed_parts.append(str(text))
                         yield f"event: token\ndata: {json.dumps({'type': 'token', 't': text})}\n\n"
+                elif ev_type == "phase":
+                    # Live in-between activity: routing -> recalling -> prompting ->
+                    # waiting_model -> thinking -> tool -> streaming.
+                    _live.update(phase=str(ev.get("phase", "")), detail=str(ev.get("detail", "")),
+                                 tokens=int(ev.get("tokens", 0) or 0))
+                    yield ("event: phase\ndata: " + json.dumps(
+                        {'type': 'phase', 'phase': _live["phase"], 'detail': _live["detail"],
+                         'tokens': _live["tokens"], 'elapsed_ms': ev.get("elapsed_ms", 0)})
+                        + "\n\n")
+                elif ev_type == "route":
+                    # The REAL answering model + backend, not the alias that was asked.
+                    _route_seen = {k: v for k, v in ev.items()}
+                    _LAST_ROUTE.update(_route_seen)
+                    _LAST_ROUTE["at"] = time.time()
+                    yield "event: route\ndata: " + json.dumps(_route_seen) + "\n\n"
                 elif ev_type in ("crystal", "intent", "effort"):
                     # Context assembly and routing, visible: what memory the turn
                     # started from and which intent drove the tool menu. Rendered by
@@ -8694,7 +9892,11 @@ async def _aitheros_stream(
 
             # Let a mid-flight reasoner steer land, then stop watching — the
             # stream is ending and nothing will drain new steers after it.
-            if _sup_task is not None:
+            if _sup_task is not None and not tool_calls_for_kg:
+                # No tool ran, so there is no loop to escalate: stop the watcher now
+                # instead of waiting out its 0.5 s tick on a one-shot answer.
+                _sup_task.cancel()
+            elif _sup_task is not None:
                 try:
                     await asyncio.wait_for(_sup_task, timeout=2.0)
                 except asyncio.TimeoutError:
@@ -8708,8 +9910,12 @@ async def _aitheros_stream(
                 if isinstance(_late, dict) and _late.get("type") == "supervision":
                     yield _control_frame(_late)
 
-            # No silent empty answers: an empty completion must surface as a typed
-            # error, not a blank answer that reads as "the model said nothing".
+            # No silent empty answers: if tokens already streamed to the client,
+            # recover resp.content from them before declaring an empty completion.
+            if not (resp.content or "").strip() and _streamed_parts:
+                _recovered = "".join(_streamed_parts).strip()
+                if _recovered:
+                    resp.content = _recovered
             if not (resp.content or "").strip():
                 logger.warning("AitherOS stream: empty completion from %s (model %s)",
                                agent.name, model_name)
@@ -8724,7 +9930,8 @@ async def _aitheros_stream(
             yield f"event: answer\ndata: {json.dumps({'type': 'answer', 'answer': resp.content})}\n\n"
 
             duration_ms = int((time.time() - start) * 1000)
-            yield f"event: complete\ndata: {json.dumps({'type': 'complete', 'duration_ms': duration_ms, 'tokens_used': resp.tokens_used, 'model': resp.model, 'session_id': session_id})}\n\n"
+            _done_model = _route_seen.get("served_by") or resp.model
+            yield f"event: complete\ndata: {json.dumps({'type': 'complete', 'duration_ms': duration_ms, 'tokens_used': resp.tokens_used, 'model': _done_model, 'session_id': session_id, 'route': _route_seen or None, 'served_by': _route_seen.get('served_by'), 'ttft_ms': _route_seen.get('ttft_ms')})}\n\n"
 
             # Fire-and-forget Strata + Chronicle
             asyncio.ensure_future(_strata_ingest_bg(
@@ -8738,8 +9945,11 @@ async def _aitheros_stream(
         # Streaming path — no tools
         full_content = ""
         token_count = 0
-        async for chunk in agent.chat_stream(message, session_id=session_id,
-                                             system_additions=system_additions, **_gp):
+        _no_tools_stream = agent.chat_stream(
+            message, session_id=session_id,
+            system_additions=system_additions, **_gp,
+        )
+        async for chunk in _no_tools_stream:
             if chunk:
                 full_content += chunk
                 token_count += 1
@@ -8778,6 +9988,23 @@ async def _aitheros_stream(
         yield f"event: error\ndata: {json.dumps({'type': 'error', 'error': str(exc)})}\n\n"
         duration_ms = int((time.time() - start) * 1000)
         yield f"event: complete\ndata: {json.dumps({'type': 'complete', 'duration_ms': duration_ms})}\n\n"
+    finally:
+        if _no_tools_stream is not None:
+            _aclose = getattr(_no_tools_stream, "aclose", None)
+            if _aclose is not None:
+                with suppress(asyncio.CancelledError, Exception):
+                    await _aclose()
+        _pending = [
+            _t
+            for _t in (_turn_task, _routing_task, _sup_task)
+            if _t is not None and not _t.done()
+        ]
+        for _t in _pending:
+            _t.cancel()
+        if _pending:
+            _cleanup_fut = asyncio.gather(*_pending, return_exceptions=True)
+            with suppress(asyncio.CancelledError):
+                await asyncio.shield(_cleanup_fut)
 
 
 async def _aeon_stream(message: str, preset: str, agents: list[str] | None,
@@ -8829,7 +10056,9 @@ async def _aeon_stream(message: str, preset: str, agents: list[str] | None,
         yield f"event: complete\ndata: {json.dumps({'type': 'complete', 'duration_ms': duration_ms})}\n\n"
 
 
-async def _stream_agent_response(agent, message: str, history: list[dict], model: str | None):
+async def _stream_agent_response(
+    agent, message: str, history: list[dict], model: str | None, **opt_gen
+):
     """SSE stream generator using agent.chat_stream() — full pipeline.
 
     Routes through the agent's tool loop, safety, context manager, memory,
@@ -8839,11 +10068,13 @@ async def _stream_agent_response(agent, message: str, history: list[dict], model
     falls back to sync chat() and yields the full response as one chunk.
     """
     chat_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+    agent_stream = None
 
     try:
-        async for text_chunk in agent.chat_stream(
-            message, history=history or None, model=model,
-        ):
+        agent_stream = agent.chat_stream(
+            message, history=history or None, model=model, **opt_gen
+        )
+        async for text_chunk in agent_stream:
             data = {
                 "id": chat_id,
                 "object": "chat.completion.chunk",
@@ -8875,6 +10106,10 @@ async def _stream_agent_response(agent, message: str, history: list[dict], model
             "choices": [{"index": 0, "delta": {"content": f"Error: {exc}"}, "finish_reason": "stop"}],
         }
         yield f"data: {json.dumps(data)}\n\n"
+    finally:
+        aclose = getattr(agent_stream, "aclose", None)
+        if aclose is not None:
+            await aclose()
 
     # Final stop chunk
     stop_data = {

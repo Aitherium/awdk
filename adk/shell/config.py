@@ -18,6 +18,7 @@ from typing import Optional, Dict, Any
 
 CONFIG_DIR = Path.home() / ".aither"
 CONFIG_FILE = CONFIG_DIR / "config.yaml"
+SHELL_CONFIG_FILE = CONFIG_DIR / "shell.yaml"
 PROJECT_CONFIG = Path(".aither.yaml")
 SESSION_FILE = CONFIG_DIR / "session.json"
 PLUGINS_DIR = CONFIG_DIR / "plugins"
@@ -50,6 +51,11 @@ class AitherConfig:
     # LLM backend: genesis (default), llamacpp, vllm, openai, auto
     llm_backend: str = "genesis"
     llm_url: str = ""
+    inference_mode: str = "auto"
+
+    # Routing / offline flags
+    offline: bool = False
+    gateway_explicit: bool = False
 
     # Defaults
     model: Optional[str] = None
@@ -92,14 +98,16 @@ def load_config() -> AitherConfig:
     _ensure_dirs()
     cfg = AitherConfig()
 
-    # Layer 1: ~/.aither/config.yaml
-    if CONFIG_FILE.exists():
-        try:
-            with open(CONFIG_FILE, "r") as f:
-                data = yaml.safe_load(f) or {}
-            _apply_dict(cfg, data)
-        except Exception:
-            pass
+    # Layer 1: ~/.aither/config.yaml and ~/.aither/shell.yaml
+    for cfg_path in (CONFIG_FILE, SHELL_CONFIG_FILE):
+        if cfg_path.exists():
+            try:
+                with open(cfg_path, "r") as f:
+                    data = yaml.safe_load(f) or {}
+                if isinstance(data, dict):
+                    _apply_dict(cfg, data)
+            except Exception:
+                pass
 
     # Layer 2: .aither.yaml (project-local)
     if PROJECT_CONFIG.exists():
@@ -127,19 +135,21 @@ def load_config() -> AitherConfig:
         "AITHER_SAFETY": "safety_level",
         "AITHER_MAX_TOKENS": "max_tokens",
         "AITHER_PROMPT": "prompt",
+        "AITHER_INFERENCE_MODE": "inference_mode",
+        "AITHER_OFFLINE": "offline",
     }
     for env_key, attr in env_map.items():
         val = os.environ.get(env_key)
         if val is not None:
             # Type coercion
             current = getattr(cfg, attr)
-            if isinstance(current, int) or attr in ("effort", "max_tokens"):
+            if isinstance(current, bool):
+                val = val.strip().lower() in ("1", "true", "yes", "on")
+            elif isinstance(current, int) or attr in ("effort", "max_tokens"):
                 try:
                     val = int(val)
                 except ValueError:
                     continue
-            elif isinstance(current, bool):
-                val = val.lower() in ("1", "true", "yes")
             setattr(cfg, attr, val)
 
     # Layer 4: Load auth token from ~/.aither/auth.json
@@ -256,8 +266,41 @@ def save_config(cfg: AitherConfig):
         yaml.dump(data, f, default_flow_style=False, sort_keys=False)
 
 
+def apply_gateway_override(
+    cfg: AitherConfig,
+    gateway_url: str,
+    inference_mode: Optional[str] = None,
+) -> AitherConfig:
+    """Apply an explicit CLI ``--gateway`` override.
+
+    An explicit ``--gateway`` CLI flag ALWAYS wins over ``shell.yaml`` /
+    ``config.yaml`` ``offline: true`` and local ``url``/``llm_url`` defaults.
+    """
+    base = gateway_url.strip().rstrip("/")
+    cfg.url = base
+    cfg.gateway_url = base
+    cfg.llm_url = f"{base}/v1"
+    cfg.offline = False
+    cfg.gateway_explicit = True
+    if inference_mode:
+        cfg.inference_mode = inference_mode.strip().lower()
+    if cfg.inference_mode == "genesis":
+        cfg.llm_backend = "genesis"
+    return cfg
+
+
 def _apply_dict(cfg: AitherConfig, data: dict):
-    """Apply a dict to config, ignoring unknown keys."""
+    """Apply a dict to config, mapping shell.yaml aliases and ignoring unknown keys."""
+    aliases = {
+        "api_url": "url",
+        "genesis_url": "url",
+    }
     for key, val in data.items():
-        if hasattr(cfg, key) and val is not None:
-            setattr(cfg, key, val)
+        if val is None:
+            continue
+        target = aliases.get(key, key)
+        if hasattr(cfg, target):
+            current = getattr(cfg, target)
+            if isinstance(current, bool) and isinstance(val, str):
+                val = val.strip().lower() in ("1", "true", "yes", "on")
+            setattr(cfg, target, val)

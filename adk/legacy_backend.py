@@ -48,15 +48,23 @@ def is_legacy(name: Any) -> bool:
 
 
 def _notice(where: str) -> None:
+    import sys
+
     global _warned
     if _warned:
         return
     _warned = True
-    logger.warning(
-        "%s names a retired local model server; using '%s' (llama-server at %s). "
-        "Run `adk backend set llamacpp` to make it permanent.",
-        where, REPLACEMENT_BACKEND, LLAMACPP_DEFAULT_URL,
+    msg = (
+        f"[adk] {where} names a retired local model server ('{LEGACY_BACKEND}'); using "
+        f"'{REPLACEMENT_BACKEND}' (llama-server at {LLAMACPP_DEFAULT_URL}). "
+        "To keep using Ollama on :11434, set AITHER_LLAMACPP_URL=http://127.0.0.1:11434 "
+        "or run `adk backend set llamacpp`."
     )
+    logger.warning(msg)
+    try:
+        print(msg, file=sys.stderr)
+    except Exception:
+        pass
 
 
 def migrate_backend_name(name: Any, where: str = "config") -> Any:

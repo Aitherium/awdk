@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="awrouter">
+  <defs>
+    <linearGradient id="arg" x1="16" y1="16" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#A855F7"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="#0B1120" stroke="url(#arg)" stroke-width="4"/>
+  <line x1="64" y1="64" x2="34" y2="38" stroke="#38BDF8" stroke-width="4" stroke-linecap="round"/>
+  <line x1="64" y1="64" x2="94" y2="38" stroke="#6366F1" stroke-width="4" stroke-linecap="round"/>
+  <line x1="64" y1="64" x2="34" y2="90" stroke="#818CF8" stroke-width="4" stroke-linecap="round"/>
+  <line x1="64" y1="64" x2="94" y2="90" stroke="#A855F7" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="34" cy="38" r="8" fill="#38BDF8"/>
+  <circle cx="94" cy="38" r="8" fill="#6366F1"/>
+  <circle cx="34" cy="90" r="8" fill="#818CF8"/>
+  <circle cx="94" cy="90" r="8" fill="#A855F7"/>
+  <circle cx="64" cy="64" r="15" fill="url(#arg)" stroke="#0B1120" stroke-width="3"/>
+  <circle cx="64" cy="64" r="5" fill="#F8FAFC"/>
+</svg>

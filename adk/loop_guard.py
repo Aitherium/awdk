@@ -263,6 +263,16 @@ class LoopGuard:
             hit_count=hit_count,
         )
 
+    def invalidate_on_mutation(self) -> None:
+        """Clear per-call duplicate counts after a state-mutating tool (e.g. file_edit).
+
+        Re-running the exact same test command or re-reading a file after modifying
+        the workspace is the normal edit-test cycle, not a stuck loop. Total checks
+        and per-tool counts remain intact so the circuit breaker still bounds runaway
+        sessions.
+        """
+        self._hash_counts.clear()
+
     def reset(self) -> None:
         """Reset all state for a new task/session."""
         self._hash_counts.clear()

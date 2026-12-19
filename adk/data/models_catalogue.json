@@ -96,6 +96,369 @@
         }
       ]
     },
+    "aitherbits-4b-abliterated": {
+      "id": "aitherbits-4b-abliterated",
+      "role": "chat",
+      "file": "AitherBits-4B-Abliterated-Qwen35-PTQ1_0.gguf",
+      "size_mb": 2452,
+      "parts": 2,
+      "join": true,
+      "urls": [
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherbits-4b-abliterated-ptq1/AitherBits-4B-Abliterated-Qwen35-PTQ1_0.gguf.part00",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherbits-4b-abliterated-ptq1/AitherBits-4B-Abliterated-Qwen35-PTQ1_0.gguf.part01"
+      ],
+      "opt_in": true,
+      "on_ladder": false,
+      "quant": "PTQ1_0",
+      "purpose": "Uncensored 4B PTQ1_0 local private assistant for CPU or 4 GB+ GPUs.",
+      "runtime": "awzeal-bonsai",
+      "licence_id": "aitherbits-4b-v2",
+      "licence": {
+        "record": "aitherbits-4b-v2",
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "redistribution_ok": true,
+        "commercial_ok": true,
+        "attribution_required": true
+      },
+      "size_bytes": 2571373856,
+      "sha256": "5b1cd1f3fc781a82d0e43adf4052dd8fbd709398f72b2d25c5b4eaa8cc78980c",
+      "min_vram_mb": 2800,
+      "min_ram_mb": 3500,
+      "min_disk_mb": 2600,
+      "roles": [
+        "private",
+        "edge"
+      ],
+      "supports_tools": true,
+      "supports_vision": false,
+      "supports_thinking": true
+    },
+    "aitherbits-4b-v2": {
+      "id": "aitherbits-4b-v2",
+      "role": "chat",
+      "file": "AitherBits-4B-v2-Qwen35-PTQ1_0.gguf",
+      "size_mb": 2452,
+      "parts": 2,
+      "join": true,
+      "urls": [
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherbits-4b-v2-ptq1/AitherBits-4B-v2-Qwen35-PTQ1_0.gguf.part00",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherbits-4b-v2-ptq1/AitherBits-4B-v2-Qwen35-PTQ1_0.gguf.part01"
+      ],
+      "opt_in": true,
+      "on_ladder": false,
+      "quant": "PTQ1_0",
+      "purpose": "Edge browser WebGPU and low-RAM/CPU local chat & tools (2.39 GiB clean-room ternary).",
+      "runtime": "awzeal-bonsai",
+      "licence_id": "aitherbits-4b-v2",
+      "licence": {
+        "record": "aitherbits-4b-v2",
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "redistribution_ok": true,
+        "commercial_ok": true,
+        "attribution_required": true
+      },
+      "bench": {
+        "overall": 0.42,
+        "item_set": "345-task-v2",
+        "measured": "2026-12-06"
+      },
+      "size_bytes": 2571373856,
+      "sha256": "3b50ace7772c2f734a830ea460130c45f2d2ef26c703a49fd9d247cdfc6e5b48",
+      "min_vram_mb": 2800,
+      "min_ram_mb": 3500,
+      "min_disk_mb": 2600,
+      "roles": [
+        "edge",
+        "flagship",
+        "assistant"
+      ],
+      "supports_tools": true,
+      "supports_vision": false,
+      "supports_thinking": true
+    },
+    "aithergale-95b-mixedv3": {
+      "id": "aithergale-95b-mixedv3",
+      "role": "chat",
+      "file": "AitherGale-95B-MixedV3-Hadamard.gguf",
+      "size_mb": 29543,
+      "parts": 0,
+      "join": false,
+      "urls": [
+        "https://huggingface.co/Aitherium/AitherGale-95B-MixedV3-Hadamard/resolve/main/AitherGale-95B-MixedV3-Hadamard.gguf"
+      ],
+      "opt_in": true,
+      "on_ladder": false,
+      "quant": "MixedV3-Hadamard",
+      "purpose": "AitherGale-95B MixedV3-Hadamard (Mistral 5 Nano 95B-A7B, H_128, 28.851 GiB, 2026 - Mistral). Higher-precision sovereign local MoE; no Hosted MaaS.",
+      "runtime": "awzeal",
+      "licence_id": "aithergale-95b",
+      "licence": {
+        "record": "aithergale-95b",
+        "name": "mistral-5-ecosystem-open-weight-license",
+        "url": "https://huggingface.co/Aitherium/AitherGale-95B-PTQ1_0/blob/main/LICENSE.md",
+        "redistribution_ok": true,
+        "commercial_ok": false,
+        "attribution_required": true
+      },
+      "size_bytes": 30978106944,
+      "sha256": "82376fa55b16762f6c7beab2be7f2bda4802e379dcd2055768d9114f4f91275d",
+      "min_vram_mb": 32768,
+      "min_ram_mb": 40960,
+      "min_disk_mb": 33000,
+      "roles": [
+        "flagship",
+        "reasoning",
+        "vision"
+      ],
+      "supports_tools": true,
+      "supports_vision": true,
+      "supports_thinking": true
+    },
+    "aithergale-95b-ptq1": {
+      "id": "aithergale-95b-ptq1",
+      "role": "chat",
+      "file": "AitherGale-95B-PTQ1_0.gguf",
+      "size_mb": 24416,
+      "parts": 0,
+      "join": false,
+      "urls": [
+        "https://huggingface.co/Aitherium/AitherGale-95B-PTQ1_0/resolve/main/AitherGale-95B-PTQ1_0.gguf"
+      ],
+      "opt_in": true,
+      "on_ladder": false,
+      "quant": "PTQ1_0",
+      "purpose": "AitherGale-95B PTQ1_0 (Mistral 5 Nano 95B-A7B, 23.844 GiB, 2026 - Mistral). Sovereign local multimodal MoE for 32 GB GPUs / unified memory; no Hosted MaaS.",
+      "runtime": "awzeal",
+      "licence_id": "aithergale-95b",
+      "licence": {
+        "record": "aithergale-95b",
+        "name": "mistral-5-ecosystem-open-weight-license",
+        "url": "https://huggingface.co/Aitherium/AitherGale-95B-PTQ1_0/blob/main/LICENSE.md",
+        "redistribution_ok": true,
+        "commercial_ok": false,
+        "attribution_required": true
+      },
+      "size_bytes": 25602632512,
+      "sha256": "8578787b47ce81214d15489fbb49529d7cb6e8d978086170a639fe8a6998e72c",
+      "min_vram_mb": 26624,
+      "min_ram_mb": 32768,
+      "min_disk_mb": 28000,
+      "roles": [
+        "flagship",
+        "reasoning",
+        "vision"
+      ],
+      "supports_tools": true,
+      "supports_vision": true,
+      "supports_thinking": true
+    },
+    "aitherzeal-35b-engineer-mixed": {
+      "id": "aitherzeal-35b-engineer-mixed",
+      "role": "chat",
+      "file": "AitherZeal-35B-Engineer-v1-Mixed-body.gguf",
+      "size_mb": 14663,
+      "parts": 9,
+      "join": true,
+      "urls": [
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-engineer-v1-mixed-body/AitherZeal-35B-Engineer-v1-Mixed-body.gguf.part00",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-engineer-v1-mixed-body/AitherZeal-35B-Engineer-v1-Mixed-body.gguf.part01",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-engineer-v1-mixed-body/AitherZeal-35B-Engineer-v1-Mixed-body.gguf.part02",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-engineer-v1-mixed-body/AitherZeal-35B-Engineer-v1-Mixed-body.gguf.part03",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-engineer-v1-mixed-body/AitherZeal-35B-Engineer-v1-Mixed-body.gguf.part04",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-engineer-v1-mixed-body/AitherZeal-35B-Engineer-v1-Mixed-body.gguf.part05",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-engineer-v1-mixed-body/AitherZeal-35B-Engineer-v1-Mixed-body.gguf.part06",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-engineer-v1-mixed-body/AitherZeal-35B-Engineer-v1-Mixed-body.gguf.part07",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-engineer-v1-mixed-body/AitherZeal-35B-Engineer-v1-Mixed-body.gguf.part08"
+      ],
+      "opt_in": true,
+      "on_ladder": false,
+      "quant": "Q4_K+PTQ1_0",
+      "purpose": "Higher-precision Engineer-Mixed 35B-A3B MoE coding flagship (14.7 GB body + SSD-LRU PLE).",
+      "runtime": "awzeal-qwen4-v2",
+      "licence_id": "aitherzeal-35b",
+      "licence": {
+        "record": "aitherzeal-35b",
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "redistribution_ok": true,
+        "commercial_ok": true,
+        "attribution_required": true
+      },
+      "size_bytes": 15376097088,
+      "sha256": "75adf21b5139bc46dd80eb1d773bebd63eca83074c311aa18cf328abab62284d",
+      "min_vram_mb": 16000,
+      "min_ram_mb": 12000,
+      "min_disk_mb": 38000,
+      "roles": [
+        "engineer",
+        "coding",
+        "flagship"
+      ],
+      "supports_tools": true,
+      "supports_vision": true,
+      "supports_thinking": true,
+      "ple_attachment": "qwen4-35b-engram-q8_0",
+      "vision_attachment": "qwen4-35b-mmproj-q8"
+    },
+    "aitherzeal-35b-v2": {
+      "id": "aitherzeal-35b-v2",
+      "role": "chat",
+      "file": "AitherZeal-35B-v2-PTQ1_0-MoTE.gguf",
+      "size_mb": 22460,
+      "parts": 13,
+      "join": true,
+      "urls": [
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote/AitherZeal-35B-v2-PTQ1_0-MoTE.gguf.part00",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote/AitherZeal-35B-v2-PTQ1_0-MoTE.gguf.part01",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote/AitherZeal-35B-v2-PTQ1_0-MoTE.gguf.part02",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote/AitherZeal-35B-v2-PTQ1_0-MoTE.gguf.part03",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote/AitherZeal-35B-v2-PTQ1_0-MoTE.gguf.part04",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote/AitherZeal-35B-v2-PTQ1_0-MoTE.gguf.part05",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote/AitherZeal-35B-v2-PTQ1_0-MoTE.gguf.part06",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote/AitherZeal-35B-v2-PTQ1_0-MoTE.gguf.part07",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote/AitherZeal-35B-v2-PTQ1_0-MoTE.gguf.part08",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote/AitherZeal-35B-v2-PTQ1_0-MoTE.gguf.part09",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote/AitherZeal-35B-v2-PTQ1_0-MoTE.gguf.part10",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote/AitherZeal-35B-v2-PTQ1_0-MoTE.gguf.part11",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote/AitherZeal-35B-v2-PTQ1_0-MoTE.gguf.part12"
+      ],
+      "opt_in": true,
+      "on_ladder": false,
+      "quant": "PTQ1_0",
+      "purpose": "Prime flagship coding, reasoning and tools for >=24 GB GPUs and Spark 1M context (8.81 GiB GPU weights + RAM PLE).",
+      "runtime": "awzeal-qwen4-v2",
+      "licence_id": "aitherzeal-35b",
+      "licence": {
+        "record": "aitherzeal-35b",
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "redistribution_ok": true,
+        "commercial_ok": true,
+        "attribution_required": true
+      },
+      "bench": {
+        "overall": 0.732,
+        "item_set": "345-task-v2",
+        "measured": "2026-12-06"
+      },
+      "size_bytes": 23550832512,
+      "sha256": "100ba4d5f1bcc919d419416a03ae137d26d902785e11f52207d28cbfbf97c637",
+      "min_vram_mb": 10500,
+      "min_ram_mb": 16000,
+      "min_disk_mb": 24500,
+      "roles": [
+        "flagship",
+        "coding",
+        "vision"
+      ],
+      "supports_tools": true,
+      "supports_vision": true,
+      "supports_thinking": true,
+      "vision_attachment": "qwen4-35b-mmproj-q8",
+      "drafter_attachment": "aitherzeal-35b-mtp-1207"
+    },
+    "aitherzeal-35b-v2-128e": {
+      "id": "aitherzeal-35b-v2-128e",
+      "role": "chat",
+      "file": "AitherZeal-35B-v2-128E-PTQ1_0-MoTE.gguf",
+      "size_mb": 19060,
+      "parts": 11,
+      "join": true,
+      "urls": [
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-128e-ptq1-mote/AitherZeal-35B-v2-128E-PTQ1_0-MoTE.gguf.part00",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-128e-ptq1-mote/AitherZeal-35B-v2-128E-PTQ1_0-MoTE.gguf.part01",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-128e-ptq1-mote/AitherZeal-35B-v2-128E-PTQ1_0-MoTE.gguf.part02",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-128e-ptq1-mote/AitherZeal-35B-v2-128E-PTQ1_0-MoTE.gguf.part03",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-128e-ptq1-mote/AitherZeal-35B-v2-128E-PTQ1_0-MoTE.gguf.part04",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-128e-ptq1-mote/AitherZeal-35B-v2-128E-PTQ1_0-MoTE.gguf.part05",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-128e-ptq1-mote/AitherZeal-35B-v2-128E-PTQ1_0-MoTE.gguf.part06",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-128e-ptq1-mote/AitherZeal-35B-v2-128E-PTQ1_0-MoTE.gguf.part07",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-128e-ptq1-mote/AitherZeal-35B-v2-128E-PTQ1_0-MoTE.gguf.part08",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-128e-ptq1-mote/AitherZeal-35B-v2-128E-PTQ1_0-MoTE.gguf.part09",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-128e-ptq1-mote/AitherZeal-35B-v2-128E-PTQ1_0-MoTE.gguf.part10"
+      ],
+      "opt_in": true,
+      "on_ladder": false,
+      "quant": "PTQ1_0",
+      "purpose": "Edge GPU flagship coding, reasoning and tools for 8-16 GB laptops (5.49 GiB GPU weights + RAM PLE).",
+      "runtime": "awzeal-qwen4-v2",
+      "licence_id": "aitherzeal-35b-v2-128e",
+      "licence": {
+        "record": "aitherzeal-35b",
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "redistribution_ok": true,
+        "commercial_ok": true,
+        "attribution_required": true
+      },
+      "bench": {
+        "overall": 0.667,
+        "item_set": "345-task-v2",
+        "measured": "2026-12-06"
+      },
+      "size_bytes": 19985674272,
+      "sha256": "15c9ff240fca1ebaa101db0e1dd1c2770a4a30c1660be2b53095eda1d1391dcd",
+      "min_vram_mb": 6800,
+      "min_ram_mb": 12000,
+      "min_disk_mb": 20500,
+      "roles": [
+        "flagship",
+        "coding",
+        "assistant"
+      ],
+      "supports_tools": true,
+      "supports_vision": true,
+      "supports_thinking": true,
+      "vision_attachment": "qwen4-35b-mmproj-q8",
+      "drafter_attachment": "aitherzeal-35b-mtp-1207"
+    },
+    "aitherzeal-35b-v2-body": {
+      "id": "aitherzeal-35b-v2-body",
+      "role": "chat",
+      "file": "AitherZeal-35B-v2-PTQ1_0-MoTE-body.gguf",
+      "size_mb": 9031,
+      "parts": 5,
+      "join": true,
+      "urls": [
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote-body/AitherZeal-35B-v2-PTQ1_0-MoTE-body.gguf.part00",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote-body/AitherZeal-35B-v2-PTQ1_0-MoTE-body.gguf.part01",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote-body/AitherZeal-35B-v2-PTQ1_0-MoTE-body.gguf.part02",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote-body/AitherZeal-35B-v2-PTQ1_0-MoTE-body.gguf.part03",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-ptq1-mote-body/AitherZeal-35B-v2-PTQ1_0-MoTE-body.gguf.part04"
+      ],
+      "opt_in": true,
+      "on_ladder": false,
+      "quant": "PTQ1_0",
+      "purpose": "Split-body 35B-A3B MoE (9 GB VRAM body + SSD-LRU Engram PLE) for 12-16 GB GPUs.",
+      "runtime": "awzeal-qwen4-v2",
+      "licence_id": "aitherzeal-35b",
+      "licence": {
+        "record": "aitherzeal-35b",
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "redistribution_ok": true,
+        "commercial_ok": true,
+        "attribution_required": true
+      },
+      "size_bytes": 9470517056,
+      "sha256": "4f7bea3b9861f72acaf51b01f6601de9dfffa2940c73374ea88a92e1e47767b9",
+      "min_vram_mb": 10500,
+      "min_ram_mb": 8000,
+      "min_disk_mb": 32000,
+      "roles": [
+        "flagship",
+        "coding",
+        "vision"
+      ],
+      "supports_tools": true,
+      "supports_vision": true,
+      "supports_thinking": true,
+      "ple_attachment": "qwen4-35b-engram-q8_0",
+      "vision_attachment": "qwen4-35b-mmproj-q8",
+      "drafter_attachment": "aitherzeal-35b-mtp-1207"
+    },
     "bonsai-1.7b": {
       "id": "bonsai-1.7b",
       "role": "chat",
@@ -253,7 +616,18 @@
         "measured": "2026-10-28"
       },
       "size_bytes": 5946648928,
-      "sha256": "53107f530aa52eb00912263ab1ee29bd199261c87cd7b4ad4ca1318c1fe33ee3"
+      "sha256": "53107f530aa52eb00912263ab1ee29bd199261c87cd7b4ad4ca1318c1fe33ee3",
+      "min_vram_mb": 6200,
+      "min_ram_mb": 7500,
+      "min_disk_mb": 6000,
+      "roles": [
+        "chat",
+        "assistant",
+        "flagship"
+      ],
+      "supports_tools": true,
+      "supports_vision": false,
+      "supports_thinking": true
     },
     "bonsai2-2b": {
       "id": "bonsai2-2b",
@@ -263,6 +637,7 @@
       "parts": 0,
       "join": false,
       "urls": [
+        "https://weights.aitherium.com/Ternary-Bonsai-2-2B-PTQ1_0.gguf",
         "https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf/resolve/main/Ternary-Bonsai-2-2B-PTQ1_0.gguf"
       ],
       "opt_in": false,
@@ -280,7 +655,17 @@
         "attribution_required": true
       },
       "size_bytes": 429183456,
-      "sha256": "36061ad406df8a4903a6db005be350c50fabfaf717f9ef0acf4b76adcd9929fa"
+      "sha256": "36061ad406df8a4903a6db005be350c50fabfaf717f9ef0acf4b76adcd9929fa",
+      "min_vram_mb": 700,
+      "min_ram_mb": 1200,
+      "min_disk_mb": 500,
+      "roles": [
+        "edge",
+        "chat"
+      ],
+      "supports_tools": true,
+      "supports_vision": false,
+      "supports_thinking": true
     },
     "bonsai2-4b": {
       "id": "bonsai2-4b",
@@ -290,6 +675,7 @@
       "parts": 0,
       "join": false,
       "urls": [
+        "https://weights.aitherium.com/Ternary-Bonsai-2-4B-PTQ1_0.gguf",
         "https://huggingface.co/prism-ml/Ternary-Bonsai-2-4B-gguf/resolve/main/Ternary-Bonsai-2-4B-PTQ1_0.gguf"
       ],
       "opt_in": false,
@@ -307,7 +693,17 @@
         "attribution_required": true
       },
       "size_bytes": 949549920,
-      "sha256": "56711263ec9a9ffeaa74a3a0e58dece8127cf9268404746c721113ca76994d60"
+      "sha256": "56711263ec9a9ffeaa74a3a0e58dece8127cf9268404746c721113ca76994d60",
+      "min_vram_mb": 1400,
+      "min_ram_mb": 2000,
+      "min_disk_mb": 1000,
+      "roles": [
+        "edge",
+        "chat"
+      ],
+      "supports_tools": true,
+      "supports_vision": false,
+      "supports_thinking": true
     },
     "bonsai2-9b": {
       "id": "bonsai2-9b",
@@ -317,6 +713,7 @@
       "parts": 0,
       "join": false,
       "urls": [
+        "https://weights.aitherium.com/Ternary-Bonsai-2-9B-PTQ1_0.gguf",
         "https://huggingface.co/prism-ml/Ternary-Bonsai-2-9B-gguf/resolve/main/Ternary-Bonsai-2-9B-PTQ1_0.gguf"
       ],
       "opt_in": false,
@@ -334,7 +731,95 @@
         "attribution_required": true
       },
       "size_bytes": 1997486976,
-      "sha256": "3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b"
+      "sha256": "3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b",
+      "min_vram_mb": 2800,
+      "min_ram_mb": 3500,
+      "min_disk_mb": 2100,
+      "roles": [
+        "chat",
+        "assistant"
+      ],
+      "supports_tools": true,
+      "supports_vision": false,
+      "supports_thinking": true
+    },
+    "bonsai2.5-27b": {
+      "id": "bonsai2.5-27b",
+      "role": "chat",
+      "file": "Ternary-Bonsai-2.5-27B-PTQ1_0.gguf",
+      "size_mb": 5716,
+      "parts": 0,
+      "join": false,
+      "urls": [
+        "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/resolve/main/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf"
+      ],
+      "opt_in": false,
+      "on_ladder": false,
+      "quant": "PTQ1_0",
+      "purpose": "Dense 27B ternary (PTQ1_0) with vision mmproj support on 8-12 GB GPUs.",
+      "runtime": "awzeal-bonsai",
+      "licence_id": "bonsai2.5-27b",
+      "licence": {
+        "record": "bonsai2.5-27b",
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "redistribution_ok": true,
+        "commercial_ok": true,
+        "attribution_required": true
+      },
+      "size_bytes": 5993834848,
+      "sha256": "929560ec9d37cf3cadd4b00cc87b51c570082a628dd830b4692dc0b2ed18dbbe",
+      "min_vram_mb": 6200,
+      "min_ram_mb": 7500,
+      "min_disk_mb": 6600,
+      "roles": [
+        "chat",
+        "assistant",
+        "vision"
+      ],
+      "supports_tools": true,
+      "supports_vision": true,
+      "supports_thinking": true,
+      "vision_attachment": "bonsai2.5-mmproj"
+    },
+    "bonsai2.5-27b-pq2": {
+      "id": "bonsai2.5-27b-pq2",
+      "role": "chat",
+      "file": "Ternary-Bonsai-2.5-27B-PQ2_0.gguf",
+      "size_mb": 6917,
+      "parts": 0,
+      "join": false,
+      "urls": [
+        "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/resolve/main/Ternary-Bonsai-2.5-27B-PQ2_0.gguf"
+      ],
+      "opt_in": false,
+      "on_ladder": false,
+      "quant": "PQ2_0",
+      "purpose": "Dense 27B ternary (PQ2_0 fast CUDA variant) for 12 GB+ GPUs.",
+      "runtime": "awzeal-bonsai",
+      "licence_id": "bonsai2.5-27b",
+      "licence": {
+        "record": "bonsai2.5-27b",
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "redistribution_ok": true,
+        "commercial_ok": true,
+        "attribution_required": true
+      },
+      "size_bytes": 7253354848,
+      "sha256": "103a11c94324029d8bae3f8152f30bba414730064cfb77438f8589db72e1aa85",
+      "min_vram_mb": 7600,
+      "min_ram_mb": 9000,
+      "min_disk_mb": 7900,
+      "roles": [
+        "chat",
+        "assistant",
+        "vision"
+      ],
+      "supports_tools": true,
+      "supports_vision": true,
+      "supports_thinking": true,
+      "vision_attachment": "bonsai2.5-mmproj"
     },
     "deepseek-v4-flash": {
       "id": "deepseek-v4-flash",
@@ -406,6 +891,39 @@
         "measured": "2026-10-28"
       }
     },
+    "inkling-2-mini": {
+      "id": "inkling-2-mini",
+      "role": "chat",
+      "file": "Inkling-2-Mini-UD-IQ2_XXS.gguf",
+      "size_mb": 8093,
+      "parts": 5,
+      "join": true,
+      "urls": [
+        "https://github.com/Aitherium/aitherkvcache/releases/download/inkling2-mini-v1/Inkling-2-Mini-UD-IQ2_XXS.gguf.part0",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/inkling2-mini-v1/Inkling-2-Mini-UD-IQ2_XXS.gguf.part1",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/inkling2-mini-v1/Inkling-2-Mini-UD-IQ2_XXS.gguf.part2",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/inkling2-mini-v1/Inkling-2-Mini-UD-IQ2_XXS.gguf.part3",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/inkling2-mini-v1/Inkling-2-Mini-UD-IQ2_XXS.gguf.part4"
+      ],
+      "opt_in": true,
+      "on_ladder": false,
+      "quant": "UD-IQ2_XXS",
+      "purpose": "Compact IQ2_XXS MoE coding/reasoning experiment (opt-in).",
+      "runtime": "llama.cpp",
+      "licence_id": "inkling-2-mini",
+      "licence": null,
+      "size_bytes": 8486237632,
+      "min_vram_mb": 9000,
+      "min_ram_mb": 10000,
+      "min_disk_mb": 8500,
+      "roles": [
+        "private",
+        "chat"
+      ],
+      "supports_tools": true,
+      "supports_vision": false,
+      "supports_thinking": false
+    },
     "lfm3-1.7b": {
       "id": "lfm3-1.7b",
       "role": "chat",
@@ -437,6 +955,44 @@
       },
       "size_bytes": 1099627808,
       "sha256": "3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4"
+    },
+    "loyal-6gb": {
+      "id": "loyal-6gb",
+      "role": "chat",
+      "file": "loyal-6gb.gguf",
+      "size_mb": 5878,
+      "parts": 0,
+      "join": false,
+      "urls": [
+        "https://huggingface.co/LoyalAI/loyal-6gb/resolve/main/loyal-6gb.gguf"
+      ],
+      "opt_in": true,
+      "on_ladder": false,
+      "quant": "TQ1_0",
+      "purpose": "27B personal assistant quantized to 5.74 GiB TQ1_0; runs on 8 GB+ GPUs or 12 GB+ unified RAM.",
+      "runtime": "awzeal-bonsai",
+      "licence_id": "loyal-6gb",
+      "licence": {
+        "record": "loyal-6gb",
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "redistribution_ok": true,
+        "commercial_ok": true,
+        "attribution_required": true
+      },
+      "size_bytes": 6163839520,
+      "sha256": "fd6c4ab8bad7bd626b70c14fe139818b2501c54ced96130672afc01aed8ec079",
+      "min_vram_mb": 6000,
+      "min_ram_mb": 7000,
+      "min_disk_mb": 6200,
+      "roles": [
+        "assistant",
+        "flagship",
+        "chat"
+      ],
+      "supports_tools": true,
+      "supports_vision": false,
+      "supports_thinking": true
     },
     "orchestrator": {
       "id": "orchestrator",
@@ -494,27 +1050,165 @@
         "attribution_required": true
       }
     },
-    "qwen36-27b": {
-      "id": "qwen36-27b",
+    "qwen38-27b": {
+      "id": "qwen38-27b",
       "role": "chat",
-      "file": "qwen36-27b-Q4_K_M.gguf",
-      "size_mb": 9055,
-      "parts": 5,
+      "file": "Qwen3.8-27B-UD-Q4_K_M.gguf",
+      "size_mb": 15701,
+      "parts": 9,
       "join": true,
       "urls": [
-        "https://github.com/Aitherium/aitherkvcache/releases/download/fleet-qwen36-27b-q4/qwen36-27b-Q4_K_M.gguf.part0",
-        "https://github.com/Aitherium/aitherkvcache/releases/download/fleet-qwen36-27b-q4/qwen36-27b-Q4_K_M.gguf.part1",
-        "https://github.com/Aitherium/aitherkvcache/releases/download/fleet-qwen36-27b-q4/qwen36-27b-Q4_K_M.gguf.part2",
-        "https://github.com/Aitherium/aitherkvcache/releases/download/fleet-qwen36-27b-q4/qwen36-27b-Q4_K_M.gguf.part3",
-        "https://github.com/Aitherium/aitherkvcache/releases/download/fleet-qwen36-27b-q4/qwen36-27b-Q4_K_M.gguf.part4"
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen38-27b-q4-v1/Qwen3.8-27B-UD-Q4_K_M.gguf.part0",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen38-27b-q4-v1/Qwen3.8-27B-UD-Q4_K_M.gguf.part1",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen38-27b-q4-v1/Qwen3.8-27B-UD-Q4_K_M.gguf.part2",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen38-27b-q4-v1/Qwen3.8-27B-UD-Q4_K_M.gguf.part3",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen38-27b-q4-v1/Qwen3.8-27B-UD-Q4_K_M.gguf.part4",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen38-27b-q4-v1/Qwen3.8-27B-UD-Q4_K_M.gguf.part5",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen38-27b-q4-v1/Qwen3.8-27B-UD-Q4_K_M.gguf.part6",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen38-27b-q4-v1/Qwen3.8-27B-UD-Q4_K_M.gguf.part7",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen38-27b-q4-v1/Qwen3.8-27B-UD-Q4_K_M.gguf.part8"
       ],
       "opt_in": true,
       "on_ladder": false,
-      "quant": "Q4_K_M",
-      "purpose": "27B general chat.",
+      "quant": "UD-Q4_K_M",
+      "purpose": "27B general chat (UD-Q4_K_M, 262K context).",
       "runtime": "llama.cpp",
-      "licence_id": "qwen36-27b",
-      "licence": null
+      "licence_id": "qwen38-27b-gguf",
+      "licence": {
+        "record": "qwen38-27b-gguf",
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "redistribution_ok": true,
+        "commercial_ok": true,
+        "attribution_required": true
+      },
+      "size_bytes": 16464259744
+    }
+  },
+  "attachments": {
+    "aitherzeal-35b-mtp-1207": {
+      "id": "aitherzeal-35b-mtp-1207",
+      "kind": "drafter",
+      "file": "AitherZeal-35B-v2-MTP-v2-blk40-1207-PTQ1_0.mtp.gguf",
+      "size_mb": 236,
+      "size_bytes": 247552032,
+      "sha256": "9afbf50a279102dabdbe7efe01729c0547a70cd2450a91e270b08592efcc5dc4",
+      "quant": "PTQ1_0",
+      "parts": 0,
+      "join": false,
+      "urls": [
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-mtp-1207/AitherZeal-35B-v2-MTP-v2-blk40-1207-PTQ1_0.mtp.gguf"
+      ],
+      "fallback_urls": []
+    },
+    "bonsai2.5-mmproj": {
+      "id": "bonsai2.5-mmproj",
+      "kind": "vision",
+      "file": "Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf",
+      "size_mb": 600,
+      "size_bytes": 629246976,
+      "sha256": "6807ede61d570bb86ba34b756a0fa109edc33668604de867c6ea6d8f1d631903",
+      "quant": "Q8_0",
+      "parts": 0,
+      "join": false,
+      "urls": [
+        "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/resolve/main/Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf"
+      ],
+      "fallback_urls": [
+        "https://github.com/Aitherium/aitherkvcache/releases/download/bonsai25-v1/Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf"
+      ]
+    },
+    "qwen4-35b-engram-q8_0": {
+      "id": "qwen4-35b-engram-q8_0",
+      "kind": "ple",
+      "file": "Qwen4-35B-A3B-engram-Q8_0.gguf_file",
+      "size_mb": 20752,
+      "size_bytes": 21760487616,
+      "sha256": "0d6fdae2bf06db3dc0275cc307f147b2b4f74d0c1406f22713a6ee45ce4e31ec",
+      "quant": "Q8_0",
+      "parts": 12,
+      "join": true,
+      "urls": [
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen4-35b-engram-q8_0/Qwen4-35B-A3B-engram-Q8_0.gguf_file.part00",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen4-35b-engram-q8_0/Qwen4-35B-A3B-engram-Q8_0.gguf_file.part01",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen4-35b-engram-q8_0/Qwen4-35B-A3B-engram-Q8_0.gguf_file.part02",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen4-35b-engram-q8_0/Qwen4-35B-A3B-engram-Q8_0.gguf_file.part03",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen4-35b-engram-q8_0/Qwen4-35B-A3B-engram-Q8_0.gguf_file.part04",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen4-35b-engram-q8_0/Qwen4-35B-A3B-engram-Q8_0.gguf_file.part05",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen4-35b-engram-q8_0/Qwen4-35B-A3B-engram-Q8_0.gguf_file.part06",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen4-35b-engram-q8_0/Qwen4-35B-A3B-engram-Q8_0.gguf_file.part07",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen4-35b-engram-q8_0/Qwen4-35B-A3B-engram-Q8_0.gguf_file.part08",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen4-35b-engram-q8_0/Qwen4-35B-A3B-engram-Q8_0.gguf_file.part09",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen4-35b-engram-q8_0/Qwen4-35B-A3B-engram-Q8_0.gguf_file.part10",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/qwen4-35b-engram-q8_0/Qwen4-35B-A3B-engram-Q8_0.gguf_file.part11"
+      ],
+      "fallback_urls": []
+    },
+    "qwen4-35b-mmproj-q8": {
+      "id": "qwen4-35b-mmproj-q8",
+      "kind": "vision",
+      "file": "mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+      "size_mb": 585,
+      "size_bytes": 614194208,
+      "sha256": "a9a7a9f782a7865bf7df063814d0c7914d4c726979c397f9bcad7bd8a79cc491",
+      "quant": "Q8_0",
+      "parts": 0,
+      "join": false,
+      "urls": [
+        "https://github.com/Aitherium/aitherkvcache/releases/download/aitherzeal-35b-v2-mmproj/mmproj-Qwen4-35B-A3B-Q8_0.gguf"
+      ],
+      "fallback_urls": []
+    }
+  },
+  "presets": {
+    "flagship": {
+      "label": "Aither Flagship",
+      "blurb": "Best overall local brain for your hardware (AitherZeal-35B v2, Loyal 6GB, or AitherBits-4B v2).",
+      "order": [
+        "aitherzeal-35b-v2",
+        "aitherzeal-35b-v2-128e",
+        "loyal-6gb",
+        "bonsai2.5-27b",
+        "aitherbits-4b-v2",
+        "bonsai2-4b",
+        "bonsai2-2b"
+      ],
+      "default_companions": []
+    },
+    "assistant": {
+      "label": "Personal Assistant (Compact 6GB)",
+      "blurb": "Fast 27B assistant in 5.8 GiB VRAM — leaves room for Vision, Voice, and SANA Image Studio.",
+      "order": [
+        "loyal-6gb",
+        "bonsai2.5-27b",
+        "aitherbits-4b-v2",
+        "bonsai2-4b",
+        "bonsai2-2b"
+      ],
+      "default_companions": []
+    },
+    "engineer": {
+      "label": "Engineer & Coding Powerhouse",
+      "blurb": "Highest-precision MoTE coding & architecture model for 16-32 GB GPUs and DGX Spark.",
+      "order": [
+        "aitherzeal-35b-engineer-mixed",
+        "aitherzeal-35b-v2-body",
+        "aitherzeal-35b-v2",
+        "aitherzeal-35b-v2-128e",
+        "loyal-6gb",
+        "aitherbits-4b-v2"
+      ],
+      "default_companions": []
+    },
+    "private": {
+      "label": "Private Uncensored Local",
+      "blurb": "100% local, zero-cloud abliterated/uncensored cartridges.",
+      "order": [
+        "inkling-2-mini",
+        "aitherbits-4b-abliterated",
+        "aitherbits-4b-v2"
+      ],
+      "default_companions": []
     }
   }
 }

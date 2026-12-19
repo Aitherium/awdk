@@ -69,6 +69,7 @@ import random
 import secrets
 import shutil
 import socket
+import ssl
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
@@ -756,6 +757,15 @@ class NodeLink:
         self.consecutive_rejects = 0
         self.last_attached_at = ""
         self.last_status: Optional[int] = None
+        self._tunnel_fallback = False
+
+    @property
+    def rc_url(self) -> Optional[str]:
+        inst = (self.instance_id or "").strip()
+        base = (self.tunnel_url or "").strip().rstrip("/")
+        if inst and base:
+            return f"{base}/r/{inst}"
+        return None
 
     @property
     def runtime_tier(self) -> str:
@@ -858,6 +868,7 @@ class NodeLink:
         backoff = _BACKOFF_START
         while max_attempts is None or self._attempts < max_attempts:
             self._attempts += 1
+            switched_fallback = False
             try:
                 await self._serve_once()
                 backoff = _BACKOFF_START          # a clean session resets the ramp
@@ -867,6 +878,24 @@ class NodeLink:
             except Exception as e:  # noqa: BLE001 -- a link failure is never fatal
                 self.last_error = str(e)[:200]
                 self.last_status = _handshake_status(e)
+                if (
+                    (
+                        isinstance(e, ssl.SSLError)
+                        or isinstance(getattr(e, "__cause__", None), ssl.SSLError)
+                    )
+                    and self.tunnel_url.rstrip("/").lower() == "https://a30.link"
+                    and not (os.environ.get("AITHER_TUNNEL_URL") or "").strip()
+                ):
+                    log.warning(
+                        "Primary tunnel %s TLS failed (%s); "
+                        "falling back to https://tunnel.aitherium.com",
+                        self.tunnel_url,
+                        self.last_error,
+                    )
+                    self.tunnel_url = "https://tunnel.aitherium.com"
+                    self._tunnel_fallback = True
+                    backoff = _BACKOFF_START
+                    switched_fallback = True
                 if self.last_status in _REJECT_STATUSES:
                     self.consecutive_rejects += 1
                     # Straight to the cap: a refusal does not clear in seconds.
@@ -885,6 +914,9 @@ class NodeLink:
                 self.connected = False
             if max_attempts is not None and self._attempts >= max_attempts:
                 return
+            if switched_fallback:
+                await asyncio.sleep(0.05)
+                continue
             # Jitter so a fleet that lost the tunnel does not come back in lockstep.
             await asyncio.sleep(backoff * (0.5 + random.random()))
             backoff = min(backoff * 2, _BACKOFF_MAX)

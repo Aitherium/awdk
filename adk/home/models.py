@@ -29,6 +29,9 @@ AWNODE_URL = "http://127.0.0.1:8090/v1"
 
 PRESETS: Dict[str, Preset] = {
     # local -- nothing leaves the machine
+    # Default flagship local model: AitherZeal-35B on awzeal (:8126).
+    "aitherzeal": Preset("local", "vllm", "http://127.0.0.1:8126/v1", "aitherzeal-35b",
+                         hint="run: adk models pull aitherzeal-35b && awzeal serve --port 8126"),
     # hint filled per OS by bonsai_install_hint(): `curl | sh` has no `sh` on Windows.
     "bonsai": Preset("local", "bonsai", "http://127.0.0.1:8080/v1", "bonsai-selfhost"),
     # Bonsai 2 27B on the PrismML llama.cpp build we ship (adk.home.bonsai2): choosing

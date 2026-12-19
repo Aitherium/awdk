@@ -77,13 +77,13 @@ _MAX_TOOL_LOOPS = 10
 # indistinguishable from a completed turn. Triage turns do not need 10; a genuine
 # effort-9 build task needs far more than 10.
 _EFFORT_LOOP_CEILINGS: tuple[tuple[int, int], ...] = (
-    (2, 4),    # effort 1-2  - triage/status: answer fast or say you cannot
-    (6, 16),   # effort 3-6  - procedural work
-    (10, 40),  # effort 7-10 - architecture / root-cause / multi-file builds
+    (2, 8),     # effort 1-2  - triage/status: answer fast or say you cannot
+    (6, 40),    # effort 3-6  - procedural work
+    (10, 120),  # effort 7-10 - architecture / root-cause / multi-file builds
 )
 
 
-_DEFAULT_TOOL_MAX_TOKENS = 8192
+_DEFAULT_TOOL_MAX_TOKENS = 16384
 
 
 def _resolve_tool_max_tokens() -> int:
@@ -261,10 +261,10 @@ _CLAIM_NUDGE_MSG = (
 
 #: Exact repeats (answered from the scratchpad) a streaming turn tolerates before it
 #: stops calling tools and answers from what it has.
-_MAX_REPEATS = 3
+_MAX_REPEATS = 6
 
 #: Failed calls of one tool a streaming turn tolerates before refusing it for the turn.
-_MAX_TOOL_FAILS = 3
+_MAX_TOOL_FAILS = 12
 
 #: The loop's automatic reasoner consult (after two failed calls) waits at most this
 #: long. Live 2026-10-14 it waited 31.9 s on a lane that 502'd, 84% of a 38 s turn.
@@ -1174,6 +1174,8 @@ class AgentResponse:
     finish_reason: str = "stop"
     effort_level: int = 0
     cache_status: str = ""
+    cache_read_tokens: int = 0
+    prompt_cache_hit_tokens: int = 0
     # Advisor-tool usage (Opus sub-inference), summed across this turn's ReAct
     # loop so callers can meter the advisor apart from the executor.
     advisor_calls: int = 0
@@ -1223,8 +1225,43 @@ class AitherAgent:
         crystal: "Crystal | None" = None,
         tool_grants: "dict | None" = None,
         credential_grants: "list | None" = None,
+        sandbox_only: bool = False,
+        office_a2a: bool | None = None,
+        fusion_preset: str | None = None,
+        prefix_cache_stable: bool = True,
     ):
+        self.fusion_preset = str(fusion_preset).strip().lower() if fusion_preset else None
+        if self.fusion_preset == "standard":
+            self.fusion_preset = "balanced"
+        self.fusion_policy: Any = None
+        self.prefix_cache_stable = bool(prefix_cache_stable)
+        self._session_sys_prefix: dict[str, str] = {}
+        self._session_sys_additions: dict[str, tuple[str, ...]] = {}
+        self._session_tool_sels: dict[str, Any] = {}
+        self.sandbox_only = bool(sandbox_only)
+        if self.sandbox_only:
+            builtin_tools = False
+            user_mcp = False
+            load_packs = False
+            memory_maintenance = False
+            routines = False
+            background_tools = False
         self.config = config or Config.from_env()
+        if self.fusion_preset:
+            _virtual_fusion_model = f"aither-fusion-{self.fusion_preset}"
+            if hasattr(self.config, "model") and (config is None or not getattr(self.config, "model", None)):
+                self.config.model = _virtual_fusion_model
+            elif hasattr(self.config, "model"):
+                self.config.model = _virtual_fusion_model
+            try:
+                from lib.fusion_service import TenantFusionPolicy
+                self.fusion_policy = TenantFusionPolicy.from_preset(self.fusion_preset)
+            except Exception:
+                self.fusion_policy = {
+                    "preset": self.fusion_preset,
+                    "allow_cloud_egress": self.fusion_preset != "sovereign",
+                    "local_only": self.fusion_preset == "sovereign",
+                }
         # Opt-in loop policy (adk.loop_policy.LoopPolicy): the four measured nudges
         # that turn exploration into a landed, verified edit. None = off; the
         # ruler's promotion rule decides when it becomes the default.
@@ -1233,6 +1270,19 @@ class AitherAgent:
         # is memory, not a window. Compaction WRITES its facts to awm; every turn
         # starts by RECALLING them (+ code-graph symbols). None = off.
         self.crystal = crystal
+        # Universal Proactive A2A Office (adk.office_blackboard): when enabled
+        # via argument, AITHER_OFFICE_A2A=1, or awsettings `office.enabled=true`,
+        # concurrent local roster spirits (Lyra, Atlas, Ignis, Athena, Vera)
+        # watch this agent's work and inject proactive briefs + pre-reply audits.
+        if office_a2a is None:
+            try:
+                from adk.office_blackboard import load_office_settings
+                self.office_a2a = bool(load_office_settings().get("enabled", False))
+            except Exception:
+                self.office_a2a = False
+        else:
+            self.office_a2a = bool(office_a2a)
+        self.office_blackboard: Any = None
         # Per-agent tool grants (agent.yaml: tool_grants: {gateway_deny: [...]}) —
         # the agent-level plane of the host deny list; the server unions both.
         self.tool_grants = dict(tool_grants or {})
@@ -1287,7 +1337,10 @@ class AitherAgent:
             pass
 
         # LLM — auto-detect Elysium if no local backend and API key present
-        self.llm = llm or LLMRouter(config=self.config)
+        self.llm = llm or LLMRouter(
+            config=self.config,
+            model=(f"aither-fusion-{self.fusion_preset}" if self.fusion_preset else None),
+        )
         self._elysium_connected = False
         if not llm:
             self._try_elysium_fallback()
@@ -1315,14 +1368,18 @@ class AitherAgent:
         # localization-token saving on the fleet monorepo). Registers the locate_code
         # tool ONLY when AITHER_CODE_LOCATOR=1 or AITHER_CODEGRAPH_URL is configured;
         # otherwise a pure no-op. Non-fatal.
-        try:
-            from adk.code_locator import register_locator_tool
-            register_locator_tool(self)
-        except Exception:
-            pass
+        if not self.sandbox_only:
+            try:
+                from adk.code_locator import register_locator_tool
+                register_locator_tool(self)
+            except Exception:
+                pass
 
         # Memory
         self.memory = memory or Memory(agent_name=self.name)
+        if self.sandbox_only and self.memory is not None:
+            self.memory._spirit_enabled = False
+            self.memory._fleet_enabled = False
 
         # Metering (per-agent token & cost tracking)
         self.meter = get_meter(self.name)
@@ -1421,7 +1478,7 @@ class AitherAgent:
                     if caps.discovered:
                         self._context_limit_discovered = int(caps.context_window)
                 except Exception:
-                    max_tokens = 8000     # last resort, never 0 (0 = no limit)
+                    max_tokens = 65536    # last resort, never crush modern 128K-1M models to 8K
             self._context_mgr = ContextManager(max_tokens=max_tokens)
         except Exception:
             pass
@@ -1436,11 +1493,12 @@ class AitherAgent:
 
         # Graph memory (knowledge graph with embeddings) — non-fatal
         self._graph = None
-        try:
-            from adk.graph_memory import GraphMemory
-            self._graph = GraphMemory(agent_name=self.name)
-        except Exception:
-            pass
+        if not self.sandbox_only:
+            try:
+                from adk.graph_memory import GraphMemory
+                self._graph = GraphMemory(agent_name=self.name)
+            except Exception:
+                pass
 
         # Typed-activation memory — authority-ranked recall + decision
         # constraints + supersession over the local KV memory. Opt-out via
@@ -1456,7 +1514,7 @@ class AitherAgent:
         # Continual-learning skills — recall relevant skills BEFORE acting, extract +
         # save a skill AFTER a successful multi-tool run. Opt-out via AITHER_SKILLS=false.
         self._skills = None
-        if os.getenv("AITHER_SKILLS", "true").lower() not in ("false", "0", "no"):
+        if not self.sandbox_only and os.getenv("AITHER_SKILLS", "true").lower() not in ("false", "0", "no"):
             try:
                 from adk.skills import SkillExtractor, SkillStore
                 self._skills = SkillStore()
@@ -1471,17 +1529,18 @@ class AitherAgent:
         self._wm_stage = "cold"
         self._wm_turns = 0
         self._wm_prev_state = None
-        try:
-            from adk.worldmodel import get_world_model
-            self._wm = get_world_model(self.name)
-        except Exception:
-            pass
+        if not self.sandbox_only:
+            try:
+                from adk.worldmodel import get_world_model
+                self._wm = get_world_model(self.name)
+            except Exception:
+                pass
 
         # Neuron auto-fire (context gathering before LLM) — non-fatal.
         # GATED: proactive context gathering is a paid-tier capability. Free
         # (COMMUNITY) agents call tools explicitly instead of pre-firing them.
         self._auto_neurons = None
-        _auto_neurons_ok = self._license is None or self._license.can_use_auto_neurons()
+        _auto_neurons_ok = (not self.sandbox_only) and (self._license is None or self._license.can_use_auto_neurons())
         if _auto_neurons_ok:
             try:
                 from adk.neurons import AutoNeuronFire
@@ -1505,8 +1564,10 @@ class AitherAgent:
         # result reaches the next model step (adk.background_tasks). None = off.
         # AITHER_BACKGROUND_TOOLS=1 turns it on for every agent a process builds (the
         # harness daemon sets it), so no call site has to thread the flag through.
-        self.background_tools = bool(background_tools) or os.environ.get(
-            "AITHER_BACKGROUND_TOOLS", "").strip().lower() in ("1", "true", "yes", "on")
+        self.background_tools = (not self.sandbox_only) and (
+            bool(background_tools)
+            or os.environ.get("AITHER_BACKGROUND_TOOLS", "").strip().lower() in ("1", "true", "yes", "on")
+        )
         self._background = None
         if self.background_tools:
             try:
@@ -1521,57 +1582,59 @@ class AitherAgent:
                 logger.warning("background tools unavailable: %s", exc)
                 self._background = None
 
-        # App proxy tools — register HTTP proxy tools from ADK_APP_PROXY_URL
-        try:
-            from adk.app_proxy_tools import register_app_proxy_tools
-            register_app_proxy_tools(self)
-        except ImportError:
-            pass
-        except Exception as exc:
-            logger.debug("App proxy tool registration failed: %s", exc)
-
-        # Tool packs from config — non-fatal
-        # Sources (in priority): specialist identity YAML tools.packs (keeps per-spirit
-        # packs focused instead of loading all config.required_packs), config.required_packs,
-        # raw tools.packs, default identity YAML tools.packs, AITHER_TOOL_PACKS env
-        _id_raw = getattr(self._identity, "raw", None)
-        _id_packs = ((_id_raw.get("tools") or {}).get("packs") or []) if isinstance(_id_raw, dict) else []
-        _id_name = str(getattr(self._identity, "name", "") or "").strip().lower()
-        if _id_packs and _id_name not in ("", "aither", "adk-daemon", "adk-agent"):
-            config_packs: list[str] = list(_id_packs)
-        else:
-            config_packs = list(getattr(self.config, "required_packs", None) or [])
-        if not config_packs:
-            _raw = getattr(self.config, "raw", None)
-            if isinstance(_raw, dict):
-                config_packs = (_raw.get("tools") or {}).get("packs") or []
-        if not config_packs and _id_packs:
-            config_packs = list(_id_packs)
-        if not config_packs:
-            env_packs = os.environ.get("AITHER_TOOL_PACKS", "")
-            if env_packs:
-                config_packs = [p.strip() for p in env_packs.split(",") if p.strip()]
-        # Creator mode: the agent can author, load and unload its own packs.
-        if os.environ.get("AITHER_CREATOR_MODE", "").strip() == "1":
-            from adk.creator import enable_creator
-            enable_creator(self)
         # Persona fragments collected from licensed packs
         self._pack_persona_fragments: list[str] = []
 
-        if config_packs:
+        if not self.sandbox_only:
+            # App proxy tools — register HTTP proxy tools from ADK_APP_PROXY_URL
             try:
-                from adk.builtin_tools import register_tool_packs
-                register_tool_packs(self, pack_ids=config_packs)
-                self._collect_pack_persona_fragments(config_packs)
+                from adk.app_proxy_tools import register_app_proxy_tools
+                register_app_proxy_tools(self)
             except ImportError:
                 pass
-
-        # Auto-discover packs from ~/.aitheros/packs/ — opt-in via load_packs=True
-        if load_packs and not config_packs:
-            try:
-                self._load_discovered_packs()
             except Exception as exc:
-                logger.debug("Auto pack discovery failed: %s", exc)
+                logger.debug("App proxy tool registration failed: %s", exc)
+
+            # Tool packs from config — non-fatal
+            # Sources (in priority): specialist identity YAML tools.packs (keeps per-spirit
+            # packs focused instead of loading all config.required_packs), config.required_packs,
+            # raw tools.packs, default identity YAML tools.packs, AITHER_TOOL_PACKS env
+            _id_raw = getattr(self._identity, "raw", None)
+            _id_packs = ((_id_raw.get("tools") or {}).get("packs") or []) if isinstance(_id_raw, dict) else []
+            _id_name = str(getattr(self._identity, "name", "") or "").strip().lower()
+            if _id_packs and _id_name not in ("", "aither", "adk-daemon", "adk-agent"):
+                config_packs: list[str] = list(_id_packs)
+            else:
+                config_packs = list(getattr(self.config, "required_packs", None) or [])
+            if not config_packs:
+                _raw = getattr(self.config, "raw", None)
+                if isinstance(_raw, dict):
+                    config_packs = (_raw.get("tools") or {}).get("packs") or []
+            if not config_packs and _id_packs:
+                config_packs = list(_id_packs)
+            if not config_packs:
+                env_packs = os.environ.get("AITHER_TOOL_PACKS", "")
+                if env_packs:
+                    config_packs = [p.strip() for p in env_packs.split(",") if p.strip()]
+            # Creator mode: the agent can author, load and unload its own packs.
+            if os.environ.get("AITHER_CREATOR_MODE", "").strip() == "1":
+                from adk.creator import enable_creator
+                enable_creator(self)
+
+            if config_packs:
+                try:
+                    from adk.builtin_tools import register_tool_packs
+                    register_tool_packs(self, pack_ids=config_packs)
+                    self._collect_pack_persona_fragments(config_packs)
+                except ImportError:
+                    pass
+
+            # Auto-discover packs from ~/.aitheros/packs/ — opt-in via load_packs=True
+            if load_packs and not config_packs:
+                try:
+                    self._load_discovered_packs()
+                except Exception as exc:
+                    logger.debug("Auto pack discovery failed: %s", exc)
 
         # ── The user's OWN MCP servers ───────────────────────────────────
         # Until this existed, every MCP path in the package pointed outward:
@@ -1737,28 +1800,37 @@ class AitherAgent:
             logger.debug("Elysium fallback failed: %s", exc)
 
     def _load_discovered_packs(self) -> None:
-        """Auto-discover and register tool packs from ~/.aitheros/packs/.
+        """Auto-discover and register enabled tool packs.
 
         Called when ``load_packs=True`` is passed to the constructor and no
-        explicit pack IDs were provided via config or environment.  Scans the
-        standard discovery directories and registers all licensed packs.
+        explicit pack IDs were provided via config or environment. Delegates to
+        ``adk.pack_mcp.load_enabled_pack_tools`` (so ~/.aither/packs,
+        ~/.aither/toolpacks, ~/.aitheros/packs, /usr/share/awnix/packs, and
+        configured ``required_packs`` are all respected) and falls back to
+        ``register_tool_packs`` if unavailable.
         """
+        loaded_ids: list[str] | None = None
         try:
-            from adk.builtin_tools import register_tool_packs
+            from adk.pack_mcp import load_enabled_pack_tools
+            counts = load_enabled_pack_tools(self)
+            count = sum(counts.values())
+            loaded_ids = [k for k, v in counts.items() if v > 0] or list(counts.keys())
         except ImportError:
-            logger.debug("register_tool_packs not available")
-            return
-
-        home_packs = os.path.join(os.path.expanduser("~"), ".aitheros", "packs")
-        packs_dir = home_packs if os.path.isdir(home_packs) else None
-        count = register_tool_packs(self, packs_dir=packs_dir)
+            try:
+                from adk.builtin_tools import register_tool_packs
+            except ImportError:
+                logger.debug("register_tool_packs not available")
+                return
+            home_packs = os.path.join(os.path.expanduser("~"), ".aitheros", "packs")
+            packs_dir = home_packs if os.path.isdir(home_packs) else None
+            count = register_tool_packs(self, packs_dir=packs_dir)
         if count:
             logger.info(
                 "Auto-discovered %d tool-pack tools for agent '%s'",
                 count, self.name,
             )
-            # Collect persona fragments from all discovered packs
-            self._collect_pack_persona_fragments(pack_ids=None, packs_dir=packs_dir)
+            # Collect persona fragments from all discovered/enabled packs
+            self._collect_pack_persona_fragments(pack_ids=loaded_ids or None)
 
     def _collect_pack_persona_fragments(
         self,
@@ -1927,17 +1999,44 @@ class AitherAgent:
             logger.debug("brain-pack persona load failed: %s", exc)
         return None
 
-    def _situation_suffix(self, system_additions=None) -> str:
+    @staticmethod
+    def _remember_bounded(cache: dict, key: str, value: Any, *, limit: int = 256) -> None:
+        if key not in cache and len(cache) >= limit:
+            oldest = next(iter(cache), None)
+            if oldest is not None:
+                cache.pop(oldest, None)
+        cache[key] = value
+
+    def _static_reach_suffix(self) -> str:
+        parts: list[str] = []
+        if self._tools.get("search_tools") is not None:
+            parts.append(_PLATFORM_REACH_LINE.strip())
+            if self._tools.get("web_search") is not None:
+                parts.append(_WEB_REACH_LINE.strip())
+        if self._tools.get("repl_run") is not None:
+            parts.append(
+                "Installed instruments, callable by name: repl_run (persistent Python), "
+                "recurse_file (huge files), predict_engines / predict_conforms "
+                "(world-model engines). Reach for one when the task fits."
+            )
+        return ("\n\n" + "\n\n".join(parts)) if parts else ""
+
+    def _situation_suffix(self, system_additions=None, *, session_id: str | None = None) -> str:
         """The [AGENT HOST] block + caller additions as a suffix, or "". Never
         raises: a context block must not take the turn down with it."""
         try:
-            from adk.situation import situation_block
-            return situation_block(system_additions)
+            from adk.situation import session_host_block, situation_block
+            host_override = (
+                session_host_block(f"{id(self)}:{session_id}")
+                if (getattr(self, "prefix_cache_stable", True) and session_id)
+                else None
+            )
+            return situation_block(system_additions, host_override=host_override)
         except Exception as exc:  # noqa: BLE001 - decoration, not the turn
             logger.debug("situation block unavailable: %s", exc)
             return ""
 
-    def _turn_system_prompt(self, system_additions=None) -> str:
+    def _turn_system_prompt(self, system_additions=None, *, session_id: str | None = None) -> str:
         """The system prompt for ONE turn: identity (``system_prompt``) with the
         live situation block and any caller ``system_additions`` appended at the
         END (cache-prefix-safe). Every turn path builds from this, so an agent
@@ -1946,7 +2045,12 @@ class AitherAgent:
         prefix still ends before the live block."""
         from adk.reasoning_doctrine import with_doctrine
 
-        return with_doctrine(self.system_prompt or "") + self._situation_suffix(system_additions)
+        reach = self._static_reach_suffix() if getattr(self, "prefix_cache_stable", True) else ""
+        return (
+            with_doctrine(self.system_prompt or "")
+            + reach
+            + self._situation_suffix(system_additions, session_id=session_id)
+        )
 
     @property
     def system_prompt(self) -> str:
@@ -2383,6 +2487,34 @@ class AitherAgent:
 
         self._tools.execute = _execute_as_agent
 
+    def open_office(
+        self,
+        goal: str,
+        *,
+        domain: str = "general",
+        spec: str = "",
+        llm_chat: Any = None,
+        research_hook: Any = None,
+        emit_event: Any = None,
+        settings: dict | None = None,
+    ):
+        """Create a domain-agnostic ProactiveOfficeSession bound to this agent."""
+        from adk.office_blackboard import ProactiveOfficeSession
+
+        lead = getattr(self, "name", None) or "aither"
+        session = ProactiveOfficeSession(
+            goal=goal,
+            domain=domain,
+            lead_spirit=str(lead),
+            spec=spec,
+            llm_chat=llm_chat,
+            research_hook=research_hook,
+            emit_event=emit_event,
+            settings=settings,
+        )
+        self.office_blackboard = session.board
+        return session
+
     @journaled("chat")
     async def chat(
         self,
@@ -2426,7 +2558,29 @@ class AitherAgent:
         # Popped so it never reaches the provider as a kwarg. Appended at the END
         # so the cached prefix (identity + tools) stays stable — see adk.situation.
         _sys_additions = kwargs.pop("system_additions", None)
-        _turn_sys_prompt = self._turn_system_prompt(_sys_additions)
+        _chat_prefix_key = f"chat:{sid}"
+        _ephemeral_user_blocks: list[str] = []
+        if self.prefix_cache_stable and _chat_prefix_key in self._session_sys_prefix:
+            _turn_sys_prompt = self._session_sys_prefix[_chat_prefix_key]
+            try:
+                from adk.situation import sanitize_additions
+                _cur_add = tuple(sanitize_additions(_sys_additions))
+                if _cur_add and _cur_add != self._session_sys_additions.get(_chat_prefix_key, ()):
+                    _ephemeral_user_blocks.extend(_cur_add)
+            except Exception:
+                pass
+        else:
+            _turn_sys_prompt = self._turn_system_prompt(_sys_additions, session_id=sid)
+            if self.prefix_cache_stable:
+                try:
+                    from adk.situation import sanitize_additions
+                    self._remember_bounded(
+                        self._session_sys_additions,
+                        _chat_prefix_key,
+                        tuple(sanitize_additions(_sys_additions)),
+                    )
+                except Exception:
+                    pass
 
         # Advisor tool (beta): a fast executor consults a stronger Opus advisor
         # mid-generation. Popped + normalized here, threaded explicitly to each
@@ -2523,6 +2677,12 @@ class AitherAgent:
                     messages.append(Message(role=h["role"], content=h["content"]))
             messages.append(Message(role="user", content=_user_turn))
 
+        if self.prefix_cache_stable and messages and messages[0].role == "system":
+            if _chat_prefix_key in self._session_sys_prefix:
+                messages[0] = Message(role="system", content=self._session_sys_prefix[_chat_prefix_key])
+            else:
+                self._remember_bounded(self._session_sys_prefix, _chat_prefix_key, messages[0].content)
+
         # Inject graph memory context (non-fatal). Retrieve enough, and untruncated
         # enough, that recall stays reliable under a noisy long session — and tell the
         # model to ground in it and NOT fabricate. (Top-3 truncated to 200 chars was
@@ -2569,7 +2729,10 @@ class AitherAgent:
                             "here, say you don't have it on record — never invent "
                             "names, numbers, or dates.\n" + "\n".join(graph_lines)
                         )
-                        messages.insert(1, Message(role="system", content=graph_context))
+                        if self.prefix_cache_stable:
+                            _ephemeral_user_blocks.append(graph_context)
+                        else:
+                            messages.insert(1, Message(role="system", content=graph_context))
                     try:
                         from adk.coherence import subject_grounded
                         _joined = " ".join(
@@ -2589,24 +2752,28 @@ class AitherAgent:
             try:
                 _crystal_block = await self.crystal.recall_block(message)
                 if _crystal_block:
-                    messages.insert(1, Message(role="system", content=_crystal_block))
+                    if self.prefix_cache_stable:
+                        _ephemeral_user_blocks.append(_crystal_block)
+                    else:
+                        messages.insert(1, Message(role="system", content=_crystal_block))
             except Exception as _cexc:  # noqa: BLE001
                 logger.warning("[CRYSTAL] recall failed: %s", _cexc)
 
         # The platform reach, named — the stream_react twin of this line (see
-        # _PLATFORM_REACH_LINE): the native loop lists schemas, and an 8B still
-        # answers "I don't have real-time access" without the sentence.
-        if self._tools.get("search_tools") is not None:
-            messages.insert(1, Message(role="system",
-                                       content=_PLATFORM_REACH_LINE.strip()))
-            if self._tools.get("web_search") is not None:
-                messages.insert(1, Message(role="system", content=_WEB_REACH_LINE.strip()))
-        if self._tools.get("repl_run") is not None:
-            messages.insert(1, Message(role="system", content=(
-                "Installed instruments, callable by name: repl_run (persistent Python), "
-                "recurse_file (huge files), predict_engines / predict_conforms "
-                "(world-model engines). Reach for one when the task fits."
-            )))
+        # _PLATFORM_REACH_LINE): when prefix_cache_stable=True, _turn_system_prompt
+        # already includes these static lines so messages[0] stays immutable.
+        if not self.prefix_cache_stable:
+            if self._tools.get("search_tools") is not None:
+                messages.insert(1, Message(role="system",
+                                           content=_PLATFORM_REACH_LINE.strip()))
+                if self._tools.get("web_search") is not None:
+                    messages.insert(1, Message(role="system", content=_WEB_REACH_LINE.strip()))
+            if self._tools.get("repl_run") is not None:
+                messages.insert(1, Message(role="system", content=(
+                    "Installed instruments, callable by name: repl_run (persistent Python), "
+                    "recurse_file (huge files), predict_engines / predict_conforms "
+                    "(world-model engines). Reach for one when the task fits."
+                )))
 
         # Inject typed-memory: active decisions/corrections + authority-ranked
         # recall (non-fatal). Constraints go last so they sit closest to the user
@@ -2615,7 +2782,10 @@ class AitherAgent:
             try:
                 recalled = await self._typed.context_block(message, limit=5)
                 if recalled:
-                    messages.insert(1, Message(role="system", content=recalled))
+                    if self.prefix_cache_stable:
+                        _ephemeral_user_blocks.append(recalled)
+                    else:
+                        messages.insert(1, Message(role="system", content=recalled))
                     try:
                         from adk.coherence import subject_grounded
                         if subject_grounded(recalled, message):
@@ -2624,7 +2794,10 @@ class AitherAgent:
                         pass
                 constraints = await self._typed.constraints_block()
                 if constraints:
-                    messages.insert(1, Message(role="system", content=constraints))
+                    if self.prefix_cache_stable:
+                        _ephemeral_user_blocks.append(constraints)
+                    else:
+                        messages.insert(1, Message(role="system", content=constraints))
             except Exception:
                 pass
 
@@ -2661,7 +2834,10 @@ class AitherAgent:
                     block = "[LEARNED SKILLS — proven procedures you can reuse]\n" + "\n".join(
                         f"- {s.name}: {s.description} (used {s.success_count}×; tools: "
                         f"{', '.join(s.tools_used[:6])})" for s in matches)
-                    messages.insert(1, Message(role="system", content=block))
+                    if self.prefix_cache_stable:
+                        _ephemeral_user_blocks.append(block)
+                    else:
+                        messages.insert(1, Message(role="system", content=block))
                     self._recalled_skills = matches  # for success bump after the run
             except Exception:
                 pass
@@ -2673,7 +2849,10 @@ class AitherAgent:
                 if neuron_context:
                     neuron_context = _dedup_neuron_context(neuron_context, _seen_graph_norms)
                 if neuron_context:
-                    messages.insert(1, Message(role="system", content=neuron_context))
+                    if self.prefix_cache_stable:
+                        _ephemeral_user_blocks.append(neuron_context)
+                    else:
+                        messages.insert(1, Message(role="system", content=neuron_context))
             except Exception:
                 pass
 
@@ -2683,11 +2862,24 @@ class AitherAgent:
         # Message only affects what the LLM sees — memory/graph store the original
         # `message` below.
         if _advisor_on and _advisor.system_steering:
-            messages.insert(1, Message(role="system", content=steering_system_block(_advisor)))
+            if self.prefix_cache_stable:
+                _ephemeral_user_blocks.append(steering_system_block(_advisor))
+            else:
+                messages.insert(1, Message(role="system", content=steering_system_block(_advisor)))
             for _um in reversed(messages):
                 if _um.role == "user":
                     _um.content = (_um.content or "") + "\n\n" + advisor_brevity_line(
                         _advisor.brevity_words)
+                    break
+
+        if _ephemeral_user_blocks:
+            _ephemeral_tail = "\n\n".join(_ephemeral_user_blocks)
+            for _um in reversed(messages):
+                if _um.role == "user":
+                    if isinstance(_um.content, list):
+                        _um.content = [*_um.content, {"type": "text", "text": _ephemeral_tail}]
+                    else:
+                        _um.content = (f"{_um.content}\n\n{_ephemeral_tail}" if _um.content else _ephemeral_tail)
                     break
 
         # Store user message (in-memory + persistent JSON)
@@ -2708,9 +2900,17 @@ class AitherAgent:
         # description names every other category (adk.tool_selection). Measured
         # 2026-09-27: "reply ok" carried 55 schemas, ~5.2k of an 8k window.
         from adk.tool_selection import LOAD_TOOLS_NAME, TurnToolSelection
-        _tool_sel = TurnToolSelection(
-            self._tools.list_tools(), self._current_intent, _filter_tools_by_intent,
-            mode=getattr(self, "tool_selection", None))
+        _all_tools = self._tools.list_tools()
+        _tsel_key = f"chat:{sid}"
+        _cached_sel = self._session_tool_sels.get(_tsel_key) if self.prefix_cache_stable else None
+        if _cached_sel is not None and len(getattr(_cached_sel, "_all", ())) == len(_all_tools):
+            _tool_sel = _cached_sel
+        else:
+            _tool_sel = TurnToolSelection(
+                _all_tools, self._current_intent, _filter_tools_by_intent,
+                mode=getattr(self, "tool_selection", None))
+            if self.prefix_cache_stable:
+                self._remember_bounded(self._session_tool_sels, _tsel_key, _tool_sel)
         tools_schema = _tool_sel.schemas(self._tools.to_openai_format)
         # A bare clock question needs no tool: its answer is beside it in the user turn.
         # With 87 schemas offered the model still reached for one 2 runs in 3 on the
@@ -2856,6 +3056,7 @@ class AitherAgent:
         _max_output_escalated = False  # Gap 3: track if we already escalated
         _exhausted_loops = False  # True when we fall out still wanting tools
         _read_cache: dict[str, int] = {}  # exact read-only call key -> turn_idx (cleared on write/exec)
+        _chat_cache_read_tokens = 0
 
         # Turn token budget (opt-in). When the caller supplies `token_budget`, a
         # model that stops early with budget to spare gets nudged to keep working
@@ -2966,18 +3167,63 @@ class AitherAgent:
                         logger.warning("[CRYSTAL] crystallize failed: %s", _cexc)
                 return _summary_text
 
+            # ── Pillar 2 + Pillar 6 Surgical Context Budget (16K-24K for local/sub-bit models) ──
+            _surgical_crystal = getattr(self, "_surgical_context", None)
+            if _surgical_crystal is not None:
+                try:
+                    from adk.surgical_context import (
+                        DEFAULT_PRESERVE_LAST_TURNS,
+                        DEFAULT_SURGICAL_HARD_CAP_TOKENS,
+                        DEFAULT_SURGICAL_TARGET_TOKENS,
+                        apply_surgical_context_budget,
+                    )
+
+                    _s_target = int(getattr(self, "_surgical_target_tokens", DEFAULT_SURGICAL_TARGET_TOKENS) or DEFAULT_SURGICAL_TARGET_TOKENS)
+                    _s_hard = int(getattr(self, "_surgical_hard_cap_tokens", DEFAULT_SURGICAL_HARD_CAP_TOKENS) or DEFAULT_SURGICAL_HARD_CAP_TOKENS)
+                    _s_keep = int(getattr(self, "_surgical_preserve_turns", DEFAULT_PRESERVE_LAST_TURNS) or DEFAULT_PRESERVE_LAST_TURNS)
+                    messages, _s_stats = apply_surgical_context_budget(
+                        messages,
+                        target_tokens=_s_target,
+                        hard_cap_tokens=_s_hard,
+                        preserve_last_turns=_s_keep,
+                        trial_crystal=_surgical_crystal,
+                        overhead_tokens=getattr(self, "_context_overhead", 0),
+                        make_message=lambda role, content: Message(role=role, content=content),
+                    )
+                    if _s_stats.get("compacted"):
+                        logger.info(
+                            "[SURGICAL] Context compacted at iter %d: %d -> %d tok (receipts=%d, dropped=%d, facts=%d)",
+                            _loop_idx,
+                            _s_stats["before_tokens"],
+                            _s_stats["after_tokens"],
+                            _s_stats["receipts_created"],
+                            _s_stats["dropped_messages"],
+                            _s_stats["crystal_facts"],
+                        )
+                        if getattr(self, "crystal", None) is not None:
+                            await _surgical_crystal.sync_to_crystal(self.crystal)
+                except Exception as _sexc:  # noqa: BLE001 - fail-open to maybe_compact
+                    logger.debug("[SURGICAL] apply_surgical_context_budget skipped: %s", _sexc)
+
             # L3b: the estimator sees message chars only; the provider's last real
             # prompt_tokens carries the schema + system prompt + tokenizer gap, so the
             # threshold is judged on estimate + that measured overhead (0 until the
-            # first response reports usage).
-            messages, _did_compact = await maybe_compact(
-                messages,
+            # first response reports usage). Always keep messages[0] system prefix intact
+            # outside compaction so Layer-2 summarization never invalidates prefix caches.
+            _sys_head, _conv_tail = (
+                (messages[:1], messages[1:])
+                if (messages and messages[0].role == "system")
+                else ([], messages)
+            )
+            _compacted_tail, _did_compact = await maybe_compact(
+                _conv_tail,
                 model=getattr(self.llm, "model", None),
                 summarize=_summarize_history,
                 make_message=lambda role, content: Message(role=role, content=content),
-                overhead_tokens=getattr(self, "_context_overhead", 0),
+                overhead_tokens=getattr(self, "_context_overhead", 0) + (estimate_tokens(_sys_head) if _sys_head else 0),
                 limit_override=self._compaction_limit(),
             )
+            messages = _sys_head + _compacted_tail
             if _did_compact:
                 logger.info("[REACT] History compacted at iteration %d", _loop_idx)
 
@@ -3061,6 +3307,7 @@ class AitherAgent:
             _overhead = calibrate_overhead(_est_at_send, getattr(resp, "prompt_tokens", 0))
             if _overhead:
                 self._context_overhead = _overhead
+            _chat_cache_read_tokens += int(getattr(resp, "cache_read_tokens", 0) or 0)
 
             # ── Reasoning-only output-cap recovery ──
             # Thinking models (DeepSeek V4 Flash, Bonsai 2.5) can burn their entire
@@ -3140,13 +3387,14 @@ class AitherAgent:
                     ))
 
             if not resp.tool_calls:
-                # ── finish_reason mismatch recovery ──
-                # Model signalled tool use but backend didn't produce structured
-                # tool_calls (common with vLLM + local models via Genesis).
-                # Try extracting from content, then nudge if that fails.
-                if (resp.finish_reason in ("tool_calls", "tool_use")
+                # ── finish_reason mismatch & streamed XML tool-call recovery ──
+                # Model signalled tool use (or emitted XML tool-call syntax over
+                # chat_stream with finish_reason="stop") without structured tool_calls.
+                # Extract calls from content first, then nudge once if unparsed.
+                from adk.llm.base import extract_tool_calls_from_text, has_text_tool_call
+                if ((resp.finish_reason in ("tool_calls", "tool_use")
+                        or has_text_tool_call(resp.content or ""))
                         and resp.content and tools_schema):
-                    from adk.llm.base import extract_tool_calls_from_text
                     _recovered, _cleaned = extract_tool_calls_from_text(
                         resp.content, finish_reason_hint=resp.finish_reason,
                     )
@@ -3340,7 +3588,9 @@ class AitherAgent:
                     session_id=sid,
                     finish_reason=resp.finish_reason,
                     effort_level=resp.effort_level,
-                    cache_status=resp.cache_status,
+                    cache_status=resp.cache_status or ("hit" if _chat_cache_read_tokens else ""),
+                    cache_read_tokens=_chat_cache_read_tokens,
+                    prompt_cache_hit_tokens=_chat_cache_read_tokens,
                     advisor_calls=_advisor_calls_used,
                     advisor_input_tokens=_advisor_in_total,
                     advisor_output_tokens=_advisor_out_total,
@@ -3474,6 +3724,9 @@ class AitherAgent:
                     # Any state-changing / shell tool invalidates cached reads.
                     _read_cache.clear()
                     _batch_read_seen.clear()
+                    _tc_tokens = (tc.name or "").lower().replace("-", "_").replace(".", "_").split("_")
+                    if any(t in _WRITE_TOOL_TOKENS for t in _tc_tokens):
+                        loop_guard.invalidate_on_mutation()
 
                 # ── Human-in-the-loop approval gate ──
                 # A tool whose policy is always_ask pauses the turn until the customer
@@ -3754,7 +4007,9 @@ class AitherAgent:
                 "max_tool_loops" if _exhausted_loops else final.finish_reason
             ),
             effort_level=final.effort_level,
-            cache_status=final.cache_status,
+            cache_status=final.cache_status or ("hit" if _chat_cache_read_tokens else ""),
+            cache_read_tokens=_chat_cache_read_tokens,
+            prompt_cache_hit_tokens=_chat_cache_read_tokens,
         )
 
     async def resume(self, session_id: str, decisions: list[dict], **kwargs) -> "AgentResponse":
@@ -3865,7 +4120,7 @@ class AitherAgent:
             return
 
         # Build messages
-        messages = [Message(role="system", content=self._turn_system_prompt(_sys_additions))]
+        messages = [Message(role="system", content=self._turn_system_prompt(_sys_additions, session_id=sid))]
         if history:
             for h in history:
                 messages.append(Message(role=h["role"], content=h["content"]))
@@ -4029,6 +4284,7 @@ class AitherAgent:
         system_additions: list[str] | None = None,
         decision: Any = None,
         effort: "int | None" = None,
+        max_tokens: "int | None" = None,
     ) -> AgentResponse:
         """Streaming, tool-using ReAct loop.
 
@@ -4109,6 +4365,19 @@ class AitherAgent:
 
         # The window every budget below is a share of. Chars, not tokens, because the
         # blocks are text: 3.5 chars/token is the estimator's own (conservative) ratio.
+        # Live phase for the shell's in-flight line (routing -> recalling -> prompting ->
+        # waiting_model -> thinking -> tool -> streaming). Transitions only, plus a
+        # token-count refresh while thinking/streaming, so a silent 14 s is never silent.
+        _phase_state = {"name": "", "tokens": 0}
+
+        async def _phase(name: str, detail: str = "", *, tokens: int = 0, force: bool = False) -> None:
+            changed = name != _phase_state["name"]
+            if not (changed or force or (tokens and tokens - _phase_state["tokens"] >= 25)):
+                return
+            _phase_state["name"], _phase_state["tokens"] = name, tokens
+            await _emit({"type": "phase", "phase": name, "detail": detail,
+                         "tokens": tokens, "elapsed_ms": int((time.perf_counter() - _t0) * 1000)})
+
         _cpt = 3.5
         try:
             _window = int(self._compaction_limit() or 0) or int(
@@ -4162,82 +4431,160 @@ class AitherAgent:
         # Routing is part of the pipeline; the trace says which intent drove the
         # menu rather than leaving the filtering unexplained.
         await _emit({"type": "intent", "intent": _intent or "default"})
+        await _phase("recalling", "memory + context")
 
         # System prompt = agent instructions + the ReAct text protocol + tools.
         # Same selection as chat(): an unclassified turn lists the core set plus
         # load_tools (adk.tool_selection); the ACTION handler below expands it.
         from adk.tool_selection import LOAD_TOOLS_NAME, TurnToolSelection
-        _tool_sel = TurnToolSelection(
-            self._tools.list_tools(), _intent, _filter_tools_by_intent,
-            mode=getattr(self, "tool_selection", None))
+        _all_react_tools = self._tools.list_tools()
+        _react_tsel_key = f"react:{sid}"
+        _cached_react_sel = self._session_tool_sels.get(_react_tsel_key) if self.prefix_cache_stable else None
+        if _cached_react_sel is not None and len(getattr(_cached_react_sel, "_all", ())) == len(_all_react_tools):
+            _tool_sel = _cached_react_sel
+        else:
+            _tool_sel = TurnToolSelection(
+                _all_react_tools, _intent, _filter_tools_by_intent,
+                mode=getattr(self, "tool_selection", None))
+            if self.prefix_cache_stable:
+                self._remember_bounded(self._session_tool_sels, _react_tsel_key, _tool_sel)
 
         def _tool_line(td) -> str:
             props = (td.parameters or {}).get("properties", {}) if isinstance(td.parameters, dict) else {}
             return f"- {td.name}({', '.join(props.keys())}) -> {td.description}"
 
-        tool_lines = [_tool_line(td) for td in _tool_sel.offered]
+        _offered_sorted = (
+            sorted(_tool_sel.offered, key=lambda td: td.name)
+            if self.prefix_cache_stable
+            else list(_tool_sel.offered)
+        )
+        tool_lines = [_tool_line(td) for td in _offered_sorted]
         if _tool_sel.active and _tool_sel.categories:
             _meta = _tool_sel.meta_schema()["function"]
             tool_lines.append(f"- {LOAD_TOOLS_NAME}(category) -> {_meta['description']}")
         tools_block = "\n".join(tool_lines) if tool_lines else "(no tools available)"
-        # The reasoning doctrine, as chat() carries it (_turn_system_prompt): without it
-        # the two loops built different system prompts for the same agent.
-        _identity = self.system_prompt or ""
-        try:
-            from adk.reasoning_doctrine import with_doctrine
-            _identity = with_doctrine(_identity)
-        except Exception as exc:  # noqa: BLE001 -- the bare identity still works
-            await _degraded("doctrine", exc)
-        sys_prompt = (
-            _identity.rstrip() + "\n\n"
-            "Think step by step inside <think>...</think>. To call a tool, after your "
-            "<think> reply EXACTLY:\nACTION: <tool_name>\nINPUT: <one-line JSON args, or {}>\n"
-            "Several INDEPENDENT read-only lookups may go in one reply as more "
-            "ACTION/INPUT pairs; they run at the same time.\n"
-            "When you have enough information, after your <think> reply:\n"
-            "FINAL: <concise answer for the user>\n\n"
-            f"Available tools:\n{tools_block}"
-        )
-        # The platform reach, named the way look_at is named below. An 8B does not
-        # connect "is the fleet healthy?" to a tool called search_tools: measured
-        # 2026-10-05, with the meta-tools registered AND on the menu it answered
-        # "I don't have real-time access" with zero tool calls (1.2s), and used them
-        # in 9.3s once named. Registered is enough for execute(); it is not enough
-        # for the model to know the capability exists.
-        if self._tools.get("search_tools") is not None:
-            sys_prompt += _PLATFORM_REACH_LINE
-            if self._tools.get("web_search") is not None:
-                sys_prompt += _WEB_REACH_LINE
-        # The instruments, NAMED like the platform reach: measured 2026-10-05, a
-        # capability absent from the prompt menu is absent to the 8B.
-        if self._tools.get("repl_run") is not None:
-            sys_prompt += (
-                "\n\nInstalled instruments, callable by name: repl_run (a persistent "
-                "Python session; variables survive between calls), recurse_file (answer "
-                "a question from a very large file), predict_engines / predict_conforms "
-                "(world-model engines on this machine). Reach for one when the task fits."
-            )
-        # What else this agent reaches (memory, graph, peers), stated next to the menu.
+
+        _react_prefix_key = f"react:{sid}"
+        _ephemeral_tail_blocks: list[str] = []
+        _reach_text = ""
         try:
             from adk import reach as _reach
             _reach_fn = getattr(_reach, "reach_lines", None)
-            _reach_text = _reach_fn(self, decision) if _reach_fn is not None else ""
-            if _reach_text:
-                sys_prompt += "\n\n" + str(_reach_text).strip()
+            _reach_text = str(_reach_fn(self, decision) or "").strip() if _reach_fn is not None else ""
         except Exception as exc:  # noqa: BLE001 -- the menu alone still works
             await _degraded("reach", exc)
-        # The user named an image: say which tool SEES it (image_* tools make images).
         _img = image_reference(message)
-        # Registered is enough: the intent filter may leave look_at off the menu, and the
-        # line below is what names it to the model (execute() runs any registered tool).
-        if _img and self._tools.get("look_at") is not None:
-            sys_prompt += (f"\n\nThe user's message refers to the image {_img}. To see it, "
-                           f"call look_at with image={_json.dumps(_img)}; the image_* tools "
-                           "only CREATE images.")
-        # Situation LAST: identity + protocol + tools is the stable, cacheable prefix;
-        # the clock, the caller's [USER'S SHELL] block and the per-turn image line
-        # change per turn and must not sit in front of it. See adk.situation.
-        sys_prompt += self._situation_suffix(system_additions)
+
+        if self.prefix_cache_stable and _react_prefix_key in self._session_sys_prefix:
+            sys_prompt = self._session_sys_prefix[_react_prefix_key]
+            _situation = self._situation_suffix(None, session_id=sid)
+            try:
+                from adk.situation import sanitize_additions
+                _cur_add = tuple(sanitize_additions(system_additions))
+                if _cur_add and _cur_add != self._session_sys_additions.get(_react_prefix_key, ()):
+                    _ephemeral_tail_blocks.extend(_cur_add)
+            except Exception:
+                pass
+            if _reach_text:
+                _ephemeral_tail_blocks.append(_reach_text)
+            if _img and self._tools.get("look_at") is not None:
+                _ephemeral_tail_blocks.append(
+                    f"The user's message refers to the image {_img}. To see it, "
+                    f"call look_at with image={_json.dumps(_img)}; the image_* tools "
+                    "only CREATE images."
+                )
+        else:
+            # The reasoning doctrine, as chat() carries it (_turn_system_prompt): without it
+            # the two loops built different system prompts for the same agent.
+            _identity = self.system_prompt or ""
+            try:
+                from adk.reasoning_doctrine import with_doctrine
+                _identity = with_doctrine(_identity)
+            except Exception as exc:  # noqa: BLE001 -- the bare identity still works
+                await _degraded("doctrine", exc)
+            sys_prompt = (
+                _identity.rstrip() + "\n\n"
+                "Think step by step inside <think>...</think>. To call a tool, after your "
+                "<think> reply EXACTLY:\nACTION: <tool_name>\nINPUT: <one-line JSON args, or {}>\n"
+                "Several INDEPENDENT read-only lookups may go in one reply as more "
+                "ACTION/INPUT pairs; they run at the same time.\n"
+                "When you have enough information, after your <think> reply:\n"
+                "FINAL: <concise answer for the user>\n\n"
+                f"Available tools:\n{tools_block}"
+            )
+            if self._tools.get("search_tools") is not None:
+                sys_prompt += _PLATFORM_REACH_LINE
+                if self._tools.get("web_search") is not None:
+                    sys_prompt += _WEB_REACH_LINE
+            if self._tools.get("repl_run") is not None:
+                sys_prompt += (
+                    "\n\nInstalled instruments, callable by name: repl_run (a persistent "
+                    "Python session; variables survive between calls), recurse_file (answer "
+                    "a question from a very large file), predict_engines / predict_conforms "
+                    "(world-model engines on this machine). Reach for one when the task fits."
+                )
+            if _reach_text:
+                if self.prefix_cache_stable:
+                    _ephemeral_tail_blocks.append(_reach_text)
+                else:
+                    sys_prompt += "\n\n" + _reach_text
+            if _img and self._tools.get("look_at") is not None:
+                _img_line = (
+                    f"The user's message refers to the image {_img}. To see it, "
+                    f"call look_at with image={_json.dumps(_img)}; the image_* tools "
+                    "only CREATE images."
+                )
+                if self.prefix_cache_stable:
+                    _ephemeral_tail_blocks.append(_img_line)
+                else:
+                    sys_prompt += "\n\n" + _img_line
+            _situation = self._situation_suffix(system_additions, session_id=sid)
+            sys_prompt += _situation
+            if self.prefix_cache_stable:
+                self._remember_bounded(self._session_sys_prefix, _react_prefix_key, sys_prompt)
+                try:
+                    from adk.situation import sanitize_additions
+                    self._remember_bounded(
+                        self._session_sys_additions,
+                        _react_prefix_key,
+                        tuple(sanitize_additions(system_additions)),
+                    )
+                except Exception:
+                    pass
+
+        # A trivial turn ("hi", "what time is it?") needs no tool menu: the full ReAct
+        # prompt is thousands of tokens that a slow-prefill model chews for 20 s. Lean
+        # prompt + the fast local lane for step 0; any later step (a nudge, a tool)
+        # restores the full prompt and the configured model. See adk.turn_lane.
+        from adk import turn_lane as _tl
+        _full_sys_prompt = sys_prompt
+        _router_like = isinstance(self.llm, LLMRouter)  # not a test stub / other client
+        _lean = _tl.is_trivial_turn(
+            message, decision, effort, _img,
+            live_state=asks_live_state(message), wants_code=asks_for_code(message))
+        if getattr(self, "prefix_cache_stable", True) and not _router_like:
+            _lean = False
+        _stream_kw: dict = {}
+        _fast_model = None
+        if _router_like:
+            _stream_kw["turn_lane"] = "trivial" if _lean else "interactive"
+        if _lean:
+            sys_prompt = _tl.lean_system_prompt(self.system_prompt or "", _situation)
+            if _router_like:
+                _stream_kw["prefer_primary"] = True
+                _stream_kw["effort"] = effort
+                try:
+                    _prov = await self.llm.get_provider()
+                    _fast_model = _tl.fast_turn_model(getattr(_prov, "base_url", ""))
+                except Exception as exc:  # noqa: BLE001 -- the configured model still answers
+                    logger.debug("fast turn model lookup failed: %s", exc)
+                if _fast_model:
+                    _stream_kw["model"] = _fast_model
+        _lane_name = "trivial" if _lean else "interactive"
+        _requested_model = str(_fast_model or getattr(self.llm, "model", "") or "")
+        _served_model = ""
+        _served_on = ""
+        _ttft_ms: "int | None" = None
 
         # History BEFORE recall: recall dedupes against it. The daemon's /chat/stream
         # passes no history, so every awsh line reached the model cold: "do it" after
@@ -4382,7 +4729,8 @@ class AitherAgent:
             # This turn's degrades (Crystal.turn_degraded), not the process history.
             _turn_deg = getattr(self.crystal, "turn_degraded", None)
             if not isinstance(_turn_deg, list):
-                _turn_deg = self.crystal.telemetry.get("degraded") or []
+                _tel = getattr(self.crystal, "telemetry", None)
+                _turn_deg = (_tel.get("degraded") if isinstance(_tel, dict) else None) or []
             await _emit({
                 "type": "crystal",
                 "facts": sum(1 for ln in _crystal_text.splitlines() if ln.startswith("- ")),
@@ -4442,15 +4790,14 @@ class AitherAgent:
                 _kg_memory_recalls.add(s.name)
             text = s.text
             if s.name == "crystal":
-                # The facts sharing a word with the question go next to it (see
-                # split_near_question), in THIS turn's user message only: a
-                # mid-conversation system message is refused by strict chat templates,
-                # and history keeps the plain question.
                 from adk.context_assembly import split_near_question
                 _recalled, text = split_near_question(text, message)
                 if not text:
                     continue
-            msgs.append(Message(role="system", content=text))
+            if self.prefix_cache_stable:
+                _ephemeral_tail_blocks.append(text)
+            else:
+                msgs.append(Message(role="system", content=text))
         msgs.extend(_hist_msgs)
         msgs = _normalize_messages_for_llm(msgs)
         # Everything before this index is the turn's fixed head (prompt, context,
@@ -4462,8 +4809,17 @@ class AitherAgent:
             _turn_text = f"{_WRITE_CODE_HEAD}\n\n{_turn_text}"
         elif _hist_msgs and is_new_topic(message):
             _turn_text = f"{_NEW_QUESTION_HEAD}\n{_turn_text}"
+        if self.prefix_cache_stable and _ephemeral_tail_blocks:
+            _turn_text = f"{_turn_text}\n\n" + "\n\n".join(_ephemeral_tail_blocks)
         msgs.append(Message(role="user", content=_turn_text))
         _tokens_streamed = 0
+        _stream_cache_read_tokens = 0
+        try:
+            _prompt_tokens_est = int(estimate_tokens(msgs))
+        except Exception:  # noqa: BLE001 -- trace only
+            _prompt_tokens_est = 0
+        await _phase("prompting", ("lean prompt" if _lean else "full prompt")
+                     + f" ~{_prompt_tokens_est} tok", force=True)
 
         _ACT = _re.compile(r"ACTION:\s*([a-zA-Z_][a-zA-Z0-9_]*)", _re.I)
         _INP = _re.compile(r"INPUT:\s*(\{.*?\})", _re.I | _re.S)
@@ -4648,6 +5004,19 @@ class AitherAgent:
             if _pending_hint:
                 _say_to_model(_pending_hint)
                 _pending_hint = ""
+            if _lean and _step > 0:
+                # Step 0 was the trivial fast path. Anything that brings us here (a
+                # nudge, a tool call) wants the real prompt and the configured model.
+                _lean = False
+                _stream_kw.pop("model", None)
+                _stream_kw.pop("effort", None)
+                _stream_kw.pop("prefer_primary", None)
+                if _router_like:
+                    _stream_kw["turn_lane"] = "interactive"
+                _fast_model = None
+                _lane_name = "interactive"
+                _requested_model = str(getattr(self.llm, "model", "") or "")
+                msgs[0] = Message(role="system", content=_full_sys_prompt)
             await _compact(_step + 1)
             full = ""
             buf = ""
@@ -4664,11 +5033,25 @@ class AitherAgent:
                 phase = "scan"
                 _emitted = False
                 _held = ""
+                _llm_t0 = time.perf_counter()
+                await _phase("waiting_model", _requested_model or "model", force=True)
                 try:
-                    async for chunk in self.llm.chat_stream(msgs):
+                    _step_stream_kw = dict(_stream_kw)
+                    if max_tokens is not None:
+                        _step_stream_kw["max_tokens"] = int(max_tokens)
+                    async for chunk in self.llm.chat_stream(msgs, **_step_stream_kw):
+                        _cm = getattr(chunk, "model", "") or ""
+                        if _cm:
+                            _served_model = _cm  # the FINAL chunk names who really answered
+                        _served_on = getattr(chunk, "served_on", "") or _served_on
+                        _crt = int(getattr(chunk, "cache_read_tokens", 0) or 0)
+                        if _crt:
+                            _stream_cache_read_tokens += _crt
                         delta = getattr(chunk, "content", "") or ""
                         if not delta:
                             continue
+                        if _ttft_ms is None:
+                            _ttft_ms = int((time.perf_counter() - _llm_t0) * 1000)
                         delta, _held = normalize_channel_markers(_held + delta)
                         if not delta:
                             continue
@@ -4690,9 +5073,14 @@ class AitherAgent:
                                         buf = buf[pos + 6:]; phase = "answer"; progress = True
                                     else:
                                         phase = "action"
+                                elif _lean and len(buf) >= 8:
+                                    # Lean turn: plain text, no markers. Stream it as it
+                                    # lands instead of holding it to the end as one blob.
+                                    phase = "answer"; progress = True
                                 elif len(buf) > 8:
                                     buf = buf[-8:]
                             elif phase == "thinking":
+                                await _phase("thinking", "", tokens=_tokens_streamed)
                                 j = buf.find("</think>")
                                 if j != -1:
                                     if buf[:j]:
@@ -4704,6 +5092,7 @@ class AitherAgent:
                                         await _emit({"type": "thinking", "text": emit}); _emitted = True
                             elif phase == "answer":
                                 if buf:
+                                    await _phase("streaming", "", tokens=_tokens_streamed)
                                     await _emit({"type": "token", "text": buf}); buf = ""; _emitted = True
                     if _held:  # a fragment that never became a marker is text
                         full += _held
@@ -4714,6 +5103,18 @@ class AitherAgent:
                     _turn_err = exc
                     if _emitted:
                         break
+                    if _fast_model and "model" in _stream_kw:
+                        # The fast lane could not answer before its first byte (lane down,
+                        # no stand-ins for a named model): the configured model still can.
+                        logger.warning("[REACT-STREAM] fast turn model %s failed (%s: %s) - "
+                                       "retrying on the configured model",
+                                       _fast_model, type(exc).__name__, exc)
+                        _stream_kw.pop("model", None)
+                        _fast_model = None
+                        _requested_model = str(getattr(self.llm, "model", "") or "")
+                        await _emit({"type": "degraded", "stage": "fast_lane",
+                                     "reason": f"{type(exc).__name__}: {str(exc)[:120]}"})
+                        continue
                     if _overflow_left and _is_overflow(exc):
                         _overflow_left -= 1
                         # The provider named the real size: budget against THAT from
@@ -4732,10 +5133,14 @@ class AitherAgent:
                     if _transient_left:
                         try:
                             import httpx as _httpx
-                            _is_read_timeout = isinstance(exc, _httpx.ReadTimeout)
+                            _is_failover_exhausted = isinstance(
+                                exc, (_httpx.TimeoutException, _httpx.ConnectError),
+                            )
                         except ImportError:
-                            _is_read_timeout = type(exc).__name__ == "ReadTimeout"
-                        if _is_read_timeout and getattr(self.llm, "_failover_providers", None):
+                            _is_failover_exhausted = type(exc).__name__ in (
+                                "ReadTimeout", "ConnectTimeout", "ConnectError",
+                            )
+                        if _is_failover_exhausted and getattr(self.llm, "_failover_providers", None):
                             break
                         _transient_left -= 1
                         logger.warning("stream_react retry (%s) for %s", type(exc).__name__, self.name)
@@ -4746,6 +5151,14 @@ class AitherAgent:
                 logger.warning("stream_react turn failed for %s: %s", self.name, _turn_err)
                 await _emit({"type": "error", "error": type(_turn_err).__name__})
                 break
+            # Where this step REALLY ran: alias -> the model the scheduler named in its
+            # final chunk, with the lane/thinking the request carried.
+            if _served_model or _requested_model:
+                await _emit(_tl.route_payload(
+                    requested=str(getattr(self.llm, "model", "") or _requested_model),
+                    routed_to=_requested_model, served_by=_served_model,
+                    served_on=_served_on, lane=_lane_name, effort=effort, lean=_lean,
+                    ttft_ms=_ttft_ms, prompt_tokens=_prompt_tokens_est))
             if phase == "thinking" and buf:
                 await _emit({"type": "thinking", "text": buf.replace("</think>", "")})
             elif phase == "answer" and buf:
@@ -4828,10 +5241,9 @@ class AitherAgent:
                                 _native.splitlines()[0])
                     full = _native
                 else:
-                    # Qwen-coder XML (<function=NAME><parameter=K>V) -- Bonsai-2 writes
-                    # calls this way; ReAct takes one action per step, so the first.
-                    from adk.llm.base import _qwen_xml_tool_calls
-                    _qcalls, _ = _qwen_xml_tool_calls(full)
+                    # Qwen/DeepSeek/Hermes/Anthropic XML tool-call recovery
+                    from adk.llm.base import extract_tool_calls_from_text
+                    _qcalls, _ = extract_tool_calls_from_text(full)
                     if _qcalls:
                         full = (f"ACTION: {_qcalls[0].name}\n"
                                 f"INPUT: {json.dumps(_qcalls[0].arguments)}")
@@ -4911,6 +5323,7 @@ class AitherAgent:
             except Exception as exc:  # noqa: BLE001 -- the first action still runs alone
                 await _degraded("parallel_reads", exc)
                 _extras = []
+            await _phase("tool", str(name), force=True)
             await _emit({"type": "tool", "name": name, "args": args})
             # Knowledge graph tracking
             _kg_tools.add(str(name).lower())
@@ -5121,7 +5534,8 @@ class AitherAgent:
             _turn_finish = "repeat_stall" if _stalled else "step_limit"
             _synth = ""
             try:
-                async for chunk in self.llm.chat_stream(msgs):
+                _synth_kw = {"max_tokens": int(max_tokens)} if max_tokens is not None else {}
+                async for chunk in self.llm.chat_stream(msgs, **_synth_kw):
                     _d = getattr(chunk, "content", "") or ""
                     if _d:
                         _tokens_streamed += 1
@@ -5200,6 +5614,7 @@ class AitherAgent:
             except Exception as exc:  # noqa: BLE001 -- learning is optional
                 logger.warning("[REACT-STREAM] after_turn not scheduled: %s", exc)
 
+        _final_stream_cache = _stream_cache_read_tokens or int(getattr(self.llm, "last_cache_read_tokens", 0) or 0)
         return AgentResponse(
             content=answer or "",
             session_id=sid,
@@ -5214,6 +5629,9 @@ class AitherAgent:
             finish_reason="requires_action" if _paused else "stop",
             requires_action=_paused,
             pending=list(_pending_approvals) if _paused else [],
+            cache_status="hit" if _final_stream_cache else "",
+            cache_read_tokens=_final_stream_cache,
+            prompt_cache_hit_tokens=_final_stream_cache,
         )
 
     async def classify_intent(self, message: str, history: list[dict] | None = None,
@@ -5410,11 +5828,26 @@ class AitherAgent:
         """The window compaction budgets against. An explicit ``ADK_CONTEXT_LIMIT`` wins
         (None here lets ``context_limit_for`` read it); then the size a provider stated
         in a refusal; then the window the endpoint advertised at start (llama.cpp
-        /props, vLLM max_model_len); else None and the model-name table decides."""
+        /props, vLLM max_model_len); else None and the model-name table decides.
+
+        For local 1.75-bit / sub-bit surgical-context models (e.g. ``aitherzeal-35b``),
+        cap the effective compaction ceiling at ``24,000`` tokens even when the server
+        advertises ``--max-ctx 131072`` so 3B active parameters never drown in noise.
+        """
         if os.environ.get("ADK_CONTEXT_LIMIT", "").strip():
             return None
-        return (getattr(self, "_context_limit_observed", None)
-                or getattr(self, "_context_limit_discovered", None))
+        base_limit = (getattr(self, "_context_limit_observed", None)
+                      or getattr(self, "_context_limit_discovered", None))
+        try:
+            from adk.context_budget import is_surgical_context_model
+
+            model_name = getattr(self.llm, "model", None) or getattr(self.llm, "_model", None)
+            if is_surgical_context_model(model_name):
+                cap = int(getattr(self, "_surgical_hard_cap_tokens", 24_000) or 24_000)
+                return min(int(base_limit), cap) if base_limit else cap
+        except Exception:  # noqa: BLE001
+            pass
+        return base_limit
 
     async def _run_verify(
         self,
@@ -5786,6 +6219,23 @@ class AitherAgent:
             return data.get("results", [])
         except Exception:
             return [{"file": "", "snippet": raw[:500], "score": 0}]
+
+    async def solve_with_fusion(
+        self,
+        goal: str,
+        *,
+        work_dir: str = ".",
+        preset: str | None = None,
+        **overrides: Any,
+    ):
+        """Delegate goal-solving through ``FusionCenter`` + ``HostWorkspaceTarget``."""
+        from adk.fusion import FusionCenter, FusionTeamConfig, HostWorkspaceTarget
+
+        chosen_preset = preset or self.fusion_preset or "balanced"
+        cfg = FusionTeamConfig.from_preset(chosen_preset, **overrides)
+        center = FusionCenter(cfg)
+        target = HostWorkspaceTarget(work_dir)
+        return await center.run(goal, target)
 
     async def report_bug(self, description: str, include_logs: bool = True) -> dict:
         """Report a bug programmatically."""

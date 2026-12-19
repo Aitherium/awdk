@@ -53,16 +53,17 @@ _SUMS_LINE_RE = re.compile(r"^\s*([0-9a-fA-F]{64})\s+\*?(\S+)\s*$")
 _USER_AGENT = "awdk-desk-install/1"
 
 #: Asset name pattern per platform key. The version group is always group 1.
+#: Accepts both AitherOS-<ver>-... (since v0.1.45) and legacy Desk-<ver>-... assets.
 ASSET_PATTERNS: dict[str, re.Pattern[str]] = {
-    "windows-x64": re.compile(r"^Desk-(\d+\.\d+\.\d+)-windows-x64-setup\.exe$"),
-    "macos-arm64": re.compile(r"^Desk-(\d+\.\d+\.\d+)-macos-arm64\.dmg$"),
-    "macos-x64": re.compile(r"^Desk-(\d+\.\d+\.\d+)-macos-x64\.dmg$"),
-    "linux-x64": re.compile(r"^Desk-(\d+\.\d+\.\d+)-linux-x86_64\.AppImage$"),
+    "windows-x64": re.compile(r"^(?:AitherOS|Desk)-(\d+\.\d+\.\d+)-windows-x64-setup\.exe$"),
+    "macos-arm64": re.compile(r"^(?:AitherOS|Desk)-(\d+\.\d+\.\d+)-macos-arm64\.dmg$"),
+    "macos-x64": re.compile(r"^(?:AitherOS|Desk)-(\d+\.\d+\.\d+)-macos-x64\.dmg$"),
+    "linux-x64": re.compile(r"^(?:AitherOS|Desk)-(\d+\.\d+\.\d+)-linux-x86_64\.AppImage$"),
 }
 
 #: The uninstall-registry DisplayName of an installed app: ``Desk <version>`` (old),
-#: ``Aither Desk`` (to 0.1.17) or ``Aither`` (since the product rename).
-INSTALLED_DISPLAY_NAME_RE = re.compile(r"^(Aither( Desk)?|Desk)( \d|$)")
+#: ``Aither Desk`` (to 0.1.17), ``Aither`` (to 0.1.44), or ``AitherOS`` (since v0.1.45).
+INSTALLED_DISPLAY_NAME_RE = re.compile(r"^(AitherOS|Aither( Desk)?|Desk)( \d|$)")
 
 
 class DeskInstallError(RuntimeError):

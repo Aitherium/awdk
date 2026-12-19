@@ -133,6 +133,9 @@ class StreamChunk:
     model: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     finish_reason: str = ""
+    # The router tier (``desktop``, ``llamacpp_spark`` ...) that produced this chunk;
+    # set by ``LLMRouter.chat_stream`` so a client can name where a turn really ran.
+    served_on: str = ""
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -280,35 +283,183 @@ def offered_tool_names(tools: "list[dict] | None") -> "set[str]":
     return out
 
 
+_TEXT_TOOL_MARKERS = (
+    "<tool_call>",
+    _TOOL_CALL_CLOSE,
+    "<function=",
+    "<function>",
+    "</function>",
+    "<function_calls>",
+    "<invoke ",
+    "<tool>",
+)
+
+
 def has_text_tool_call(content: str) -> bool:
-    """The content carries a Hermes call tag, opening or closing."""
-    return bool(content) and ("<tool_call>" in content or _TOOL_CALL_CLOSE in content)
+    """The content carries a Hermes, Qwen, DeepSeek, or Anthropic XML tool-call tag."""
+    if not content:
+        return False
+    return any(marker in content for marker in _TEXT_TOOL_MARKERS)
 
 
 _QWEN_FN_RE = re.compile(
-    r"<tool_call>\s*<function=([\w.\-]+)>(.*?)</function>\s*(?:</tool_call>|$)", re.S)
-_QWEN_PARAM_RE = re.compile(r"<parameter=([\w.\-]+)>\s*(.*?)\s*</parameter>", re.S)
+    r"(?:<tool_call>\s*)?<function=([\w.\-]+)(?:\s+name=[\"']([\w.\-]+)[\"'])?\s*>"
+    r"(.*?)(?:</function>\s*(?:</tool_call>)?|</tool_call>|</parameter>)",
+    re.S,
+)
+_QWEN_CLOSED_FN_RE = re.compile(
+    r"(?:<tool_call>\s*)?<function>\s*([\w.\-]+)\s*</function>\s*"
+    r"((?:<parameter(?:=|\s+name=[\"'])[\w.\-]+[\"']?\s*>.*?</parameter>\s*)+)"
+    r"(?:</function>\s*)?(?:</tool_call>)?",
+    re.S,
+)
+_QWEN_BARE_FN_RE = re.compile(
+    r"(?:<tool_call>\s*)?<(?:function|tool)>\s*"
+    r"((?:<parameter(?:=|\s+name=[\"'])[\w.\-]+[\"']?\s*>.*?</parameter>\s*)+)"
+    r"(?:</function>|</tool>)\s*(?:</tool_call>)?",
+    re.S,
+)
+_INVOKE_FN_RE = re.compile(
+    r"<invoke\s+name=[\"']([\w.\-]+)[\"']\s*>(.*?)"
+    r"(?:</invoke>|(?=<invoke\s)|</function_calls>|</function>|</tool_call>|$)",
+    re.S,
+)
+_TAGGED_TOOL_RE = re.compile(
+    r"<tool_call>\s*<([a-zA-Z_][\w.\-]*)>\s*(.*?)\s*</\1>\s*(?:</tool_call>)?",
+    re.S,
+)
+_KV_LINE_RE = re.compile(r"^\s*([a-zA-Z_][\w.\-]*)\s*=\s*([\"'])(.*?)\2\s*$", re.M | re.S)
+_QWEN_PARAM_RE = re.compile(
+    r"<parameter(?:=|\s+name=[\"'])([\w.\-]+)[\"']?\s*>\s*(.*?)\s*</parameter>",
+    re.S,
+)
+_XML_WRAPPER_RE = re.compile(
+    r"</?(?:function_calls|function|tool_call|tool|invoke|parameter)\b[^>]*>",
+    re.I,
+)
 
 
-def _qwen_xml_tool_calls(content: str) -> tuple[list[ToolCall], str]:
-    """Calls written in the Qwen-coder XML dialect (Bonsai-2 on llama.cpp, 2026-11-07):
-    ``<tool_call><function=file_read><parameter=path>/x.py</parameter></function></tool_call>``.
-    Each parameter value is JSON-decoded when it parses (numbers, objects), else kept as
-    text. ([], content) when the dialect is absent."""
-    if "<function=" not in (content or ""):
-        return [], content
-    calls: list[ToolCall] = []
-    for m in _QWEN_FN_RE.finditer(content):
-        args: dict = {}
-        for k, v in _QWEN_PARAM_RE.findall(m.group(2)):
+def _decode_qwen_args(body: str, tool_name: str = "") -> dict:
+    """Parse ``<parameter=K>V</parameter>`` / ``<parameter name="K">V</parameter>``, JSON, or key="val"."""
+    args: dict = {}
+    params = _QWEN_PARAM_RE.findall(body)
+    if params:
+        for k, v in params:
             try:
                 args[k] = _json.loads(v)
             except ValueError:
                 args[k] = v
-        calls.append(ToolCall(id=f"call_{len(calls)}", name=m.group(1), arguments=args))
+        # Unwrap <parameter=arguments>{"command": ...}</parameter> when it's the sole dict wrapper.
+        if set(args) <= {"arguments", "input"}:
+            inner = args.get("arguments") if "arguments" in args else args.get("input")
+            if isinstance(inner, dict):
+                return inner
+        return args
+    stripped = (body or "").strip()
+    if stripped.startswith("{") and stripped.endswith("}"):
+        try:
+            parsed = _json.loads(stripped)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            pass
+    kv_matches = _KV_LINE_RE.findall(stripped)
+    if kv_matches:
+        for k, _q, v in kv_matches:
+            args[k] = v
+        return args
+    if tool_name == "shell_exec" and stripped and not stripped.startswith("<"):
+        return {"command": stripped}
+    return args
+
+
+def _qwen_xml_tool_calls(content: str) -> tuple[list[ToolCall], str]:
+    """Calls written in Qwen/DeepSeek/Anthropic XML tool-call dialects:
+    - ``<tool_call><function=file_read><parameter=path>/x.py</parameter></function></tool_call>``
+    - ``<function=shell_exec><parameter=command>...</parameter></function></tool_call>``
+    - ``<tool_call><function=shell_exec>{"command": "..."}</tool_call>``
+    - ``<function>shell_exec</function><parameter=command>...</parameter></function></tool_call>``
+    - ``<tool><parameter=action>shell_exec</parameter><parameter=arguments>{...}</parameter></function></tool_call>``
+    - ``<function_calls><invoke name="shell_exec"><parameter name="command">...</parameter></invoke></function>``
+    - ``<tool_call><shell_exec>cmd</shell_exec>``
+    Each parameter value is JSON-decoded when it parses (numbers, objects), else kept as
+    text. ([], content) when the dialect is absent."""
+    if not content or not any(tok in content for tok in ("<function", "<invoke ", "<tool>", "<tool_call>")):
+        return [], content
+    calls: list[ToolCall] = []
+    spans: list[tuple[int, int]] = []
+
+    def _overlaps(start: int, end: int) -> bool:
+        return any(not (end <= s or start >= e) for s, e in spans)
+
+    for m in _INVOKE_FN_RE.finditer(content):
+        if _overlaps(m.start(), m.end()):
+            continue
+        name = (m.group(1) or "").strip()
+        args = _decode_qwen_args(m.group(2), tool_name=name)
+        if name:
+            calls.append(ToolCall(id=f"call_{len(calls)}", name=name, arguments=args))
+            spans.append((m.start(), m.end()))
+
+    for m in _QWEN_FN_RE.finditer(content):
+        if _overlaps(m.start(), m.end()):
+            continue
+        name = (m.group(2) or m.group(1) or "").strip()
+        if name.lower() == "think":
+            continue
+        args = _decode_qwen_args(m.group(3), tool_name=name)
+        if name:
+            calls.append(ToolCall(id=f"call_{len(calls)}", name=name, arguments=args))
+            spans.append((m.start(), m.end()))
+
+    for m in _QWEN_CLOSED_FN_RE.finditer(content):
+        if _overlaps(m.start(), m.end()):
+            continue
+        name = (m.group(1) or "").strip()
+        args = _decode_qwen_args(m.group(2), tool_name=name)
+        if name:
+            calls.append(ToolCall(id=f"call_{len(calls)}", name=name, arguments=args))
+            spans.append((m.start(), m.end()))
+
+    for m in _QWEN_BARE_FN_RE.finditer(content):
+        if _overlaps(m.start(), m.end()):
+            continue
+        raw_params = _decode_qwen_args(m.group(1))
+        name = ""
+        for key in ("action", "tool", "name", "function"):
+            val = raw_params.pop(key, None)
+            if isinstance(val, str) and val.strip():
+                name = val.strip()
+                break
+        if name:
+            if set(raw_params) <= {"arguments", "input"}:
+                inner = raw_params.get("arguments") if "arguments" in raw_params else raw_params.get("input")
+                if isinstance(inner, dict):
+                    raw_params = inner
+            calls.append(ToolCall(id=f"call_{len(calls)}", name=name, arguments=raw_params))
+            spans.append((m.start(), m.end()))
+
+    for m in _TAGGED_TOOL_RE.finditer(content):
+        if _overlaps(m.start(), m.end()):
+            continue
+        name = (m.group(1) or "").strip()
+        if name.lower() in ("function", "tool", "parameter", "invoke", "think"):
+            continue
+        args = _decode_qwen_args(m.group(2), tool_name=name)
+        if name:
+            calls.append(ToolCall(id=f"call_{len(calls)}", name=name, arguments=args))
+            spans.append((m.start(), m.end()))
+
     if not calls:
         return [], content
-    cleaned = re.sub(r"\n{3,}", "\n\n", _QWEN_FN_RE.sub("", content)).strip()
+    parts: list[str] = []
+    cursor = 0
+    for s, e in sorted(spans):
+        parts.append(content[cursor:s])
+        cursor = e
+    parts.append(content[cursor:])
+    cleaned = _XML_WRAPPER_RE.sub("", "".join(parts))
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     return calls, cleaned
 
 
@@ -652,6 +803,79 @@ class LLMProvider(ABC):
 def _timer() -> float:
     """Return current time in ms for latency tracking."""
     return time.monotonic() * 1000
+
+
+def _merge_system_content(a: str | list[dict], b: str | list[dict]) -> str | list[dict]:
+    """Merge two leading system message contents (`str` or OpenAI part `list`)."""
+    if isinstance(a, str) and isinstance(b, str):
+        if not a.strip():
+            return b
+        if not b.strip():
+            return a
+        return a + "\n\n" + b
+    a_parts = [{"type": "text", "text": a}] if isinstance(a, str) else list(a)
+    b_parts = [{"type": "text", "text": b}] if isinstance(b, str) else list(b)
+    return a_parts + b_parts
+
+
+def normalize_system_messages(dicts: list[dict]) -> list[dict]:
+    """Ensure ``role == "system"`` appears only at index 0.
+
+    - Consecutive leading ``system`` messages (both ``str`` and ``list`` content)
+      are merged into a single index-0 ``system`` dict.
+    - Any ``system`` message appearing after the first non-system message is
+      demoted to ``role = "user"`` so strict Jinja templates (Qwen / Bonsai 2.5
+      27B: ``System message must be at the beginning``) never HTTP 500 on Turn 2+.
+    """
+    out: list[dict] = []
+    started = False
+    for m in dicts:
+        if m.get("role") == "system":
+            if started:
+                out.append({**m, "role": "user"})
+            elif out:
+                out[-1] = {**out[-1], "content": _merge_system_content(out[-1].get("content", ""), m.get("content", ""))}
+            else:
+                out.append(dict(m))
+        else:
+            started = True
+            out.append(m)
+    return out
+
+
+def normalize_message_objects(messages: list[Message]) -> list[Message]:
+    """``Message`` dataclass equivalent of :func:`normalize_system_messages`."""
+    out: list[Message] = []
+    started = False
+    for m in messages:
+        if m.role == "system":
+            if started:
+                out.append(Message(
+                    role="user",
+                    content=m.content,
+                    name=m.name,
+                    tool_call_id=m.tool_call_id,
+                    tool_calls=m.tool_calls,
+                    content_blocks=m.content_blocks,
+                    reasoning=m.reasoning,
+                ))
+            elif out:
+                prev = out[-1]
+                out[-1] = Message(
+                    role="system",
+                    content=_merge_system_content(prev.content, m.content),
+                    name=prev.name or m.name,
+                    tool_call_id=prev.tool_call_id,
+                    tool_calls=prev.tool_calls,
+                    content_blocks=prev.content_blocks,
+                    reasoning=prev.reasoning,
+                )
+            else:
+                out.append(m)
+        else:
+            started = True
+            out.append(m)
+    return out
 
 
 def messages_to_dicts(messages: list[Message]) -> list[dict]:

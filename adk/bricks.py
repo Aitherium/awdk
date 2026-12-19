@@ -58,6 +58,29 @@ FAMILY: tuple[tuple[str, str, str], ...] = _family_rows()
 
 INDEX_URL = os.environ.get("ADK_BRICKS_INDEX", "https://pypi.org/pypi")
 
+#: Unpublished monorepo bricks that must never trigger PyPI 404 lookups.
+UNPUBLISHED_BRICKS: frozenset[str] = frozenset(
+    {"awmodel", "awneuron", "awengine", "awharness", "awpatch", "microsec"}
+)
+
+
+def is_pypi_published(name: str) -> bool:
+    """Return False for known unpublished monorepo/source-only bricks."""
+    key = (name or "").strip().lower()
+    if not key or key in UNPUBLISHED_BRICKS:
+        return False
+    try:
+        entry = brick_family.by_id().get(key)
+        if isinstance(entry, dict):
+            if str(entry.get("status") or "").strip().lower() == "unpublished":
+                return False
+            install = str(entry.get("install") or "").strip().lower()
+            if "not on pypi" in install:
+                return False
+    except Exception:  # noqa: BLE001
+        pass
+    return True
+
 
 def home() -> Path:
     return Path(os.environ.get("ADK_BRICKS_HOME") or Path.home() / ".aither" / "bricks")
@@ -193,15 +216,21 @@ def _row(bid: str, dist: str, src: str, info: dict, check_latest: bool) -> dict:
         "latest": None,
         "error": None,
         "outdated": False,
+        "pypi_published": is_pypi_published(bid) and is_pypi_published(dist),
         "action": "",
     }
     if src == "git":
         row["error"] = "installed from git: no index version to compare"
+    elif not row["pypi_published"]:
+        row["error"] = None
+        row["outdated"] = False
     elif check_latest:
         row["latest"], row["error"] = latest(dist)
         row["outdated"] = is_newer(row["latest"], info["version"])
     if info["editable"]:
         row["action"] = "editable source tree: update with git, not pip"
+    elif not row["pypi_published"]:
+        row["action"] = "monorepo/source brick (not on PyPI)"
     elif row["outdated"]:
         row["action"] = f"adk bricks upgrade {bid}"
     return row
@@ -320,6 +349,12 @@ def upgrade(name: str, to: str | None = None, run_test: bool = True,
     if src == "git":
         return {"id": bid, "ok": False,
                 "error": f"{dist} installs from git; reinstall from its repo"}
+    if to is None and (not is_pypi_published(bid) or not is_pypi_published(dist)):
+        return {
+            "id": bid,
+            "ok": False,
+            "error": f"{dist} is not published on PyPI yet; install/update from AitherOS monorepo",
+        }
     target = to
     if target is None:
         target, err = latest(dist)

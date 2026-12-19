@@ -95,3 +95,46 @@ def test_daemon_uses_the_peer_check_not_host_alone() -> None:
         "daemon.py's localhost gate no longer inspects the TCP peer — a Host-header-only "
         "check is forgeable by any non-browser client on the bind-all interface"
     )
+
+
+def test_daemon_auth_link_honors_custom_port_and_rejects_cross_port_spoof(tmp_path) -> None:
+    """GAP-11-2: non-default --port allows loopback Host:<port> and rejects spoof."""
+    import time as _time
+
+    from adk.harnesses import daemon as dmod
+    from adk.harnesses.manager import SessionManager
+
+    mgr = SessionManager(root=tmp_path)
+    tok = "unit-test-harness-token"
+    dmod._device_flow_state.set("dc-port-test", "approved", _time.time() + 600)
+    custom_port = 19455
+    app = dmod.create_app(manager=mgr, token=tok, port=custom_port)
+    hdrs_auth = {"Authorization": f"Bearer {tok}"}
+
+    try:
+        with TestClient(app, client=("127.0.0.1", 51234)) as client:
+            for ok_host in (
+                f"127.0.0.1:{custom_port}",
+                f"localhost:{custom_port}",
+                f"[::1]:{custom_port}",
+            ):
+                res = client.get(
+                    "/auth/link/status/dc-port-test",
+                    headers={**hdrs_auth, "Host": ok_host},
+                )
+                assert res.status_code == 200, (ok_host, res.status_code, res.text)
+                assert res.json()["status"] == "approved"
+
+            for bad_host in (
+                f"127.0.0.1:{dmod.DEFAULT_PORT}",
+                f"localhost:{dmod.DEFAULT_PORT}",
+                f"evil.com:{custom_port}",
+                f"evil.com:{dmod.DEFAULT_PORT}",
+            ):
+                res = client.get(
+                    "/auth/link/status/dc-port-test",
+                    headers={**hdrs_auth, "Host": bad_host},
+                )
+                assert res.status_code == 403, (bad_host, res.status_code, res.text)
+    finally:
+        mgr.stop_all()

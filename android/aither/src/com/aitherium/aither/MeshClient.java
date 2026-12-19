@@ -38,7 +38,9 @@ import javax.net.ssl.X509TrustManager;
 final class MeshClient {
     static final String PREFS = "mesh_remote";
     static final String CLOUD_API = "https://api.aitherium.com/api/ecosystem/voice-remote";
+    static final String CLOUD_THREAD_API = MeshThreadClient.CLOUD_THREAD_BASE;
     private static volatile SSLSocketFactory meshSsl;
+    private volatile HttpURLConnection activeEventConn;
 
     static final class NodeInfo {
         final String id;
@@ -124,15 +126,25 @@ final class MeshClient {
 
     private String cloudCookie() {
         try {
-            String c = CookieManager.getInstance().getCookie("https://api.aitherium.com");
-            return c == null ? "" : c.trim();
+            CookieManager cm = CookieManager.getInstance();
+            String appC = cm.getCookie(MeshThreadClient.CLOUD_ORIGIN);
+            if (appC != null && !appC.trim().isEmpty()) return appC.trim();
+            String apiC = cm.getCookie("https://api.aitherium.com");
+            return apiC == null ? "" : apiC.trim();
         } catch (Throwable ignored) {
             return "";
         }
     }
 
+    /** AitherIdentity Bearer token for off-LAN https://app.aitherium.com/api/conversation/* fallback. */
+    private String cloudBearer() {
+        String stored = p.getString("cloud_token", "");
+        if (stored != null && !stored.trim().isEmpty()) return stored.trim();
+        return MeshThreadClient.extractCookieToken(cloudCookie(), Session.COOKIE);
+    }
+
     boolean cloudSignedIn() {
-        return allowed() && !cloudCookie().isEmpty();
+        return allowed() && (!cloudBearer().isEmpty() || !cloudCookie().isEmpty());
     }
 
     /** True when either directly paired over Tailscale/LAN OR signed into Aitherium (zero-QR cloud relay). */
@@ -384,7 +396,7 @@ final class MeshClient {
         return out;
     }
 
-    /** Standard CA-verified HTTPS call to api.aitherium.com using the signed-in WebView session cookie. */
+    /** Standard CA-verified HTTPS call to Aitherium cloud endpoints using AitherIdentity Bearer + WebView session cookie. */
     private Resp cloudRequest(String method, String urlStr, String jsonBody, int connMs, int readMs) throws Exception {
         URL u = new URL(urlStr);
         HttpsURLConnection c = (HttpsURLConnection) u.openConnection();
@@ -392,9 +404,12 @@ final class MeshClient {
         c.setConnectTimeout(connMs);
         c.setReadTimeout(readMs);
         c.setInstanceFollowRedirects(false);
+        String bearer = cloudBearer();
+        if (!bearer.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + bearer);
         String cookie = cloudCookie();
         if (!cookie.isEmpty()) c.setRequestProperty("Cookie", cookie);
-        c.setRequestProperty("Origin", "https://aitherium.com");
+        c.setRequestProperty("Origin",
+                urlStr.startsWith(MeshThreadClient.CLOUD_ORIGIN) ? MeshThreadClient.CLOUD_ORIGIN : "https://aitherium.com");
         c.setRequestProperty("Accept", "application/json");
         try {
             if (jsonBody != null) {
@@ -485,6 +500,196 @@ final class MeshClient {
         }
         throw new IOException("No AitherMesh Omni-Duplex hub answered"
                 + (last != null && last.getMessage() != null ? ": " + last.getMessage() : ""));
+    }
+
+    /** Callback for live continuous mesh thread SSE events. */
+    interface ThreadEventListener {
+        void onTurn(MeshThreadClient.Turn turn, long seq);
+        void onPill(MeshThreadClient.Pill pill, long seq);
+        void onPresence(String activeSpeakerMode, String activeSpeakerDeviceId);
+        default void onAlert(MeshThreadClient.Alert alert, long seq) {}
+    }
+
+    String deviceId() {
+        String id = p.getString("mesh_device_id", "");
+        if (id == null || id.isEmpty()) {
+            id = "phone-" + Integer.toHexString((android.os.Build.MODEL + System.currentTimeMillis()).hashCode());
+            p.edit().putString("mesh_device_id", id).apply();
+        }
+        return id;
+    }
+
+    /** Fetch the canonical continuous thread snapshot (`primary-<uid>`): direct AitherMesh hub first, then off-LAN https://app.aitherium.com/api/conversation/primary. */
+    MeshThreadClient.Snapshot fetchPrimaryThread(int limit) {
+        if (!paired()) return null;
+        if (directPaired()) {
+            for (String hub : hubs()) {
+                try {
+                    Resp r = request("GET", hub + "/api/thread/primary?limit=" + limit, null, 3500, 6000);
+                    if (r.code == 200 && r.body != null && !r.body.isEmpty()) {
+                        MeshThreadClient.Snapshot s = MeshThreadClient.parsePrimarySnapshot(r.body);
+                        if (!s.sessionId.isEmpty()) return s;
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+        if (cloudSignedIn()) {
+            try {
+                Resp r = cloudRequest("GET", MeshThreadClient.cloudPrimaryUrl(limit), null, 4500, 8000);
+                if (r.code == 200 && r.body != null && !r.body.isEmpty()) {
+                    MeshThreadClient.Snapshot s = MeshThreadClient.parsePrimarySnapshot(r.body);
+                    if (!s.sessionId.isEmpty()) return s;
+                }
+            } catch (Exception ignored) {}
+        }
+        return null;
+    }
+
+    /** Heartbeat phone presence (focused / mic_live) for single active-speaker voice arbitration, with off-LAN cloud fallback. */
+    void postPresence(String sessionId, boolean focused, boolean micLive, boolean interacted) {
+        if (!paired()) return;
+        String body = MeshThreadClient.buildPresenceBody(
+                sessionId == null ? "" : sessionId,
+                deviceId(), "phone", android.os.Build.MODEL, focused, micLive, interacted);
+        if (directPaired()) {
+            for (String hub : hubs()) {
+                try {
+                    Resp r = request("POST", hub + "/api/thread/presence", body, 2500, 4000);
+                    if (r.code == 200) return;
+                } catch (Exception ignored) {}
+            }
+        }
+        if (cloudSignedIn()) {
+            try { cloudRequest("POST", MeshThreadClient.cloudPresenceUrl(), body, 3500, 5000); }
+            catch (Exception ignored) {}
+        }
+    }
+
+    /** Append voice/text turns to the canonical continuous thread across the mesh. */
+    void appendTurn(String sessionId, String userText, String assistantText, String modality, String source) {
+        if (!paired() || sessionId == null || sessionId.isEmpty()) return;
+        String body = MeshThreadClient.buildTurnAppendBody(
+                sessionId, userText, assistantText, modality, "phone", android.os.Build.MODEL, source);
+        if (directPaired()) {
+            for (String hub : hubs()) {
+                try {
+                    Resp r = request("POST", hub + "/api/thread/append", body, 3000, 6000);
+                    if (r.code == 200) return;
+                } catch (Exception ignored) {}
+            }
+        }
+        if (cloudSignedIn()) {
+            try { cloudRequest("POST", "https://api.aitherium.com/conversation/append", body, 4000, 8000); }
+            catch (Exception ignored) {}
+        }
+    }
+
+    /** Detach an in-flight voice/chat task onto 5090/DGX Spark when hanging up or locking the phone, with off-LAN cloud fallback. */
+    void detachErrand(String sessionId, String message, String targetNode, String modality) {
+        if (!paired() || message == null || message.trim().isEmpty()) return;
+        String body = MeshThreadClient.buildErrandBody(
+                sessionId == null ? "" : sessionId,
+                message.trim(),
+                targetNode == null ? "" : targetNode,
+                modality, true, deviceId(), "phone", android.os.Build.MODEL);
+        if (directPaired()) {
+            for (String hub : hubs()) {
+                try {
+                    Resp r = request("POST", hub + "/api/thread/errand", body, 3500, 8000);
+                    if (r.code == 200) return;
+                } catch (Exception ignored) {}
+            }
+        }
+        if (cloudSignedIn()) {
+            try { cloudRequest("POST", MeshThreadClient.cloudErrandUrl(), body, 4500, 8000); }
+            catch (Exception ignored) {}
+        }
+    }
+
+    /** Immediately close any open SSE stream (called in onPause to prevent duplicate streams). */
+    void closeEventStream() {
+        HttpURLConnection c = activeEventConn;
+        activeEventConn = null;
+        if (c != null) {
+            try { c.disconnect(); } catch (Exception ignored) {}
+        }
+    }
+
+    /** Stream live multi-device SSE events (turns, activity pills, alerts, presence): direct mesh first, then off-LAN https://app.aitherium.com/api/conversation/events. */
+    void streamThreadEvents(String sessionId, long afterSeq, java.util.concurrent.atomic.AtomicBoolean running, ThreadEventListener listener) {
+        if (!paired() || sessionId == null || sessionId.isEmpty() || listener == null) return;
+        String devId = deviceId();
+        String directQs = MeshThreadClient.directEventsQuery(sessionId, devId, afterSeq);
+        List<String> urls = new ArrayList<>();
+        if (directPaired()) {
+            for (String hub : hubs()) urls.add(hub + "/api/thread/events" + directQs);
+        }
+        if (cloudSignedIn()) {
+            urls.add(MeshThreadClient.cloudEventsUrl(sessionId, devId, afterSeq));
+        }
+        for (String urlStr : urls) {
+            if (!running.get()) return;
+            HttpURLConnection c = null;
+            try {
+                boolean isPrivate = urlStr.contains("/api/thread/events");
+                if (isPrivate && !MeshRemote.isPrivateMeshHost(new URL(urlStr).getHost())) continue;
+                c = (HttpURLConnection) new URL(urlStr).openConnection();
+                activeEventConn = c;
+                if (!running.get()) return;
+                if (isPrivate && c instanceof HttpsURLConnection) {
+                    HttpsURLConnection hc = (HttpsURLConnection) c;
+                    hc.setSSLSocketFactory(privateMeshSsl());
+                    hc.setHostnameVerifier((h, s) -> MeshRemote.isPrivateMeshHost(h));
+                    hc.setRequestProperty("Authorization", "Bearer " + token());
+                } else {
+                    String bearer = cloudBearer();
+                    if (!bearer.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + bearer);
+                    String cookie = cloudCookie();
+                    if (!cookie.isEmpty()) c.setRequestProperty("Cookie", cookie);
+                    c.setRequestProperty("Origin", MeshThreadClient.CLOUD_ORIGIN);
+                }
+                if (afterSeq > 0) c.setRequestProperty("Last-Event-ID", String.valueOf(afterSeq));
+                c.setRequestMethod("GET");
+                c.setConnectTimeout(4500);
+                c.setReadTimeout(65000);
+                c.setRequestProperty("Accept", "text/event-stream");
+                if (c.getResponseCode() != 200) continue;
+                try (java.io.BufferedReader br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
+                    String evName = "";
+                    long evId = afterSeq;
+                    String line;
+                    while (running.get() && (line = br.readLine()) != null) {
+                        if (line.isEmpty()) {
+                            evName = "";
+                            continue;
+                        }
+                        if (line.startsWith("id:")) {
+                            try { evId = Long.parseLong(line.substring(3).trim()); } catch (NumberFormatException ignored) {}
+                        } else if (line.startsWith("event:")) {
+                            evName = line.substring(6).trim();
+                        } else if (line.startsWith("data:")) {
+                            String data = line.substring(5).trim();
+                            MeshThreadClient.ThreadEvent ev = MeshThreadClient.parseSseEvent(evName, data, evId);
+                            if (ev == null) continue;
+                            if (!ev.activeSpeakerMode.isEmpty()) {
+                                listener.onPresence(ev.activeSpeakerMode, ev.activeSpeakerDeviceId);
+                            }
+                            if (ev.turn != null) listener.onTurn(ev.turn, evId);
+                            if (ev.pill != null) listener.onPill(ev.pill, evId);
+                            if (ev.alert != null) listener.onAlert(ev.alert, evId);
+                        }
+                    }
+                }
+                return;
+            } catch (Exception ignored) {
+            } finally {
+                if (activeEventConn == c) activeEventConn = null;
+                if (c != null) {
+                    try { c.disconnect(); } catch (Exception ignored) {}
+                }
+            }
+        }
     }
 
     /** Self-signed TLS factory used ONLY for validated private mesh/LAN hosts (never public internet). */

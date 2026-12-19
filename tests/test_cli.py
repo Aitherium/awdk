@@ -492,3 +492,52 @@ class TestCmdInit:
         args = _make_args(name="existing", directory=str(target))
         rc = cmd_init(args)
         assert rc == 1
+
+
+class TestOpenBrowserQuiet:
+    def test_open_browser_quiet_wayland_non_wsl_handles_webbrowser(self, monkeypatch):
+        import webbrowser
+
+        from adk.cli import _open_browser_quiet
+
+        opened: list[str] = []
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
+        monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
+        monkeypatch.setattr(
+            "pathlib.Path.read_text",
+            lambda _self, *a, **kw: "Linux version 6.19.14-101.fc42.x86_64",
+        )
+        monkeypatch.setattr(webbrowser, "open", lambda u: opened.append(u) or True)
+        assert _open_browser_quiet("https://aitherium.com/device") is True
+        assert opened == ["https://aitherium.com/device"]
+
+        def _boom(_u: str) -> bool:
+            raise webbrowser.Error("no browser")
+
+        monkeypatch.setattr(webbrowser, "open", _boom)
+        assert _open_browser_quiet("https://aitherium.com/device") is False
+
+    def test_open_browser_quiet_wsl_uses_subprocess_without_nameerror(self, monkeypatch):
+        from adk import cli as cli_mod
+
+        calls: list[list[str]] = []
+
+        def _fake_popen(cmd, **_kwargs):
+            calls.append(list(cmd))
+            return None
+
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setenv("WSL_DISTRO_NAME", "awnix")
+        monkeypatch.setattr("pathlib.Path.is_file", lambda self: str(self).endswith("cmd.exe"))
+        monkeypatch.setattr(cli_mod.subprocess, "Popen", _fake_popen)
+        assert cli_mod._open_browser_quiet("https://idp.aitherium.com/device") is True
+        assert calls == [
+            ["/mnt/c/Windows/System32/cmd.exe", "/c", "start", "", "https://idp.aitherium.com/device"]
+        ]
+
+        def _fail_popen(_cmd, **_kwargs):
+            raise OSError("cmd.exe unavailable")
+
+        monkeypatch.setattr(cli_mod.subprocess, "Popen", _fail_popen)
+        assert cli_mod._open_browser_quiet("https://idp.aitherium.com/device") is False

@@ -54,12 +54,14 @@ def check_python() -> bool:
 
 
 def check_llamacpp() -> tuple[bool, list[str]]:
-    """A local llama-server (AITHER_LLAMACPP_URL, default :8080) and what it serves."""
+    """A local llama-server (AITHER_LLAMACPP_URL, default :8200 — never the agent's :8080)."""
     import os
     import urllib.error
     import urllib.request
 
-    base = (os.environ.get("AITHER_LLAMACPP_URL") or "http://127.0.0.1:8080").rstrip("/")
+    # Default :8200 (where `adk setup llamacpp` starts llama-server), NOT :8080,
+    # which is the ADK agent server's own default port.
+    base = (os.environ.get("AITHER_LLAMACPP_URL") or "http://127.0.0.1:8200").rstrip("/")
     if base.endswith("/v1"):
         base = base[: -len("/v1")]
     try:
@@ -594,34 +596,39 @@ def _run_check(name: str, fn) -> dict:
         remedy = "start the Docker daemon"
     else:
         remedy = DOCTOR_REMEDIES.get(name, _GENERIC_REMEDY)
-    return {"name": name, "passed": passed, "severity": severity if not passed else 0,
+    return {"name": name, "passed": passed, "warned": bool(passed and severity == 1),
+            "severity": severity if not passed else (1 if severity == 1 else 0),
             "summary": summary, "output": output, "remedy": remedy}
 
 
 def render_doctor(results: list[dict], version: str, show_all: bool = False) -> list[str]:
     """Human doctor screen: Next first, failing checks ranked and capped at five.
 
-    Args:
-        results: ``_run_check`` dicts in DOCTOR_CHECKS order.
-        version: adk version for the header.
-        show_all: ``--all`` -- uncapped, plus every check's full output.
-
-    Returns:
-        Display lines; line 1 is ``Next: ...`` or ``Nothing needs you ...``.
+    Counts clean passes, warnings, and failures separately so checks that emit
+    ``[!!]`` warnings are never folded into a deceptive ``N/N passed`` headline.
     """
     from adk import _attention as att
 
     total = len(results)
     failing = sorted((r for r in results if not r["passed"]),
                      key=lambda r: -r["severity"])  # stable: DOCTOR_CHECKS order
+    warned = [r for r in results if r["passed"] and (r.get("warned") or r.get("severity") == 1)]
+    clean_passed = [r["name"] for r in results if r["passed"] and r not in warned]
     passed = [r["name"] for r in results if r["passed"]]
     out: list[str] = []
     if failing:
         top = failing[0]
         out.append(att.next_line(top["remedy"], top["summary"]))
+    elif warned:
+        out.append(att.fit(f"{len(clean_passed)} passed, {len(warned)} warning(s), 0 failed."))
     else:
         out.append(att.fit(f"Nothing needs you — {total}/{total} checks passed."))
-    out.append(att.fit(f"ADK Doctor v{version}: {len(passed)}/{total} checks passed"))
+    if warned:
+        out.append(att.fit(
+            f"ADK Doctor v{version}: {len(clean_passed)}/{total} checks passed ({len(warned)} warned, {len(failing)} failed)"
+        ))
+    else:
+        out.append(att.fit(f"ADK Doctor v{version}: {len(passed)}/{total} checks passed"))
     if failing:
         out.append("")
         steps = [(r["summary"], r["remedy"]) for r in failing]

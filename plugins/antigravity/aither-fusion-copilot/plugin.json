@@ -1,0 +1,22 @@
+{
+  "name": "aither-fusion-copilot",
+  "displayName": "Aither Fusion Copilot",
+  "version": "1.0.0",
+  "description": "First-party Antigravity plugin for AitherOS Fusion — run multi-tier local-first coding & QA builds with Platform Neurons and MCTS checkpoints, manage Fusion policies and spend, execute end-to-end zeroauthy -> SalesCompel -> openaw.org -> Fusion deal delivery, and run Fusion-synthesized deep research.",
+  "author": {
+    "name": "Aitherium",
+    "url": "https://aitherium.com"
+  },
+  "homepage": "https://github.com/Aitherium/awdk",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Aitherium/awdk"
+  },
+  "suggestedPrompts": [
+    "Run a Fusion coding build with Platform Neurons and MCTS checkpoints enabled",
+    "Inspect or switch the active Fusion policy preset and check 24h usage savings",
+    "Deliver a SalesCompel deal end-to-end via zeroauthy -> SalesCompel -> openaw.org -> Fusion",
+    "Run a Fusion-synthesized deep research sweep on a technical topic"
+  ],
+  "logo": "assets/logo.svg"
+}

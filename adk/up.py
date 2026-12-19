@@ -123,12 +123,35 @@ def check_bricks() -> list[dict[str, Any]]:
     return rows
 
 
-def _spawn_detached(argv: list[str], pid_path: Optional[Path] = None) -> tuple[bool, str]:
+def _clean_detached_env(extra: Optional[dict[str, str]] = None) -> dict[str, str]:
+    """Build a clean child env for detached host daemons.
+
+    Scrubs caller IDE/session env vars (``ANTIGRAVITY_*``) so spawning ``awsh``
+    or ``hookd`` from an Antigravity shell never leaks ``ANTIGRAVITY_LS_ADDRESS``
+    into the long-lived daemon process.
+    """
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("ANTIGRAVITY_")
+    }
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _spawn_detached(
+    argv: list[str],
+    pid_path: Optional[Path] = None,
+    *,
+    env: Optional[dict[str, str]] = None,
+) -> tuple[bool, str]:
     kwargs: dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
         "close_fds": True,
+        "env": _clean_detached_env(env),
     }
     if os.name == "nt":
         kwargs["creationflags"] = (
@@ -430,11 +453,24 @@ def add_parser(subparsers: Any) -> Any:
     p.add_argument("--no-daemons", action="store_true", help="Skip starting/checking local daemons")
     p.add_argument("--no-agents", action="store_true", help="Skip auto-wiring coding agent plugins")
     p.add_argument("--repo", default="", help="Also wire workspace hooks in this repository")
+    p.add_argument(
+        "--profile",
+        choices=["minimal", "standard", "full"],
+        default=None,
+        help="Default aw* brick stack profile (minimal | standard | full)",
+    )
+    p.add_argument("--no-tui", action="store_true", help="Bootstrap stack and exit 0 without launching awsh")
+    p.add_argument("--tui", action="store_true", help="Launch interactive awsh TUI after bootstrap")
     p.add_argument("--json", dest="json_output", action="store_true")
     return p
 
 
 def cmd_up(args: Any) -> int:
+    if getattr(args, "profile", None) or getattr(args, "no_tui", False) or getattr(args, "tui", False):
+        from adk.default_stack import cmd_stack_up
+
+        return cmd_stack_up(args)
+
     repo = Path(args.repo) if getattr(args, "repo", "") else None
     rep = run_up(
         dry_run=bool(getattr(args, "dry_run", False)),
@@ -459,5 +495,8 @@ if __name__ == "__main__":
     ap.add_argument("--no-daemons", action="store_true")
     ap.add_argument("--no-agents", action="store_true")
     ap.add_argument("--repo", default="")
+    ap.add_argument("--profile", choices=["minimal", "standard", "full"], default=None)
+    ap.add_argument("--no-tui", action="store_true")
+    ap.add_argument("--tui", action="store_true")
     ap.add_argument("--json", dest="json_output", action="store_true")
     raise SystemExit(cmd_up(ap.parse_args()))

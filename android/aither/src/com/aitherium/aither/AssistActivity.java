@@ -58,6 +58,18 @@ public class AssistActivity extends Activity {
     }
 
     private static boolean handedDraft;
+    private static long voiceRequestedAt;
+
+    /** Process-internal 1-tap voice start (from UprizeActivity radial center hub). */
+    static synchronized void requestVoiceStart() {
+        voiceRequestedAt = System.currentTimeMillis();
+    }
+
+    private static synchronized boolean takeVoiceRequest() {
+        boolean ok = System.currentTimeMillis() - voiceRequestedAt < 10_000L;
+        voiceRequestedAt = 0L;
+        return ok;
+    }
 
     private static synchronized String takeHanded() {
         String q = System.currentTimeMillis() - handedAt < 30_000L ? handed : "";
@@ -91,6 +103,15 @@ public class AssistActivity extends Activity {
     private AitherSay voice;
     private MeshClient mesh;
     private TextView targetBar;
+    private TextView pillBar;
+    private volatile String primaryThreadId = "";
+    private volatile long primaryThreadSeq = 0L;
+    private volatile String activeSpeakerMode = "";
+    private volatile String activeSpeakerDeviceId = "";
+    private volatile String inFlightPrompt = "";
+    private volatile java.util.concurrent.atomic.AtomicBoolean activeSseFlag;
+    private final java.util.concurrent.atomic.AtomicInteger sseGen = new java.util.concurrent.atomic.AtomicInteger(0);
+    private volatile Thread sseThread;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -161,6 +182,16 @@ public class AssistActivity extends Activity {
             targetBar.setPadding(0, pad / 3, 0, 0);
             refreshTargetBar();
             col.addView(targetBar);
+            pillBar = new TextView(this);
+            pillBar.setTextSize(12);
+            pillBar.setTextColor(Ui.ACCENT);
+            pillBar.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 4));
+            pillBar.setBackground(Ui.round(this, Ui.CARD, Ui.RADIUS_SM, Ui.LINE));
+            pillBar.setVisibility(View.GONE);
+            LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            pillLp.topMargin = Ui.dp(this, 4);
+            col.addView(pillBar, pillLp);
         }
         log = new TextView(this);
         log.setTextSize(16);
@@ -287,13 +318,17 @@ public class AssistActivity extends Activity {
         voice = new AitherSay(this);
         offerNano(col);
         askHanded();
+        if (takeVoiceRequest()) main.post(this::talk);
     }
 
     @Override
     protected void onNewIntent(Intent i) { // singleTask: already open when Gemini hands one over
         super.onNewIntent(i);
         setIntent(i);
-        if (input != null && input.isEnabled()) askHanded();
+        if (input != null && input.isEnabled()) {
+            askHanded();
+            if (takeVoiceRequest()) main.post(this::talk);
+        }
     }
 
     private void askHanded() {
@@ -518,7 +553,11 @@ public class AssistActivity extends Activity {
                     }
                     @Override public void onFinal(String text) {
                         if (text == null || text.isEmpty()) return;
+                        inFlightPrompt = text;
                         main.post(() -> note("You: " + text));
+                        if (mesh != null && !primaryThreadId.isEmpty()) {
+                            new Thread(() -> mesh.appendTurn(primaryThreadId, text, "", "voice", "android-omni"), "aither-omni-sync").start();
+                        }
                     }
                     @Override public void onBackchannel(String phrase, byte[] wav, boolean cached) {
                         main.post(() -> {
@@ -531,6 +570,7 @@ public class AssistActivity extends Activity {
                         });
                     }
                     @Override public void onTtsChunk(String text, byte[] wav) {
+                        inFlightPrompt = "";
                         main.post(() -> {
                             if (text != null && !text.isEmpty()) {
                                 lastAnswer = text;
@@ -540,6 +580,9 @@ public class AssistActivity extends Activity {
                                 voice.enqueueAudio(wav, 1.0f);
                             }
                         });
+                        if (text != null && !text.isEmpty() && mesh != null && !primaryThreadId.isEmpty()) {
+                            new Thread(() -> mesh.appendTurn(primaryThreadId, "", text, "voice", "android-omni"), "aither-omni-sync").start();
+                        }
                     }
                     @Override public void onSelfCorrection(String text) {
                         main.post(() -> {
@@ -622,6 +665,9 @@ public class AssistActivity extends Activity {
             recognizer.setRecognitionListener(new Heard());
         }
         listening = true;
+        if (mesh != null && mesh.paired() && !primaryThreadId.isEmpty()) {
+            new Thread(() -> mesh.postPresence(primaryThreadId, true, true, true), "aither-pres-mic").start();
+        }
         mic.setText("Stop");
         input.setText("");
         input.setHint("Listening…");
@@ -671,7 +717,22 @@ public class AssistActivity extends Activity {
 
     private void ask() {
         String q = input.getText().toString().trim();
-        if (q.isEmpty() || busy) return;
+        if (q.isEmpty()) return;
+        // Back-to-back non-blocking errand queue while an earlier turn is still answering
+        if (busy) {
+            if (mesh != null && mesh.paired()) {
+                input.setText("");
+                note("You (queued): " + q);
+                String targetNode = mesh.target();
+                new Thread(() -> mesh.detachErrand(primaryThreadId, q, "phone".equals(targetNode) ? "auto" : targetNode, "text"), "aither-errand").start();
+                if (pillBar != null) {
+                    pillBar.setText("⚡ Queued background task…");
+                    pillBar.setVisibility(View.VISIBLE);
+                }
+            }
+            return;
+        }
+        inFlightPrompt = q;
         if (listening) { // typed and sent mid-listen: the typed question wins, the mic stops
             if (recognizer != null) recognizer.cancel();
             doneListening();
@@ -701,6 +762,7 @@ public class AssistActivity extends Activity {
                             + (mr.model.isEmpty() ? "" : " · " + mr.model) + "]";
                     main.post(() -> {
                         lastAnswer = "Q: " + q + "\nA: " + mr.reply;
+                        inFlightPrompt = "";
                         log.setText(before + "Aither: " + mr.reply + tag);
                         busy = false;
                         send.setEnabled(true);
@@ -729,6 +791,7 @@ public class AssistActivity extends Activity {
             String text = t.error.isEmpty() ? t.answer : "Sorry, that did not work (" + t.error + ").";
             main.post(() -> {
                 lastAnswer = "Q: " + q + "\nA: " + text;
+                inFlightPrompt = "";
                 log.setText(before + "Aither: " + text + used + by);
                 busy = false;
                 send.setEnabled(true);
@@ -738,17 +801,126 @@ public class AssistActivity extends Activity {
         }, "aither-assist").start();
     }
 
+    private void startMeshThreadSync() {
+        if (mesh == null || !mesh.paired()) return;
+        stopMeshThreadSync();
+        final java.util.concurrent.atomic.AtomicBoolean genRunning = new java.util.concurrent.atomic.AtomicBoolean(true);
+        activeSseFlag = genRunning;
+        final int gen = sseGen.incrementAndGet();
+        Thread t = new Thread(() -> {
+            long backoffMs = 4000L;
+            while (genRunning.get() && sseGen.get() == gen) {
+                MeshThreadClient.Snapshot snap = mesh.fetchPrimaryThread(12);
+                if (!genRunning.get() || sseGen.get() != gen) break;
+                if (snap != null && !snap.sessionId.isEmpty()) {
+                    primaryThreadId = snap.sessionId;
+                    primaryThreadSeq = Math.max(primaryThreadSeq, snap.latestSeq);
+                    activeSpeakerMode = snap.activeSpeakerMode;
+                    activeSpeakerDeviceId = snap.activeSpeakerDeviceId;
+                    mesh.postPresence(primaryThreadId, true, omniActive || listening, true);
+                    final String hydrated = MeshThreadClient.formatTranscript(snap.turns, 8);
+                    final String pillTxt = snap.pills.isEmpty() ? "" : snap.pills.get(0).displayLine();
+                    main.post(() -> {
+                        if (log.length() == 0 && !hydrated.isEmpty()) log.setText(hydrated);
+                        if (pillBar != null && !pillTxt.isEmpty()) {
+                            pillBar.setText(pillTxt);
+                            pillBar.setVisibility(View.VISIBLE);
+                        }
+                    });
+                    backoffMs = 4000L;
+                    mesh.streamThreadEvents(primaryThreadId, primaryThreadSeq, genRunning, new MeshClient.ThreadEventListener() {
+                        @Override public void onTurn(MeshThreadClient.Turn turn, long seq) {
+                            if (!genRunning.get() || sseGen.get() != gen) return;
+                            primaryThreadSeq = Math.max(primaryThreadSeq, seq);
+                            main.post(() -> {
+                                String cur = log.getText().toString();
+                                if (!turn.content.isEmpty() && !cur.contains(turn.content)) {
+                                    String who = "user".equals(turn.role) ? "You" : "Aither";
+                                    String tag = !turn.originLabel.isEmpty() ? " [" + turn.originLabel + "]" : "";
+                                    note(who + tag + ": " + turn.content);
+                                    if (!"user".equals(turn.role) && resumed && speak.isChecked()
+                                            && MeshThreadClient.shouldSpeakHere(activeSpeakerMode, activeSpeakerDeviceId, mesh.deviceId())) {
+                                        say(turn.content);
+                                    }
+                                }
+                            });
+                        }
+                        @Override public void onPill(MeshThreadClient.Pill pill, long seq) {
+                            if (!genRunning.get() || sseGen.get() != gen) return;
+                            primaryThreadSeq = Math.max(primaryThreadSeq, seq);
+                            main.post(() -> {
+                                if (pillBar != null) {
+                                    pillBar.setText(pill.displayLine());
+                                    pillBar.setVisibility(View.VISIBLE);
+                                }
+                            });
+                        }
+                        @Override public void onAlert(MeshThreadClient.Alert alert, long seq) {
+                            if (!genRunning.get() || sseGen.get() != gen) return;
+                            primaryThreadSeq = Math.max(primaryThreadSeq, seq);
+                            main.post(() -> {
+                                if (pillBar != null) {
+                                    pillBar.setText(alert.displayLine());
+                                    pillBar.setVisibility(View.VISIBLE);
+                                }
+                            });
+                        }
+                        @Override public void onPresence(String mode, String devId) {
+                            if (!genRunning.get() || sseGen.get() != gen) return;
+                            activeSpeakerMode = mode;
+                            activeSpeakerDeviceId = devId;
+                        }
+                    });
+                }
+                if (!genRunning.get() || sseGen.get() != gen) break;
+                try {
+                    Thread.sleep(backoffMs);
+                } catch (InterruptedException ignored) {
+                    break;
+                }
+                backoffMs = Math.min(20000L, backoffMs + 4000L);
+            }
+        }, "aither-mesh-sse");
+        t.setDaemon(true);
+        sseThread = t;
+        t.start();
+    }
+
+    private void stopMeshThreadSync() {
+        java.util.concurrent.atomic.AtomicBoolean prev = activeSseFlag;
+        activeSseFlag = null;
+        if (prev != null) prev.set(false);
+        sseGen.incrementAndGet();
+        if (mesh != null) mesh.closeEventStream();
+        Thread t = sseThread;
+        sseThread = null;
+        if (t != null) t.interrupt();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         resumed = true;
         refreshTargetBar();
+        startMeshThreadSync();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         resumed = false;
+        stopMeshThreadSync();
+        // Call-detach: if a voice/chat task is still running when hanging up or locking,
+        // hand it off to 5090/DGX Spark in the background so it finishes and updates the thread!
+        String pending = inFlightPrompt;
+        if (MeshThreadClient.shouldDetachOnPause(busy || omniActive, pending) && mesh != null && mesh.paired()) {
+            inFlightPrompt = "";
+            String targetNode = mesh.target();
+            new Thread(() -> mesh.detachErrand(primaryThreadId, pending, "phone".equals(targetNode) ? "auto" : targetNode, "voice"), "aither-detach").start();
+        }
+        if (mesh != null && mesh.paired() && !primaryThreadId.isEmpty()) {
+            new Thread(() -> mesh.postPresence(primaryThreadId, false, false, false), "aither-pres-off").start();
+        }
         stopOmniRant();
         // out of view: stop listening (nothing half-heard is asked) and stop talking
         if (listening && recognizer != null) {
@@ -760,6 +932,7 @@ public class AssistActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopMeshThreadSync();
         stopOmniRant();
         if (recognizer != null) recognizer.destroy();
         if (voice != null) voice.shutdown();

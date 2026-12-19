@@ -24,7 +24,7 @@ import json
 import os
 
 REASONING_DEFAULT = "deepseek-v4-flash"
-VISION_DEFAULT = "bonsai2-27b"
+VISION_DEFAULT = "aitherzeal-35b"
 _TIMEOUT_S = float(os.getenv("AITHER_MODEL_TOOL_TIMEOUT_S", "180"))
 
 #: After the reasoner fails (error, timeout, empty), it is skipped for this long, process-

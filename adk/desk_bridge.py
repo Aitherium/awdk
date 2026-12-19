@@ -27,6 +27,7 @@ argv appended and ``--json``; the result says which lane answered (``source``).
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import shlex
@@ -84,7 +85,7 @@ TIMEOUTS = {
     "commands": 15.0,
 }
 
-Transport = Callable[[str, str, Optional[str], float], Tuple[int, str]]
+Transport = Callable[..., Tuple[int, str]]
 
 
 def build_request(verb: str) -> Tuple[str, str, Optional[str]]:
@@ -262,7 +263,13 @@ def explain_status(status: int) -> Optional[str]:
     return None
 
 
-def _http_transport(method: str, url: str, body: Optional[str], timeout: float) -> Tuple[int, str]:
+def _http_transport(
+    method: str,
+    url: str,
+    body: Optional[str],
+    timeout: float,
+    extra_headers: Optional[dict[str, str]] = None,
+) -> Tuple[int, str]:
     """Default transport: (status, text). Raises on connection failure."""
     import httpx  # local import: keeps the pure builders importable without it
 
@@ -271,6 +278,8 @@ def _http_transport(method: str, url: str, body: Optional[str], timeout: float) 
         token = bridge_token()
         if token:
             headers["authorization"] = f"Bearer {token}"
+    if extra_headers:
+        headers.update(extra_headers)
     resp = httpx.request(method, url, content=body, headers=headers or None, timeout=timeout)
     return resp.status_code, resp.text
 
@@ -375,17 +384,53 @@ class DeskBridgeClient:
             return (2, [])
         return (0, [r for r in rows if isinstance(r, dict)])
 
-    def run_command(self, command_id: str, arg: Optional[str] = None) -> Tuple[int, dict]:
-        """Run one palette row. 0 ran · 1 refused (unknown id) · 2 could not judge."""
+    def _send(
+        self,
+        method: str,
+        url: str,
+        body: Optional[str],
+        timeout: float,
+        extra_headers: Optional[dict[str, str]] = None,
+    ) -> Tuple[int, str]:
+        if not extra_headers:
+            return self.transport(method, url, body, timeout)
+        try:
+            sig = inspect.signature(self.transport)
+            params = list(sig.parameters.values())
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+            has_var_pos = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+            if "extra_headers" in sig.parameters or has_var_kw:
+                return self.transport(method, url, body, timeout, extra_headers=extra_headers)
+            if "headers" in sig.parameters:
+                return self.transport(method, url, body, timeout, headers=extra_headers)
+            if has_var_pos or len(params) >= 5:
+                return self.transport(method, url, body, timeout, extra_headers)
+        except (TypeError, ValueError):
+            pass
+        return self.transport(method, url, body, timeout)
+
+    def _run_command_http(
+        self,
+        command_id: str,
+        arg: Optional[str] = None,
+        *,
+        extra_headers: Optional[dict[str, str]] = None,
+    ) -> Tuple[int, dict]:
         method, path, body = build_run_request(command_id, arg)
         try:
-            status, raw = self.transport(method, self.url + path, body, TIMEOUTS["commands"])
+            status, raw = self._send(
+                method, self.url + path, body, TIMEOUTS["commands"], extra_headers=extra_headers
+            )
         except Exception as exc:
             return (2, {"ok": False, "cannotJudge": True,
                         "error": f"desk bridge unreachable ({exc.__class__.__name__})"})
         doc = _parse(raw)
         if not isinstance(doc, dict):
             doc = {"error": "non-object reply"}
+        if status == 403:
+            doc.update({"ok": False, "allowed": False,
+                        "error": doc.get("error") or "remote desktop request forbidden by desk bridge"})
+            return (1, doc)
         if status == 404:
             doc.update({"ok": False, "error": doc.get("error")
                         or f"no desk command {command_id!r} -- list them with `adk desk commands`"})
@@ -396,6 +441,60 @@ class DeskBridgeClient:
             return (2, doc)
         doc.setdefault("ok", status == 200)
         return (0 if status == 200 else 2, doc)
+
+    def run_command(self, command_id: str, arg: Optional[str] = None) -> Tuple[int, dict]:
+        """Run one palette row. 0 ran · 1 refused (unknown id) · 2 could not judge."""
+        return self._run_command_http(command_id, arg)
+
+    def call_remote_command(
+        self,
+        peer_id: str,
+        command_id: str,
+        *,
+        arg: Optional[str] = None,
+        grant_token: str = "",
+        policy: Optional[Any] = None,
+        gate_path: Optional[Path] = None,
+    ) -> Tuple[int, dict]:
+        """Enforce fail-closed ``desk_gate.yaml`` before forwarding a remote palette command.
+
+        Evaluates ``evaluate_remote_desk_request`` prior to any HTTP call. When denied,
+        returns ``(1, {...})`` without contacting the bridge (with ``requires_card: True``
+        when a Decision Card grant is required). When permitted, forwards ``X-A2A-Peer``
+        and (when provided) ``X-A2A-Grant`` to ``POST /commands/run``.
+        """
+        from adk.commands.roster_gate import evaluate_remote_desk_request, load_desk_gate
+
+        peer = (peer_id or "").strip()
+        grant = (grant_token or "").strip()
+        resolved_policy = (
+            policy if policy is not None
+            else (load_desk_gate(gate_path) if gate_path is not None else None)
+        )
+        verdict = evaluate_remote_desk_request(
+            peer,
+            command_id,
+            has_decision_grant=bool(grant),
+            policy=resolved_policy,
+        )
+        if not verdict.get("allowed"):
+            reason = verdict.get("reason") or "remote desktop request denied by desk_gate.yaml"
+            return (
+                1,
+                {
+                    "ok": False,
+                    "allowed": False,
+                    "requires_card": bool(verdict.get("requires_card", False)),
+                    "peer_id": peer,
+                    "command_id": (command_id or "").strip(),
+                    "error": reason,
+                    "reason": reason,
+                },
+            )
+        extra_headers: dict[str, str] = {"X-A2A-Peer": peer}
+        if grant:
+            extra_headers["X-A2A-Grant"] = grant
+        return self._run_command_http(command_id, arg, extra_headers=extra_headers)
 
     # -- desktop surfaces -------------------------------------------------------
     def call_desktop(self, surface: str = "status") -> Tuple[int, dict]:

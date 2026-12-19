@@ -7,19 +7,47 @@ Usage:
 """
 
 from __future__ import annotations
-from adk._tls import tls_verify
-from adk.device_class import default_node_class  # noqa: E402
 
 import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import time
+import webbrowser
 from pathlib import Path
+from typing import Any, Optional
 
-from adk.config import load_saved_config, save_saved_config
-from adk.images import cmd_image
+
+def tls_verify(*args, **kwargs):
+    from adk._tls import tls_verify as _tls_verify
+
+    return _tls_verify(*args, **kwargs)
+
+
+def default_node_class(*args, **kwargs):
+    from adk.device_class import default_node_class as _default_node_class
+
+    return _default_node_class(*args, **kwargs)
+
+
+def load_saved_config(*args, **kwargs):
+    from adk.config import load_saved_config as _load_saved_config
+
+    return _load_saved_config(*args, **kwargs)
+
+
+def save_saved_config(*args, **kwargs):
+    from adk.config import save_saved_config as _save_saved_config
+
+    return _save_saved_config(*args, **kwargs)
+
+
+def cmd_image(*args, **kwargs):
+    from adk.images import cmd_image as _cmd_image
+
+    return _cmd_image(*args, **kwargs)
 
 
 def _control_plane() -> str:
@@ -249,9 +277,9 @@ def cmd_create_app(args):
     output = args.output or f"./{slug}"
 
     # Locate scaffold.py — check several known paths
+    env_scaffold = os.environ.get("AITHER_WORKSPACE_SCAFFOLD", "").strip()
     scaffold_candidates = [
-        # When installed inside a dev workspace with aitheros monorepo
-        Path("/workspace/aitheros/AitherOS/apps/WorkspaceRuntime/scaffold.py"),
+        *( [Path(env_scaffold)] if env_scaffold else [] ),
         # Relative to repo root on local dev
         Path(__file__).resolve().parents[2] / "AitherOS" / "apps" / "WorkspaceRuntime" / "scaffold.py",
         # Sibling directory (standalone workspace)
@@ -265,24 +293,28 @@ def cmd_create_app(args):
             break
 
     if not scaffold_path:
-        # Fallback: download scaffold.py from GitHub
-        print("WorkspaceRuntime scaffold not found locally — downloading...")
-        import urllib.request
-        import tempfile
-        dl_url = "https://raw.githubusercontent.com/Aitherium/AitherOS/develop/AitherOS/apps/WorkspaceRuntime/scaffold.py"
-        try:
-            tmp = Path(tempfile.mkdtemp()) / "scaffold.py"
-            urllib.request.urlretrieve(dl_url, str(tmp))
-            scaffold_path = tmp
-            print(f"  Downloaded to {tmp}")
-        except Exception as e:
-            print(f"Error: Could not download scaffold: {e}")
+        # Fallback: download scaffold.py from configured URL if provided
+        dl_url = os.environ.get("AITHER_WORKSPACE_SCAFFOLD_URL", "").strip()
+        if dl_url:
+            print("WorkspaceRuntime scaffold not found locally — downloading...")
+            import urllib.request
+            import tempfile
+            try:
+                tmp = Path(tempfile.mkdtemp()) / "scaffold.py"
+                urllib.request.urlretrieve(dl_url, str(tmp))
+                scaffold_path = tmp
+                print(f"  Downloaded to {tmp}")
+            except Exception as e:
+                print(f"Error: Could not download scaffold: {e}")
+                return 1
+        if not scaffold_path:
+            print("Error: WorkspaceRuntime scaffold not found locally.")
             print()
             print("Expected locations:")
             for c in scaffold_candidates:
                 print(f"  {c}")
             print()
-            print("If you're in a dev workspace, make sure 'aitheros' is in your repos.")
+            print("Set AITHER_WORKSPACE_SCAFFOLD or AITHER_WORKSPACE_SCAFFOLD_URL to locate scaffold.py.")
             return 1
 
     # Build scaffold.py arguments
@@ -998,6 +1030,28 @@ def _up_health_timeout() -> float:
     return value if value > 0 else 240.0
 
 
+def _resolve_up_reach(reach_arg: str) -> tuple[str, str]:
+    """Resolve ``--reach`` for ``adk up`` into ``(reach, mesh_overlay_ip)``.
+
+    When ``reach_arg`` is ``"auto"`` (default), prefer the node's live Tailnet
+    overlay IP (``100.64.0.0/10``) so Tailnet-connected nodes register a stable
+    mesh endpoint instead of an ephemeral ``trycloudflare.com`` quick-tunnel.
+    Explicit ``"tunnel"`` forces Cloudflare tunnel; ``"mesh"`` auto-detects the
+    Tailnet IP when ``AITHER_MESH_OVERLAY_IP`` is not set.
+    """
+    from adk.mesh_discovery import detect_tailnet_overlay_ip
+
+    mode = (reach_arg or "auto").strip().lower()
+    if mode == "tunnel":
+        return "tunnel", ""
+    overlay_ip = detect_tailnet_overlay_ip()
+    if mode == "mesh":
+        return "mesh", overlay_ip
+    if overlay_ip:
+        return "mesh", overlay_ip
+    return "tunnel", ""
+
+
 def cmd_up(args):
     """One command: run a persistent agent connected to your AitherOS fleet.
 
@@ -1038,8 +1092,7 @@ def cmd_up(args):
     require_register = bool(getattr(args, "require_register", False))
     provider = (getattr(args, "provider", "") or "").strip().lower()
     approval = getattr(args, "approve", None) or "file_write,shell_exec,shell"
-    reach = (getattr(args, "reach", "") or "tunnel").lower()
-    mesh_overlay_ip = None  # Set below if reach == "mesh"
+    reach, mesh_overlay_ip = _resolve_up_reach(getattr(args, "reach", "") or "auto")
     will_register = not getattr(args, "no_register", False) and not offline
     no_room = bool(getattr(args, "no_room", False))
     # The brain pack the served agent loads. The server reads AGENT_BRAIN_PACK
@@ -1299,11 +1352,19 @@ def cmd_up(args):
         child_env["AGENT_BRAIN_PACK"] = str(brain_pack)
     if offline:
         child_env["AITHER_OFFLINE"] = "1"
-    if reach == "mesh":
-        # Mesh mode: bind to 0.0.0.0 and set overlay IP for registration
-        child_env["AITHER_SERVE_HOST"] = "0.0.0.0"
-        if mesh_overlay_ip:
-            child_env["AITHER_MESH_OVERLAY_IP"] = mesh_overlay_ip
+    no_register = bool(getattr(args, "no_register", False))
+    bind_host = "0.0.0.0" if (reach == "mesh" and not no_register and not offline) else "127.0.0.1"
+    child_env["AITHER_SERVE_HOST"] = bind_host
+    if reach == "mesh" and not no_register and not offline and mesh_overlay_ip:
+        child_env["AITHER_MESH_OVERLAY_IP"] = mesh_overlay_ip
+    if sys.platform == "win32" and not non_interactive:
+        try:
+            import ctypes
+            if ctypes.windll.shell32.IsUserAnAdmin():
+                print("  [!] Warning: `adk up` is running in an elevated Administrator shell — "
+                      "a non-elevated `adk down` will not be able to stop it.")
+        except Exception:
+            pass
     if use_gateway and portal_token:
         # Route inference through the hosted Aither brain with the portal token —
         # the router honours AITHER_LLM_BACKEND=gateway + AITHER_API_KEY (bearer).
@@ -1315,15 +1376,12 @@ def cmd_up(args):
         if _eps and _eps.get("inference_url"):
             child_env["AITHER_INFERENCE_URL"] = _eps["inference_url"]
     serve_argv = [sys.executable, "-m", "adk.server",
-                  "--port", str(port), "--identity", identity]
-    if reach == "mesh":
-        # Pass --host 0.0.0.0 for mesh mode (allow external access on overlay)
-        serve_argv += ["--host", "0.0.0.0"]
+                  "--host", bind_host, "--port", str(port), "--identity", identity]
     if provider and provider != "gateway":
         serve_argv += ["--backend", provider]
     if not non_interactive:
         _brain = "hosted Aither brain" if use_gateway else (provider or "local")
-        print(f"  Starting agent ({_brain}, :{port}) …")
+        print(f"  Starting agent ({_brain}, http://{bind_host}:{port}) …")
     spawned_at = time.time()
     server_pid = daemon.spawn_detached(serve_argv, agent_log, env=child_env)
 
@@ -2512,8 +2570,8 @@ def _derive_cloud_endpoints(identity_url: str) -> dict | None:
     data-plane endpoints (inference + MCP + identity).
 
     The Aitherium cloud serves both OpenAI-compatible inference (``/v1/*``)
-    and the MCP protocol (``/mcp``) from ``mcp.aitherium.com`` — see
-    AitherOS/config/tunnel-routes.yaml. We only auto-derive for the known
+    and the MCP protocol (``/mcp``) from ``mcp.aitherium.com`` (see the
+    platform tunnel routing config). We only auto-derive for the known
     aitherium.com topology; localhost and unknown hosts return None so we
     never clobber a local-dev or bespoke sovereign setup with a guess.
     """
@@ -2643,15 +2701,26 @@ def _persist_shell_auth(identity_url: str, eps: dict | None, result: dict) -> bo
     genesis_url = (eps or {}).get("api_url") or identity_url
     try:
         profile = build_profile_from_response(identity_url, genesis_url, result)
-        # One login per machine: the profile is keyed by the issuer host and the
-        # same token lands in ~/.aither/session-bearer (adk.credentials).
+        user_obj = profile.get("user") if isinstance(profile.get("user"), dict) else {}
+        if not user_obj and isinstance(result.get("user"), dict):
+            user_obj = dict(result["user"])
+        tenant_ref = str(user_obj.get("tenant_id") or user_obj.get("tenant_slug") or "").strip()
+        scopes_val = result.get("scopes") if isinstance(result.get("scopes"), list) else None
+        extra_fields = {"genesis_url": genesis_url, "endpoint": identity_url}
+        if result.get("account_tier"):
+            extra_fields["account_tier"] = str(result["account_tier"])
+        if result.get("account_tier_label"):
+            extra_fields["account_tier_label"] = str(result["account_tier_label"])
+        # Tenant-isolated profile in ~/.aither/auth.json keyed by <host>::<tenant>.
         save_login(
             identity_url,
             profile["access_token"],
             profile.get("expires_at", ""),
             str(profile.get("token_type") or "session"),
-            profile.get("user") or {},
-            extra={"genesis_url": genesis_url, "endpoint": identity_url},
+            user_obj,
+            tenant=tenant_ref,
+            scopes=scopes_val,
+            extra=extra_fields,
         )
         return True
     except Exception:
@@ -2766,15 +2835,54 @@ def _open_browser_quiet(url: str) -> bool:
             return False
         if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
             return False
-    import webbrowser
     try:
         return bool(webbrowser.open(url))
-    except OSError:
+    except (OSError, webbrowser.Error):
         return False
 
 
+DEFAULT_LOGIN_SCOPES = "whoami chat packs:read"
+
+
+def _normalize_login_scopes(raw) -> str:
+    """Normalize `--scope` flag value(s) into a clean space-separated scope string."""
+    if not raw:
+        return DEFAULT_LOGIN_SCOPES
+    parts: list[str] = []
+    items = raw if isinstance(raw, (list, tuple)) else [raw]
+    for item in items:
+        for tok in str(item or "").replace(",", " ").split():
+            t = tok.strip()
+            if t and t not in parts:
+                parts.append(t)
+    return " ".join(parts) if parts else DEFAULT_LOGIN_SCOPES
+
+
+def _verify_returned_tenant(user: dict, expected_tenant: str) -> None:
+    """Client-side fail-closed guard: refuse to store a token for the wrong tenant."""
+    want = (expected_tenant or "").strip()
+    if not want:
+        return
+    from adk.credentials import tenant_matches
+    tid = str((user or {}).get("tenant_id") or "").strip()
+    slug = str((user or {}).get("tenant_slug") or "").strip()
+    if not tenant_matches(want, tid, slug):
+        got = f"{slug} ({tid})" if (slug and tid and slug != tid) else (tid or slug or "unknown")
+        raise RuntimeError(
+            f"Tenant mismatch: requested --tenant '{want}', but the approved account "
+            f"belongs to '{got}'. Refusing to store token (fail closed)."
+        )
+
+
 def _device_flow_login(
-    identity_url: str, client_name: str = "adk", on_code=None, email: str = "",
+    identity_url: str,
+    client_name: str = "adk",
+    on_code=None,
+    email: str = "",
+    *,
+    scopes: str = "",
+    expected_tenant: str = "",
+    workspace: str = "",
 ) -> dict:
     """Run RFC 8628 device code flow. Returns token response dict or raises.
 
@@ -2786,7 +2894,6 @@ def _device_flow_login(
     import time
     import urllib.request
     import urllib.error
-    import webbrowser
 
     # A real User-Agent: idp.* sits behind Cloudflare, which 403s urllib's default
     # "Python-urllib/3.x" UA as a bot. Without this, device flow fails before it starts.
@@ -2795,6 +2902,14 @@ def _device_flow_login(
     except Exception:  # noqa: BLE001
         _v = "0"
     _ua = f"awdk/{_v} ({client_name})"
+    effective_scopes = _normalize_login_scopes(scopes)
+    req_payload: dict = {"client_name": client_name, "scopes": effective_scopes}
+    if email:
+        req_payload["email"] = email
+    if expected_tenant:
+        req_payload["expected_tenant"] = expected_tenant.strip()
+    if workspace:
+        req_payload["workspace"] = workspace.strip()
 
     # Step 1: Request device code. Resilient: the first call after a fleet
     # restart can be slow or briefly 5xx while security-core warms its vault/DB,
@@ -2802,8 +2917,7 @@ def _device_flow_login(
     try:
         data = _post_json_resilient(
             f"{identity_url}/auth/device/code",
-            # `email`: the IdP mails that account the one-tap approve link.
-            {"client_name": client_name, "scopes": "full", **({"email": email} if email else {})},
+            req_payload,
             {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": _ua},
         )
     except RuntimeError:
@@ -2823,12 +2937,17 @@ def _device_flow_login(
         return _poll_device_token(identity_url, device_code, interval, expires_in, _ua)
     print()
     print(f"  Your code: {user_code}")
+    print(f"  Scopes:    {effective_scopes}")
+    if expected_tenant:
+        print(f"  Tenant:    {expected_tenant.strip()} (strict — fail closed on mismatch)")
+    if workspace:
+        print(f"  Workspace: {workspace.strip()}")
     print()
     phone_url = f"https://app.aitherium.com/auth/device?code={user_code}"
     try:
         from adk.term_qr import print_qr as _print_qr
         if _print_qr(phone_url, indent="  "):
-            print("  Scan with your phone camera (opens Aither app -> 1-tap Approve)")
+            print("  Scan with your phone camera (opens Aither app -> review & Approve)")
             print()
     except Exception:  # noqa: BLE001 -- QR is convenience, text links still follow
         pass
@@ -2839,7 +2958,7 @@ def _device_flow_login(
 
     _open_browser_quiet(verification_uri)
 
-    print("  Waiting for approval", end="", flush=True)
+    print("  Waiting for explicit approval in browser", end="", flush=True)
 
     # Step 3: Poll for token
     deadline = time.time() + expires_in
@@ -2856,7 +2975,7 @@ def _device_flow_login(
             with urllib.request.urlopen(poll_req, timeout=10) as resp:
                 result = _json.loads(resp.read())
         except urllib.error.HTTPError as exc:
-            if exc.code == 400:
+            if exc.code in (400, 403):
                 try:
                     err_body = _json.loads(exc.read())
                     detail = err_body.get("detail", "")
@@ -2868,6 +2987,15 @@ def _device_flow_login(
                 if detail == "invalid_device_code":
                     print()
                     raise RuntimeError("Invalid device code. Run `adk login` again.")
+                if detail == "access_denied":
+                    print()
+                    raise RuntimeError("Device sign-in was denied in the browser.")
+                if detail == "tenant_mismatch" or exc.code == 403:
+                    print()
+                    raise RuntimeError(
+                        f"Tenant mismatch: the browser account did not match requested tenant "
+                        f"'{expected_tenant}'. Token was NOT issued."
+                    )
             print(".", end="", flush=True)
             continue
         except (urllib.error.URLError, OSError):
@@ -2910,13 +3038,13 @@ def _poll_device_token(
                 result = _json.loads(resp.read())
         except urllib.error.HTTPError as exc:
             detail = ""
-            if exc.code == 400:
+            if exc.code in (400, 403):
                 try:
                     detail = _json.loads(exc.read()).get("detail", "")
                 except (ValueError, OSError):
                     detail = ""
-            if detail in ("expired_token", "invalid_device_code", "access_denied"):
-                raise RuntimeError(f"device code {detail}") from exc
+            if detail in ("expired_token", "invalid_device_code", "access_denied", "tenant_mismatch") or exc.code == 403:
+                raise RuntimeError(f"device code {detail or 'refused'}") from exc
             continue
         except (urllib.error.URLError, OSError):
             continue
@@ -2925,21 +3053,33 @@ def _poll_device_token(
     raise RuntimeError("device code expired")
 
 
-def complete_device_login(identity_url: str, result: dict, sync: bool = True) -> str:
+def complete_device_login(
+    identity_url: str, result: dict, sync: bool = True, *, expected_tenant: str = ""
+) -> str:
     """Persist a device-flow token exactly as `adk login` does. Returns the username.
 
     Shared by `adk login` and the daemon's autolink so a headless sign-in leaves the
     SAME files behind (config, license, workspace endpoints, shell auth profile).
+    Fails closed before writing any file if ``expected_tenant`` does not match.
     """
     token = result.get("access_token", "")
     if not token:
         raise RuntimeError("no token in the device-flow response")
     user = result.get("user", {}) if isinstance(result.get("user"), dict) else {}
+    _verify_returned_tenant(user, expected_tenant)
     config_update = {"api_key": token}
     if user.get("tenant_id"):
         config_update["tenant_id"] = user["tenant_id"]
+    if user.get("tenant_slug"):
+        config_update["tenant_slug"] = user["tenant_slug"]
     if user.get("username"):
         config_update["username"] = user["username"]
+    if user.get("email"):
+        config_update["email"] = user["email"]
+    if result.get("scopes"):
+        config_update["scopes"] = result["scopes"]
+    if result.get("account_tier"):
+        config_update["account_tier"] = result["account_tier"]
     save_saved_config(config_update)
     _save_account_license(result)
     eps = _persist_workspace_endpoints(identity_url)
@@ -3103,12 +3243,24 @@ def cmd_login(args) -> int:
         return asyncio.run(_login())
 
     # Path 3: Device flow (default — opens browser)
+    expected_tenant = (getattr(args, "tenant", None) or "").strip()
+    workspace_hint = (getattr(args, "workspace", None) or "").strip()
+    requested_scopes = _normalize_login_scopes(getattr(args, "scope", None))
+
     print()
     print("  AitherOS Login")
     print("  ==============")
     try:
         # Device flow must hit AitherIdentity (idp.*), not the portal frontend.
-        result = _device_flow_login(_resolve_identity_url(identity_url))
+        if getattr(args, "github", False):
+            result = _github_device_flow_login(_resolve_identity_url(identity_url))
+        else:
+            result = _device_flow_login(
+                _resolve_identity_url(identity_url),
+                scopes=requested_scopes,
+                expected_tenant=expected_tenant,
+                workspace=workspace_hint,
+            )
     except RuntimeError as exc:
         print(f"  Error: {exc}")
         return 1
@@ -3119,13 +3271,30 @@ def cmd_login(args) -> int:
         print("  Error: no token in response.")
         return 1
 
-    # Save token
+    # Client-side fail-closed tenant check BEFORE writing a single byte to disk.
+    try:
+        _verify_returned_tenant(user if isinstance(user, dict) else {}, expected_tenant)
+    except RuntimeError as exc:
+        print(f"  Error: {exc}")
+        return 1
+
+    # Save token (with tenant + email + scopes + account_tier metadata)
     config_update = {"api_key": token}
     if isinstance(user, dict):
         if user.get("tenant_id"):
             config_update["tenant_id"] = user["tenant_id"]
+        if user.get("tenant_slug"):
+            config_update["tenant_slug"] = user["tenant_slug"]
         if user.get("username"):
             config_update["username"] = user["username"]
+        if user.get("email"):
+            config_update["email"] = user["email"]
+        if user.get("account_tier"):
+            config_update["account_tier"] = user["account_tier"]
+    if result.get("scopes"):
+        config_update["scopes"] = result["scopes"]
+    if result.get("account_tier"):
+        config_update["account_tier"] = result["account_tier"]
     save_saved_config(config_update)
 
     # Persist the account's Ed25519 license so pack entitlements (can_use_formbridge,
@@ -3164,9 +3333,26 @@ def cmd_login(args) -> int:
             synced_count = -1
 
     username = user.get("username", "") if isinstance(user, dict) else ""
+    user_email = user.get("email", "") if isinstance(user, dict) else ""
+    user_tid = user.get("tenant_id", "") if isinstance(user, dict) else ""
+    user_tslug = user.get("tenant_slug", "") if isinstance(user, dict) else ""
+    tier_label = (
+        result.get("account_tier_label")
+        or (user.get("account_tier_label") if isinstance(user, dict) else "")
+        or result.get("account_tier")
+        or ""
+    )
+    granted_scopes = result.get("scopes") or []
     print()
-    print(f"  Logged in{' as ' + username if username else ''}!")
-    print("  Token saved to ~/.aither/config.json")
+    print(f"  Logged in{' as ' + (user_email or username) if (user_email or username) else ''}!")
+    if user_tid or user_tslug:
+        t_disp = f"{user_tslug} ({user_tid})" if (user_tslug and user_tid and user_tslug != user_tid) else (user_tid or user_tslug)
+        print(f"  Tenant:    {t_disp}")
+    if tier_label:
+        print(f"  Account:   {tier_label}")
+    if granted_scopes:
+        print(f"  Scopes:    {' '.join(str(s) for s in granted_scopes)}")
+    print("  Token saved to ~/.aither/config.json and ~/.aither/auth.json (tenant-isolated)")
     if license_tier:
         print(f"  License saved → tier '{license_tier}' (pack entitlements active)")
         # Post-purchase: a Grid checkout lands here as a SKU in the licence.
@@ -3213,6 +3399,9 @@ def cmd_whoami(args) -> int:
     username = saved.get("username", "")
     email = saved.get("email", "")
     tenant_id = saved.get("tenant_id", "")
+    tenant_slug = saved.get("tenant_slug", "")
+    account_tier = saved.get("account_tier", "")
+    scopes = saved.get("scopes", [])
     backend = saved.get("setup_backend", saved.get("default_backend", ""))
     inference_url = saved.get("inference_url", "")
 
@@ -3227,6 +3416,9 @@ def cmd_whoami(args) -> int:
             "username": username,
             "email": email,
             "tenant_id": tenant_id,
+            "tenant_slug": tenant_slug,
+            "account_tier": account_tier,
+            "scopes": scopes if isinstance(scopes, list) else [],
             "tier": tier,
             "entitled": bool(tier) and tier.lower() not in ("", "free", "community"),
             "backend": backend,
@@ -3255,8 +3447,14 @@ def cmd_whoami(args) -> int:
             print(f"  API key:   {_key_hint(api_key)}")
         else:
             print("  API key:   (set)")
-    if tenant_id:
-        print(f"  Tenant:    {tenant_id}")
+    if tenant_id or tenant_slug:
+        t_disp = f"{tenant_slug} ({tenant_id})" if (tenant_slug and tenant_id and tenant_slug != tenant_id) else (tenant_id or tenant_slug)
+        print(f"  Tenant:    {t_disp}")
+    if account_tier:
+        print(f"  Account:   {account_tier}")
+    if scopes:
+        s_str = " ".join(str(s) for s in scopes) if isinstance(scopes, list) else str(scopes)
+        print(f"  Scopes:    {s_str}")
     if backend:
         print(f"  Backend:   {backend}")
     if inference_url:
@@ -3916,14 +4114,52 @@ async def _stream_to_agent(ref, message: str) -> None:
         print()
     elif ref.chat_protocol == "aitheros":
         # An AitherOS platform service (Atlas): POST /chat, one JSON reply.
-        from adk.aitheros_chat import chat as _aitheros_chat
-        sys.stdout.write(await _aitheros_chat(ref.invoke_url, message))
-        print()
+        # If the container stalls (e.g. upstream :8150 queue), fail over to
+        # the local :8099 adk daemon when healthy so the persona still answers.
+        from adk.aitheros_chat import AitherOSChatError, chat as _aitheros_chat
+        try:
+            aitheros_timeout = float(os.environ.get("ADK_AITHEROS_CHAT_TIMEOUT_S", "25"))
+        except ValueError:
+            aitheros_timeout = 25.0
+        try:
+            sys.stdout.write(
+                await _aitheros_chat(
+                    ref.invoke_url,
+                    message,
+                    read_timeout=aitheros_timeout,
+                    connect_timeout=min(3.0, aitheros_timeout),
+                )
+            )
+            print()
+        except AitherOSChatError as primary_exc:
+            exc_msg = str(primary_exc)
+            if not (
+                exc_msg.startswith("could not reach ")
+                or exc_msg.startswith(("502 ", "503 ", "504 "))
+            ):
+                raise
+            daemon_url = os.environ.get("AITHER_DAEMON_URL", "http://127.0.0.1:8099").rstrip("/")
+            import httpx
+            try:
+                async with httpx.AsyncClient(timeout=2.0) as _hc:
+                    _hr = await _hc.get(f"{daemon_url}/health")
+                if _hr.status_code != 200:
+                    raise primary_exc
+            except AitherOSChatError:
+                raise
+            except Exception:
+                raise primary_exc
+            from adk.shell.genesis_client import GenesisClient
+            client = GenesisClient(base_url=daemon_url)
+            async for chunk in client.chat_stream(message, persona=ref.name, model=ref.model or None):
+                sys.stdout.write(chunk)
+                sys.stdout.flush()
+            print()
     else:
         # A full adk agent server — its own /chat/stream, its own backend.
         from adk.shell.genesis_client import GenesisClient
         client = GenesisClient(base_url=ref.invoke_url)
-        async for chunk in client.chat_stream(message):
+        async for chunk in client.chat_stream(message, persona=ref.name, model=ref.model or None):
             sys.stdout.write(chunk)
             sys.stdout.flush()
         print()
@@ -4167,7 +4403,7 @@ def cmd_chat(args) -> int:
         return 1
 
     async def _run() -> int:
-        ref = await resolve_agent(name)
+        ref = await resolve_agent(name, refresh=True) if getattr(args, "refresh", False) else await resolve_agent(name)
         if ref is None:
             print(f"ERROR: no agent named '{name}' in the mesh. Try `adk agents ls`.")
             return 1
@@ -5857,10 +6093,18 @@ def cmd_integrate(args):
 
     if target == "openclaw":
         return _integrate_openclaw(args)
+    elif target == "hermes":
+        from adk.commands.hermes_integrate import cmd_integrate_hermes
+        return cmd_integrate_hermes(args)
+    elif target == "grokbot":
+        from adk.commands.grokbot_integrate import cmd_integrate_grokbot
+        return cmd_integrate_grokbot(args)
     elif target == "list":
         print()
         print("  Available integrations:")
         print("  ───────────────────────")
+        print("  grokbot     — Full AitherOS Power Pack inside GrokBot (awsh, local tools, :8362 daemon, Xfce autostart & X-handoff)")
+        print("  hermes      — Connect Hermes Agent 1.0+ to local $0 Aither Router, 2,566 MCP tools & awskills")
         print("  openclaw    — Connect OpenClaw to AitherOS agent fleet")
         print("  (more coming: cursor, windsurf, continue, cline)")
         print()
@@ -7951,6 +8195,126 @@ def _platform_secret(name: str):
         return None
 
 
+
+def _mirror_secret_to_fleet(name: str, value: str) -> tuple[bool, str]:
+    """Best-effort mirror of a newly stored local secret into the live fleet
+    AitherSecrets vault (:8111) so running containers pick it up automatically.
+
+    Ladder (never prints or puts secret values on argv):
+      1. ``adk.vault_lockbox`` remote client (when vault master key is sealed)
+      2. Genesis ``POST /secrets`` proxy via owner session bearer / ``auth.json``
+      3. Local fleet bridge ``aither_secret.py --set-from-file``
+         using a 0600 temp file (strictly unlinked in ``finally``).
+    """
+    import json as _json
+    import subprocess as _sp
+    import tempfile as _tf
+    from pathlib import Path as _Path
+
+    # 1. Direct vault_lockbox remote client (already configured with fleet master key)
+    try:
+        from adk import vault_lockbox as _vl
+        if getattr(_vl, "_use_remote", lambda: False)():
+            if _vl.set_secret(name, value):
+                return True, "vault_lockbox"
+    except Exception:
+        pass
+
+    # 2. Genesis /secrets proxy (works from local host or remote laptops like Onyx Zero)
+    bearer = None
+    try:
+        b = _Path("~/.aither/session-bearer").expanduser().read_text(encoding="utf-8").strip()
+        bearer = b or None
+    except Exception:
+        pass
+    if not bearer:
+        try:
+            auth_p = _Path("~/.aither/auth.json").expanduser()
+            if auth_p.is_file():
+                auth_obj = _json.loads(auth_p.read_text(encoding="utf-8"))
+                tok = auth_obj.get("access_token") or auth_obj.get("token")
+                if isinstance(tok, str) and tok.strip():
+                    bearer = tok.strip()
+        except Exception:
+            pass
+
+    if bearer:
+        try:
+            import httpx as _httpx
+            candidates: list[tuple[str, bool]] = []
+            env_url = (os.environ.get("AITHER_SECRETS_URL") or "").strip().rstrip("/")
+            if env_url:
+                candidates.append((env_url, not env_url.startswith(("https://127.0.0.1", "https://localhost"))))
+            candidates.append(("https://127.0.0.1:8001", False))
+            candidates.append(("http://127.0.0.1:8001", True))
+            for base_url, verify_tls in candidates:
+                try:
+                    resp = _httpx.post(
+                        f"{base_url}/secrets",
+                        headers={"Authorization": f"Bearer {bearer}"},
+                        json={"name": name, "value": value, "secret_type": "generic"},
+                        timeout=6.0,
+                        verify=verify_tls,
+                    )
+                    if resp.status_code in (200, 201):
+                        return True, f"genesis ({base_url})"
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+    # 3. Fleet host bridge script (works from Windows + WSL2 without session bearer)
+    from adk.shell._repo_roots import candidate_repo_roots
+
+    env_bridge = os.environ.get("AITHER_SECRET_TOOL", "").strip()
+    bridge_candidates = [
+        *( [_Path(env_bridge)] if env_bridge else [] ),
+        _Path(__file__).resolve().parents[2] / "AitherOS" / "dev" / "tools" / "aither_secret.py",
+        *(
+            root / "AitherOS" / "dev" / "tools" / "aither_secret.py"
+            for root in candidate_repo_roots(include_cwd=False)
+        ),
+    ]
+    bridge = next((p for p in bridge_candidates if p.is_file()), None)
+    if bridge is not None:
+        tmp_path: str | None = None
+        try:
+            fd, tmp_path = _tf.mkstemp(prefix="adk_sec_sync_", suffix=".tmp")
+            try:
+                if os.name != "nt":
+                    os.fchmod(fd, 0o600)
+                os.write(fd, value.encode("utf-8"))
+            finally:
+                os.close(fd)
+            proc = _sp.run(
+                [
+                    sys.executable,
+                    str(bridge),
+                    name,
+                    "--set-from-file",
+                    tmp_path,
+                    "--description",
+                    "Mirrored automatically by adk secret set",
+                ],
+                stdin=_sp.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            if proc.returncode == 0:
+                return True, "fleet-bridge (aither_secret.py)"
+        except Exception:
+            pass
+        finally:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+    return False, "fleet vault unreachable"
+
+
 def _parse_secret_file_text(raw_text: str, explicit_name: str | None = None) -> list[tuple[str, str]]:
     """Parse a downloaded token/secret file into ``(name, value)`` pairs.
 
@@ -8159,13 +8523,55 @@ def cmd_secret(args):
             except OSError as exc:
                 print(f"Warning: stored secret(s) but could not delete {src_path}: {exc}")
 
+        local_only = bool(getattr(args, "local_only", False))
+        mirrored: list[tuple[str, str]] = []
+        mirror_skipped: list[str] = []
+        if not local_only:
+            for k, v in pairs:
+                m_ok, m_via = _mirror_secret_to_fleet(k, v)
+                if m_ok:
+                    mirrored.append((k, m_via))
+                else:
+                    mirror_skipped.append(k)
+
         if len(stored) == 1:
             print(f"Stored secret '{stored[0]}' in encrypted keyring")
         else:
             print(f"Stored {len(stored)} secrets in encrypted keyring: {', '.join(stored)}")
+        if mirrored:
+            vias = sorted({via for _, via in mirrored})
+            names_str = ", ".join(k for k, _ in mirrored)
+            print(f"Mirrored to fleet AitherSecrets ({', '.join(vias)}): {names_str}")
+        if mirror_skipped:
+            print(f"Note: local keyring only (fleet AitherSecrets not reachable) for: {', '.join(mirror_skipped)}")
         return 0
 
     elif sub == "pull":
+        if getattr(args, "from_proton_pass", False):
+            from adk.sync.proton_pass import (
+                DEFAULT_MIRROR_VAULT,
+                ProtonPassError,
+                pull_secrets_from_proton_pass,
+            )
+
+            vault_name = (
+                getattr(args, "vault", None)
+                or os.environ.get("PROTON_PASS_MIRROR_VAULT")
+                or DEFAULT_MIRROR_VAULT
+            )
+            raw_keys = getattr(args, "keys", None) or []
+            keys = [k.strip() for k in raw_keys if k and k.strip()] or None
+            reason = getattr(args, "reason", None) or "adk secret pull break-glass restore"
+            try:
+                synced = pull_secrets_from_proton_pass(vault_name, keys=keys, reason=reason)
+            except ProtonPassError as exc:
+                print(f"Error pulling secrets from Proton Pass vault '{vault_name}': {exc}")
+                return 1
+            print(f"Pulled {len(synced)} secrets from Proton Pass vault '{vault_name}'")
+            for key in sorted(synced):
+                print(f"  {key}")
+            return 0 if synced else 1
+
         secrets_url = getattr(args, "secrets_url", None) or os.environ.get("AITHER_SECRETS_URL")
         gateway_url = getattr(args, "gateway_url", None) or os.environ.get("AITHER_GATEWAY_URL")
         api_key = getattr(args, "api_key", None) or os.environ.get("AITHER_API_KEY")
@@ -8252,8 +8658,12 @@ def cmd_secret(args):
             print(f"  {key}")
         return 0
 
+    elif sub == "sync-targets":
+        from adk.sync.targets import cmd_sync_targets
+        return cmd_sync_targets(args)
+
     else:
-        print("Usage: adk secret [list|get|set|pull|push|sync]")
+        print("Usage: adk secret [list|get|set|pull|push|sync|sync-targets]")
         return 1
 
 
@@ -8573,6 +8983,15 @@ def _mesh_join_signed_in(args) -> int:
 
     def _joined(st: dict) -> int:
         print(f"  Joined your mesh: {st.get('tailnet_ip')} (tailscale {st.get('backend_state')})")
+        # Auto-converge N×N SSH trust & ~/.ssh/config on join (fail-soft, never blocks join).
+        if not os.getenv("AITHER_SKIP_MESH_SSH_SYNC"):
+            try:
+                from adk.mesh_ssh import sync_mesh_ssh
+                ssh_rep = sync_mesh_ssh(verify=False)
+                if ssh_rep.get("ok"):
+                    print(f"  Mesh SSH synced across {ssh_rep.get('reachable_count', 1)} endpoint(s)")
+            except Exception:  # noqa: BLE001
+                pass
         return 0
 
     st = _mesh.overlay_status(hs_url)
@@ -8713,12 +9132,22 @@ def cmd_mesh(args) -> int:
         return _mesh_join_signed_in(args)
     if sub == "status":
         return _mesh_status(args)
+    if sub == "router":
+        try:
+            from adk.mesh_router import run as _router_run
+            return _router_run(args)
+        except ImportError as exc:
+            print(f"adk mesh router is unavailable in this build: {exc}", file=sys.stderr)
+            return 1
     if sub == "lend":
         from adk.mesh_lend import cmd_lend
         return cmd_lend(args)
     if sub == "worker":
         from adk.mesh_worker import cmd_worker
         return cmd_worker(args)
+    if sub == "roster":
+        from adk.commands.roster_gate import cmd_mesh_roster
+        return cmd_mesh_roster(args)
 
     if sub == "onboard":
         async def _onboard():
@@ -9234,8 +9663,144 @@ def cmd_mesh(args) -> int:
 
         return asyncio.run(_link())
 
+    elif sub == "ssh-sync":
+        import json as _json
+        from adk.mesh_ssh import sync_mesh_ssh
+
+        try:
+            rep = sync_mesh_ssh(
+                namespace=(getattr(args, "namespace", "") or "").strip() or None,
+                peers_only=list(getattr(args, "peer", None) or []) or None,
+                extra_users=list(getattr(args, "user", None) or []) or None,
+                explicit_identity=(getattr(args, "identity", "") or "").strip(),
+                add_keys=list(getattr(args, "add_key", None) or []) or None,
+                ensure_peer_keys=not bool(getattr(args, "no_peer_keys", False)),
+                write_config=not bool(getattr(args, "no_config", False)),
+                verify=not bool(getattr(args, "no_verify", False)),
+                dry_run=bool(getattr(args, "dry_run", False)),
+                port=int(getattr(args, "port", 22) or 22),
+            )
+        except Exception as exc:
+            print(f"ERROR: mesh ssh-sync failed: {exc}", file=sys.stderr)
+            return 1
+
+        if getattr(args, "json", False):
+            print(_json.dumps(rep, indent=2))
+            return 0 if rep.get("ok") else 1
+
+        mode = "DRY-RUN" if rep.get("dry_run") else ("OK" if rep.get("ok") else "PARTIAL")
+        print(f"\n  AitherMesh SSH Sync [{mode}]  (namespace: {rep.get('namespace')})")
+        print("  " + "=" * 64)
+        s = rep.get("self", {})
+        print(f"  Self: {s.get('hostname')} ({s.get('ip')})  user={s.get('ssh_user')}  keys_in_mesh={rep.get('keys_in_mesh')}")
+        for r in rep.get("sync", []):
+            tag = "OK" if r.get("ok") else "FAIL"
+            print(f"  [{tag}] {r.get('hostname'):<22} {r.get('ip'):<14} user={r.get('user'):<8} +{r.get('keys_added', 0)} keys  config={r.get('config')}")
+        for p in rep.get("peers", []):
+            if p.get("status") in ("no-sshd", "offline"):
+                print(f"  [SKIP] {p.get('hostname'):<21} {p.get('ip'):<14} ({p.get('status')}: {p.get('detail')})")
+        if rep.get("verify_matrix"):
+            print("\n  N×N Live SSH Matrix:")
+            for m in rep["verify_matrix"]:
+                tag = "PASS" if m.get("ok") else "FAIL"
+                print(f"    [{tag}] {m.get('from')} -> {m.get('to')}  ({m.get('detail')})")
+        if rep.get("needs_bootstrap"):
+            print("\n  Peers needing one-time bootstrap:")
+            for p in rep["needs_bootstrap"]:
+                print(f"    - {p.get('hostname')} ({p.get('ip')}): {p.get('detail')}")
+            if rep.get("bootstrap_command"):
+                print("\n  Run once on the un-bootstrapped peer, then re-run `adk mesh ssh-sync`:")
+                print(f"    {rep['bootstrap_command']}")
+        print()
+        return 0 if rep.get("ok") else 1
+
+    elif sub == "pxe":
+        from adk import mesh_pxe as _mp
+        p_action = getattr(args, "pxe_action", None) or "doctor"
+        iface = getattr(args, "iface", "") or ""
+        mode = getattr(args, "mode", "direct") or "direct"
+        subnet = getattr(args, "subnet", _mp.DEFAULT_SUBNET) or _mp.DEFAULT_SUBNET
+        http_port = int(getattr(args, "http_port", _mp.DEFAULT_HTTP_PORT) or _mp.DEFAULT_HTTP_PORT)
+        state_dir = Path(getattr(args, "state_dir", "") or str(_mp.DEFAULT_STATE_DIR))
+        nat_opt = getattr(args, "nat", None)
+        try:
+            if p_action == "serve":
+                return _mp.serve_pxe(
+                    iface=iface,
+                    mode=mode,
+                    subnet=subnet,
+                    http_port=http_port,
+                    state_dir=state_dir,
+                    nat=nat_opt,
+                )
+            elif p_action == "ui":
+                return _mp.serve_ui(
+                    port=int(getattr(args, "ui_port", 8142) or 8142),
+                    state_dir=state_dir,
+                    open_app=bool(getattr(args, "open", False)),
+                )
+            elif p_action == "enable":
+                rep = _mp.enable_pxe_service(
+                    iface=iface,
+                    mode=mode,
+                    subnet=subnet,
+                    http_port=http_port,
+                    state_dir=state_dir,
+                    nat=True if nat_opt is None else bool(nat_opt),
+                )
+            elif p_action == "disable":
+                rep = _mp.disable_pxe_service()
+            elif p_action == "status":
+                rep = _mp.pxe_status()
+            else:
+                rep = _mp.doctor(state_dir=state_dir, iface=iface)
+        except Exception as exc:
+            if getattr(args, "json", False):
+                print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            else:
+                print(f"adk mesh pxe {p_action}: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(rep, indent=2))
+        return 0 if rep.get("ok", True) else 1
+
+    elif sub == "bridge":
+        from adk import mesh_bridge as _mb
+        b_action = getattr(args, "bridge_action", None) or "status"
+        relay_url = getattr(args, "relay_url", "") or _mb.DEFAULT_RELAY_URL
+        cfg_arg = getattr(args, "config", "") or ""
+        cfg_path = Path(cfg_arg) if cfg_arg else None
+        try:
+            if b_action == "enable":
+                rep = _mb.enable_headscale_bridge(config_path=cfg_path, relay_url=relay_url)
+            elif b_action == "disable":
+                rep = _mb.disable_headscale_bridge()
+            elif b_action == "run":
+                target = getattr(args, "target", "") or "headscale"
+                argv = ["--target", target, "--relay-url", relay_url]
+                if cfg_arg:
+                    argv += ["--config", cfg_arg]
+                if getattr(args, "stdio", False):
+                    argv.append("--stdio")
+                else:
+                    argv += ["--listen", getattr(args, "listen", "") or "127.0.0.1:443"]
+                return _mb.main(argv)
+            else:
+                rep = _mb.bridge_status(relay_url=relay_url)
+        except Exception as exc:
+            print(f"ERROR: adk mesh bridge {b_action} failed: {exc}", file=sys.stderr)
+            return 1
+        if getattr(args, "json", False):
+            import json as _json
+            print(_json.dumps(rep, indent=2))
+        else:
+            print(f"  Service:   {rep.get('service')} ({rep.get('unit_source')})")
+            print(f"  Relay:     {rep.get('relay_url')}")
+            print(f"  Headscale: {rep.get('headscale_host')} healthy={rep.get('headscale_healthy')} pinned={rep.get('hosts_pinned')}")
+            print(f"  Tailscale: {rep.get('tailscale_ip') or 'connecting...'}")
+        return 0 if (b_action == "disable" or rep.get("ok")) else 1
+
     else:
-        print("Usage: adk mesh [join|status|onboard|ls|provide|create|link]")
+        print("Usage: adk mesh [join|status|onboard|ls|provide|create|link|ssh-sync|bridge]")
         return 1
 
 
@@ -11775,9 +12340,16 @@ def cmd_start(args):
         capabilities.append("search your code")
     capabilities.append("read/write files")
     capabilities.append("remember things across sessions")
-    print(f"  Ready! I can {', '.join(capabilities)}.")
-    print("  Just ask a question. Type /help for commands, /quit to exit.")
-    print()
+    if not llm_info.get("reachable", True) or not llm_info.get("provider"):
+        print("  No LLM backend is answering yet -- pick a way forward:")
+        print("    1. Local model (free, no account): adk quickstart-local   (Ollama / llama.cpp on this machine)")
+        print("    2. Aitherium gateway:              adk login              (or set AITHER_API_KEY via aitherium.com)")
+        print("    3. Bring your own API key:         adk keys set anthropic (or OPENAI_API_KEY / ANTHROPIC_API_KEY + ADK_ALLOW_PAID_CLOUD=1)")
+        print()
+    else:
+        print(f"  Ready! I can {', '.join(capabilities)}.")
+        print("  Just ask a question. Type /help for commands, /quit to exit.")
+        print()
 
     session_id = agent.new_session()
 
@@ -11957,7 +12529,7 @@ def _resolve_explicit_backend(provider: str = None, model: str = None) -> dict:
     return info
 
 
-def _spine_info(label: str) -> dict:
+def _spine_info(label: str, *, reachable: bool = True) -> dict:
     from adk.core.model import SPINE_HOST_URL, spine_url_from_env
     base = (spine_url_from_env() or SPINE_HOST_URL).rstrip("/")
     return {
@@ -11966,22 +12538,39 @@ def _spine_info(label: str) -> dict:
         "api_key": "not-needed",
         "model": "aither-orchestrator",
         "display": f"{label} -- {base}",
+        "reachable": reachable,
     }
 
 
 def _probe_spine_backend():
     """The spine's connection info when its /health answers 200, else ``None``.
 
-    TLS is checked against the AitherNet CA via ``adk._tls.tls_verify``.
+    Probes ``https://`` with AitherNet CA first; on TLS/protocol mismatch against
+    a plain-HTTP standby ``:8150``, transparently falls back to ``http://``.
     """
     try:
         import httpx
 
+        from adk._router_probe import alternate_router_scheme_url, should_retry_alternate_scheme
         from adk._tls import tls_verify
+
         info = _spine_info("AitherOS spine")
         base = info["base_url"][: -len("/v1")]
-        resp = httpx.get(f"{base}/health", timeout=2.0, verify=tls_verify())
-        return info if resp.status_code == 200 else None
+        try:
+            resp = httpx.get(f"{base}/health", timeout=2.0, verify=tls_verify())
+            return info if resp.status_code == 200 else None
+        except Exception as exc:
+            alt = alternate_router_scheme_url(base)
+            if alt and should_retry_alternate_scheme(base, exc):
+                alt_verify = tls_verify() if alt.startswith("https://") else True
+                resp = httpx.get(f"{alt}/health", timeout=2.0, verify=alt_verify)
+                if resp.status_code == 200:
+                    return {
+                        **info,
+                        "base_url": f"{alt}/v1",
+                        "display": f"AitherOS spine -- {alt}",
+                    }
+            return None
     except Exception:
         return None
 
@@ -12086,7 +12675,7 @@ def _detect_llm_backend():
     # with `--provider deepseek` to reach it.
     _paid = (os.environ.get("ADK_ALLOW_PAID_CLOUD") or "").strip().lower()
     if _paid not in ("1", "true", "yes", "on"):
-        return _spine_info("AitherOS spine (not answering yet)")
+        return _spine_info("AitherOS spine (not answering yet)", reachable=False)
     provider_keys_path = Path.home() / ".aither" / "provider_keys.json"
     if provider_keys_path.exists():
         try:
@@ -13201,7 +13790,7 @@ def _sync_pack_schedules(pack_id: str, schedules: list[dict], *, enable: bool) -
         cwd_raw = sched.get("cwd")
         cwd_val = str(Path(str(cwd_raw)).expanduser()) if cwd_raw else None
         report_relay = sched.get("report_relay", "#decisions")
-        card_after = sched.get("card_after", 1)
+        card_after = sched.get("card_after", 3)
 
         bearer_raw = sched.get("bearer_file")
         if bearer_raw:
@@ -15137,7 +15726,7 @@ _CLI_HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Quickstart & Coding", (
         "start", "init", "new", "run", "chat", "shell", "harness", "up", "down",
         "stack", "wizard", "setup", "setup-all", "quickstart", "quickstart-local",
-        "onboard", "onboard-remote", "learn", "gobbonet", "solve", "bonsai",
+        "onboard", "onboard-remote", "learn", "gobbonet", "solve", "fusion", "bonsai",
         "bonsai-local",
     )),
     ("Agents, Packs & Tools", (
@@ -15152,12 +15741,12 @@ _CLI_HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "eval", "test", "explore", "wm", "train", "baseline",
     )),
     ("Local Models, Memory & Knowledge", (
-        "models", "backend", "router", "image", "voice", "memory", "kb", "embed",
+        "models", "backend", "awrouter", "router", "image", "voice", "memory", "kb", "embed",
         "ingest", "graph", "index", "patterns", "spec", "routing",
         "free-cloud", "gpu", "inference", "kvholder",
     )),
     ("Mesh, Grid & Sync", (
-        "mesh", "grid", "join", "link", "pair", "pair-mode", "awconnect",
+        "mesh", "grid", "pool", "join", "link", "pair", "pair-mode", "awconnect",
         "relay", "mail", "listen", "sync", "storage", "family-drive", "backup",
         "devices", "discover", "catalog", "lookout", "mothership", "mobile",
         "desk", "home", "ui", "workspace", "rc", "ssh", "ssh-cert", "fleet",
@@ -15341,6 +15930,14 @@ def _register_grid_parser(sub):
     _pool_role_args(grid_join_p)
 
 
+def _register_agents_parser(sub) -> None:
+    agents_p = sub.add_parser("agents", help="Discover agents in the mesh (ls)")
+    agents_sub = agents_p.add_subparsers(dest="agents_command")
+    agents_ls = agents_sub.add_parser("ls", help="List every agent in the mesh + its inference backend")
+    agents_ls.add_argument("--format", choices=["table", "json"], default="table")
+    agents_ls.add_argument("--refresh", action="store_true", help="Force remote mesh discovery refresh")
+
+
 def _register_commands(sub):
     """Register all CLI subcommands on the given subparsers group.
 
@@ -15454,8 +16051,8 @@ def _register_commands(sub):
     up_p.add_argument("--portal", default=_control_plane(), help="Control-plane base URL")
     up_p.add_argument("--login-url", help="Device-flow login base URL")
     up_p.add_argument("--register-url", help="Full fleet-register URL (overrides --portal)")
-    up_p.add_argument("--reach", choices=["tunnel", "mesh"], default="tunnel",
-                      help="Connectivity mode: tunnel (Cloudflare, default) or mesh (overlay IP)")
+    up_p.add_argument("--reach", choices=["auto", "tunnel", "mesh"], default="auto",
+                      help="Connectivity mode: auto (prefer Tailnet mesh IP, else Cloudflare tunnel), mesh, or tunnel")
     up_p.add_argument("--dry-run", action="store_true", help="Show what would happen without starting anything")
 
     # adk bonsai-local — one command: run Bonsai-27B locally on :8090 (the ladder's local tier)
@@ -15598,6 +16195,8 @@ def _register_commands(sub):
     _register_learn(sub)
     from adk.bonsai_phone import register_parser as _register_bonsai
     _register_bonsai(sub)
+    from adk.commands.pool import register_parser as _register_pool
+    _register_pool(sub)
     # adk connectors (list / status / connect / grant). httpx only.
     from adk.connectors_cli import register_parser as _register_connectors
     _register_connectors(sub)
@@ -15606,6 +16205,13 @@ def _register_commands(sub):
     login_p = sub.add_parser("login", help="Authenticate with Aitherium (browser device flow)")
     login_p.add_argument("--email", help="Use email/password instead of browser flow")
     login_p.add_argument("--password", help="Password (prompted if --email given without it)")
+    login_p.add_argument("--tenant", "-t", default="",
+                         help="Required tenant slug or ID (e.g. tnt_garg, aitherium); fails closed on mismatch")
+    login_p.add_argument("--workspace", default="",
+                         help="Optional workspace ID or slug to bind this session to")
+    login_p.add_argument("--scope", action="append", default=None,
+                         help="Requested scope(s), space/comma-separated or repeatable "
+                              "(default: least-privilege 'whoami chat packs:read'; e.g. --scope 'whoami chat film-desk')")
     login_p.add_argument("--github", action="store_true",
                          help="Sign in with your GitHub identity (device flow)")
     login_p.add_argument("--api-key", help="Save an API key directly (no login flow)")
@@ -15893,6 +16499,11 @@ def _register_commands(sub):
     sh_new.add_argument("--skill-arguments", dest="skill_arguments", default="",
                         help="Text substituted for $ARGUMENTS in the skill")
     sh_new.add_argument("--target", default="", help="Container name (harness=sandbox)")
+    sh_new.add_argument(
+        "--account",
+        default="",
+        help="Antigravity account selector (<slot|alias|email|auto>) for isolated agy-swap-rs sessions",
+    )
     sh_new.add_argument("--attach", action="store_true", help="Attach after creating")
     sh_new.add_argument("--extra-args", dest="extra_args", nargs="*", default=[],
                         help="Extra argv for the program (harness=claude-tty|terminal)")
@@ -15908,6 +16519,34 @@ def _register_commands(sub):
 
     sh_kill = shell_sub.add_parser("kill", help="Stop a session")
     sh_kill.add_argument("session_id")
+
+    sh_agy = shell_sub.add_parser(
+        "agy-accounts",
+        help="Inspect or rotate multi-account Antigravity pools via agy-swap-rs",
+    )
+    sh_agy.add_argument(
+        "agy_action",
+        nargs="?",
+        default="summary",
+        choices=[
+            "summary",
+            "status",
+            "list",
+            "limits",
+            "recommend",
+            "resolve-route",
+            "rotate-after-failure",
+            "next",
+            "switch",
+        ],
+        help="Account action (default: summary)",
+    )
+    sh_agy.add_argument("--account", default="", help="Account selector (<slot|alias|email>)")
+    sh_agy.add_argument("--family", default="", help="Model family (gemini|claude|gpt|argon)")
+    sh_agy.add_argument("--reason", default="", help="Failure reason (rotate-after-failure)")
+    sh_agy.add_argument("--refresh", action="store_true", help="Force live quota refresh")
+    sh_agy.add_argument("--force", action="store_true", help="Force switch even in manual mode")
+    sh_agy.add_argument("--apply", action="store_true", help="Apply recommendation")
 
     sh_tell = shell_sub.add_parser(
         "tell", help="Say something to ONE named session (nick, session id or prefix)")
@@ -15941,8 +16580,71 @@ def _register_commands(sub):
                       "what version, and the install line for each missing one")
     sh_parts.add_argument("--json", action="store_true", help="machine-readable output")
 
+    sh_install = shell_sub.add_parser(
+        "install", help="Install missing composed harness bricks via uv tool / pip")
+    sh_install.add_argument("--dry-run", dest="dry_run", action="store_true",
+                            help="Show install plan without executing")
+    sh_install.add_argument("--upgrade", action="store_true",
+                            help="Upgrade composed bricks even if already installed")
+    sh_install.add_argument("--only", default="",
+                            help="Comma-separated subset of brick ids to install")
+    sh_install.add_argument("--installer", choices=["auto", "uv", "pip"], default="auto",
+                            help="Installer backend (default: auto)")
+    sh_install.add_argument("-y", "--yes", action="store_true",
+                            help="Non-interactive confirmation")
+    sh_install.add_argument("--json", action="store_true", help="Machine-readable output")
+
     from adk.up import add_parser as _add_harness_up_parser
     _add_harness_up_parser(shell_sub)
+
+    # adk fusion — AitherOS Fusion presets, policy, usage & task runs (:8150 / :8362 fallback)
+    fusion_p = sub.add_parser(
+        "fusion",
+        help="AitherOS Fusion — local-first multi-tier presets, policy, usage & task runs",
+    )
+    fusion_p.add_argument("--router-url", dest="router_url", default="",
+                          help="awrouter URL (default: $AWROUTER_URL or $AITHER_ROUTER_URL or https://127.0.0.1:8150)")
+    fusion_p.add_argument("--harness-url", dest="harness_url", default="",
+                          help="Fallback awsh harness URL (default: $AITHER_HARNESS_URL or http://127.0.0.1:8362)")
+    fusion_p.add_argument("--tenant", dest="tenant_id", default="", help="Optional tenant id header")
+    fusion_p.add_argument("--workspace", dest="workspace_id", default="", help="Optional workspace id header")
+    fusion_p.add_argument("--json", dest="json", action="store_true", default=False,
+                          help="Machine-readable JSON output")
+    fusion_sub = fusion_p.add_subparsers(dest="fusion_command")
+
+    fu_presets = fusion_sub.add_parser("presets", help="List available Fusion presets and cost baselines")
+    fu_presets.add_argument("--json", dest="json", action="store_true", default=argparse.SUPPRESS,
+                            help="Machine-readable JSON output")
+
+    fu_policy = fusion_sub.add_parser("policy", help="Inspect or update active Fusion routing/spend policy")
+    fu_policy.add_argument("--preset", choices=["sovereign", "balanced", "max"], default="",
+                           help="Apply preset (sovereign|balanced|max)")
+    fu_policy.add_argument("--allow-cloud", dest="allow_cloud_egress", action="store_true", default=None,
+                           help="Allow cloud egress for Tier-1/Tier-2")
+    fu_policy.add_argument("--no-cloud", dest="allow_cloud_egress", action="store_false",
+                           help="Disable cloud egress (strict $0 local)")
+    fu_policy.add_argument("--max-task-usd", dest="max_task_usd", type=float, default=None,
+                           help="Per-task USD spend cap")
+    fu_policy.add_argument("--daily-cap-usd", dest="daily_cap_usd", type=float, default=None,
+                           help="Daily workspace USD spend cap")
+    fu_policy.add_argument("--json", dest="json", action="store_true", default=argparse.SUPPRESS,
+                           help="Machine-readable JSON output")
+
+    fu_usage = fusion_sub.add_parser("usage", help="Show Fusion token/spend usage and daily budget")
+    fu_usage.add_argument("--json", dest="json", action="store_true", default=argparse.SUPPRESS,
+                          help="Machine-readable JSON output")
+
+    fu_run = fusion_sub.add_parser("run", help="Run a coding or QA task through AitherOS Fusion")
+    fu_run.add_argument("task", help="Task prompt / goal to execute")
+    fu_run.add_argument("--preset", choices=["sovereign", "balanced", "max"], default="",
+                        help="Preset override (default: active workspace policy)")
+    fu_run.add_argument("--mode", choices=["code_edit", "qa"], default="code_edit",
+                        help="Execution mode (default: code_edit)")
+    fu_run.add_argument("--cwd", default=".", help="Workspace directory (default: .)")
+    fu_run.add_argument("--budget-seconds", dest="budget_seconds", type=float, default=600.0,
+                        help="Wall-clock budget in seconds (default: 600)")
+    fu_run.add_argument("--json", dest="json", action="store_true", default=argparse.SUPPRESS,
+                        help="Machine-readable JSON output")
 
     sh_pair = shell_sub.add_parser(
         "pair", help="Pair the awconnect browser extension: approve a code, list, revoke")
@@ -16185,10 +16887,7 @@ def _register_commands(sub):
     ui_sub.add_parser("path", help="Show the selected pack + drop-in dir + whether it resolves")
 
     # aither agents — discover agents in the mesh
-    agents_p = sub.add_parser("agents", help="Discover agents in the mesh (ls)")
-    agents_sub = agents_p.add_subparsers(dest="agents_command")
-    agents_ls = agents_sub.add_parser("ls", help="List every agent in the mesh + its inference backend")
-    agents_ls.add_argument("--format", choices=["table", "json"], default="table")
+    _register_agents_parser(sub)
 
     # adk agent — run/manage host-tier agent loops
     agent_p = sub.add_parser("agent", help="Run/manage host-tier agent loops (run, list, status, stop)")
@@ -16225,6 +16924,7 @@ def _register_commands(sub):
     chat_p = sub.add_parser("chat", help="Chat with a mesh agent by name (adk chat <agent> [msg])")
     chat_p.add_argument("agent", help="Agent name from `adk agents ls`")
     chat_p.add_argument("message", nargs="?", help="Message (omit for an interactive loop)")
+    chat_p.add_argument("--refresh", action="store_true", help="Force cloud mesh refresh instead of local agents.json fast-path")
 
     # adk invoke — command & control: run a TOOL on a mesh agent over signed A2A
     invoke_p = sub.add_parser(
@@ -16734,16 +17434,29 @@ def _register_commands(sub):
     host_p.add_argument("--dry-run", action="store_true", help="Show what would happen without starting anything")
 
     # adk integrate — connect external tools
-    integrate_p = sub.add_parser("integrate", help="Connect external tools (OpenClaw, etc.)")
+    integrate_p = sub.add_parser("integrate", help="Connect external tools (GrokBot, Hermes, OpenClaw, etc.)")
     integrate_p.add_argument("target", nargs="?", default="list",
-                             help="Integration target: openclaw, list")
+                             help="Integration target: grokbot, hermes, openclaw, list")
     integrate_p.add_argument("--mode", choices=["local", "cloud", "hybrid", "auto"],
                              help="Integration mode (default: auto-detect)")
+    integrate_p.add_argument("--provider", help="Model provider (GrokBot: xai, deepseek, google, google-ai-ultra, aitherium, etc.)")
+    integrate_p.add_argument("--workspace", help="Starter workspace directory (GrokBot, default: /workspace/aither-grokbot)")
+    integrate_p.add_argument("--no-daemons", action="store_true", help="Do not start local :8362 harness daemon (GrokBot)")
+    integrate_p.add_argument("--no-autostart", action="store_true", help="Skip writing ~/.config/autostart desktop entries (GrokBot)")
     integrate_p.add_argument("--api-key", help="AITHER_API_KEY for cloud mode")
+    integrate_p.add_argument("--base-url", help="Override OpenAI-compatible model endpoint URL (Hermes)")
+    integrate_p.add_argument("--model", help="Override default model name (Hermes, default: aitherzeal-35b)")
+    integrate_p.add_argument("--mcp-url", help="Override AitherOS MCP server URL (Hermes)")
+    integrate_p.add_argument("--hermes-dir", help="Path to Hermes config directory (default: ~/.hermes)")
+    integrate_p.add_argument("--skills-src", help="Path to awskills directory to sync into Hermes")
+    integrate_p.add_argument("--no-model", action="store_true", help="Do not modify Hermes model config")
+    integrate_p.add_argument("--no-skills", action="store_true", help="Skip syncing awskills into Hermes")
     integrate_p.add_argument("--dry-run", action="store_true",
                              help="Show config without writing")
     integrate_p.add_argument("--force", action="store_true",
                              help="Overwrite existing integration config")
+    integrate_p.add_argument("--json", dest="json_output", action="store_true",
+                             help="Machine-readable JSON output")
 
     # adk index — index a codebase for CodeGraph
     index_p = sub.add_parser("index", help="Index a codebase for code search (CodeGraph)")
@@ -16925,10 +17638,34 @@ def _register_commands(sub):
     secret_set_p.add_argument("-f", "--from-file", dest="from_file", help="Read secret(s) from a downloaded token/env/json file (never hits shell history)")
     secret_set_p.add_argument("--stdin", action="store_true", help="Read secret value from stdin")
     secret_set_p.add_argument("--delete-source", "--shred", dest="delete_source", action="store_true", help="Delete the source token file after storing in keyring")
-    secret_pull_p = secret_sub.add_parser("pull", help="Pull secrets from platform vault")
+    secret_set_p.add_argument("--local-only", dest="local_only", action="store_true", help="Store only in local OS keyring without mirroring to fleet AitherSecrets")
+    secret_pull_p = secret_sub.add_parser(
+        "pull",
+        help="Pull secrets from platform vault or Proton Pass",
+    )
     secret_pull_p.add_argument("--secrets-url", help="AitherSecrets URL (default: from env)")
     secret_pull_p.add_argument("--gateway-url", help="Gateway URL (fallback, default: from env)")
     secret_pull_p.add_argument("--api-key", help="API key (default: from env)")
+    secret_pull_p.add_argument(
+        "--from-proton-pass",
+        dest="from_proton_pass",
+        action="store_true",
+        help="Break-glass restore secrets from Proton Pass into local encrypted keyring",
+    )
+    secret_pull_p.add_argument(
+        "--vault",
+        help="Proton Pass vault name for --from-proton-pass (default: AitherSecrets-Mirror)",
+    )
+    secret_pull_p.add_argument(
+        "--key",
+        dest="keys",
+        action="append",
+        help="Specific secret key to pull from Proton Pass (repeatable)",
+    )
+    secret_pull_p.add_argument(
+        "--reason",
+        help="Audit reason for PROTON_PASS_AGENT_REASON when using an AI agent token",
+    )
     secret_push_p = secret_sub.add_parser("push", help="Push a secret to the platform vault")
     secret_push_p.add_argument("name", help="Secret name to push")
     secret_push_p.add_argument("--secrets-url", help="AitherSecrets URL (default: from env)")
@@ -16938,6 +17675,19 @@ def _register_commands(sub):
     secret_sync_p.add_argument("--secrets-url", help="AitherSecrets URL (default: from env)")
     secret_sync_p.add_argument("--gateway-url", help="Gateway URL (fallback, default: from env)")
     secret_sync_p.add_argument("--api-key", help="API key (default: from env)")
+    secret_sync_targets_p = secret_sub.add_parser(
+        "sync-targets",
+        help=(
+            "Sync declared vault keys to GitHub Actions / Proton Pass / "
+            "local keyring with live scope checks"
+        ),
+    )
+    secret_sync_targets_p.add_argument("--config", help="Path to secrets-sync.yaml (default: auto-discover)")
+    secret_sync_targets_p.add_argument("--dry-run", dest="dry_run", action="store_true", help="Verify vault keys & scopes without mutating targets")
+    secret_sync_targets_p.add_argument("--secrets-url", dest="secrets_url", help="AitherSecrets URL override")
+    secret_sync_targets_p.add_argument("--api-key", dest="api_key", help="AitherSecrets API key override")
+    secret_sync_targets_p.add_argument("--target", help="Filter to targets matching substring")
+    secret_sync_targets_p.add_argument("--json", action="store_true", help="Output JSON report (never includes secret values)")
 
     # adk vault — on-demand lockbox over the LIVE AitherSecrets vault. The master
     # key is sealed in the OS keychain (unlocked by your OS login); values copy to
@@ -16973,6 +17723,20 @@ def _register_commands(sub):
     vault_rotate_p.add_argument("--show", action="store_true", help="Print the new value")
     vault_lock_p = vault_sub.add_parser("lock", help="Drop the PIN session (--forget wipes the sealed key)")
     vault_lock_p.add_argument("--forget", action="store_true", help="Also delete the master key + PIN from the keychain")
+    vault_audit_p = vault_sub.add_parser(
+        "audit",
+        help="Run zero-cost live liveness & scope checks on vault provider tokens (never prints values)",
+    )
+    vault_audit_p.add_argument(
+        "--provider",
+        choices=["all", "hf", "gh", "aws", "cf"],
+        default="all",
+        help="Provider to audit (default: all)",
+    )
+    vault_audit_p.add_argument("--filter", help="Only audit secret names matching substring/glob")
+    vault_audit_p.add_argument("--secrets-url", dest="secrets_url", help="AitherSecrets URL override")
+    vault_audit_p.add_argument("--api-key", dest="api_key", help="AitherSecrets API key override")
+    vault_audit_p.add_argument("--json", action="store_true", help="Output JSON report (never includes secret values)")
     vault_pass_p = vault_sub.add_parser(
         "pass",
         help="Personal E2EE password, login, username, and TOTP vault",
@@ -17082,6 +17846,10 @@ def _register_commands(sub):
     mesh_status_p.add_argument(
         "--headscale-url", default=os.getenv("AITHER_HEADSCALE_URL", "https://hs.aitherium.com"),
         help="Headscale control server the device should be on")
+    mesh_roster_p = mesh_sub.add_parser(
+        "roster", help="Unified multi-machine @handle roster across AitherMesh peers")
+    mesh_roster_p.add_argument("--relay-room", default="#agents", help="Target Relay room (default: #agents)")
+    mesh_roster_p.add_argument("--json", dest="json_output", action="store_true", help="JSON output")
     # adk mesh lend -- lend spare RAM to the pooled model as a ggml RPC server
     mesh_lend_p = mesh_sub.add_parser(
         "lend", help="Lend this machine's spare RAM to the mesh's pooled model (one command)")
@@ -17093,6 +17861,15 @@ def _register_commands(sub):
                        "(on | off | status; tailnet only, keyed)")
     from adk.mesh_worker import add_arguments as _worker_args
     _worker_args(mesh_worker_p)
+    # adk mesh router -- sovereign mesh router, firewall, Flux federation & Homa
+    try:
+        from adk.mesh_router import add_arguments as _router_args
+        mesh_router_p = mesh_sub.add_parser(
+            "router", help="Provision, inspect, or verify a sovereign mesh router "
+                           "(init | status | verify)")
+        _router_args(mesh_router_p)
+    except ImportError:
+        pass
     from adk.node_join_path import join_help as _join_help
     mesh_onboard_p = mesh_sub.add_parser(
         "onboard", help="Onboard this node into AitherMesh overlay (operator path; a signed-in "
@@ -17373,6 +18150,118 @@ def _register_commands(sub):
         if _act in ("approve", "revoke"):
             _p.add_argument("--link-id", required=True, help="The link_id to act on")
 
+    # adk mesh pxe — portable bare-metal PXE / iPXE / UEFI HTTP Boot server & UI
+    mesh_pxe_p = mesh_sub.add_parser(
+        "pxe",
+        help="Portable bare-metal PXE / iPXE / UEFI HTTP Boot server & Obsidian UI over Ethernet",
+    )
+    mesh_pxe_p.add_argument(
+        "pxe_action",
+        nargs="?",
+        default="doctor",
+        choices=["doctor", "serve", "enable", "disable", "status", "ui"],
+        help="Action: doctor | serve | enable | disable | status | ui",
+    )
+    mesh_pxe_p.add_argument("--iface", default="", help="Wired Ethernet interface (auto-detected if omitted)")
+    mesh_pxe_p.add_argument("--mode", default="direct", choices=["direct", "proxy"],
+                            help="direct = built-in DHCP for direct cable; proxy = router-safe ProxyDHCP")
+    mesh_pxe_p.add_argument("--subnet", default="10.77.99.1/24", help="Direct-cable IPv4 CIDR")
+    mesh_pxe_p.add_argument("--http-port", type=int, default=8141, help="Boot HTTP/UI port")
+    mesh_pxe_p.add_argument("--ui-port", type=int, default=8142, help="Loopback control UI port (for ui)")
+    mesh_pxe_p.add_argument("--open", action="store_true", help="Open Portable PXE UI in native app window")
+    mesh_pxe_p.add_argument("--state-dir", default="/var/lib/awboot", help="TFTP & artifacts state dir")
+    mesh_pxe_p.add_argument(
+        "--nat",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable direct-mode NAT masquerade via nftables (default: on in direct mode; ignored in proxy mode)",
+    )
+    mesh_pxe_p.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    # adk mesh bridge — zero-secret off-LAN Headscale & fleet WSS bridge
+    mesh_br_p = mesh_sub.add_parser(
+        "bridge",
+        help="Zero-secret off-LAN AitherMesh Headscale & fleet bridge via bridge.a30.services",
+    )
+    mesh_br_p.add_argument(
+        "bridge_action",
+        nargs="?",
+        default="status",
+        choices=["enable", "disable", "status", "run"],
+        help="Action: enable | disable | status | run",
+    )
+    mesh_br_p.add_argument("--target", default="headscale", help="For run: fleet alias or ip:port")
+    mesh_br_p.add_argument("--listen", default="127.0.0.1:443", help="For run: local TCP bind host:port")
+    mesh_br_p.add_argument("--stdio", action="store_true", help="For run: bridge stdin/stdout (SSH ProxyCommand)")
+    mesh_br_p.add_argument("--relay-url", default="", help="Override bridge WSS URL")
+    mesh_br_p.add_argument("--config", default="", help="Override path to .aither/config.json")
+    mesh_br_p.add_argument("--json", action="store_true", help="Emit JSON status")
+
+    # adk mesh ssh-sync — repeatable N×N SSH key & ~/.ssh/config sync across AitherMesh
+    mesh_ssh_p = mesh_sub.add_parser(
+        "ssh-sync",
+        help="Repeatable N×N SSH key trust & ~/.ssh/config sync across all endpoints in your mesh",
+    )
+    mesh_ssh_p.add_argument(
+        "--namespace",
+        default="",
+        help="Tailnet namespace/user to sync (default: current node's namespace; '*' for all)",
+    )
+    mesh_ssh_p.add_argument(
+        "--peer",
+        action="append",
+        default=[],
+        help="Limit sync to specific peer hostname or Tailnet IP (repeatable)",
+    )
+    mesh_ssh_p.add_argument(
+        "--user",
+        action="append",
+        default=[],
+        help="Preferred SSH username(s) to try first (repeatable)",
+    )
+    mesh_ssh_p.add_argument(
+        "--identity",
+        default="",
+        help="Explicit SSH private key path to try first",
+    )
+    mesh_ssh_p.add_argument(
+        "--add-key",
+        action="append",
+        default=[],
+        help="Additional SSH public key line to include across all mesh endpoints (repeatable)",
+    )
+    mesh_ssh_p.add_argument(
+        "--port",
+        type=int,
+        default=22,
+        help="SSH port (default: 22)",
+    )
+    mesh_ssh_p.add_argument(
+        "--no-peer-keys",
+        action="store_true",
+        help="Do not generate missing ~/.ssh/id_ed25519 keys on remote peers",
+    )
+    mesh_ssh_p.add_argument(
+        "--no-config",
+        action="store_true",
+        help="Do not write managed AitherMesh host entries to ~/.ssh/config",
+    )
+    mesh_ssh_p.add_argument(
+        "--no-verify",
+        action="store_true",
+        help="Skip live N×N SSH verification after syncing",
+    )
+    mesh_ssh_p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Discover peers and probe SSH reachability without modifying any host",
+    )
+    mesh_ssh_p.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON report",
+    )
+
     # adk volunteer — volunteer embedding compute for DGG
     volunteer_p = sub.add_parser(
         "volunteer", help="Volunteer embedding compute for DGG (enroll, serve, start)",
@@ -17564,6 +18453,13 @@ def _register_commands(sub):
     from adk.cli_knowledge import register as _register_knowledge_verbs
     _register_knowledge_verbs(sub)
 
+    # adk rea status|toolchain|profiles|clean-room — REA reverse-engineering & clean-room loop
+    try:
+        from adk.cli_rea import register as _register_rea_verbs
+        _register_rea_verbs(sub)
+    except ImportError:
+        pass
+
     # adk tenant watch -- a folder on this PC feeds the company app's documents
     from adk.tenant_watch import register as _register_tenant_verbs
     _register_tenant_verbs(sub)
@@ -17672,6 +18568,37 @@ def _register_commands(sub):
 
     # adk packs — alias for list
     sub.add_parser("packs", help="List available agent packs")
+
+    # adk teleport — bidirectional sovereign agent migration (Local <-> Mesh <-> Cloud)
+    tp_p = sub.add_parser("teleport", help="Bidirectional sovereign agent migration (pack, inspect, unpack, push, pull)")
+    tp_sub = tp_p.add_subparsers(dest="teleport_command")
+    tp_pack = tp_sub.add_parser("pack", help="Pack portable agent state (memory, skills, wakes, soul) with secret stripping")
+    tp_pack.add_argument("--source", help="Source agent directory (default: ~/.aither)")
+    tp_pack.add_argument("-o", "--out", help="Output .awtp.tar.gz bundle path")
+    tp_pack.add_argument("--agent", default="aither", help="Agent name recorded in manifest")
+    tp_pack.add_argument("--no-skills", action="store_true", help="Exclude skills/")
+    tp_pack.add_argument("--no-wakes", action="store_true", help="Exclude awrise wakes/schedules")
+    tp_pack.add_argument("--json", dest="json_output", action="store_true", help="JSON output")
+    tp_insp = tp_sub.add_parser("inspect", help="Verify SHA-256 digests and secret hygiene of a teleport bundle")
+    tp_insp.add_argument("bundle", help="Path to .awtp.tar.gz bundle")
+    tp_insp.add_argument("--json", dest="json_output", action="store_true", help="JSON output")
+    tp_unp = tp_sub.add_parser("unpack", help="Verify and unpack a teleport bundle onto this machine")
+    tp_unp.add_argument("bundle", help="Path to .awtp.tar.gz bundle")
+    tp_unp.add_argument("--target", help="Target directory (default: ~/.aither)")
+    tp_unp.add_argument("--force", action="store_true", help="Overwrite existing files")
+    tp_unp.add_argument("--dry-run", action="store_true", help="Verify and preview without writing")
+    tp_unp.add_argument("--json", dest="json_output", action="store_true", help="JSON output")
+    tp_push = tp_sub.add_parser("push", help="Push a bundle to a mesh peer (ssh://), cloud URL (https://), or path")
+    tp_push.add_argument("bundle", help="Local .awtp.tar.gz bundle path")
+    tp_push.add_argument("dest", help="Destination (ssh://user@host/path, https://..., or local path)")
+    tp_push.add_argument("--json", dest="json_output", action="store_true", help="JSON output")
+    tp_pull = tp_sub.add_parser("pull", help="Pull a bundle from a mesh peer (ssh://), cloud URL (https://), or path")
+    tp_pull.add_argument("src", help="Source (ssh://user@host/path, https://..., or local path)")
+    tp_pull.add_argument("-o", "--out", help="Local bundle destination path")
+    tp_pull.add_argument("--unpack", action="store_true", help="Immediately verify and unpack after pulling")
+    tp_pull.add_argument("--target", help="Target directory when --unpack is set (default: ~/.aither)")
+    tp_pull.add_argument("--force", action="store_true", help="Overwrite existing files when --unpack is set")
+    tp_pull.add_argument("--json", dest="json_output", action="store_true", help="JSON output")
 
     # adk contribute — volunteer redacted harness logs/skills/tools/packs (opt-in,
     # default OFF), and teach the ARC world model (bundled arc-brainpack pack)
@@ -17872,6 +18799,8 @@ def _register_commands(sub):
     # the agent-fleet verbs; `adk gpu status|sleep|wake` is registered with fleet-host below.
     from adk.commands.fleet_verbs import register_fleet_verbs as _register_fleet_verbs
     _register_fleet_verbs(fleet_sub)
+    from adk.lan_discovery import register_fleet_scan as _register_fleet_scan
+    _register_fleet_scan(fleet_sub)
     fleet_create_p = fleet_sub.add_parser("create", help="Create an agent in a runtime")
     fleet_create_p.add_argument("name", help="Agent name")
     fleet_create_p.add_argument("--runtime", "-r", default="local",
@@ -17973,6 +18902,16 @@ def _register_commands(sub):
     desk_run_p.add_argument("id", help="Command id, e.g. snip.region, record.screen")
     desk_run_p.add_argument("arg", nargs="?", default=None, help="Optional argument")
     desk_run_p.add_argument("--json", dest="json_output", action="store_true", help="JSON output")
+    desk_gate_p = desk_sub.add_parser(
+        "gate", help="Permissioned remote desktop access gate (on | off | status, Decision Card enforced)")
+    desk_gate_p.add_argument("gate_verb", nargs="?", default="status", choices=("on", "off", "status"))
+    desk_gate_p.add_argument("--allow-peer", action="append", default=[], help="Allow a specific mesh peer node_id")
+    desk_gate_p.add_argument("--deny-peer", action="append", default=[], help="Remove a peer node_id from allowlist")
+    desk_gate_p.add_argument("--allow-cmd", action="append", default=[], help="Allow command glob (e.g. snip.*)")
+    desk_gate_p.add_argument("--require-card", action="store_true", help="Require Decision Card approval (default)")
+    desk_gate_p.add_argument("--no-card", action="store_true", help="Allow paired peers without Decision Card")
+    desk_gate_p.add_argument("--config", help="Override desk_gate.yaml path")
+    desk_gate_p.add_argument("--json", dest="json_output", action="store_true", help="JSON output")
 
     # adk support — help and community links
     sub.add_parser("support", help="Get help — Discord, GitHub, docs")
@@ -18379,9 +19318,16 @@ def _register_commands(sub):
     from adk.commands.bench_calibrate import register_parser as _register_bench
     _register_bench(sub)
 
+    # adk modelforge / aitherbench / eject — AitherTrain, AitherBench SaaS & Sovereign Off-Ramp
+    from adk.forge_bench_cli import register_forge_bench_subparsers
+    register_forge_bench_subparsers(sub)
+
     # adk router — zero-Docker local multi-model router (OpenAI + Anthropic API)
-    from adk.commands.router import register_parser as _register_router
-    _register_router(sub)
+    try:
+        from adk.commands.router import register_parser as _register_router
+        _register_router(sub)
+    except ImportError:
+        pass
 
     # adk spend — cloud LLM spend + DeepSeek balance (adk/commands/spend.py)
     from adk.commands.spend import register_parser as _register_spend
@@ -18456,6 +19402,13 @@ def _register_commands(sub):
     graph_p = sub.add_parser("graph", help="Provenance graph management (status, drain, claim, ground, context, leaves, lineage, runs, show, purge)")
     graph_sub = graph_p.add_subparsers(dest="graph_command")
 
+    # adk vs — Blackbox VS social challenge links, Ed25519 trophy cards & AitherSprite sync
+    try:
+        from adk.commands.vs import register_vs_parser as _register_vs_parser
+        _register_vs_parser(sub)
+    except ImportError:
+        pass
+
     gs_status_p = graph_sub.add_parser("status", help="Show spool stats + platform health")
     gs_status_p.add_argument("--json", action="store_true", help="JSON output for scripting")
 
@@ -18512,8 +19465,331 @@ def _register_commands(sub):
         help="Compare installed components with ~/.aither/baseline.json "
              "(0 match, 1 drift, 2 no record)")
 
+    tui_p = sub.add_parser(
+        "tui",
+        help="Launch the Aither interactive TUI (awsh-tui), installing via uv on first run")
+    tui_p.add_argument(
+        "--lite", action="store_true",
+        help="Launch minimal Node aither-shell instead of the full TUI")
+    tui_p.add_argument(
+        "tui_args", nargs=argparse.REMAINDER,
+        help="Extra arguments forwarded directly to awsh-tui")
+
 
 # ── Forge subcommand handler ─────────────────────────────────────────────
+
+
+AWSH_TUI_RELEASES_API = "https://api.github.com/repos/Aitherium/awsh-tui/releases/latest"
+AWSH_TUI_WHEEL_FALLBACK_URL = (
+    "https://github.com/Aitherium/awsh-tui/releases/download/v3.0.0/"
+    "awsh_tui-3.0.0-py3-none-any.whl"
+)
+
+
+def _resolve_awsh_tui_wheel_url(timeout: float = 5.0) -> str:
+    """Resolve the latest awsh-tui wheel URL from GitHub Releases with offline fallback."""
+    override = os.environ.get("AITHER_TUI_WHEEL_URL", "").strip()
+    if override:
+        return override
+
+    import json as _json
+    import urllib.request
+
+    try:
+        req = urllib.request.Request(
+            AWSH_TUI_RELEASES_API,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "awdk-tui",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if getattr(resp, "status", 200) != 200:
+                return AWSH_TUI_WHEEL_FALLBACK_URL
+            data = _json.loads(resp.read().decode("utf-8"))
+        assets = data.get("assets") if isinstance(data, dict) else None
+        if isinstance(assets, list):
+            for prefix in ("awsh_tui-", ""):
+                for asset in assets:
+                    if not isinstance(asset, dict):
+                        continue
+                    name = str(asset.get("name") or "")
+                    url = str(asset.get("browser_download_url") or "")
+                    if name.startswith(prefix) and name.endswith(".whl") and url.startswith("https://"):
+                        return url
+    except Exception:
+        pass
+    return AWSH_TUI_WHEEL_FALLBACK_URL
+
+
+def cmd_tui(args) -> int:
+    """Launch Aither TUI (awsh-tui), auto-bootstrapping via uv if needed."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    extra = list(getattr(args, "tui_args", None) or [])
+    if extra and extra[0] == "--":
+        extra = extra[1:]
+
+    if getattr(args, "lite", False):
+        lite_bin = shutil.which("aither-shell") or shutil.which("awsh")
+        if lite_bin:
+            return subprocess.call([lite_bin, "--lite", *extra])
+        print("aither-shell not found on PATH. Install via: npm i -g @aitherium/awsh", file=sys.stderr)
+        return 1
+
+    home = Path.home()
+    candidates = [
+        os.environ.get("AITHER_TUI_BIN", "").strip(),
+        str(home / ".local" / "bin" / ("aither-tui.exe" if os.name == "nt" else "aither-tui")),
+        str(home / ".local" / "share" / "awsh-tui" / ".venv" / ("Scripts/aither-tui.exe" if os.name == "nt" else "bin/aither-tui")),
+        shutil.which("aither-tui") or "",
+    ]
+    tui_bin = next((c for c in candidates if c and Path(c).is_file()), "")
+
+    if not tui_bin:
+        uv = shutil.which("uv")
+        if uv:
+            print("[adk tui] Installing awsh-tui via uv...", file=sys.stderr)
+            rc = subprocess.call([uv, "tool", "install", "awsh-tui"])
+            if rc != 0:
+                wheel_url = _resolve_awsh_tui_wheel_url()
+                rc = subprocess.call([uv, "tool", "install", "--from", wheel_url, "awsh-tui"])
+            if rc == 0:
+                tui_bin = shutil.which("aither-tui") or str(
+                    home / ".local" / "bin" / ("aither-tui.exe" if os.name == "nt" else "aither-tui")
+                )
+
+    if tui_bin and Path(tui_bin).is_file():
+        return subprocess.call([tui_bin, *extra])
+
+    print("Aither TUI not installed. Run: uv tool install awsh-tui  (or npm i -g @aitherium/awsh)", file=sys.stderr)
+    return 1
+
+
+def _fusion_api_request(
+    args: Any,
+    method: str,
+    path: str,
+    body: Optional[dict[str, Any]] = None,
+    timeout: float = 15.0,
+) -> tuple[int, Any, str]:
+    """Call ``/v1/fusion/*`` on Aither Router (:8150) with automatic fallback to awsh (:8362)."""
+    import httpx
+    from adk._router_probe import alternate_router_scheme_url, should_retry_alternate_scheme
+    from adk.harnesses.daemon import (
+        DEFAULT_HOST,
+        _fusion_router_url,
+        _loopback_tls_verify,
+        _normalize_router_root_url,
+        resolve_token,
+        resolve_windows_bind_port,
+    )
+
+    router_base = _normalize_router_root_url(getattr(args, "router_url", "") or "") or _fusion_router_url()
+    harness_base = (
+        (getattr(args, "harness_url", "") or "").strip().rstrip("/")
+        or os.environ.get("AITHER_HARNESS_URL", "").strip().rstrip("/")
+    )
+    if not harness_base:
+        hport, _ = resolve_windows_bind_port(0)
+        harness_base = f"http://{DEFAULT_HOST}:{hport}"
+
+    common_headers: dict[str, str] = {}
+    tid = (getattr(args, "tenant_id", "") or "").strip()
+    wid = (getattr(args, "workspace_id", "") or "").strip()
+    if tid:
+        common_headers["X-Aither-Tenant"] = tid
+    if wid:
+        common_headers["X-Aither-Workspace"] = wid
+
+    candidates: list[tuple[str, dict[str, str], bool]] = [(router_base, dict(common_headers), True)]
+    alt_router = alternate_router_scheme_url(router_base)
+    if alt_router and alt_router != router_base:
+        candidates.append((alt_router, dict(common_headers), False))
+    if harness_base != router_base:
+        h_headers = dict(common_headers)
+        try:
+            tok = resolve_token("")
+            if tok:
+                h_headers["Authorization"] = f"Bearer {tok}"
+        except Exception:  # noqa: BLE001
+            pass
+        candidates.append((harness_base, h_headers, False))
+
+    last_err = ""
+    last_url = router_base + path
+    skip_alt_router = False
+    for base, hdrs, is_primary_router in candidates:
+        if skip_alt_router and base == alt_router:
+            continue
+        url = f"{base}{path}"
+        last_url = url
+        verify = _loopback_tls_verify(url)
+        try:
+            with httpx.Client(verify=verify, timeout=timeout, trust_env=False) as client:
+                resp = client.request(method, url, json=body, headers=hdrs)
+            try:
+                payload = resp.json()
+            except ValueError:
+                payload = {"raw": resp.text[:2000]}
+            return resp.status_code, payload, base
+        except httpx.RequestError as exc:
+            last_err = f"{type(exc).__name__}: {exc}"
+            if is_primary_router and alt_router and not should_retry_alternate_scheme(url, exc):
+                skip_alt_router = True
+            continue
+    return 0, {"ok": False, "error": f"Fusion router and harness fallback unreachable ({last_err})"}, last_url
+
+
+def cmd_fusion(args: Any) -> int:
+    """Handle ``adk fusion <presets|policy|usage|run>``."""
+    subcmd = getattr(args, "fusion_command", None)
+    as_json = bool(getattr(args, "json", False))
+    if not subcmd:
+        print(
+            "Usage:\n"
+            "  adk fusion presets [--json]\n"
+            "  adk fusion policy [--preset sovereign|balanced|max] [--json]\n"
+            "  adk fusion usage [--json]\n"
+            '  adk fusion run "<task>" [--preset sovereign|balanced|max] [--mode code_edit|qa] [--cwd .] [--json]'
+        )
+        return 0
+
+    if subcmd == "presets":
+        status, data, via = _fusion_api_request(args, "GET", "/v1/fusion/presets", timeout=10.0)
+        if status == 0 or status >= 400:
+            if as_json:
+                print(json.dumps({"ok": False, "status": status, "via": via, "error": data}, indent=2))
+            else:
+                print(f"Error ({status}) via {via}: {data}", file=sys.stderr)
+            return 2 if status == 0 else 1
+        if as_json:
+            print(json.dumps(data, indent=2))
+            return 0
+        raw_presets = data.get("presets") if isinstance(data, dict) else []
+        if isinstance(raw_presets, dict):
+            presets = [
+                {"id": k, **(v if isinstance(v, dict) else {"label": str(v)})}
+                for k, v in raw_presets.items()
+            ]
+        elif isinstance(raw_presets, list):
+            presets = [p for p in raw_presets if isinstance(p, dict)]
+        else:
+            presets = []
+        print(f"AitherOS Fusion Presets (via {via}):")
+        for p in presets:
+            pid = str(p.get("id") or p.get("name") or "?")
+            label = str(p.get("label") or "")
+            cost = p.get("est_cost_per_task_usd")
+            cost_s = f"${float(cost):.2f}/task" if cost is not None else "-"
+            print(f"  {pid:12s} {cost_s:12s} {label}")
+            if p.get("description"):
+                print(f"               {str(p['description'])[:120]}")
+        return 0
+
+    if subcmd == "policy":
+        updates: dict[str, Any] = {}
+        preset = (getattr(args, "preset", "") or "").strip().lower()
+        if preset:
+            updates["preset"] = preset
+        if getattr(args, "allow_cloud_egress", None) is not None:
+            updates["allow_cloud_egress"] = bool(args.allow_cloud_egress)
+        if getattr(args, "max_task_usd", None) is not None:
+            updates["max_task_usd"] = float(args.max_task_usd)
+        if getattr(args, "daily_cap_usd", None) is not None:
+            updates["daily_cap_usd"] = float(args.daily_cap_usd)
+
+        if updates:
+            status, data, via = _fusion_api_request(args, "PUT", "/v1/fusion/policy", body=updates, timeout=15.0)
+        else:
+            status, data, via = _fusion_api_request(args, "GET", "/v1/fusion/policy", timeout=10.0)
+        if status == 0 or status >= 400:
+            if as_json:
+                print(json.dumps({"ok": False, "status": status, "via": via, "error": data}, indent=2))
+            else:
+                print(f"Error ({status}) via {via}: {data}", file=sys.stderr)
+            return 2 if status == 0 else 1
+        if as_json:
+            print(json.dumps(data, indent=2))
+            return 0
+        pol = (data.get("policy") if isinstance(data, dict) else None) or data
+        bm = data.get("billing_mode") if isinstance(data, dict) else None
+        action_label = "updated" if updates else "active"
+        print(f"AitherOS Fusion Policy ({action_label}, via {via}):")
+        print(f"  preset           : {pol.get('preset')}")
+        print(f"  billing_mode     : {bm or pol.get('billing_mode')}")
+        print(f"  cloud_egress     : {pol.get('allow_cloud_egress')}")
+        print(f"  max_task_usd     : {pol.get('max_task_usd')}")
+        print(f"  daily_cap_usd    : {pol.get('daily_cap_usd')}")
+        print(f"  tier0_fast       : {pol.get('tier0_fast_model')}")
+        print(f"  tier0_architect  : {pol.get('tier0_architect_model')}")
+        print(f"  tier1_builder    : {pol.get('tier1_builder_model')}")
+        print(f"  tier2_closer     : {pol.get('tier2_closer_model')} ({pol.get('tier2_provider')})")
+        return 0
+
+    if subcmd == "usage":
+        status, data, via = _fusion_api_request(args, "GET", "/v1/fusion/usage", timeout=10.0)
+        if status == 0 or status >= 400:
+            if as_json:
+                print(json.dumps({"ok": False, "status": status, "via": via, "error": data}, indent=2))
+            else:
+                print(f"Error ({status}) via {via}: {data}", file=sys.stderr)
+            return 2 if status == 0 else 1
+        if as_json:
+            print(json.dumps(data, indent=2))
+            return 0
+        print(f"AitherOS Fusion Usage (via {via}):")
+        if isinstance(data, dict):
+            for k in ("tenant_id", "workspace_id", "billing_mode", "runs_today", "total_runs",
+                      "spend_today_usd", "daily_cap_usd", "daily_remaining_usd",
+                      "tier0_tokens", "tier1_tokens", "tier2_tokens"):
+                if k in data:
+                    print(f"  {k:20s}: {data[k]}")
+        return 0
+
+    if subcmd == "run":
+        task = (getattr(args, "task", "") or "").strip()
+        if not task:
+            print("Error: task is required", file=sys.stderr)
+            return 2
+        cwd = os.path.abspath(getattr(args, "cwd", ".") or ".")
+        budget_s = float(getattr(args, "budget_seconds", 600.0) or 600.0)
+        payload: dict[str, Any] = {
+            "task": task,
+            "mode": getattr(args, "mode", "code_edit") or "code_edit",
+            "workspace_dir": cwd,
+            "budget_seconds": budget_s,
+            "surface": "adk-cli",
+        }
+        preset = (getattr(args, "preset", "") or "").strip().lower()
+        if preset:
+            payload["preset"] = preset
+        run_timeout = max(120.0, min(budget_s + 60.0, 1200.0))
+        status, data, via = _fusion_api_request(args, "POST", "/v1/fusion/run", body=payload, timeout=run_timeout)
+        if status == 0 or status >= 400:
+            if as_json:
+                print(json.dumps({"ok": False, "status": status, "via": via, "error": data}, indent=2))
+            else:
+                print(f"Error ({status}) via {via}: {data}", file=sys.stderr)
+            return 2 if status == 0 else 1
+        if as_json:
+            print(json.dumps(data, indent=2, default=str))
+            return 0 if (isinstance(data, dict) and data.get("ok", True)) else 1
+        passed = data.get("ignis_passed", data.get("ok")) if isinstance(data, dict) else False
+        print(f"Fusion run ({'PASS' if passed else 'INCOMPLETE'}, via {via}):")
+        if isinstance(data, dict):
+            for k in ("preset", "mode", "cost_usd", "wall_seconds", "rounds", "writes", "ignis_passed"):
+                if k in data:
+                    print(f"  {k:14s}: {data[k]}")
+            reply = str(data.get("final_reply") or data.get("answer") or "").strip()
+            if reply:
+                print("\n" + reply[:2000])
+        return 0 if passed else 1
+
+    print(f"Unknown fusion subcommand: {subcmd}", file=sys.stderr)
+    return 2
 
 
 def cmd_forge(args) -> int:
@@ -19256,6 +20532,9 @@ def _cmd_desk(args) -> int:
         return _cmd_desk_commands(args)
     if cmd == "run":
         return _cmd_desk_run(args)
+    if cmd == "gate":
+        from adk.commands.roster_gate import cmd_desk_gate
+        return cmd_desk_gate(args)
     client = DeskBridgeClient()
 
     if cmd == "command":
@@ -19323,6 +20602,10 @@ def _install_air_gap_guard() -> bool:
     Returns True when the guard is installed. Never raises: an awdk without
     ``adk.compliance.egress_guard`` simply runs unguarded.
     """
+    from adk import _airgap_configured
+
+    if "adk.compliance.air_gap" not in sys.modules and not _airgap_configured():
+        return False
     try:
         from adk.compliance.egress_guard import install_if_enforced
     except ImportError:
@@ -19384,13 +20667,15 @@ def _normalize_rc_argv(raw_argv: list[str]) -> list[str]:
 
 def main():
     # GENERATED repo-state intercept (gen_aw_doctor.py) -- do not edit
-    try:
-        from awgit import state as _aw_state
-    except Exception:
-        _aw_state = None
-    if _aw_state is not None:
-        _sv = locals().get("argv")
-        if _aw_state.cli_banner(_sv if _sv is not None else __import__("sys").argv[1:]):
+    _sv = locals().get("argv")
+    _repo_argv = list(_sv if _sv is not None else sys.argv[1:])
+    _repo_env = os.environ.get("AW_REPO_STATE", "").strip().lower() not in ("", "0", "false", "no")
+    if "--repo-state" in _repo_argv or _repo_env:
+        try:
+            from awgit import state as _aw_state
+        except Exception:
+            _aw_state = None
+        if _aw_state is not None and _aw_state.cli_banner(_repo_argv):
             return 0
     # Air gap (AFRL G10): patch every egress choke point BEFORE any subcommand
     # builds a client. `import adk` already autoinstalls; this is the explicit,
@@ -19408,6 +20693,22 @@ def main():
             _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
         except Exception:
             pass
+    if len(sys.argv) >= 2 and sys.argv[1] == "pack":
+        _pargs = sys.argv[2:]
+        _awpack_only = {
+            "repo", "subscribe", "unsubscribe", "check", "upgrade",
+            "hold", "unhold", "rollback", "build-ui", "--config", "--state-dir",
+        }
+        _first = _pargs[0] if _pargs else ""
+        _is_awpack = (
+            _first in _awpack_only
+            or (_first == "publish" and "--index" in _pargs)
+            or (_first == "keygen" and "--out" in _pargs)
+            or (_first == "list" and any(f in _pargs for f in ("--subscribed", "--kind", "--json")))
+        )
+        if _is_awpack:
+            from .pack_manager_cli import main as _awpack_main
+            sys.exit(_awpack_main(_pargs, prog="adk pack"))
 
     # A pass-through verb owns its own parser, so hand it the raw argv before
     # the big one runs. argparse.REMAINDER cannot do this job: it only begins
@@ -19432,6 +20733,13 @@ def main():
         if not _is_rc_help:
             from adk.rc import main as rc_main
             sys.exit(rc_main(_normalize_rc_argv(_rc_raw)))
+
+    if len(sys.argv) > 1 and sys.argv[1] == "agents":
+        _agents_parser = argparse.ArgumentParser(prog="adk")
+        _register_agents_parser(_agents_parser.add_subparsers(dest="command"))
+        args = _agents_parser.parse_args(sys.argv[1:])
+        _check_for_updates()
+        sys.exit(cmd_agents(args))
 
     parser = _GroupedArgumentParser(
         prog="adk",
@@ -19534,6 +20842,9 @@ def main():
     elif args.command == "bonsai":
         from adk.bonsai_phone import cmd_bonsai
         sys.exit(cmd_bonsai(args))
+    elif args.command == "pool":
+        from adk.commands.pool import cmd_pool
+        sys.exit(cmd_pool(args))
     elif args.command == "login":
         sys.exit(cmd_login(args))
     elif args.command == "pair":
@@ -19679,6 +20990,9 @@ def main():
         sys.exit(cmd_host(args))
     elif args.command == "integrate":
         sys.exit(cmd_integrate(args))
+    elif args.command == "teleport":
+        from adk.commands.teleport import cmd_teleport
+        sys.exit(cmd_teleport(args))
     elif args.command == "publish":
         sys.exit(cmd_publish(args))
     elif args.command == "index":
@@ -19701,6 +21015,9 @@ def main():
     elif args.command == "secret":
         sys.exit(cmd_secret(args))
     elif args.command == "vault":
+        if getattr(args, "vault_command", None) == "audit":
+            from adk.vault_audit import cmd_audit
+            sys.exit(cmd_audit(args))
         from adk import vault_lockbox
         sys.exit(vault_lockbox.dispatch(args))
     elif args.command == "voice":
@@ -19750,8 +21067,18 @@ def main():
     elif args.command == "embed":
         from adk.cli_knowledge import cmd_embed
         sys.exit(cmd_embed(args))
+    elif args.command == "rea":
+        try:
+            from adk.cli_rea import cmd_rea
+        except ImportError as exc:
+            print(f"Error: REA CLI module is not installed ({exc})", file=sys.stderr)
+            sys.exit(2)
+        sys.exit(cmd_rea(args))
     elif args.command == "disconnect":
         sys.exit(cmd_disconnect(args))
+    elif args.command in ("modelforge", "model-forge", "aitherbench", "bench-saas", "eject"):
+        from adk.forge_bench_cli import cmd_forge_bench_eject
+        sys.exit(cmd_forge_bench_eject(args))
     elif args.command == "workflow":
         from adk.cli_workflow_mirror import cmd_workflow
         sys.exit(cmd_workflow(args))
@@ -19763,6 +21090,8 @@ def main():
     elif args.command == "baseline":
         from adk.baseline import main as _baseline_main
         sys.exit(_baseline_main(args))
+    elif args.command == "tui":
+        sys.exit(cmd_tui(args))
     elif args.command == "gobbonet":
         from adk.packs.gobbonet.launch import cmd_gobbonet
         sys.exit(cmd_gobbonet(args))
@@ -19782,6 +21111,9 @@ def main():
     elif args.command == "pack":
         sys.exit(_cmd_pack(args))
     elif args.command == "fleet":
+        if getattr(args, "fleet_command", None) == "scan":
+            from adk.lan_discovery import cmd_scan
+            sys.exit(cmd_scan(args))
         from adk.commands.fleet_verbs import FLEET_VERBS as _MACHINE_FLEET_VERBS
         if getattr(args, "fleet_command", None) in _MACHINE_FLEET_VERBS:
             from adk.commands.fleet_verbs import cmd_fleet_verb
@@ -19952,12 +21284,18 @@ def main():
     elif args.command == "solve":
         from adk.commands.solve import cmd_solve
         sys.exit(cmd_solve(args))
+    elif args.command == "fusion":
+        sys.exit(cmd_fusion(args))
     elif args.command == "bench":
         from adk.commands.bench_calibrate import cmd_bench
         sys.exit(cmd_bench(args))
-    elif args.command == "router":
-        from adk.commands.router import cmd_router
-        sys.exit(cmd_router(args))
+    elif args.command in ("awrouter", "router", "aither-router"):
+        try:
+            from adk.commands.router import cmd_router
+            sys.exit(cmd_router(args))
+        except ImportError as exc:
+            print(f"awdk awrouter is unavailable in this build: {exc}", file=sys.stderr)
+            sys.exit(1)
     elif args.command == "spend":
         from adk.commands.spend import cmd_spend
         sys.exit(cmd_spend(args))
@@ -20007,6 +21345,13 @@ def main():
     elif args.command == "graph":
         from adk.selfgraph.cli import cmd_graph
         sys.exit(cmd_graph(args))
+    elif args.command == "vs":
+        try:
+            from adk.commands.vs import cmd_vs
+            sys.exit(cmd_vs(args))
+        except ImportError as exc:
+            print(f"adk vs is unavailable in this build: {exc}", file=sys.stderr)
+            sys.exit(1)
     elif args.command is None:
         # No command — default to start
         args.path = "."

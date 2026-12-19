@@ -204,11 +204,14 @@ class VLLMWorker:
 # Quick aliases that map to a tier
 TIER_ALIASES: dict[str, str] = {
     "nemotron": "lite",
-    # llama.cpp tier — local Nemotron-Orchestrator-8B for endpoints without
-    # Docker / NVIDIA / vLLM (Intel Arc, AMD, Apple Silicon, small dGPUs, CPU)
+    # Default local runtime: awzeal (AWZ) + AitherZeal-35B v2
+    "awzeal": "awzeal",
+    "awz": "awzeal",
+    "aitherzeal": "awzeal",
+    "local": "awzeal",
+    "endpoint": "awzeal",
+    # Legacy llama.cpp fallback tier (explicitly opt-in)
     "llamacpp": "llamacpp",
-    "local": "llamacpp",
-    "endpoint": "llamacpp",
     "nemotron-local": "llamacpp",
 }
 

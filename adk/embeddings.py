@@ -17,7 +17,7 @@ backend" one (empty vectors). ``AITHER_EMBED_MODEL`` still overrides the id.
 
 Canonical model id: ``nomic-embed-text`` — the vLLM ``--served-model-name`` for
 nomic-ai/nomic-embed-text-v1.5 (768-dim). The fleet serves it on vLLM over the
-internal-TLS mesh (``aither-vllm-embeddings:8209``, https). NB: requesting the HF root
+internal-TLS mesh (fleet vLLM embeddings service on :8209, https). NB: requesting the HF root
 ``nomic-embed-text-v1.5`` returns 404 — always use the served id. The ONLY
 dimension-incompatible rung is the
 degraded CPU fallback (all-MiniLM-L6-v2, 384-dim) — every returned batch is tagged
@@ -132,7 +132,7 @@ def _embed_space() -> str:
             logging.getLogger("adk.embeddings").warning(
                 "saved embed_space=%r is not a known space; using %s", saved, SPACE_NOMIC)
             saved = ""
-        raw = saved or SPACE_NOMIC
+        raw = saved or SPACE_CODE_EMBED
     if raw in ("code-embed", "ce1024", "aither-code-embed-1024"):
         raw = SPACE_CODE_EMBED
     if raw not in (SPACE_NOMIC, SPACE_CODE_EMBED):
@@ -193,13 +193,19 @@ def _is_retired_url(url: str) -> bool:
 
 
 def _explicit_url() -> str:
-    """``AITHER_EMBEDDINGS_URL``; a retired-lane value becomes the code-embed lane.
+    """``AITHER_EMBEDDINGS_URL`` (or unified ``AITHER_OMNI_URL``); a retired-lane value becomes the code-embed lane.
 
     The fleet default of that env is the retired nomic lane, so it survives the switch
     in every compose file that was not edited."""
     url = os.getenv(  # embedder-direct-ok: SDK runs outside the fleet; operator-set lane
         "AITHER_EMBEDDINGS_URL", ""
     ).strip()
+    if not url:
+        # Unified single-process Omni server (`adk serve --omni` / `awzeal start --omni`)
+        # serves /v1/embeddings on the same loopback base URL as chat/vision/STT.
+        omni = os.getenv("AITHER_OMNI_URL", "").strip().rstrip("/")
+        if omni:
+            url = omni[:-3] if omni.endswith("/v1") else omni
     if not url:
         # `adk models use <embedder>` saves the OpenAI base WITH /v1; the probe appends it
         url = _saved("embeddings_url").rstrip("/")
@@ -379,6 +385,8 @@ class AdkEmbeddings:
         self._none_until = 0.0              # next re-probe of "none"
         self._probe_deadline = 0.0          # monotonic cap during a resolution pass
         self._probe_timed_out = False       # True if any network rung timed out during probe
+        self._microscheduler_failed = False  # True if :8150 failed (5xx or network error)
+        self._skip_cpu_fallback = False     # True if an upstream 5xx should skip torch spawn
 
     def _set_disabled_state(self) -> None:
         self._backend = "disabled"
@@ -467,6 +475,8 @@ class AdkEmbeddings:
             return "disabled"
 
         self._probe_timed_out = False
+        self._microscheduler_failed = False
+        self._skip_cpu_fallback = False
         self._probe_deadline = time.monotonic() + max(_PROBE_BUDGET_S, _PROBE_TIMEOUT)
         try:
             def _budget_left() -> bool:
@@ -524,8 +534,16 @@ class AdkEmbeddings:
                 self._model = CANONICAL_MODEL if _CE else "none"
                 return "none"
 
+            _fast_failover = os.environ.get("ADK_DAEMON_FAST_FAILOVER", "").strip().lower() in (
+                "1", "true", "yes", "on"
+            )
             # 6. CPU sentence-transformers (DEGRADED 384-d)
-            if _flag("AITHER_EMBED_ALLOW_CPU", True) and self._probe_sentence_transformers():
+            if (
+                _flag("AITHER_EMBED_ALLOW_CPU", True)
+                and not self._skip_cpu_fallback
+                and not (_fast_failover and self._microscheduler_failed)
+                and self._probe_sentence_transformers()
+            ):
                 self._dim = _DEGRADED_DIM
                 self._degraded = True
                 self._model = os.getenv("AITHER_EMBED_ST_MODEL", "all-MiniLM-L6-v2")
@@ -549,7 +567,7 @@ class AdkEmbeddings:
     async def _try_microscheduler(self) -> bool:
         """Probe MicroScheduler's ``/v1/embeddings`` (HTTPS only — every fleet
         service speaks TLS, and plain http into one hangs)."""
-        return await self._try_openai_endpoint(_microscheduler_url())
+        return await self._try_openai_endpoint(_microscheduler_url(), is_microscheduler=True)
 
     async def _try_local_vllm(self, port: int) -> bool:
         """Probe a local vLLM embeddings worker on ``port``, HTTPS then HTTP.
@@ -567,7 +585,13 @@ class AdkEmbeddings:
                 return True
         return False
 
-    async def _try_openai_endpoint(self, base: str, headers: Optional[dict] = None) -> bool:
+    async def _try_openai_endpoint(
+        self,
+        base: str,
+        headers: Optional[dict] = None,
+        *,
+        is_microscheduler: bool = False,
+    ) -> bool:
         """Probe an OpenAI-compatible ``/v1/embeddings`` endpoint with a real call
         so we learn the actual dimension. Returns True and pins state on success.
 
@@ -606,6 +630,9 @@ class AdkEmbeddings:
                     timeout=probe_timeout,
                 )
                 if r.status_code != 200:
+                    if is_microscheduler and r.status_code >= 500:
+                        self._microscheduler_failed = True
+                        self._skip_cpu_fallback = True
                     return False
                 data = r.json().get("data", [])
                 if not data:
@@ -627,9 +654,13 @@ class AdkEmbeddings:
                 return True
         except timeout_types as exc:
             self._probe_timed_out = True
+            if is_microscheduler:
+                self._microscheduler_failed = True
             logger.debug("openai embed probe %s timed out after %.1fs: %s", base, probe_timeout, exc)
             return False
         except Exception as exc:  # noqa: BLE001 — probe: any failure = not this rung
+            if is_microscheduler:
+                self._microscheduler_failed = True
             logger.debug("openai embed probe %s failed: %s", base, exc)
             return False
 
@@ -1041,7 +1072,22 @@ def _st_encode_in_child(model_name: str, texts: List[str]) -> List[List[float]]:
     model = _CHILD_ST_MODELS.get(model_name)
     if model is None:
         from sentence_transformers import SentenceTransformer
-        model = _CHILD_ST_MODELS[model_name] = SentenceTransformer(model_name)
+        prev_hf_offline = os.environ.get("HF_HUB_OFFLINE")
+        prev_tf_offline = os.environ.get("TRANSFORMERS_OFFLINE")
+        try:
+            os.environ.setdefault("HF_HUB_OFFLINE", "1")
+            os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+            model = _CHILD_ST_MODELS[model_name] = SentenceTransformer(
+                model_name, local_files_only=True,
+            )
+        except Exception:
+            if prev_hf_offline is None:
+                os.environ.pop("HF_HUB_OFFLINE", None)
+            if prev_tf_offline is None:
+                os.environ.pop("TRANSFORMERS_OFFLINE", None)
+            if prev_hf_offline == "1" or prev_tf_offline == "1":
+                raise
+            model = _CHILD_ST_MODELS[model_name] = SentenceTransformer(model_name)
     return model.encode(texts, show_progress_bar=False).tolist()
 
 

@@ -218,30 +218,34 @@ final class Notices {
     }
 
     private static Object[] post(Context ctx, String path, String json, int readMs) throws Exception {
-        String cookie = CookieManager.getInstance().getCookie(HeartbeatJob.API);
+        String cookie = Session.cookiesForApi();
         if (cookie == null || cookie.isEmpty()) return new Object[] {401, null};
         HttpURLConnection c = (HttpURLConnection) new URL(HeartbeatJob.API + path).openConnection();
-        c.setRequestMethod("POST");
-        c.setConnectTimeout(20000);
-        c.setReadTimeout(readMs);
-        c.setDoOutput(true);
-        c.setRequestProperty("Content-Type", "application/json");
-        c.setRequestProperty("Origin", "https://aitherium.com");
-        c.setRequestProperty("Cookie", cookie);
-        try (OutputStream o = c.getOutputStream()) {
-            o.write(json.getBytes(StandardCharsets.UTF_8));
-        }
-        int code = c.getResponseCode();
-        StringBuilder sb = new StringBuilder();
-        try (InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream()) {
-            if (in != null) {
-                byte[] b = new byte[4096];
-                int n;
-                while ((n = in.read(b)) > 0) sb.append(new String(b, 0, n, StandardCharsets.UTF_8));
+        try {
+            c.setRequestMethod("POST");
+            c.setConnectTimeout(20000);
+            c.setReadTimeout(readMs);
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("Origin", "https://aitherium.com");
+            c.setRequestProperty("Cookie", cookie);
+            try (OutputStream o = c.getOutputStream()) {
+                o.write(json.getBytes(StandardCharsets.UTF_8));
             }
+            int code = c.getResponseCode();
+            StringBuilder sb = new StringBuilder();
+            try (InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream()) {
+                if (in != null) {
+                    byte[] b = new byte[4096];
+                    int n;
+                    while ((n = in.read(b)) > 0) sb.append(new String(b, 0, n, StandardCharsets.UTF_8));
+                }
+            }
+            JSONObject j = null;
+            try { j = new JSONObject(sb.toString()); } catch (Exception e) { /* not JSON */ }
+            return new Object[] {code, j};
+        } finally {
+            c.disconnect();
         }
-        JSONObject j = null;
-        try { j = new JSONObject(sb.toString()); } catch (Exception e) { /* not JSON */ }
-        return new Object[] {code, j};
     }
 }

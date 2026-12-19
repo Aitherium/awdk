@@ -51,6 +51,37 @@ CATALOG: Dict[str, WeightCatalogEntry] = {
         approx_size_bytes=3_803_452_480,
         min_vram_gb=8,
     ),
+    # AitherZeal-35B v2 flagship (requires awzeal runtime: PTQ1_0 type 143 / TYPE_LB2_BIN type 150).
+    "AitherZeal-35B-v2-PTQ1_0-MoTE.gguf": WeightCatalogEntry(
+        filename="AitherZeal-35B-v2-PTQ1_0-MoTE.gguf",
+        human_name="AitherZeal 35B v2 (PTQ1_0 MoTE, awzeal)",
+        family="AitherZeal",
+        quantization="PTQ1_0",
+        # From aitherkvcache release aitherzeal-35b-v2-ptq1-mote (2026-12-05).
+        approx_size_bytes=23_550_832_512,
+        min_vram_gb=24,
+        sha256="100ba4d5f1bcc919d419416a03ae137d26d902785e11f52207d28cbfbf97c637",
+    ),
+    "AitherZeal-35B-v2-LB2-v2.overlay.gguf": WeightCatalogEntry(
+        filename="AitherZeal-35B-v2-LB2-v2.overlay.gguf",
+        human_name="AitherZeal 35B v2 LB2 v2 (0.787 bpp sub-1-bit overlay, awzeal)",
+        family="AitherZeal",
+        quantization="LB2_BIN",
+        # From aitherkvcache release aitherzeal-35b-v2-lb2-v2 MANIFEST.json (2026-12-06).
+        approx_size_bytes=3_167_415_264,
+        min_vram_gb=8,
+        sha256="7817bb0e9e4439b63c2600e0de995d327cf81973b4e23aa416440b3bb2ad441b",
+    ),
+    "mmproj-Qwen4-35B-A3B-Q8_0.gguf": WeightCatalogEntry(
+        filename="mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+        human_name="AitherZeal 35B v2 Vision Projector (Q8_0)",
+        family="AitherZeal",
+        quantization="Q8_0",
+        # From aitherkvcache release aitherzeal-35b-v2-mmproj (2026-12-06).
+        approx_size_bytes=614_194_208,
+        min_vram_gb=2,
+        sha256="a9a7a9f782a7865bf7df063814d0c7914d4c726979c397f9bcad7bd8a79cc491",
+    ),
     # The DEFAULT orchestrator (see DEFAULT_ORCHESTRATOR_FILE below for why Q8_0).
     "aither-orchestrator-v18-Q8_0.gguf": WeightCatalogEntry(
         filename="aither-orchestrator-v18-Q8_0.gguf",
@@ -61,8 +92,9 @@ CATALOG: Dict[str, WeightCatalogEntry] = {
         # equal to awrtifact.yaml's orchestrator-v18-q8 total.
         approx_size_bytes=8_709_518_176,
         min_vram_gb=12,
-        # sha256 of the full file, measured 2026-10-05 (resumed download, exact size).
-        sha256="c4197b0e4e514d66cedc5671939c0e938740fe17982ae1082d56a484bba188ef",
+        # sha256 of the full file, from aitherkvcache release fleet-orchestrator-v18-q8
+        # manifest (aither-orchestrator-v18-Q8_0.gguf.manifest.json, 2026-08-28).
+        sha256="1005a1ef64e1cc623827746d159619043ba65331e3e6350fc0d2be2a25dc09dc",
     ),
     # The v18 build at Q4_K_M: what the llama.cpp installer serves on a device that
     # cannot fit Q8_0 (same lineage as the default, unlike the pre-v18 Q4 below).

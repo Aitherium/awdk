@@ -177,6 +177,7 @@ class PtyHarnessSession(HarnessSession):
             return
         # A pty session IS a terminal; advertise one so curses apps behave.
         env.setdefault("TERM", "xterm-256color")
+        env.setdefault("COLORTERM", "truecolor")
         env["COLUMNS"] = str(self.cols)
         env["LINES"] = str(self.rows)
 

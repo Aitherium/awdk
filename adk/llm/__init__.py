@@ -184,6 +184,9 @@ _DEFAULT_CTK_BY_MODEL = {
     "bonsai": {"enable_thinking": False},
 }
 
+# Output cap for a trivial interactive turn (greeting / one-line question).
+_TRIVIAL_MAX_TOKENS = 384
+
 # llmfit-derived model cache (populated lazily)
 _llmfit_models: dict[str, str] | None = None
 _llmfit_checked: bool = False
@@ -748,7 +751,7 @@ class LLMRouter:
             if await p.health_check():
                 try:
                     models = await p.list_models()
-                    if models and (not default_model or p.default_model in ("", "default")):
+                    if models and not p.default_model:
                         # Interactive ladder, all local: never models[0], which can be a
                         # paid cloud route the spine also lists.
                         p.default_model = next(
@@ -1502,6 +1505,32 @@ class LLMRouter:
             return {}
         return {"effort": effort}
 
+    @staticmethod
+    def _lane_kw(prov: object, turn_lane: "str | None") -> dict:
+        """Request fields for a caller-declared latency class, local OpenAI-compat only.
+
+        Measured 2026-12-05 on a live AitherShell: ``hi`` took 23 s because the turn was
+        an anonymous full-menu request to a slow-prefill pool model. The lane is on the
+        request now, so the scheduler (and the trace) can see an interactive turn:
+        ``priority=interactive`` and, for a trivial turn, ``reasoning_budget=0`` + a
+        short output cap so no hidden thinking is burned. (``effort`` already reaches
+        the provider through ``_effort_kw``.)
+        """
+        if not turn_lane:
+            return {}
+        try:
+            from .openai_compat import OpenAIProvider, _is_local_endpoint
+        except Exception:  # noqa: BLE001 -- no compat module: nothing to add
+            return {}
+        if not isinstance(prov, OpenAIProvider) or not _is_local_endpoint(
+                getattr(prov, "base_url", "")):
+            return {}
+        out: dict = {"priority": "interactive"}
+        if turn_lane == "trivial":
+            out["reasoning_budget"] = 0
+            out["max_tokens"] = _TRIVIAL_MAX_TOKENS
+        return out
+
     def _provider_default_model(self) -> str:
         """The model the active provider was configured with (config.json default_model)."""
         for prov in (self._remote_provider, getattr(self, "_provider", None), self._local_provider):
@@ -1859,9 +1888,20 @@ class LLMRouter:
         top_p: float | None = None,
         repetition_penalty: float | None = None,
         route_lane: str | None = None,
+        turn_lane: str | None = None,
+        prefer_primary: bool = False,
         **kwargs,
     ):
         """Stream a chat response with degeneration detection.
+
+        ``turn_lane`` (``"interactive"`` | ``"trivial"``) is the CALLER's latency class for
+        this turn. It is consumed here and only ever turned into request fields for a
+        LOCAL OpenAI-compatible endpoint (``_lane_kw``): the priority lane, the effort the
+        scheduler's ThinkGate reads, and -- for a trivial turn -- thinking off and a short
+        output cap. Other providers never see it. ``prefer_primary`` tries the primary
+        endpoint BEFORE the failover ladder even when the daemon has forced the primary's
+        circuit open (``ADK_DAEMON_FAST_FAILOVER``): a trivial turn must not queue behind
+        the shared Spark slot at the head of that ladder.
 
         Provider selection follows ``chat()``: effort >= 9 -> the grid cluster,
         2D ``route_lane`` (or legacy ``effort >= 7``) -> long-context / hybrid
@@ -1901,7 +1941,7 @@ class LLMRouter:
             (fb_name, fb_prov, self._failover_model_for(fb_name, model))
             for fb_name, fb_prov in self._failover_providers
         ]
-        if failover_tiers and self._is_primary_circuit_open(model):
+        if failover_tiers and self._is_primary_circuit_open(model) and not prefer_primary:
             tiers.extend(failover_tiers)
         else:
             tiers.append((self._provider_name, provider, model))
@@ -1912,12 +1952,17 @@ class LLMRouter:
             last = i == len(tiers) - 1
             started = False
             try:
+                _tier_kw = {**kwargs, **self._lane_kw(tier_prov, turn_lane)}
                 async for chunk in tier_prov.chat_stream(
                     messages, model=tier_model, tool_choice=tool_choice,
-                    top_p=top_p, repetition_penalty=repetition_penalty, **kwargs,
+                    top_p=top_p, repetition_penalty=repetition_penalty, **_tier_kw,
                     **self._effort_kw(tier_prov, effort),
                 ):
                     started = True
+                    try:
+                        chunk.served_on = tier_name  # which rung really answered
+                    except Exception:  # noqa: BLE001 -- a frozen/foreign chunk type
+                        pass
                     if chunk.content and detector.feed(chunk.content):
                         # Degeneration detected — signal done with special finish_reason
                         yield StreamChunk(

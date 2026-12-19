@@ -325,20 +325,41 @@ class FailingTestEnv:
             "once in path; old='' creates a new file).\n"
             "Actions (each one re-runs the tests): act(1, patch_id, 0) applies a staged patch; "
             "act(2) reverts every applied patch; act(3) re-runs the tests unchanged.\n"
+            "REPL workflow: execute tool calls inside your ```python block (do not merely define "
+            "functions without staging/acting). Example:\n"
+            "  text = read_file('foo.py'); print(text[:1400])  # slice text[1400:] if long\n"
+            "  pid = stage_patch('foo.py', old_exact, new_exact); act(1, pid, 0)\n"
             "State (1x5 int array): [failing, n_failed, n_passed, patches_applied, tree_digest]; "
             "counts are -1 when the runner summary cannot be parsed. Winning = failing becomes 0."
             + ("\nTASK: " + self.description if self.description else "")
         )
 
     def render(self, obs: Obs, last: Any) -> str:
+        files = self.list_files()
         head = "files: %s\n%s; %d patch(es) staged, %d applied" % (
-            ", ".join(self.list_files()),
+            ", ".join(files),
             self._verdict(),
             len(self.patches),
             self.applied,
         )
         tail = self.last_output[-1500:]
-        return head + "\nlast test output (tail):\n" + tail
+        # Include compact non-test source files (up to 8 KB total) so models can
+        # inspect exact lines immediately instead of fighting the 1500-char REPL stdout cap.
+        src_chunks: List[str] = []
+        budget = 8000
+        for rel in files:
+            low = rel.lower()
+            if "test" in Path(low).name:
+                continue
+            try:
+                body = self.read_file(rel)
+            except Exception:  # noqa: BLE001
+                continue
+            if len(body) <= budget:
+                src_chunks.append("--- %s ---\n%s" % (rel, body))
+                budget -= len(body)
+        src_block = ("\n" + "\n".join(src_chunks)) if src_chunks else ""
+        return head + src_block + "\nlast test output (tail):\n" + tail
 
     def describe(self, t: Any) -> str:
         i = getattr(t, "i", None)

@@ -151,13 +151,16 @@ def _default_dirs(extra_dirs: list[Path] | None) -> list[Path]:
             dirs.append(Path(loc))
     except Exception:
         pass
-    # 3. packs bundled inside the wheel (adk/toolpacks/) — these ship with the
+    # 3. user/system drop-in packs (override bundled snapshots on id collision)
+    dirs.append(Path.home() / ".aither" / "packs")
+    dirs.append(Path.home() / ".aither" / "toolpacks")
+    dirs.append(Path.home() / ".aitheros" / "packs")
+    dirs.append(Path("/usr/share/awnix/packs"))
+    # 4. packs bundled inside the wheel (adk/toolpacks/) — these ship with the
     # SDK so a bare `pip install awdk` has arc-brainpack, deep_research and
     # cloudflare available with no monorepo checkout or marketplace download.
     dirs.append(Path(__file__).resolve().parent / "toolpacks")
-    # 4. marketplace-installed packs
-    dirs.append(Path.home() / ".aitheros" / "packs")
-    # 4. caller-supplied
+    # 5. caller-supplied
     for d in extra_dirs or []:
         dirs.append(Path(d))
     # dedup, preserve order, keep only existing dirs

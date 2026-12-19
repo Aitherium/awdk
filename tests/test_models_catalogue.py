@@ -585,3 +585,49 @@ def test_tier_ranks_by_score_and_says_when_unscored(capsys, tmp_path, monkeypatc
 
 def test_a_catalogue_without_the_tier_still_works(cat):
     assert catalogue.beyond_ladder_choices(cat, 1 << 20) == []
+
+
+# ── 3-tier cartridge fit + Brain Presets + active-model.json ────────────────────────
+
+def test_shipped_catalogue_fit_matrix_presets_on_hardware_tiers():
+    cat_ = catalogue.load()
+    # 32 GB RTX 5090 + 64 GB RAM + 100 GB disk -> flagship = aitherzeal-35b-v2, assistant = loyal-6gb
+    m5090 = catalogue.fit_matrix(cat_, vram_mb=32607, ram_mb=65536, free_disk_mb=102400)
+    assert m5090["presets"]["flagship"]["recommended"] == "aitherzeal-35b-v2"
+    assert m5090["presets"]["assistant"]["recommended"] == "loyal-6gb"
+    assert m5090["presets"]["engineer"]["recommended"] == "aitherzeal-35b-engineer-mixed"
+    assert m5090["presets"]["private"]["recommended"] == "aitherbits-4b-abliterated"
+    # 12 GB RTX 5070 laptop + 32 GB RAM + 60 GB disk -> flagship = aitherzeal-35b-v2, assistant = loyal-6gb
+    m5070 = catalogue.fit_matrix(cat_, vram_mb=12288, ram_mb=32768, free_disk_mb=61440)
+    assert m5070["presets"]["flagship"]["recommended"] == "aitherzeal-35b-v2"
+    assert m5070["presets"]["assistant"]["recommended"] == "loyal-6gb"
+    # 8 GB GPU -> flagship = aitherzeal-35b-v2-128e, assistant = loyal-6gb
+    m8g = catalogue.fit_matrix(cat_, vram_mb=8192, ram_mb=16384, free_disk_mb=40960)
+    assert m8g["presets"]["flagship"]["recommended"] == "aitherzeal-35b-v2-128e"
+    assert m8g["presets"]["assistant"]["recommended"] == "loyal-6gb"
+    # CPU-only 16 GB RAM -> never picks awzeal-qwen4-v2; picks loyal-6gb/aitherbits-4b-v2
+    mcpu = catalogue.fit_matrix(cat_, vram_mb=0, ram_mb=16384, free_disk_mb=40960, cpu_only=True)
+    assert mcpu["presets"]["flagship"]["recommended"] == "loyal-6gb"
+    assert mcpu["presets"]["private"]["recommended"] == "aitherbits-4b-abliterated"
+
+
+def test_fit_cli_json_and_text(capsys):
+    assert models_cli.main(["fit", "--budget-mb", "32607", "--ram-mb", "65536",
+                            "--disk-gb", "100", "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["recommended"] == "aitherzeal-35b-v2"
+    assert "flagship" in doc["presets"] and "assistant" in doc["presets"]
+    assert models_cli.main(["fit", "--budget-mb", "12288", "--ram-mb", "32768",
+                            "--disk-gb", "60", "--preset", "assistant"]) == 0
+    out = capsys.readouterr().out
+    assert "Recommended (assistant): loyal-6gb" in out
+
+
+def test_use_writes_active_model_state(fake_catalogue, monkeypatch, tmp_path):
+    started = []
+    _use(monkeypatch, tmp_path, "big", started)
+    state_file = tmp_path / "bonsai" / "active-model.json"
+    assert state_file.is_file()
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state["id"] == "big" and state["schema"] == 1
+    assert state["file"].endswith("big.gguf")

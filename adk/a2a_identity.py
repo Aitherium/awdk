@@ -25,12 +25,15 @@ _PUBLIC_KEY_NAME = "public_key"      # RAW 32-byte Ed25519 public key (hex, 64 c
 def a2a_identity_dir() -> Path:
     """Directory holding this agent's A2A signing identity.
 
-    Overridable via ``AITHER_A2A_IDENTITY_DIR`` (e.g. for testing).
+    Overridable via ``AITHER_A2A_IDENTITY_DIR`` (e.g. for testing) or ``AITHER_HOME``.
     Defaults to ``~/.aither/a2a``.
     """
     base = os.environ.get("AITHER_A2A_IDENTITY_DIR")
     if base:
         return Path(base)
+    home = os.environ.get("AITHER_HOME")
+    if home:
+        return Path(home) / ".aither" / "a2a"
     return Path.home() / ".aither" / "a2a"
 
 

@@ -14,17 +14,37 @@ def _resolve_version() -> str:
     try:
         return _pkg_version("awdk")
     except PackageNotFoundError:  # running from a source checkout without install
-        __version__ = "4.1.1"  # kept in sync by packaging/sync_versions.py
+        __version__ = "4.2.8"  # kept in sync by packaging/sync_versions.py
         return __version__
 
 
 # Air gap: when enforcement is configured (AITHER_AIR_GAP, or an
 # air_gap.yaml at $AITHER_AIR_GAP_CONFIG / ~/.aither / /etc/aither), patch every
 # process-wide egress choke point before any client is built. No config => no-op.
-try:
-    from adk.compliance._egress_guard import autoinstall as _airgap_autoinstall
+def _airgap_configured() -> bool:
+    import os
+    import sys
 
-    _airgap_autoinstall()
+    if "adk.compliance.air_gap" in sys.modules:
+        return True
+    if (os.environ.get("AITHER_AIR_GAP") or "").strip():
+        return True
+    explicit = (os.environ.get("AITHER_AIR_GAP_CONFIG") or "").strip()
+    if explicit:
+        return os.path.exists(explicit)
+    data_dir = (os.environ.get("AITHER_DATA_DIR") or "").strip() or os.path.expanduser("~/.aither")
+    if os.path.exists(os.path.join(data_dir, "air_gap.yaml")):
+        return True
+    return os.path.exists("/etc/aither/air_gap.yaml")
+
+
+try:
+    if _airgap_configured():
+        from adk.compliance._egress_guard import autoinstall as _airgap_autoinstall
+
+        _airgap_autoinstall()
+    else:
+        _airgap_autoinstall = None  # type: ignore[assignment]
 except Exception:  # noqa: BLE001 - the guard must never break `import adk`
     _airgap_autoinstall = None  # type: ignore[assignment]
 

@@ -8,6 +8,10 @@
       "command": "python3",
       "args": ["-S", "-m", "adk.awdelegate", "--mcp"]
     },
+    "aither-mail": {
+      "command": "python3",
+      "args": ["-m", "adk.harnesses.mail_mcp"]
+    },
     "aitherium": {
       "url": "https://mcp.aitherium.com/mcp"
     }

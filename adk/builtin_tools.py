@@ -1484,6 +1484,320 @@ async def swarm_code(problem: str, mode: str = "forge", effort: int = 8) -> str:
     return await asyncio.to_thread(_swarm_code_genesis, problem, mode, effort)
 
 
+def _fusion_build_sync(
+    task: str,
+    workspace_dir: str = "",
+    tenant_id: str = "tnt_default",
+    workspace_id: str = "ws_default",
+    preset: str = "",
+    *,
+    mode: str = "code_edit",
+    expedition_id: str = "",
+    budget_seconds: float = 900.0,
+    enable_neurons: bool = True,
+    enable_mcts_checkpoints: bool = True,
+    surface: str = "awdk",
+    fusion_url: str = "",
+) -> str:
+    """Synchronous HTTP client for POST https://127.0.0.1:8150/v1/fusion/run."""
+    import ssl as _ssl
+    import urllib.error as _uerr
+    import urllib.parse as _uparse
+    import urllib.request as _ureq
+
+    task_clean = (task or "").strip()
+    if not task_clean:
+        return json.dumps({"ok": False, "error": "task is required"})
+
+    from adk._router_probe import probe_router_8150, router_base_url_from_env, urlopen_with_scheme_fallback
+
+    explicit = (fusion_url or os.environ.get("AITHER_FUSION_URL", "")).strip()
+    if explicit:
+        run_url = explicit.rstrip("/")
+        base_url = run_url[: -len("/v1/fusion/run")] if run_url.endswith("/v1/fusion/run") else run_url
+    else:
+        base_url = probe_router_8150(router_base_url_from_env(), timeout=1.5)
+        run_url = base_url if base_url.endswith("/v1/fusion/run") else f"{base_url}/v1/fusion/run"
+        if base_url.endswith("/v1/fusion/run"):
+            base_url = base_url[: -len("/v1/fusion/run")]
+
+    ws_dir = (workspace_dir or "").strip() or str(_turn_cwd() or os.getcwd())
+    tid = (tenant_id or "").strip() or os.environ.get("AITHER_TENANT_ID", "tnt_default")
+    wid = (workspace_id or "").strip() or os.environ.get("AITHER_WORKSPACE_ID", "ws_default")
+    eff_preset = (preset or "").strip().lower()
+
+    host = (_uparse.urlparse(run_url).hostname or "").lower()
+    is_loopback = host in ("127.0.0.1", "localhost", "::1")
+    ctx = None
+    if run_url.startswith("https://") and is_loopback:
+        ctx = _ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = _ssl.CERT_NONE
+
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "X-Aither-Tenant": tid,
+        "X-Aither-Workspace": wid,
+    }
+
+    # If the caller explicitly requested a preset, update the tenant/workspace policy first.
+    if eff_preset in ("sovereign", "balanced", "max") and base_url:
+        policy_body = json.dumps(
+            {
+                "tenant_id": tid,
+                "workspace_id": wid,
+                "preset": eff_preset,
+                "apply_preset_defaults": True,
+            }
+        ).encode("utf-8")
+        try:
+            urlopen_with_scheme_fallback(
+                f"{base_url}/v1/fusion/policy",
+                data=policy_body,
+                headers=headers,
+                method="PUT",
+                timeout=10.0,
+                context=ctx,
+            )
+        except Exception as exc:
+            logger.debug("fusion_build policy preset update skipped: %s", exc)
+
+    payload: dict[str, Any] = {
+        "task": task_clean,
+        "workspace_dir": ws_dir,
+        "tenant_id": tid,
+        "workspace_id": wid,
+        "surface": surface,
+        "mode": mode,
+        "budget_seconds": float(budget_seconds),
+        "enable_neurons": bool(enable_neurons),
+        "enable_mcts_checkpoints": bool(enable_mcts_checkpoints),
+        "expedition_id": (expedition_id or "").strip(),
+    }
+    if eff_preset:
+        payload["preset"] = eff_preset
+
+    timeout = max(float(budget_seconds) + 30.0, 120.0)
+    try:
+        _used, status, raw_bytes = urlopen_with_scheme_fallback(
+            run_url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+            timeout=timeout,
+            context=ctx,
+        )
+        text = raw_bytes.decode("utf-8", errors="replace")
+        if status >= 400:
+            return json.dumps({"ok": False, "status_code": status, "error": text[:500] or f"HTTP {status}"})
+        return text
+    except Exception as exc:
+        return json.dumps({"ok": False, "error": str(exc)})
+
+
+async def fusion_build(
+    task: str,
+    workspace_dir: str = "",
+    tenant_id: str = "tnt_default",
+    workspace_id: str = "ws_default",
+    preset: str = "",
+    mode: str = "code_edit",
+    expedition_id: str = "",
+    budget_seconds: float = 900.0,
+    enable_neurons: bool = True,
+    enable_mcts_checkpoints: bool = True,
+) -> str:
+    """Build or fix an app/codebase via live AitherOS Fusion (POST /v1/fusion/run).
+
+    Routes the build through the multi-tier Fusion Center (local AitherZeal-35B +
+    Qwen4 Architect + Ignis verifier + optional surgical closer) with Platform
+    Neurons and MCTS checkpoints enabled.
+
+    Args:
+        task: App build or coding task description.
+        workspace_dir: Target workspace directory on disk (defaults to current turn cwd).
+        tenant_id: Tenant identifier sent via X-Aither-Tenant (default: tnt_default).
+        workspace_id: Workspace identifier sent via X-Aither-Workspace (default: ws_default).
+        preset: Optional Fusion preset override ("sovereign", "balanced", or "max").
+        mode: Fusion execution mode (default: "code_edit").
+        expedition_id: Optional Expedition ID to link telemetry/checkpoints.
+        budget_seconds: Time budget in seconds (default: 900.0).
+        enable_neurons: Fire platform neurons pre-flight for recall & telemetry (default: True).
+        enable_mcts_checkpoints: Preserve MCTS checkpoints during build (default: True).
+    """
+    return await asyncio.to_thread(
+        _fusion_build_sync,
+        task,
+        workspace_dir,
+        tenant_id,
+        workspace_id,
+        preset,
+        mode=mode,
+        expedition_id=expedition_id,
+        budget_seconds=budget_seconds,
+        enable_neurons=enable_neurons,
+        enable_mcts_checkpoints=enable_mcts_checkpoints,
+    )
+
+
+async def fusion_escalate(
+    task: str,
+    target: str = "antigravity",
+    reason: str = "",
+    local_summary: str = "",
+    workspace_dir: str = "",
+    estimated_cost_usd: float = 0.0,
+    wait: bool = False,
+    timeout_s: float = 120.0,
+    tenant_id: str = "tnt_default",
+    workspace_id: str = "ws_default",
+) -> str:
+    """Ping the owner with a Fairy Decision Card before escalating to Antigravity or a non-local model.
+
+    Always try local $0 agents and models first. Call this tool when a task
+    genuinely requires Google Antigravity or a paid cloud model (e.g.,
+    ``antigravity``, ``google/gemini-4-neon``, ``deepseek-flash``, ``claude``).
+    The owner sees a Fairy whisper with Stay Local ($0), Approve, and Escalate
+    to Antigravity buttons; if ignored or timed out, execution stays local ($0).
+
+    Args:
+        task: Task description to escalate if approved.
+        target: Target harness or non-local model (default: "antigravity").
+        reason: Concise explanation of why local execution needs escalation.
+        local_summary: What local agents already checked, built, or found.
+        workspace_dir: Target workspace directory on disk.
+        estimated_cost_usd: Estimated USD cost for cloud models (0.0 for Antigravity).
+        wait: If True, wait up to ``timeout_s`` for the owner's Fairy answer.
+        timeout_s: Max seconds to wait when ``wait=True`` (default: 120.0).
+        tenant_id: Tenant id (default: tnt_default).
+        workspace_id: Workspace id (default: ws_default).
+    """
+    import ssl as _ssl
+    import urllib.parse as _uparse
+    import urllib.request as _ureq
+
+    task_clean = (task or "").strip()
+    if not task_clean:
+        return json.dumps({"ok": False, "error": "task is required"})
+    from adk._router_probe import router_base_url_from_env, urlopen_with_scheme_fallback
+
+    ws_dir = (workspace_dir or "").strip() or str(_turn_cwd() or os.getcwd())
+    tid = (tenant_id or "").strip() or os.environ.get("AITHER_TENANT_ID", "tnt_default")
+    wid = (workspace_id or "").strip() or os.environ.get("AITHER_WORKSPACE_ID", "ws_default")
+    base_url = router_base_url_from_env()
+    url = f"{base_url}/v1/fusion/escalate"
+
+    def _call() -> str:
+        host = (_uparse.urlparse(url).hostname or "").lower()
+        ctx = None
+        if url.startswith("https://") and host in ("127.0.0.1", "localhost", "::1"):
+            ctx = _ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = _ssl.CERT_NONE
+        payload = {
+            "task": task_clean,
+            "target": (target or "antigravity").strip(),
+            "reason": (reason or "Local agent requested Fairy approval before non-local escalation.").strip(),
+            "local_summary": (local_summary or "").strip(),
+            "workspace_dir": ws_dir,
+            "estimated_cost_usd": float(estimated_cost_usd or 0.0),
+            "wait": bool(wait),
+            "timeout_s": float(timeout_s or 120.0),
+            "agent": os.environ.get("AITHER_AGENT_NAME", "local-agent"),
+            "session_id": os.environ.get("AITHER_SESSION_ID", ""),
+            "tenant_id": tid,
+            "workspace_id": wid,
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "X-Aither-Tenant": tid,
+            "X-Aither-Workspace": wid,
+        }
+        try:
+            _used, _status, raw_bytes = urlopen_with_scheme_fallback(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+                timeout=(float(timeout_s) + 15.0 if wait else 15.0),
+                context=ctx,
+            )
+            return raw_bytes.decode("utf-8", errors="replace")
+        except Exception:
+            from adk.fusion_gate import request_fairy_escalation
+
+            verdict = request_fairy_escalation(
+                target=payload["target"],
+                lane="agent_escalation",
+                reason=payload["reason"],
+                task_summary=task_clean,
+                workspace_dir=ws_dir,
+                estimated_cost_usd=payload["estimated_cost_usd"],
+                wait=bool(wait),
+                timeout_s=float(timeout_s or 120.0),
+                agent=payload["agent"],
+                session_id=payload["session_id"],
+            )
+            return json.dumps({"ok": bool(verdict.card_id), **verdict.to_dict()})
+
+    return await asyncio.to_thread(_call)
+
+
+async def openaw_business_pipeline(
+    deal_id: str,
+    project_slug: str = "",
+    task: str = "",
+    workspace_dir: str = "",
+    tenant_id: str = "",
+    workspace_id: str = "",
+    preset: str = "",
+    expedition_id: str = "",
+    zeroauthy_token: str = "",
+) -> str:
+    """Run the unified zeroauthy -> SalesCompel CRM -> openaw.org -> AitherOS Fusion pipeline.
+
+    Resolves tenant/workspace identity via zeroauthy OIDC, ingests the customer
+    deal from SalesCompel into an openaw.org workspace (project + milestone +
+    task + thread), dispatches the build through OpenCopilot / AitherOS Fusion,
+    and posts verified outcomes, cost telemetry, and stage transitions back to
+    both openaw.org and SalesCompel.
+
+    Args:
+        deal_id: SalesCompel Opportunity ID to ingest and deliver.
+        project_slug: Optional openaw.org project slug (defaults to slugified deal name).
+        task: Optional explicit engineering/ops task prompt (defaults to deal description).
+        workspace_dir: Local workspace directory for Fusion execution (defaults to current turn cwd).
+        tenant_id: Fallback tenant ID if no zeroauthy OIDC token is configured.
+        workspace_id: Fallback workspace ID if no zeroauthy OIDC token is configured.
+        preset: Optional Fusion preset ("sovereign", "balanced", or "max").
+        expedition_id: Optional Expedition ID to associate with this delivery.
+        zeroauthy_token: Optional zeroauthy OIDC Bearer access token.
+    """
+    ws_dir = (workspace_dir or "").strip() or str(_turn_cwd() or os.getcwd())
+    try:
+        from lib.orchestration.openaw_business_pipeline import run_openaw_business_pipeline
+    except ImportError as exc:
+        return json.dumps({"ok": False, "error": f"openaw_business_pipeline unavailable: {exc}"})
+
+    try:
+        res = await run_openaw_business_pipeline(
+            deal_id=deal_id,
+            project_slug=project_slug,
+            task=task,
+            workspace_dir=ws_dir,
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            preset=preset,
+            expedition_id=expedition_id,
+            zeroauthy_token=zeroauthy_token,
+        )
+        return json.dumps(res, default=str)
+    except Exception as exc:
+        return json.dumps({"ok": False, "error": str(exc)})
+
+
 def code_symbols(path: str, pattern: str = "") -> str:
     """List function/class definitions in a file. Optionally filter by pattern."""
     import ast as _ast
@@ -2268,6 +2582,18 @@ def queue_submit(kind: str, priority: int = 0, paths: list[str] | None = None,
         from awrun.store import RunError, RunStore
     except Exception:
         return json.dumps({"error": "awrun not available", "fix": "pip install awdk[queue]"})
+    if spec is not None and not isinstance(spec, dict):
+        return json.dumps({"error": "spec must be a dict"})
+    if inputs is not None and not isinstance(inputs, dict):
+        return json.dumps({"error": "inputs must be a dict"})
+    if paths is not None and (
+        not isinstance(paths, list) or not all(isinstance(p, str) for p in paths)
+    ):
+        return json.dumps({"error": "paths must be a list of strings"})
+    if adk_args is not None and (
+        not isinstance(adk_args, list) or not all(isinstance(a, str) for a in adk_args)
+    ):
+        return json.dumps({"error": "adk_args must be a list of strings"})
     store = RunStore()
     built: dict = dict(spec or {})
     if kind == "agent":
@@ -3155,7 +3481,162 @@ async def repl_reset() -> str:
     return await asyncio.to_thread(_reset)
 
 
-_INSTRUMENTS_TOOLS = [recurse_file, predict_engines, predict_conforms, repl_run, repl_reset]
+async def predict_rollout(
+    state_json: str,
+    actions_json: str,
+    horizon: int = 4,
+    num_modes: int = 4,
+) -> str:
+    """Run a World Models v2 CVaR latent rollout via ``awmodel`` / AWWM v2 fast plane."""
+
+    def _run() -> str:
+        try:
+            state = json.loads(state_json)
+            actions = json.loads(actions_json)
+        except ValueError as exc:
+            return json.dumps({"ok": False, "error": f"invalid JSON input: {exc}"})
+        try:
+            from awmodel import UnifiedWorldModel  # type: ignore[import-not-found]
+
+            res = UnifiedWorldModel().imagine(
+                state,
+                actions,
+                horizon=max(1, int(horizon)),
+                num_modes=max(1, int(num_modes)),
+            )
+            return json.dumps(res.to_dict())
+        except ImportError:
+            from adk.packs.world_model.tools import wm_imagine
+
+            res = wm_imagine(
+                state=state,
+                action_seqs=actions,
+                horizon=max(1, int(horizon)),
+            )
+            return json.dumps(res)
+
+    return await asyncio.to_thread(_run)
+
+
+async def routine_list() -> str:
+    """List scheduled autonomous routines and wakes via ``awrise`` (alias ``awroutine``)."""
+    from adk.cognitive_stack import run_routine_cli
+
+    return json.dumps(await asyncio.to_thread(run_routine_cli, "list"))
+
+
+async def routine_status(name: str = "") -> str:
+    """Inspect ``awrise`` / ``awroutine`` last verdicts and scheduler status."""
+    from adk.cognitive_stack import run_routine_cli
+
+    extra = [name] if name.strip() else []
+    return json.dumps(await asyncio.to_thread(run_routine_cli, "status", extra))
+
+
+async def neuron_swarm_fire(query: str, only: str = "", cwd: str = ".") -> str:
+    """Fire the parallel ``awneuron`` cognitive swarm across all installed bricks."""
+    from adk.cognitive_stack import fire_neuron_swarm
+
+    only_list = [s.strip() for s in only.split(",") if s.strip()] if only else None
+    return json.dumps(await asyncio.to_thread(fire_neuron_swarm, query, only=only_list, cwd=cwd))
+
+
+async def microsec_triage(payload: str) -> str:
+    """Run zero-libc MicroSec triage on a command, patch, or payload before execution."""
+    from adk.cognitive_stack import run_microsec_triage
+
+    return json.dumps(await asyncio.to_thread(run_microsec_triage, payload))
+
+
+async def world_engine_dream(query: str, horizon: int = 4) -> str:
+    """Roll sensory state forward through the unified ``awengine`` facade."""
+
+    def _run() -> str:
+        from awengine import WorldEngineFacade  # type: ignore[import-not-found]
+
+        return json.dumps(WorldEngineFacade().dream(query, horizon=horizon).to_dict())
+
+    return await asyncio.to_thread(_run)
+
+
+async def verify_imagined_futures(
+    goal: str,
+    candidates_json: str,
+    cwd: str = ".",
+    allow_shell_probes: bool = True,
+    enable_neurons: bool = True,
+) -> str:
+    """Test imagined candidate futures in real time via World Model, MicroSec, Neurons, and probes.
+
+    Returns calibrated prior->posterior probabilities, MicroSec verdicts, empirical
+    evidence of what worked vs what failed, and a compact ``llm_brief`` dossier.
+    """
+    from adk.cognitive_stack import verify_imagined_futures as _verify
+
+    try:
+        candidates = json.loads(candidates_json)
+    except ValueError as exc:
+        return json.dumps({"ok": False, "error": f"invalid candidates_json: {exc}"})
+    if not isinstance(candidates, list):
+        return json.dumps({"ok": False, "error": "candidates_json must be a JSON array"})
+    res = await asyncio.to_thread(
+        _verify,
+        goal,
+        candidates,
+        cwd=cwd,
+        allow_shell_probes=allow_shell_probes,
+        enable_neurons=enable_neurons,
+    )
+    return json.dumps(res)
+
+
+async def mcts_verify_futures(
+    goal: str,
+    branches_json: str,
+    top_k: int = 3,
+    max_depth: int = 2,
+    cwd: str = ".",
+) -> str:
+    """Score candidate futures by Causal VoI and prune/expand via multi-step Empirical MCTS.
+
+    Evaluates only the top-k highest-VoI branches empirically, prunes low-VoI,
+    MicroSec-blocked, and failing branches, expands passing parents' ``next_steps``
+    up to ``max_depth``, and returns a structured pruning tree + ``llm_brief``.
+    """
+    from adk.cognitive_stack import run_mcts_empirical_verify as _mcts_verify
+
+    try:
+        branches = json.loads(branches_json)
+    except ValueError as exc:
+        return json.dumps({"ok": False, "error": f"invalid branches_json: {exc}"})
+    if not isinstance(branches, list):
+        return json.dumps({"ok": False, "error": "branches_json must be a JSON array"})
+    res = await asyncio.to_thread(
+        _mcts_verify,
+        goal,
+        branches,
+        top_k=top_k,
+        max_depth=max_depth,
+        cwd=cwd,
+    )
+    return json.dumps(res)
+
+
+_INSTRUMENTS_TOOLS = [
+    recurse_file,
+    predict_engines,
+    predict_conforms,
+    predict_rollout,
+    repl_run,
+    repl_reset,
+    routine_list,
+    routine_status,
+    neuron_swarm_fire,
+    microsec_triage,
+    world_engine_dream,
+    verify_imagined_futures,
+    mcts_verify_futures,
+]
 
 
 #: Package each instrument imports per call. The imports are lazy, so a missing
@@ -3166,8 +3647,16 @@ _INSTRUMENT_PACKAGES = {
     "recurse_file": "awrecurse",
     "predict_engines": "awpredict",
     "predict_conforms": "awpredict",
+    "predict_rollout": "awpredict",
     "repl_run": "awrepl",
     "repl_reset": "awrepl",
+    "routine_list": "awrise",
+    "routine_status": "awrise",
+    "neuron_swarm_fire": "awneuron",
+    "microsec_triage": "awpatch",
+    "world_engine_dream": "awengine",
+    "verify_imagined_futures": "awmodel",
+    "mcts_verify_futures": "awmodel",
 }
 
 
@@ -4277,6 +4766,9 @@ TOOL_INTENT_CATEGORIES = {
     code_symbols: ["code", "analysis"],
     repowise_search: ["code", "analysis"],
     swarm_code: ["code", "analysis"],
+    fusion_build: ["code", "analysis"],
+    fusion_escalate: [],
+    openaw_business_pipeline: ["code", "analysis"],
     # ML tools → analysis, research intents
     tabular_classify: ["analysis", "research"],
     tabular_regress: ["analysis", "research"],
@@ -4311,9 +4803,10 @@ TOOL_CATEGORIES: dict = {
     "code": [code_search, code_symbols],
     "repowise": [repowise_search],
     "swarm": [swarm_code],
+    "fusion": [fusion_build, fusion_escalate, openaw_business_pipeline],
     "structured_ml": [tabular_classify, tabular_regress, timeseries_forecast, tabular_teach],
     "graph": [],  # populated lazily by _init_graph_tools()
-    "safety": [escalate_to_human, check_safety_gate],
+    "safety": [escalate_to_human, fusion_escalate, check_safety_gate],
     "workspace": [],  # populated lazily by _init_workspace_tools()
     # "self" is registered via register_self_tools(agent) (closures over agent state),
     # not a flat function list — see register_builtin_tools below.
@@ -4376,7 +4869,7 @@ def categories_from_env(value: str) -> list[str] | None:
 
 IDENTITY_DEFAULTS = {
     "adk-daemon": [
-        "file_io", "shell", "python", "web", "git", "code", "repowise", "swarm", "graph",
+        "file_io", "shell", "python", "web", "git", "code", "repowise", "swarm", "fusion", "graph",
         "workspace", "notebooks", "models", "safety", "self", "decisions", "instruments",
         "desktop",
         # browse/find were initialised and installed but in no identity's list, so the
@@ -4386,7 +4879,7 @@ IDENTITY_DEFAULTS = {
         "packs",
     ],
     "demiurge": [
-        "file_io", "shell", "python", "web", "git", "code", "repowise", "swarm", "graph",
+        "file_io", "shell", "python", "web", "git", "code", "repowise", "swarm", "fusion", "graph",
         "workspace", "notebooks", "safety", "self", "decisions"
     ],
     "analyst": [
@@ -4394,21 +4887,21 @@ IDENTITY_DEFAULTS = {
         "safety", "self", "decisions"
     ],
     "atlas": [
-        "file_io", "web", "secrets", "code", "graph", "workspace", "notebooks", "safety",
+        "file_io", "web", "secrets", "code", "fusion", "graph", "workspace", "notebooks", "safety",
         "self", "decisions"
     ],
-    "aither": ["file_io", "shell", "web", "creative", "models", "self", "decisions",
+    "aither": ["file_io", "shell", "web", "creative", "models", "fusion", "self", "decisions",
                "instruments", "browse", "find", "skills", "a2a", "packs"],
     "lyra": ["file_io", "shell", "web", "graph", "workspace", "voice", "safety", "self", "decisions"],
     "hydra": [
-        "file_io", "shell", "python", "git", "code", "repowise", "graph", "workspace", "safety",
+        "file_io", "shell", "python", "git", "code", "repowise", "fusion", "graph", "workspace", "safety",
         "self", "decisions"
     ],
     "prometheus": [
         "file_io", "shell", "secrets", "git", "workspace", "safety", "self", "decisions"
     ],
     "apollo": [
-        "file_io", "shell", "python", "code", "repowise", "graph", "workspace", "safety",
+        "file_io", "shell", "python", "code", "repowise", "fusion", "graph", "workspace", "safety",
         "self", "decisions"
     ],
     "athena": [
@@ -4422,7 +4915,7 @@ IDENTITY_DEFAULTS = {
     "muse": ["file_io", "web", "creative", "workspace", "voice", "safety", "self", "decisions"],
     "hera": ["file_io", "shell", "web", "git", "voice", "safety", "self", "decisions"],
     "demi": [
-        "file_io", "shell", "python", "web", "git", "code", "repowise", "swarm", "graph",
+        "file_io", "shell", "python", "web", "git", "code", "repowise", "swarm", "fusion", "graph",
         "workspace", "notebooks", "safety", "self", "decisions"
     ],
     "vera": ["file_io", "shell", "web", "git", "code", "voice", "safety", "self", "decisions"],

@@ -62,7 +62,7 @@ how a person sees and answers.
 
 ## Windows / WSL2 Launch & Health Verification
 
-- **Never leave a stale Electron tree running**: Before declaring `awdesk` fixed or restarted, stop existing `D:\desk` `electron.exe` processes and verify the final count is lean (~5 Electron processes for one instance, never 12+).
+- **Never leave a stale Electron tree running**: Before declaring `awdesk` fixed or restarted, stop existing `D:\aitheros-ui\apps\desk` `electron.exe` processes and verify the final count is lean (~5 Electron processes for one instance, never 12+).
 - **Launch into interactive Session 1 from WSL2**: Do not launch `electron.exe` directly from a WSL2 subshell. Use `Shell.Application` COM `ShellExecute` on the installed startup launcher (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\aither-awdesk.vbs`) so windows, tray, and fairies attach to the desktop session.
 - **Live health gate (`http://127.0.0.1:47931/health`)**: Confirm all four before reporting ready:
   1. HTTP `200` with `"ok": true` within ~5–10s.
@@ -81,7 +81,7 @@ how a person sees and answers.
 - **Aither-native transport**: Bind `phone-link.cjs` on `0.0.0.0:47938` (LAN + Tailscale + Cloudflare Tunnel fallback), pair via 1-scan `aither://pair?...` QR (`POST /link/pair-qr` with Ed25519 `X-Aither-Device-Hello` + single-use 5-min code), and stream H.264 + touch/notifications over `/link/screen` WebSocket (`phone-stream.cjs`). Keep USB/Wireless ADB collapsed under an optional **Advanced** drawer.
 - **Verify QR encoders with a real decoder**: Whenever changing `phone-qr.cjs`, verify every supported QR version (V2–V9, including ISO/IEC 18004 Rule 3 finder-pattern penalty) against OpenCV `cv2.QRCodeDetector` for exact byte-for-byte decode.
 
-## Windows-Native `D:\desk` Build & Test Commands
+## Windows-Native `D:\aitheros-ui\apps\desk` Build & Test Commands
 
 - Run `npm.cmd run build` and `node.exe --test` natively on Windows via `/var/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -Command '...' < /dev/null` (not WSL2 Linux `node` over 9p).
 - After `node.exe scripts\restart-desk.cjs` prints `desk up (main <pid>)`, Electron inherits PowerShell's stdout handle — cancel the PowerShell wrapper once `http://127.0.0.1:47931/health` returns `ok: true` (Electron stays running in Session 1).

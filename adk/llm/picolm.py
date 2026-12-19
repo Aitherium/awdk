@@ -90,7 +90,7 @@ class PicoLMProvider(LLMProvider):
         messages: list[Message],
         model: str | None = None,
         temperature: float = 0.7,
-        max_tokens: int = 1024,
+        max_tokens: int = 4096,
         tools: list[dict] | None = None,
         **kwargs,
     ) -> LLMResponse:
@@ -216,7 +216,7 @@ class PicoLMProvider(LLMProvider):
         messages: list[Message],
         model: str | None = None,
         temperature: float = 0.7,
-        max_tokens: int = 1024,
+        max_tokens: int = 4096,
         tools: list[dict] | None = None,
         **kwargs,
     ) -> AsyncIterator[StreamChunk]:

@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlparse, urlsplit
 
 import httpx
 
@@ -29,6 +30,96 @@ from . import aithersearch
 from .ledger import SavingsLedger
 
 logger = logging.getLogger("deep_research.tools")
+
+DEFAULT_FUSION_BASE_URL = "https://127.0.0.1:8150"
+_VALID_FUSION_PRESETS = ("sovereign", "balanced", "max")
+
+
+def _fusion_base_url() -> str:
+    raw = (
+        os.environ.get("AITHER_FUSION_URL")
+        or os.environ.get("AWROUTER_URL")
+        or os.environ.get("AITHER_ROUTER_URL")
+        or DEFAULT_FUSION_BASE_URL
+    ).strip()
+    return raw.rstrip("/")
+
+
+def _is_loopback_url(url: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").strip().lower()
+    except ValueError:
+        return False
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+async def _run_fusion_qa(
+    topic: str,
+    results: list[dict],
+    *,
+    fusion_preset: str = "balanced",
+    tenant_id: str = "tnt_default",
+    workspace_id: str = "ws_default",
+    timeout_s: float = 120.0,
+) -> dict[str, Any]:
+    """Route deep-research QA synthesis through AitherOS Fusion (/v1/fusion/run, mode='qa')."""
+    base = _fusion_base_url()
+    tid = (tenant_id or "tnt_default").strip() or "tnt_default"
+    wid = (workspace_id or "ws_default").strip() or "ws_default"
+    preset = (fusion_preset or "balanced").strip().lower()
+    if preset not in _VALID_FUSION_PRESETS:
+        preset = "balanced"
+    headers = {
+        "Content-Type": "application/json",
+        "X-Aither-Tenant": tid,
+        "X-Aither-Workspace": wid,
+    }
+    snippets = []
+    for idx, r in enumerate(results[:8], 1):
+        title = str(r.get("title") or "").strip()
+        url = str(r.get("url") or "").strip()
+        snippet = str(r.get("snippet") or r.get("body") or "").strip()[:320]
+        snippets.append(f"[{idx}] {title} ({url}): {snippet}")
+    context_block = "\n".join(snippets) if snippets else "(no web snippets fetched)"
+    prompt = (
+        f"Synthesize a concise, evidence-grounded research answer for the topic:\n"
+        f"{topic}\n\nWeb sweep sources:\n{context_block}\n\n"
+        f"Cite source numbers [1], [2], ... inline where supported."
+    )
+    verify = not _is_loopback_url(base)
+    async with httpx.AsyncClient(verify=verify, timeout=timeout_s) as client:
+        # Best-effort preset alignment before executing QA run
+        try:
+            await client.put(
+                f"{base}/v1/fusion/policy",
+                headers=headers,
+                json={
+                    "preset": preset,
+                    "tenant_id": tid,
+                    "workspace_id": wid,
+                    "apply_preset_defaults": True,
+                },
+                timeout=10.0,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("deep_research: fusion policy pre-sync skipped (%s)", exc)
+
+        resp = await client.post(
+            f"{base}/v1/fusion/run",
+            headers=headers,
+            json={
+                "task": prompt,
+                "mode": "qa",
+                "surface": "pack:deep_research",
+                "preset": preset,
+                "tenant_id": tid,
+                "workspace_id": wid,
+                "enable_neurons": True,
+                "enable_mcts_checkpoints": False,
+            },
+        )
+        resp.raise_for_status()
+        return resp.json()
 
 
 @dataclass
@@ -123,14 +214,29 @@ def build_research_tools(session: ResearchSession) -> list[Callable]:
                 session.cite(r.get("title", ""), r["url"])
         return json.dumps(res)
 
-    async def deep_research(topic: str, angles: int = 3) -> str:
-        """Run a multi-angle web sweep on a topic and return de-duplicated results.
+    async def deep_research(
+        topic: str,
+        angles: int = 3,
+        use_fusion: bool = False,
+        fusion_preset: str = "balanced",
+        tenant_id: str = "tnt_default",
+        workspace_id: str = "ws_default",
+    ) -> str:
+        """Run a multi-angle web sweep on a topic and return de-duplicated results,
+        with optional AitherOS Fusion QA synthesis (`use_fusion=True`).
 
         Fires several complementary queries (overview, recent developments,
-        comparisons/criticism) and merges the hits. Use for broad questions.
+        comparisons/criticism) and merges the hits. When `use_fusion=True`,
+        routes synthesis through POST https://127.0.0.1:8150/v1/fusion/run with
+        `mode='qa'` and `enable_neurons=True`, falling back cleanly to the
+        keyless web sweep if Fusion (:8150) is offline.
 
         topic: the subject to investigate
         angles: how many query angles to run (default 3, max 5)
+        use_fusion: enable AitherOS Fusion QA synthesis (default False)
+        fusion_preset: Fusion routing preset ('sovereign', 'balanced', 'max'; default 'balanced')
+        tenant_id: tenant identifier for Fusion routing (default 'tnt_default')
+        workspace_id: workspace identifier for Fusion routing (default 'ws_default')
         """
         angles = max(1, min(_as_int(angles, 3), 5))
         topic = str(topic)
@@ -150,8 +256,41 @@ def build_research_tools(session: ResearchSession) -> list[Callable]:
                 if u and u not in merged:
                     merged[u] = r
                     session.cite(r.get("title", ""), u)
-        return json.dumps({"topic": topic, "queries": len(templates),
-                           "results": list(merged.values()), "count": len(merged)})
+
+        results_list = list(merged.values())
+        payload: dict[str, Any] = {
+            "topic": topic,
+            "queries": len(templates),
+            "results": results_list,
+            "count": len(results_list),
+            "fusion_used": False,
+        }
+        want_fusion = bool(use_fusion) or (
+            os.environ.get("AITHER_DEEP_RESEARCH_USE_FUSION", "").strip().lower()
+            in ("1", "true", "yes")
+        )
+        if want_fusion:
+            try:
+                fusion_res = await _run_fusion_qa(
+                    topic,
+                    results_list,
+                    fusion_preset=fusion_preset,
+                    tenant_id=tenant_id,
+                    workspace_id=workspace_id,
+                )
+                payload["fusion_used"] = True
+                payload["fusion_preset"] = fusion_res.get("preset", fusion_preset)
+                payload["fusion_synthesis"] = fusion_res.get("final_reply", "")
+                payload["fusion_neurons_fired"] = fusion_res.get("neurons_fired", [])
+                payload["fusion_ignis_passed"] = fusion_res.get("ignis_passed")
+                payload["fusion_tier_tokens"] = fusion_res.get("tier_tokens", {})
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("deep_research: Fusion QA unavailable (%s); falling back to keyless sweep", exc)
+                payload["fusion_used"] = False
+                payload["fusion_fallback"] = True
+                payload["fusion_preset"] = fusion_preset
+                payload["fusion_error"] = str(exc)
+        return json.dumps(payload)
 
     async def fetch_url(url: str, max_chars: int = 6000) -> str:
         """Fetch a web page and return its readable text (HTML stripped).

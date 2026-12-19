@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="AitherBench">
+  <rect x="8" y="8" width="112" height="112" rx="24" fill="#0B0B0E" stroke="#27272A" stroke-width="2.5"/>
+  <rect x="18" y="18" width="92" height="92" rx="16" fill="none" stroke="#1F1F24" stroke-width="1.5"/>
+  <!-- Monochrome benchmark baseline -->
+  <line x1="28" y1="92" x2="100" y2="92" stroke="#52525B" stroke-width="2.5" stroke-linecap="round"/>
+  <!-- Three telemetry bars (batch=1 TPS, rubric score, efficiency) -->
+  <rect x="34" y="64" width="12" height="28" rx="3" fill="#71717A"/>
+  <rect x="58" y="46" width="12" height="46" rx="3" fill="#D4D4D8"/>
+  <rect x="82" y="32" width="12" height="60" rx="3" fill="#FAFAFA"/>
+  <!-- Subtle precision tick marks -->
+  <line x1="28" y1="36" x2="32" y2="36" stroke="#3F3F46" stroke-width="2" stroke-linecap="round"/>
+  <line x1="28" y1="54" x2="32" y2="54" stroke="#3F3F46" stroke-width="2" stroke-linecap="round"/>
+  <line x1="28" y1="72" x2="32" y2="72" stroke="#3F3F46" stroke-width="2" stroke-linecap="round"/>
+  <!-- Top-left Aitherium diamond calibration mark -->
+  <polygon points="40,30 46,36 40,42 34,36" fill="none" stroke="#E4E4E7" stroke-width="2"/>
+</svg>

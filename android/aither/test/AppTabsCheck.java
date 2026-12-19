@@ -104,6 +104,10 @@ public class AppTabsCheck {
         os("https://aitherium.com/?app=hearth", H + "&app=hearth");
         // a page that IS an OS app opens that app's window
         os(O + "/chat", H + "&app=aeon");
+        os(O + "/relay", H + "&app=relay");
+        os(O + "/relay/", H + "&app=relay");
+        os("https://relay.aitherium.com/", H + "&app=relay");
+        os("https://irc.aitherium.com/", H + "&app=relay");
         os(O + "/learn", H + "&app=learn");
         os(O + "/learn/parent/", H + "&app=learn");
         os(O + "/learn/parent", H + "&app=learn");
@@ -111,6 +115,13 @@ public class AppTabsCheck {
         os(O + "/family", H + "&app=family");
         os(O + "/classroom/", H + "&app=classroom");
         os(O + "/spaces/", H + "&app=spaces");
+        os(O + "/discourse", H + "&app=discourse");
+        os(O + "/discourse/", H + "&app=discourse");
+        os(O + "/?app=awcopilot", H + "&app=awcopilot");
+        os("https://forums.aitherium.com/", H + "&app=discourse");
+        os("https://forums.aitherium.com/chat/c/general/2", H + "&app=discourse&tab=chat");
+        os("https://forums.aitherium.com/t/mobile-chat-rfc/77", H + "&app=discourse&topic=77");
+        os("https://forums.aitherium.com/admin/plugins", "https://forums.aitherium.com/admin/plugins");
         os(O + "/shop", H + "&app=shop");
         // anything else on the app loads as itself: a query, a fragment or a deeper page is kept
         os(O + "/learn/join?code=AB12", O + "/learn/join?code=AB12");
@@ -215,6 +226,13 @@ public class AppTabsCheck {
         eq("child shop host", AppTabs.route("https://shop.aitherium.com/x", true), "tab os " + H);
         eq("child tenant host", AppTabs.route("https://acme.aitherium.com/", true), "tab os " + H);
         eq("child manual host", AppTabs.route("https://docs.aitherium.com/x", true), "tab os " + H);
+        eq("child forums host", AppTabs.route("https://forums.aitherium.com/chat/c/general/2", true), "tab os " + H);
+        eq("child forums link", AppTabs.link(true, "https://forums.aitherium.com/"), AppTabs.Link.ASK_GROWNUP);
+        nav("adult tap forums root routes to os", false, "https://forums.aitherium.com/", true, false, AppTabs.OS, AppTabs.Nav.ROUTE);
+        nav("adult tap forums chat routes to os", false, "https://forums.aitherium.com/chat/c/general/2", true, false, AppTabs.OS, AppTabs.Nav.ROUTE);
+        nav("adult tap forums topic routes to os", false, "https://forums.aitherium.com/t/rfc/77", true, false, AppTabs.OS, AppTabs.Nav.ROUTE);
+        nav("adult tap forums admin custom tab", false, "https://forums.aitherium.com/admin", true, false, AppTabs.OS, AppTabs.Nav.CUSTOM_TAB);
+        nav("child tap forums blocked", true, "https://forums.aitherium.com/", true, false, AppTabs.OS, AppTabs.Nav.ASK_GROWNUP);
         eq("child off-site", AppTabs.route("https://example.com/", true), "tab os " + H);
         eq("adult manual host", AppTabs.route("https://docs.aitherium.com/x", false),
                 "tab os https://docs.aitherium.com/x");

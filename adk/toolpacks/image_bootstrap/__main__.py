@@ -66,6 +66,12 @@ def _handle_verify(args) -> dict:
     )
 
 
+def _handle_pull(args) -> dict:
+    from .pull import pull_model
+    return pull_model(url=args.url, folder=args.folder, comfy_dir=args.comfy_dir,
+                      sha256=args.sha256, dry_run=args.dry_run)
+
+
 def _handle_setup(args) -> dict:
     return tools.imagegen_setup(
         prefer_engine=args.prefer_engine,
@@ -198,6 +204,16 @@ def main() -> int:
     )
     verify_p.add_argument("--timeout", type=float, default=60.0, help="timeout in seconds")
     verify_p.set_defaults(handler=_handle_verify)
+
+    pull_p = subparsers.add_parser(
+        "pull", help="pull one model/LoRA (Civitai / Hugging Face, .safetensors) into "
+                     "YOUR ComfyUI models/<folder>/ -- the model finder's 'use it' command")
+    pull_p.add_argument("--url", required=True, help="https download URL (civitai / HF)")
+    pull_p.add_argument("--folder", default="loras", help="models/ subfolder (default loras)")
+    pull_p.add_argument("--comfy-dir", default="", help="your ComfyUI folder (env COMFYUI_DIR)")
+    pull_p.add_argument("--sha256", default="", help="expected sha256 (optional)")
+    pull_p.add_argument("--dry-run", action="store_true", help="say where it would go")
+    pull_p.set_defaults(handler=_handle_pull)
 
     # ONE COMMAND. Every step below already existed and worked; what did not exist
     # was a way to run them without being the person who wrote them -- detect,

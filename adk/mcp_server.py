@@ -234,8 +234,8 @@ class MCPServer:
             return _error_response(req_id, INVALID_REQUEST,
                                    "Missing or invalid jsonrpc version")
 
-        if not method:
-            return _error_response(req_id, INVALID_REQUEST, "Missing method")
+        if not isinstance(method, str) or not method:
+            return _error_response(req_id, INVALID_REQUEST, "Missing or invalid method")
 
         # Route to handler
         if method == "initialize":
@@ -284,10 +284,16 @@ class MCPServer:
         name = params.get("name", "")
         arguments = params.get("arguments", {})
 
-        if not name:
+        if not isinstance(name, str) or not name.strip():
             self._error_count += 1
             return _error_response(req_id, INVALID_PARAMS,
-                                   "Missing tool name")
+                                   "Tool name must be a non-empty string")
+        if arguments is None:
+            arguments = {}
+        elif not isinstance(arguments, dict):
+            self._error_count += 1
+            return _error_response(req_id, INVALID_PARAMS,
+                                   "arguments must be an object")
 
         td = self._registry.get(name)
         if not td:

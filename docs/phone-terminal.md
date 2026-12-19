@@ -58,3 +58,26 @@ answers (or when the server sets `AITHER_TUTOR_LLM=off`); a model only rephrases
 | Install, `adk login`, `adk learn play` on a real Pixel | **not run on hardware** |
 | The `ubuntu-arm64` llama.cpp build runs on the Pixel VM's glibc; Bonsai Q1_0 speed on a phone CPU | **not run on hardware** |
 | Termux | **not tested** (no prebuilt wheels for Android; use the Linux terminal) |
+
+## Phone + PC AI Pool (`https://aitherium.com/pool` · `adk pool`)
+
+To pool one or more unlocked Android phones with a PC over Wi-Fi or Tailscale VPN — without
+compiling C++ or installing Python on the phone — use the one-link wizard at
+**`https://aitherium.com/pool`** or run:
+
+```sh
+# On each spare unlocked Android phone (Termux or Android Linux Terminal):
+curl -fsSL https://aitherium.com/pool.sh | bash -s -- --worker
+# (or with awdk installed: adk pool worker)
+
+# Or run standalone on one phone with no PC:
+curl -fsSL https://aitherium.com/pool.sh | bash -s -- --standalone --model bonsai-4b
+
+# On your PC / laptop (hub):
+curl -fsSL https://aitherium.com/pool.sh | bash -s -- --hub --peers "<PHONE_IP>:50052" --model auto
+```
+
+For native **voice + vision + text** on a single 4–6 GB phone or laptop GPU (`1.91 GiB` total,
+Apache-2.0), see **[`Aitherium/AitherBits-4B-v3-Omni`](https://huggingface.co/Aitherium/AitherBits-4B-v3-Omni)**
+(served by `awzeal-core`). Activation/iCloud-locked iPhones cannot donate compute because
+Apple's bootloader blocks unsigned binaries.

@@ -205,7 +205,6 @@ def _feed_stdin(proc: "subprocess.Popen[str]", prompt: str) -> None:
             stdin.close()
         except (OSError, ValueError) as exc:
             logging.getLogger(__name__).debug("closing the child's stdin: %s", exc)
-        proc.stdin = None
 
 
 def _write_prompt_file(directory: Path, turn: int, prompt: str) -> Path:
@@ -307,6 +306,9 @@ class SessionConfig:
     #: held server-side to the agent's ``git`` grant). Default empty: the child gets
     #: NO connector token, and none inherited from the daemon either.
     connectors: list[str] = field(default_factory=list)
+    #: Optional Antigravity multi-account selector (``agy-swap-rs --use-account``):
+    #: a slot number, alias, email, or ``"auto"`` to route to the healthiest pool.
+    account: str = ""
 
 
 #: How long a resolved GitHub git env is reused across one session's spawns
@@ -332,6 +334,7 @@ class HarnessSession:
         self.binding = binding
         self.state: str = SessionState.STARTING
         self.created_at = time.time()
+        self.last_activity = self.created_at
         self.exit_code: Optional[int] = None
         self.turn = 0
         #: The harness's OWN session id, learned from its init event. This is
@@ -370,6 +373,7 @@ class HarnessSession:
             self._seq += 1
             event.seq = self._seq
             event.session_id = self.id
+            self.last_activity = time.time()
             if not event.turn:
                 event.turn = self.turn
             self._events.append(event)
@@ -542,6 +546,20 @@ class HarnessSession:
             git_child_env(token, env)
         # After the scrub, which removes the very variable this sets.
         apply_mod_to_launch(self.spec.id, self.config.owner, env, [])
+        # Propagate the local aw-hub & toolpack wiring into spawned harness sessions.
+        hub_port = (
+            env.get("AW_HUB_PORT")
+            or env.get("AWNIX_HUB_PORT")
+            or ""
+        ).strip()
+        if not hub_port and env.get("AWNIX_HARNESS_PORT", "").strip().isdigit():
+            hub_port = str(int(env["AWNIX_HARNESS_PORT"].strip()) + 1)
+        if hub_port:
+            env.setdefault("AW_HUB_PORT", hub_port)
+            env.setdefault("AWNIX_HUB_PORT", hub_port)
+            env.setdefault("AITHER_MCP_GATEWAY", f"http://127.0.0.1:{hub_port}")
+            env.setdefault("AITHER_MCP_GATEWAY_TRUSTED", "1")
+        env.setdefault("AW_HUB_HOME", str(Path.home() / ".aither" / "aw-hub"))
         if self.spec.child_env is not None:
             self.spec.child_env(env)
         return env
@@ -565,6 +583,8 @@ class HarnessSession:
             extra_args=apply_mod_to_launch(
                 self.spec.id, self.config.owner, {}, list(self.config.extra_args)
             ),
+            title=self.config.title,
+            account=self.config.account,
         )
 
     def start(self) -> None:
@@ -816,12 +836,19 @@ class HarnessSession:
         A harness that resumes its own session has the context from turn one, so it
         is sent once; a fresh process per turn (codex exec, aider --message) needs
         it every turn or it forgets the doctrine and the memory by turn two.
+
+        Antigravity uses the opening line of the initial prompt for ``state.summary``
+        and auto-title generation, so placing ``<session-context>`` first caused
+        sidebar titles like "Six Pillars Reasoning Framework Guidelines". Place the
+        actual task first for Antigravity and append ``<session-context>`` after it.
         """
         ctx = (self.config.system_prompt_append or "").strip()
         if not ctx or not getattr(self.spec, "prompt_carries_context", False):
             return text
         if self.spec.supports_resume and self.harness_session_id:
             return text
+        if self.spec.id == "antigravity":
+            return f"{text}\n\n<session-context>\n{ctx}\n</session-context>"
         return f"<session-context>\n{ctx}\n</session-context>\n\n{text}"
 
     def _send_oneshot(self, text: str) -> bool:
@@ -830,15 +857,29 @@ class HarnessSession:
             turn = self.turn
         self._emit(HarnessEvent(kind=EventKind.TURN_STARTED, text=text, turn=turn))
 
-        path = resolve_binary(self.spec)
-        if not path:
-            self._emit(
-                error(
-                    f"{self.spec.label} is not installed on this host.",
-                    install_hint=self.spec.install_hint,
+        if self.spec.id == "antigravity" and self.config.account:
+            from adk.harnesses.agy_swap import INSTALL_HINT as _AGY_SWAP_HINT
+            from adk.harnesses.agy_swap import find_agy_swap_binary
+
+            path = find_agy_swap_binary()
+            if not path:
+                self._emit(
+                    error(
+                        "agy-swap-rs is not installed on this host (required for account isolation).",
+                        install_hint=_AGY_SWAP_HINT,
+                    )
                 )
-            )
-            return False
+                return False
+        else:
+            path = resolve_binary(self.spec)
+            if not path:
+                self._emit(
+                    error(
+                        f"{self.spec.label} is not installed on this host.",
+                        install_hint=self.spec.install_hint,
+                    )
+                )
+                return False
 
         prompt = self._prompt_with_context(text)
         legacy_argv = prompt_on_argv_forced()
@@ -1045,11 +1086,13 @@ class HarnessSession:
             "allow_peer_input": bool(self.config.allow_peer_input),
             "spawned_by": str(getattr(self.config, "spawned_by", "") or ""),
             "created_at": self.created_at,
+            "last_activity": self.last_activity,
             "turn": self.turn,
             "last_seq": self.last_seq,
             "exit_code": self.exit_code,
             "harness_session_id": self.harness_session_id,
             "reported_model": self.reported_model,
+            "account": str(getattr(self.config, "account", "") or ""),
             "model_binding": self.binding.redacted() if self.binding else None,
             "transcript": str(self._transcript),
         }

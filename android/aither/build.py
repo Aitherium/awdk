@@ -520,7 +520,7 @@ def sign(bt: Path, base: Path, apk: Path, keystore: str, storepass_file: str) ->
 WEAR = HERE.parent / "aither-wear"
 WEAR_SHARED = ("ApprovalCard.java", "Talk.java", "Speakable.java", "Ui.java", "DeviceLink.java", "Qr.java",
                "BlePair.java", "BleCandidate.java", "Hear.java", "ServerEar.java", "MeshRemote.java",
-               "OmniDuplex.java")
+               "OmniDuplex.java", "MeshThreadClient.java")
 
 
 # The watch's Tile (WearTile) needs the Jetpack Tiles library: the system binds a tile

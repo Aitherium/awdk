@@ -61,9 +61,11 @@ from typing import Any
 from urllib.parse import quote
 
 HOST = os.environ.get("AITHER_HARNESS_HOST", "127.0.0.1")
-PORT = int(os.environ.get("AITHER_HARNESS_PORT", "8362"))
+PORT = int(os.environ.get("AITHER_HARNESS_PORT") or os.environ.get("AWNIX_HARNESS_PORT") or "8362")
 TOKEN_PATH = Path(os.environ.get("AITHER_HARNESS_TOKEN_FILE",
                                  os.path.expanduser("~/.aither/harness_token")))
+HUB_PORT = int(os.environ.get("AW_HUB_PORT") or os.environ.get("AWNIX_HUB_PORT") or "47933")
+HUB_HOME = Path(os.environ.get("AW_HUB_HOME") or os.path.expanduser("~/.aither/aw-hub"))
 
 #: Identifies the SENDING session in an injected message. Claude Code sets no
 #: canonical env var for this, so an unset value degrades to a visible
@@ -92,8 +94,18 @@ AGENT_TOKEN_FILE_ENV = "AITHER_HARNESS_AGENT_TOKEN_FILE"
 #: ``/wakes`` and ``/awrun`` stay root-only because both schedule or run commands.
 #: ``/posture`` follows ``/kvholder``: a read for any scoped caller, a set only with the
 #: owner's signed assertion (adk.harnesses.posture_routes), so the token alone flips nothing.
-AGENT_TOKEN_PATHS = ("/sessions", "/events", "/rooms", "/harnesses", "/steer",
-                     "/profiles", "/health", "/kvholder", "/posture", "/swarms")
+AGENT_TOKEN_PATHS = (
+    "/sessions", "/events", "/rooms", "/harnesses", "/steer",
+    "/profiles", "/health", "/kvholder", "/posture", "/swarms",
+    "/codegraph",
+    "GET /sandboxes",
+    "GET /desk/desktop/status",
+    "GET /desk/fleet/status",
+    "GET /v1/fusion/presets",
+    "GET /v1/fusion/policy",
+    "GET /v1/fusion/usage",
+    "POST /v1/fusion/run",
+)
 
 #: Hosts where minting is meaningful: the token lands in THIS machine's registry, so
 #: a daemon elsewhere would never know it and every call would 403.
@@ -631,6 +643,8 @@ def _spawn(args: dict) -> dict:
     # Same rule: sent only when asked for (an older daemon does not know it).
     if args.get("connectors"):
         body["connectors"] = [str(c) for c in args["connectors"]]
+    if args.get("account"):
+        body["account"] = str(args["account"]).strip()
     out = _req("POST", "/sessions", body, timeout=60.0)
     if "error" in out:
         return out
@@ -643,6 +657,32 @@ def _spawn(args: dict) -> dict:
     return {"session_id": sid, "steerable": True, "info": out,
             "next": "awsh_send(session_id=%r, text=...) %s; awsh_end(session_id=%r) "
                     "when you are done with it" % (sid, reaches, sid)}
+
+
+def _agy_accounts(args: dict) -> dict:
+    """Inspect or rotate multi-account Antigravity pools via agy-swap-rs."""
+    action = (args.get("action") or "summary").strip().lower().replace("_", "-")
+    if action == "summary":
+        qs = []
+        if args.get("refresh"):
+            qs.append("refresh=true")
+        if args.get("family"):
+            qs.append("family=" + urllib.parse.quote(str(args["family"]), safe=""))
+        path = "/antigravity/accounts" + ("?" + "&".join(qs) if qs else "")
+        return _req("GET", path, timeout=30.0)
+    body = {
+        "action": action,
+        "account": str(args.get("account") or ""),
+        "family": str(args.get("family") or ""),
+        "tag": str(args.get("tag") or ""),
+        "reason": str(args.get("reason") or ""),
+        "fallback_strategy": str(args.get("fallback_strategy") or ""),
+        "cooldown_minutes": int(args.get("cooldown_minutes") or 0),
+        "refresh": bool(args.get("refresh", False)),
+        "force": bool(args.get("force", False)),
+        "apply": bool(args.get("apply", False)),
+    }
+    return _req("POST", "/antigravity/accounts", body, timeout=30.0)
 
 
 def _backends() -> dict:
@@ -1323,8 +1363,41 @@ TOOLS: list = [
              "description": "opt in to the connected GitHub account for git/gh in "
                             "this session (['github']). Default none: the session "
                             "gets no connector token. Refused when not connected or "
-                            "not granted."}}},
+                            "not granted."},
+         "account": {
+             "type": "string",
+             "description": "Antigravity multi-account selector (<slot|alias|email|auto>) "
+                            "for harness='antigravity'. Launches isolated concurrent agy "
+                            "sessions via agy-swap-rs without touching ~/.gemini. Use "
+                            "'auto' to pick the healthiest quota pool."}}},
      "fn": _spawn},
+
+    {"name": "awsh_agy_accounts",
+     "description": "Inspect or rotate Google Antigravity multi-account quota pools "
+                    "managed by agy-swap-rs (status, list, limits, recommend, "
+                    "resolve_route, rotate_after_failure, next, switch). Use before "
+                    "spawning isolated concurrent antigravity sessions with "
+                    "awsh_spawn(harness='antigravity', account=...).",
+     "schema": {"type": "object", "properties": {
+         "action": {
+             "type": "string",
+             "enum": ["summary", "status", "list", "limits", "recommend",
+                      "resolve-route", "rotate-after-failure", "next", "switch"],
+             "description": "Operation to perform (default: summary)"},
+         "account": {"type": "string",
+                     "description": "Account selector (<slot|alias|email>) for limits/switch/rotate"},
+         "family": {"type": "string", "enum": ["gemini", "claude", "gpt", "argon"],
+                    "description": "Optional model family filter"},
+         "tag": {"type": "string", "description": "Optional account tag filter (list)"},
+         "reason": {"type": "string", "description": "Failure reason label (rotate-after-failure)"},
+         "fallback_strategy": {"type": "string",
+                               "description": "same-family-first, same-account-first, or strict-family"},
+         "cooldown_minutes": {"type": "integer",
+                              "description": "Cooldown minutes (rotate-after-failure)"},
+         "refresh": {"type": "boolean", "description": "Force live quota refresh"},
+         "force": {"type": "boolean", "description": "Force switch even in manual mode"},
+         "apply": {"type": "boolean", "description": "Apply recommendation (recommend)"}}},
+     "fn": _agy_accounts},
 
     {"name": "awsh_resumable",
      "description": "Prior sessions that can be REOPENED, newest first -- the dead "
@@ -2053,6 +2126,385 @@ TOOLS += [
          "path": {"type": "string", "description": "where to write the .ipynb"}},
                 "required": ["notebook_id"]},
      "fn": _notebooks_export},
+]
+
+def _aw_hub_health(_a: dict) -> dict:
+    """Probe the local aw-hub (/health) and report installed bricks & tool count."""
+    port = int(os.environ.get("AW_HUB_PORT") or os.environ.get("AWNIX_HUB_PORT") or str(HUB_PORT))
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3.0)
+    try:
+        conn.request("GET", "/health")
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", "replace")
+        if resp.status != 200:
+            return {"ok": False, "port": port, "status": resp.status, "detail": raw[:300]}
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            data.setdefault("port", port)
+        return data if isinstance(data, dict) else {"ok": True, "port": port, "raw": data}
+    except Exception as exc:  # noqa: BLE001 -- return probe failure cleanly
+        return {"ok": False, "port": port, "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        conn.close()
+
+
+def _aw_pack_tools(_a: dict) -> dict:
+    """List enabled local awpack tools via adk.pack_mcp."""
+    try:
+        from adk.pack_mcp import load_enabled_pack_tools
+        from adk.tools import ToolRegistry
+
+        reg = ToolRegistry()
+        counts = load_enabled_pack_tools(reg)
+        tools = [
+            {"name": td.name, "description": td.description}
+            for td in sorted(reg.list_tools(), key=lambda t: t.name)
+        ]
+        return {"ok": True, "packs": counts, "tools": tools, "count": len(tools)}
+    except Exception as exc:  # noqa: BLE001 -- reported cleanly
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _aw_rea_toolchain(_a: dict) -> dict:
+    """Probe the 5-category / 20-repo REA environment (host binaries + aitheros-rea sidecar)."""
+    try:
+        from adk.toolpacks.rea.tools import rea_toolchain_status
+
+        return rea_toolchain_status()
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _aw_rea_clean_room(a: dict) -> dict:
+    """Drive the fail-closed REA clean-room loop (init | evaluate | status | stage | invoke)."""
+    try:
+        from adk.toolpacks.rea.tools import (
+            rea_clean_room_evaluate,
+            rea_clean_room_init,
+            rea_clean_room_status,
+            rea_invoke,
+            rea_stage_target,
+        )
+
+        action = str(a.get("action") or "status").strip().lower()
+        ws = str(a.get("workspace_dir") or os.getcwd()).strip()
+        if action == "init":
+            return rea_clean_room_init(
+                workspace_dir=ws,
+                target_path=str(a.get("target_path") or ""),
+                target_class=str(a.get("target_class") or "owned"),
+                goal=str(a.get("goal") or ""),
+                max_rounds=int(a.get("max_rounds") or 3),
+                obligations=a.get("obligations"),
+                overwrite_spec=bool(a.get("overwrite_spec", False)),
+            )
+        if action == "evaluate":
+            return rea_clean_room_evaluate(
+                workspace_dir=ws,
+                obligations=a.get("obligations"),
+                notes=str(a.get("notes") or ""),
+            )
+        if action == "stage":
+            return rea_stage_target(
+                name=str(a.get("name") or ""),
+                content_b64=str(a.get("content_b64") or ""),
+                target_class=str(a.get("target_class") or ""),
+                file_path=str(a.get("file_path") or a.get("target_path") or ""),
+            )
+        if action == "invoke":
+            return rea_invoke(
+                tool=str(a.get("tool") or ""),
+                args=a.get("args"),
+                target_class=str(a.get("target_class") or ""),
+                timeout=int(a.get("timeout") or 300),
+            )
+        return rea_clean_room_status(workspace_dir=ws)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _fusion_query_suffix(a: dict) -> str:
+    parts = []
+    for k in ("tenant_id", "workspace_id", "router_url"):
+        val = str(a.get(k) or "").strip()
+        if val:
+            parts.append("%s=%s" % (k, quote(val, safe="")))
+    return ("?" + "&".join(parts)) if parts else ""
+
+
+def _awsh_fusion_run(a: dict) -> dict:
+    task = str(a.get("task") or a.get("prompt") or "").strip()
+    if not task:
+        return {"error": "awsh_fusion_run requires `task`"}
+    body: dict[str, Any] = {
+        "task": task,
+        "mode": str(a.get("mode") or "code_edit"),
+        "surface": str(a.get("surface") or "awsh-mcp"),
+    }
+    preset = str(a.get("preset") or "").strip().lower()
+    if preset:
+        body["preset"] = preset
+    cwd = str(a.get("workspace_dir") or a.get("cwd") or "").strip()
+    if cwd:
+        body["workspace_dir"] = cwd
+    if a.get("budget_seconds") is not None:
+        body["budget_seconds"] = float(a["budget_seconds"])
+    for k in ("tenant_id", "workspace_id", "sandbox_container", "container_work_dir", "container_runtime"):
+        if a.get(k) not in (None, ""):
+            body[k] = a[k]
+    timeout_s = max(120.0, min(float(body.get("budget_seconds") or 600.0) + 60.0, 960.0))
+    return _req("POST", "/v1/fusion/run", body, timeout=timeout_s)
+
+
+_FUSION_POLICY_WRITE_KEYS = (
+    "preset",
+    "tier0_fast_model",
+    "tier0_architect_model",
+    "tier1_builder_model",
+    "tier2_closer_model",
+    "tier2_provider",
+    "allow_cloud_egress",
+    "require_ignis_pass",
+    "local_first_builder",
+    "require_fairy_approval_for_cloud",
+    "allow_antigravity_escalation",
+    "fairy_approval_timeout_s",
+    "max_task_usd",
+    "daily_cap_usd",
+    "apply_preset_defaults",
+)
+
+
+def _awsh_fusion_policy(a: dict) -> dict:
+    updates = {k: a[k] for k in _FUSION_POLICY_WRITE_KEYS if a.get(k) is not None and a.get(k) != ""}
+    if updates or str(a.get("action") or "").strip().lower() in ("set", "put", "update"):
+        body = dict(updates)
+        for k in ("tenant_id", "workspace_id"):
+            if a.get(k):
+                body[k] = str(a[k]).strip()
+        return _req("PUT", "/v1/fusion/policy", body, timeout=20.0)
+    return _req("GET", "/v1/fusion/policy" + _fusion_query_suffix(a), timeout=20.0)
+
+
+def _awsh_fusion_usage(a: dict) -> dict:
+    return _req("GET", "/v1/fusion/usage" + _fusion_query_suffix(a), timeout=20.0)
+
+
+def _awsh_sandbox_list(_a: dict) -> dict:
+    return _req("GET", "/sandboxes", timeout=20.0)
+
+
+def _awsh_sandbox_create(a: dict) -> dict:
+    slug = str(a.get("workspace_slug") or "").strip()
+    if not slug:
+        return {"error": "awsh_sandbox_create requires `workspace_slug`"}
+    body: dict[str, Any] = {"workspace_slug": slug}
+    if a.get("repos"):
+        body["repos"] = [str(r) for r in a["repos"]]
+    return _req("POST", "/sandboxes", body, timeout=120.0)
+
+
+def _awsh_awrun_submit(a: dict) -> dict:
+    kind = str(a.get("kind") or "").strip()
+    if not kind:
+        return {"error": "awsh_awrun_submit requires `kind` (e.g. agent, ci, flow)"}
+    body: dict[str, Any] = {"kind": kind}
+    for k in ("priority", "paths", "task", "agent", "adk_args", "workflow", "ref",
+              "inputs", "service_name", "target", "spec"):
+        if a.get(k) not in (None, ""):
+            body[k] = a[k]
+    return _req("POST", "/awrun/submit", body, timeout=30.0)
+
+
+def _awsh_awrun_bump(a: dict) -> dict:
+    run_id = str(a.get("run_id") or "").strip()
+    if not run_id:
+        return {"error": "awsh_awrun_bump requires `run_id`"}
+    if a.get("priority") is None:
+        return {"error": "awsh_awrun_bump requires integer `priority`"}
+    try:
+        prio = int(a["priority"])
+    except (TypeError, ValueError):
+        return {"error": "priority must be an integer"}
+    return _req("POST", "/awrun/bump/%s" % quote(run_id, safe=""), {"priority": prio}, timeout=20.0)
+
+
+def _awsh_desk_status(a: dict) -> dict:
+    scope = str(a.get("scope") or "all").strip().lower()
+    if scope == "desktop":
+        return _req("GET", "/desk/desktop/status", timeout=15.0)
+    if scope == "fleet":
+        return _req("GET", "/desk/fleet/status", timeout=15.0)
+    return {
+        "desktop": _req("GET", "/desk/desktop/status", timeout=15.0),
+        "fleet": _req("GET", "/desk/fleet/status", timeout=15.0),
+    }
+
+
+def _awsh_codegraph_query(a: dict) -> dict:
+    q = str(a.get("q") or a.get("query") or "").strip()
+    if not q:
+        return {"error": "awsh_codegraph_query requires `q` (search query or symbol)"}
+    body: dict[str, Any] = {"q": q}
+    if a.get("k") is not None:
+        body["k"] = int(a["k"])
+    elif a.get("limit") is not None:
+        body["k"] = int(a["limit"])
+    root = str(a.get("root") or a.get("cwd") or "").strip()
+    if root:
+        body["root"] = root
+    if a.get("mode"):
+        body["mode"] = str(a["mode"]).strip().lower()
+    if a.get("hints"):
+        body["hints"] = str(a["hints"]).strip()
+    return _req("POST", "/codegraph/query", body, timeout=35.0)
+
+
+TOOLS += [
+    {"name": "awsh_hub_health",
+     "description": "Check local aw-hub (:10003 / :47933) health and baked aw* brick readiness.",
+     "schema": {"type": "object", "properties": {}},
+     "fn": _aw_hub_health},
+    {"name": "awsh_pack_tools",
+     "description": "List tools from enabled local awpack toolpacks via adk.pack_mcp.",
+     "schema": {"type": "object", "properties": {}},
+     "fn": _aw_pack_tools},
+    {"name": "awsh_fusion_run",
+     "description": ("Execute an AitherOS Fusion multi-tier build/QA task through the "
+                     "unified :8362 harness daemon (/v1/fusion/run -> Aither Router :8150). "
+                     "Defaults to the tenant's active Fusion policy (sovereign $0 local)."),
+     "schema": {"type": "object",
+                "properties": {
+                    "task": {"type": "string", "description": "Task or coding goal to run"},
+                    "preset": {"type": "string", "enum": ["sovereign", "balanced", "max"],
+                               "description": "Optional preset override (default: active policy)"},
+                    "mode": {"type": "string", "enum": ["code_edit", "qa"],
+                             "description": "code_edit (default) or qa"},
+                    "workspace_dir": {"type": "string", "description": "Target workspace directory"},
+                    "cwd": {"type": "string", "description": "Alias for workspace_dir"},
+                    "budget_seconds": {"type": "number", "description": "Wall-clock budget in seconds (default 600)"},
+                    "tenant_id": {"type": "string"},
+                    "workspace_id": {"type": "string"},
+                },
+                "required": ["task"]},
+     "fn": _awsh_fusion_run},
+    {"name": "awsh_fusion_policy",
+     "description": ("Read or update the active AitherOS Fusion routing/egress/spend policy "
+                     "via :8362 (/v1/fusion/policy). Omit write fields to GET; pass preset or "
+                     "policy fields to PUT (PUT is owner-only)."),
+     "schema": {"type": "object",
+                "properties": {
+                    "preset": {"type": "string", "enum": ["sovereign", "balanced", "max"]},
+                    "allow_cloud_egress": {"type": "boolean"},
+                    "max_task_usd": {"type": "number"},
+                    "daily_cap_usd": {"type": "number"},
+                    "tier2_provider": {"type": "string"},
+                    "allow_antigravity_escalation": {"type": "boolean"},
+                    "require_fairy_approval_for_cloud": {"type": "boolean"},
+                    "require_ignis_pass": {"type": "boolean"},
+                    "local_first_builder": {"type": "boolean"},
+                    "tenant_id": {"type": "string"},
+                    "workspace_id": {"type": "string"},
+                }},
+     "fn": _awsh_fusion_policy},
+    {"name": "awsh_fusion_usage",
+     "description": "Inspect AitherOS Fusion token/cost usage and daily budget via :8362 (/v1/fusion/usage).",
+     "schema": {"type": "object",
+                "properties": {
+                    "tenant_id": {"type": "string"},
+                    "workspace_id": {"type": "string"},
+                }},
+     "fn": _awsh_fusion_usage},
+    {"name": "awsh_sandbox_list",
+     "description": "List provisioned dev workspace sandboxes via :8362 (GET /sandboxes).",
+     "schema": {"type": "object", "properties": {}},
+     "fn": _awsh_sandbox_list},
+    {"name": "awsh_sandbox_create",
+     "description": "Provision a new dev workspace container sandbox via :8362 (POST /sandboxes). OWNER-ONLY.",
+     "schema": {"type": "object",
+                "properties": {
+                    "workspace_slug": {"type": "string", "description": "Workspace slug / name"},
+                    "repos": {"type": "array", "items": {"type": "string"},
+                              "description": "Optional repo URLs or slugs to mount/clone"},
+                },
+                "required": ["workspace_slug"]},
+     "fn": _awsh_sandbox_create},
+    {"name": "awsh_awrun_submit",
+     "description": ("Submit a job to the awrun priority queue via :8362 (POST /awrun/submit). "
+                     "OWNER-ONLY on the daemon (agent tabs are refused; comet-deploy is refused over HTTP)."),
+     "schema": {"type": "object",
+                "properties": {
+                    "kind": {"type": "string", "description": "Job kind: agent, ci, flow, etc."},
+                    "priority": {"type": "integer", "description": "Queue priority (higher runs sooner)"},
+                    "paths": {"type": "array", "items": {"type": "string"}},
+                    "task": {"type": "string"},
+                    "agent": {"type": "string"},
+                    "adk_args": {"type": "array", "items": {"type": "string"}},
+                    "workflow": {"type": "string"},
+                    "ref": {"type": "string"},
+                    "inputs": {"type": "object"},
+                    "service_name": {"type": "string"},
+                    "target": {"type": "string"},
+                    "spec": {"type": "object"},
+                },
+                "required": ["kind"]},
+     "fn": _awsh_awrun_submit},
+    {"name": "awsh_awrun_bump",
+     "description": "Change priority of a queued awrun job via :8362 (POST /awrun/bump/{run_id}). OWNER-ONLY.",
+     "schema": {"type": "object",
+                "properties": {
+                    "run_id": {"type": "string", "description": "awrun job id"},
+                    "priority": {"type": "integer", "description": "New integer priority"},
+                },
+                "required": ["run_id", "priority"]},
+     "fn": _awsh_awrun_bump},
+    {"name": "awsh_desk_status",
+     "description": ("Read desktop surface and fleet status from awdesk via :8362 "
+                     "(GET /desk/desktop/status and /desk/fleet/status)."),
+     "schema": {"type": "object",
+                "properties": {
+                    "scope": {"type": "string", "enum": ["all", "desktop", "fleet"],
+                              "description": "all (default), desktop, or fleet"},
+                }},
+     "fn": _awsh_desk_status},
+    {"name": "awsh_codegraph_query",
+     "description": ("Query the local AST / semantic / call graph via :8362 (POST /codegraph/query, "
+                     "delegating to adk.codegraph_routes or awgraph)."),
+     "schema": {"type": "object",
+                "properties": {
+                    "q": {"type": "string", "description": "Search query or symbol name"},
+                    "k": {"type": "integer", "minimum": 1, "maximum": 50,
+                          "description": "Max hits to return (default 10)"},
+                    "root": {"type": "string", "description": "Workspace root directory"},
+                    "mode": {"type": "string", "enum": ["query", "callers", "calls"],
+                             "description": "query (default), callers, or calls"},
+                    "hints": {"type": "string", "description": "Comma-separated path/symbol hints"},
+                },
+                "required": ["q"]},
+     "fn": _awsh_codegraph_query},
+    {"name": "awsh_rea_toolchain",
+     "description": "Probe the 5-category / 20-repo REA reverse-engineering environment (Ghidra, jadx, Apktool, Frida, ILSpy, radare2, rizin, angr, mitmproxy, ImHex, x64dbg, dnSpy, raddebugger, clean-room loop).",
+     "schema": {"type": "object", "properties": {}},
+     "fn": _aw_rea_toolchain},
+    {"name": "awsh_rea_clean_room",
+     "description": "Drive the fail-closed REA clean-room reconstruction loop (binary -> REA -> SPEC.md -> reconstruction -> rea_ledger_close). Actions: init | status | evaluate | stage | invoke.",
+     "schema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["init", "status", "evaluate", "stage", "invoke"]},
+         "workspace_dir": {"type": "string"},
+         "target_path": {"type": "string"},
+         "file_path": {"type": "string"},
+         "name": {"type": "string"},
+         "content_b64": {"type": "string"},
+         "target_class": {"type": "string", "enum": ["owned", "licensed", "interop"]},
+         "goal": {"type": "string"},
+         "max_rounds": {"type": "integer"},
+         "obligations": {"type": "array"},
+         "notes": {"type": "string"},
+         "tool": {"type": "string"},
+         "args": {"type": ["object", "array"]},
+         "timeout": {"type": "integer"},
+     }},
+     "fn": _aw_rea_clean_room},
 ]
 
 BY_NAME = {t["name"]: t for t in TOOLS}

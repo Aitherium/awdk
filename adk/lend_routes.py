@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -170,9 +171,46 @@ def _popen_kwargs() -> dict:
     return kw
 
 
+def _parse_int_arg(
+    raw: Any,
+    name: str,
+    *,
+    default: int = 0,
+    minimum: int = 0,
+    maximum: int | None = None,
+) -> int:
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        raise HTTPException(status_code=400, detail=f"{name} must be an integer")
+    if isinstance(raw, int):
+        val = raw
+    elif isinstance(raw, float):
+        if not math.isfinite(raw) or not raw.is_integer():
+            raise HTTPException(status_code=400, detail=f"{name} must be an integer")
+        val = int(raw)
+    elif isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            raise HTTPException(status_code=400, detail=f"{name} must be an integer")
+        try:
+            val = int(s)
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(status_code=400, detail=f"{name} must be an integer")
+    else:
+        raise HTTPException(status_code=400, detail=f"{name} must be an integer")
+    if val < minimum or (maximum is not None and val > maximum):
+        raise HTTPException(status_code=400, detail=f"{name} out of range")
+    return val
+
+
 def start(via: str, web_port: int = 0, port: int = 0) -> dict:
     if via not in VIAS:
         raise HTTPException(status_code=400, detail=f"via must be one of {', '.join(VIAS)}")
+    if isinstance(web_port, bool) or not isinstance(web_port, int) or not (0 <= web_port <= 65535):
+        raise HTTPException(status_code=400, detail="web_port must be 0 or 1..65535")
+    if isinstance(port, bool) or not isinstance(port, int) or not (0 <= port <= 65535):
+        raise HTTPException(status_code=400, detail="port must be 0 or 1..65535")
     if status().get("running"):
         raise HTTPException(status_code=409, detail="a relay is already running on this machine")
     log = _state_path().with_name("relay.err.log")
@@ -227,11 +265,18 @@ def stop() -> dict:
 def join(ttl_s: float, max_mb: int, store: str) -> dict:
     if store not in STORES:
         raise HTTPException(status_code=400, detail=f"store must be one of {', '.join(STORES)}")
+    if isinstance(ttl_s, bool) or not isinstance(ttl_s, (int, float)):
+        raise HTTPException(status_code=400, detail="ttl_s must be a finite number")
+    ttl_val = float(ttl_s)
+    if not math.isfinite(ttl_val) or ttl_val <= 0.0:
+        raise HTTPException(status_code=400, detail="ttl_s must be a positive finite number")
+    if isinstance(max_mb, bool) or not isinstance(max_mb, int) or max_mb < 0:
+        raise HTTPException(status_code=400, detail="max_mb must be a non-negative integer")
     st = read_state()
     if not st or not status().get("running"):
         raise HTTPException(status_code=409, detail="no relay running here; start one first")
-    ttl = min(max(float(ttl_s), 30.0), 86400.0)
-    max_mb = min(max(int(max_mb), 64), 1 << 20)
+    ttl = min(max(ttl_val, 30.0), 86400.0)
+    max_mb = min(max(max_mb, 64), 1 << 20)
     try:
         minted = _relay_get(st["web_port"], f"/join?ttl={int(ttl)}", token=str(st["token"]))
     except OSError as e:
@@ -258,13 +303,20 @@ def create_lend_router(guard: Callable[[Request], str]) -> APIRouter:
     async def _relay(request: Request) -> dict:
         guard(request)
         body = await _json(request)
-        action = str(body.get("action") or "")
+        raw_action = body.get("action")
+        action = raw_action if isinstance(raw_action, str) else ""
         if action == "start":
-            try:
-                ports = int(body.get("web_port") or 0), int(body.get("port") or 0)
-            except (TypeError, ValueError):
-                raise HTTPException(status_code=400, detail="ports must be numbers")
-            return await asyncio.to_thread(start, str(body.get("via") or "local"), *ports)
+            raw_via = body.get("via", "local")
+            if raw_via is not None and not isinstance(raw_via, str):
+                raise HTTPException(status_code=400, detail="via must be a string")
+            via = raw_via or "local"
+            web_port = _parse_int_arg(
+                body.get("web_port"), "web_port", default=0, minimum=0, maximum=65535
+            )
+            port = _parse_int_arg(
+                body.get("port"), "port", default=0, minimum=0, maximum=65535
+            )
+            return await asyncio.to_thread(start, via, web_port, port)
         if action == "stop":
             return await asyncio.to_thread(stop)
         raise HTTPException(status_code=400, detail="action must be start or stop")
@@ -273,12 +325,24 @@ def create_lend_router(guard: Callable[[Request], str]) -> APIRouter:
     async def _join(request: Request) -> dict:
         guard(request)
         body = await _json(request)
-        try:
-            ttl = float(body.get("ttl_s", 900))
-            max_mb = int(body.get("max_mb", 4096))
-        except (TypeError, ValueError):
+        raw_ttl = body["ttl_s"] if "ttl_s" in body else 900
+        raw_mb = body["max_mb"] if "max_mb" in body else 4096
+        if isinstance(raw_ttl, bool) or isinstance(raw_mb, bool):
             raise HTTPException(status_code=400, detail="ttl_s and max_mb must be numbers")
-        out = await asyncio.to_thread(join, ttl, max_mb, str(body.get("store") or "f32"))
+        if raw_ttl is None or raw_mb is None:
+            raise HTTPException(status_code=400, detail="ttl_s and max_mb must be numbers")
+        try:
+            ttl = float(raw_ttl)
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(status_code=400, detail="ttl_s must be a positive finite number")
+        if not math.isfinite(ttl) or ttl <= 0.0:
+            raise HTTPException(status_code=400, detail="ttl_s must be a positive finite number")
+        max_mb = _parse_int_arg(raw_mb, "max_mb", default=4096, minimum=0)
+        raw_store = body.get("store", "f32")
+        if raw_store is not None and not isinstance(raw_store, str):
+            raise HTTPException(status_code=400, detail="store must be a string")
+        store = raw_store or "f32"
+        out = await asyncio.to_thread(join, ttl, max_mb, store)
         logger.info("kvholder: minted a join token (ttl %ss, %s MB)", int(ttl), max_mb)
         return out
 

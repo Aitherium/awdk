@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import logging
 import os
+import urllib.parse
+from pathlib import Path
 from typing import Optional
 
 import httpx
@@ -28,6 +30,28 @@ logger = logging.getLogger("adk.client.gateway_mcp")
 # (CLAUDE.md, dispatch rung 1). mint_session_bearer.py rewrites it, so reading the file
 # rather than caching an env var is what lets a re-mint reach a running daemon.
 SESSION_BEARER_FILE = os.path.join(os.path.expanduser("~"), ".aither", "session-bearer")
+
+
+def _aw_hub_token_file() -> Path:
+    hub_home = (os.environ.get("AW_HUB_HOME") or "").strip()
+    base = Path(hub_home).expanduser() if hub_home else (Path.home() / ".aither" / "aw-hub")
+    return base / "token"
+
+
+def _read_aw_hub_token() -> str:
+    try:
+        return _aw_hub_token_file().read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _is_loopback_http_url(url: str) -> bool:
+    try:
+        parts = urllib.parse.urlsplit((url or "").strip())
+    except ValueError:
+        return False
+    host = (parts.hostname or "").strip("[]").lower()
+    return parts.scheme == "http" and host in ("127.0.0.1", "localhost", "::1")
 
 
 def _read_session_bearer() -> str:
@@ -60,6 +84,24 @@ def _resolve_gateway_token() -> str:
     )
 
 
+def _resolve_gateway_key(gateway_url: str, api_key: Optional[str]) -> str:
+    """Resolve the Bearer key for *gateway_url* without leaking session-bearer.
+
+    Plaintext loopback HTTP URLs and explicit ``api_key=""`` callers must never
+    fall back to ``~/.aither/session-bearer`` or ``AITHER_API_KEY`` (matching the
+    ``adk.server`` loopback policy): only an explicit non-empty ``api_key`` or
+    ``AITHER_INTERNAL_KEY`` / ``AITHER_MCP_KEY`` is honored.
+    """
+    if api_key:
+        return api_key
+    if _is_loopback_http_url(gateway_url) or api_key == "":
+        return (
+            os.getenv("AITHER_INTERNAL_KEY", "").strip()
+            or os.getenv("AITHER_MCP_KEY", "").strip()
+        )
+    return _resolve_gateway_token()
+
+
 #: Gateway tools that hand work to another agent or a swarm and wait for the result.
 #: Measured: with the 30 s client default a forge_subagent / ask_agent run longer than
 #: that failed with an HTTP timeout while the delegate kept working, and its answer
@@ -87,7 +129,7 @@ class GatewayMCPClient:
     def __init__(
         self,
         gateway_url: str = "",
-        api_key: str = "",
+        api_key: Optional[str] = None,
         timeout: float = 30.0,
     ):
         """Initialize gateway MCP client.
@@ -102,13 +144,28 @@ class GatewayMCPClient:
             or os.getenv("AITHER_MCP_GATEWAY_URL")
             or os.getenv("AITHER_GATEWAY_URL", "https://mcp.aitherium.com")
         ).rstrip("/")
-        self.api_key = api_key or _resolve_gateway_token()
+        self._is_loopback_hub = _is_loopback_http_url(self.gateway_url)
+        self._allow_session_bearer = not self._is_loopback_hub and api_key != ""
+        self.api_key = _resolve_gateway_key(self.gateway_url, api_key)
+        self._hub_token = ""
         self._timeout = timeout
         self._connected = False
         self._request_id = 0
         # MCP StreamableHTTP session. The server issues an Mcp-Session-Id on `initialize`
         # and rejects every later call without it ("400 Bad Request: Missing session ID").
         self._session_id: str = ""
+
+    def _effective_hub_token(self) -> str:
+        """Return the local aw-hub token when targeting a loopback HTTP hub without an API key."""
+        if not self._is_loopback_hub or self.api_key:
+            return ""
+        tok = _read_aw_hub_token()
+        if tok:
+            self._hub_token = tok
+        return self._hub_token
+
+    def _has_auth(self) -> bool:
+        return bool(self.api_key or self._effective_hub_token())
 
     def _next_id(self) -> int:
         """Generate next JSON-RPC request ID."""
@@ -131,6 +188,10 @@ class GatewayMCPClient:
         }
         if self.api_key:
             h["Authorization"] = f"Bearer {self.api_key}"
+        else:
+            hub_tok = self._effective_hub_token()
+            if hub_tok:
+                h["X-Aw-Hub-Token"] = hub_tok
         if self._session_id:
             h["Mcp-Session-Id"] = self._session_id
         return h
@@ -171,11 +232,20 @@ class GatewayMCPClient:
                     # this the ONLY way to pick up a fresh token is a restart -- and the
                     # watchdog's restart is exactly what turned one stale token into a
                     # kill loop (see _resolve_gateway_token).
-                    fresh = _read_session_bearer()
-                    if fresh and fresh != self.api_key:
-                        logger.info("MCP initialize 401 - retrying with the re-minted session bearer")
-                        self.api_key = fresh
-                        return await self._ensure_session()
+                    if self._is_loopback_hub and not self.api_key:
+                        prev_hub = self._hub_token
+                        fresh_hub = _read_aw_hub_token()
+                        if fresh_hub and fresh_hub != prev_hub:
+                            self._hub_token = fresh_hub
+                            return await self._ensure_session()
+                    if self._allow_session_bearer:
+                        fresh = _read_session_bearer()
+                        if fresh and fresh != self.api_key:
+                            logger.info(
+                                "MCP initialize 401 - retrying with the re-minted session bearer"
+                            )
+                            self.api_key = fresh
+                            return await self._ensure_session()
                     logger.warning(
                         "MCP initialize failed (401): %s -- the gateway rejected this "
                         "credential. Re-mint with: python AitherOS/dev/tools/mint_session_bearer.py",
@@ -245,7 +315,7 @@ class GatewayMCPClient:
         Returns False on ANY failure — unreachable, auth, malformed, JSON-RPC error — so
         callers get a fail-closed liveness answer rather than an exception to forget.
         """
-        if not self.api_key:
+        if not self._has_auth():
             return False
         if not await self._ensure_session():
             return False
@@ -271,8 +341,8 @@ class GatewayMCPClient:
         Returns list of tool dicts with name, description, parameters.
         Filters by caller's tier and RBAC.
         """
-        if not self.api_key:
-            logger.error("Cannot list tools: no API key configured")
+        if not self._has_auth():
+            logger.error("Cannot list tools: no API key or aw-hub token configured")
             return []
         if not await self._ensure_session():
             return []
@@ -368,7 +438,7 @@ class GatewayMCPClient:
         Returns:
             Result dict from MCP response (may contain error)
         """
-        if not self.api_key:
+        if not self._has_auth():
             return {"error": "no_api_key", "message": "API key not configured"}
         # Same StreamableHTTP rule as list_tools(): no session id -> "400 Missing session ID".
         if not await self._ensure_session():
@@ -462,12 +532,6 @@ async def create_gateway_mcp_client(
     # LOCAL gateway rejects with 401 while the device-flow bearer in
     # ~/.aither/session-bearer answers 200. _ensure_session retries once with the file
     # on a 401 for exactly that case; this covers the case where there is no key at all.
-    key = api_key or _resolve_gateway_token()
-
-    if not key:
-        logger.debug("Gateway MCP: no API key configured (not an error)")
-        return None
-
     # Resolve gateway URL
     url = (
         gateway_url
@@ -475,6 +539,13 @@ async def create_gateway_mcp_client(
         or os.getenv("AITHER_GATEWAY_URL", "")
         or "https://mcp.aitherium.com"
     )
+
+    key = _resolve_gateway_key(url, api_key)
+    hub_tok = _read_aw_hub_token() if (not key and _is_loopback_http_url(url)) else ""
+
+    if not key and not hub_tok:
+        logger.debug("Gateway MCP: no API key configured (not an error)")
+        return None
 
     try:
         client = GatewayMCPClient(gateway_url=url, api_key=key)

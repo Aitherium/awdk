@@ -55,6 +55,7 @@ public class HolderService extends Service {
     private PowerManager.WakeLock wake;
     private WifiManager.WifiLock wifi;
     private boolean charging, onWifi, pageReady, lending, pairing;
+    private long activeNetworkHandle = -1L;
     private long lastNote;
 
     private final BroadcastReceiver battery = new BroadcastReceiver() {
@@ -67,18 +68,45 @@ public class HolderService extends Service {
 
     private final ConnectivityManager.NetworkCallback net = new ConnectivityManager.NetworkCallback() {
         @Override
+        public void onAvailable(Network n) {
+            long handle = n == null ? -1L : n.getNetworkHandle();
+            main.post(() -> onNetworkChanged(handle, true));
+        }
+
+        @Override
         public void onCapabilitiesChanged(Network n, NetworkCapabilities caps) {
-            onWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
-            main.post(HolderService.this::evaluate);
+            long handle = n == null ? -1L : n.getNetworkHandle();
+            boolean wifiNow = caps != null && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET));
+            main.post(() -> {
+                onWifi = wifiNow;
+                onNetworkChanged(handle, false);
+            });
         }
 
         @Override
         public void onLost(Network n) {
             onWifi = false;
-            main.post(HolderService.this::evaluate);
+            main.post(() -> {
+                activeNetworkHandle = -1L;
+                evaluate();
+            });
         }
     };
+
+    private void onNetworkChanged(long handle, boolean availableEvent) {
+        boolean switched = handle != -1L && handle != activeNetworkHandle;
+        if (switched) activeNetworkHandle = handle;
+        // Retry pending pairing automatically when network returns after an offline boot
+        if (pageReady && !cfg.paired() && !cfg.pendingCode().isEmpty() && !pairing) {
+            pair(cfg.pubkey());
+        }
+        evaluate();
+        // Force holder.js WebSocket reconnect when the default network switches (Wi-Fi <-> Tailscale/cell)
+        if ((switched || availableEvent) && lending && pageReady) {
+            js("kvStop(); kvStart();");
+        }
+    }
 
     @Override
     public void onCreate() {
@@ -100,8 +128,21 @@ public class HolderService extends Service {
         WifiManager wm = getApplicationContext().getSystemService(WifiManager.class);
         wifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "aither:kvholder");
         wifi.setReferenceCounted(false);
-        registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(net);
+        Intent sticky = registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        if (sticky != null) {
+            charging = sticky.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+        }
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        if (cm != null) {
+            Network active = cm.getActiveNetwork();
+            if (active != null) {
+                activeNetworkHandle = active.getNetworkHandle();
+                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                onWifi = caps != null && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                        || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET));
+            }
+            cm.registerDefaultNetworkCallback(net);
+        }
         startPage();
     }
 
@@ -260,6 +301,7 @@ public class HolderService extends Service {
         pairing = true;
         new Thread(() -> {
             String result;
+            HttpURLConnection c = null;
             try {
                 JSONObject body = new JSONObject()
                         .put("code", code)
@@ -271,7 +313,7 @@ public class HolderService extends Service {
                         .put("cpu_count", Runtime.getRuntime().availableProcessors())
                         .put("capabilities", new org.json.JSONArray().put("kvholder"));
                 URL u = new URL(cfg.identity() + "/v1/nodes/pairing/confirm");
-                HttpURLConnection c = (HttpURLConnection) u.openConnection();
+                c = (HttpURLConnection) u.openConnection();
                 c.setRequestMethod("POST");
                 c.setConnectTimeout(20000);
                 c.setReadTimeout(60000);
@@ -298,6 +340,8 @@ public class HolderService extends Service {
                 }
             } catch (Exception e) {
                 result = "pairing failed: " + e.getClass().getSimpleName();
+            } finally {
+                if (c != null) c.disconnect();
             }
             final String r = result;
             main.post(() -> {

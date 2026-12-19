@@ -62,7 +62,59 @@ _LICENSE_PUBLIC_KEY_HEX = (
 # Earlier signing roots, still TRUSTED for verification so that every license
 # issued under them keeps working. Rotation is additive: a root moves here when a
 # new one replaces it for signing, and is never removed (a pinned test enforces it).
-# 1a468a33...: the first root (2026); its private half was lost, nothing new is signed.
+# ML-DSA-65 (FIPS 204) post-quantum public keys (PEM) trusted for hybrid
+# `ed25519+mldsa65` license envelopes. Populate with the published Aitherium
+# ML-DSA-65 root(s) when rotated in; ``AITHER_LICENSE_MLDSA_PUBLIC_KEY``
+# overrides for self-hosted/sovereign roots and tests.
+TRUSTED_LICENSE_MLDSA65_PUBLIC_KEYS_PEM: tuple[str, ...] = (
+    # 2026-12-08 production FIPS 204 ML-DSA-65 root (sha256:05bccb066b21ba35)
+    """-----BEGIN PUBLIC KEY-----
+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
+Fj4NcNst
+-----END PUBLIC KEY-----""",
+)
+
+HYBRID_ALG_MLDSA65 = "ed25519+mldsa65"
 _LEGACY_LICENSE_PUBLIC_KEYS_HEX: tuple[str, ...] = (
     "1a468a332d6cfc5378edf7083b6d845bcfdf141fbce28e6dbe521dd6b84e233f",
 )
@@ -162,6 +214,8 @@ class License:
     issued_at: float = 0.0
     expires_at: float = 0.0  # 0 == perpetual
     source: str = "default"  # default|env|file|internal|unverified
+    alg: str = "ed25519"
+    pq_verified: bool = False
 
     @property
     def is_expired(self) -> bool:
@@ -234,11 +288,102 @@ def _verify_signature(payload: bytes, signature_hex: str) -> bool:
     return False
 
 
-def _license_from_envelope(envelope: dict[str, Any], source: str) -> License | None:
-    """Build a verified License from a signed ``{payload, signature}`` envelope.
+def trusted_mldsa_public_keys() -> list[str]:
+    """Return trusted ML-DSA-65 (FIPS 204) PEM public keys.
 
-    The envelope is ``{"payload": <b64 json>, "signature": <hex ed25519>}``.
-    Returns None (caller falls back to COMMUNITY) when verification fails.
+    ``AITHER_LICENSE_MLDSA_PUBLIC_KEY`` (a PEM string, or path to a PEM file)
+    replaces :data:`TRUSTED_LICENSE_MLDSA65_PUBLIC_KEYS_PEM` for sovereign
+    roots and tests.
+    """
+    raw = os.environ.get("AITHER_LICENSE_MLDSA_PUBLIC_KEY", "").strip()
+    if raw:
+        if "BEGIN PUBLIC KEY" in raw:
+            return [raw]
+        p = Path(raw).expanduser()
+        if p.is_file():
+            return [p.read_text(encoding="utf-8")]
+        return []
+    return [k.strip() for k in TRUSTED_LICENSE_MLDSA65_PUBLIC_KEYS_PEM if k.strip()]
+
+
+def _verify_mldsa65_signature(payload: bytes, signature_hex: str) -> bool:
+    """Verify a FIPS 204 ML-DSA-65 signature (cryptography 50+ native, OpenSSL 3.5+ fallback).
+
+    Fail-closed: returns False on missing backend, malformed hex, missing trusted
+    root, or invalid signature.
+    """
+    import shutil
+    import subprocess
+    import tempfile
+
+    keys = trusted_mldsa_public_keys()
+    if not keys:
+        return False
+    try:
+        sig_bytes = bytes.fromhex(signature_hex)
+    except (TypeError, ValueError):
+        return False
+    if not sig_bytes:
+        return False
+
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+        from cryptography.hazmat.primitives.serialization import load_pem_public_key
+
+        used_native = False
+        for pub_pem in keys:
+            try:
+                pk = load_pem_public_key(pub_pem.encode("utf-8"))
+                if isinstance(pk, MLDSA65PublicKey):
+                    used_native = True
+                    pk.verify(sig_bytes, payload)
+                    return True
+            except InvalidSignature:
+                used_native = True
+                continue
+            except Exception:
+                continue
+        if used_native:
+            return False
+    except ImportError:
+        pass
+
+    openssl = shutil.which("openssl")
+    if not openssl:
+        return False
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        msg_path = tmp / "msg.bin"
+        sig_path = tmp / "sig.bin"
+        msg_path.write_bytes(payload)
+        sig_path.write_bytes(sig_bytes)
+        for idx, pub_pem in enumerate(keys):
+            pub_path = tmp / f"pub_{idx}.pem"
+            pub_path.write_text(pub_pem, encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    openssl, "pkeyutl", "-verify",
+                    "-pubin", "-inkey", str(pub_path),
+                    "-rawin", "-in", str(msg_path),
+                    "-sigfile", str(sig_path),
+                ],
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+            )
+            if proc.returncode == 0:
+                return True
+    return False
+
+
+def _license_from_envelope(envelope: dict[str, Any], source: str) -> License | None:
+    """Build a verified License from a signed envelope.
+
+    Supports both legacy Ed25519 envelopes ``{"payload": <b64>, "signature": <hex>}``
+    and hybrid post-quantum envelopes ``{"payload": <b64>, "signature": <hex>,
+    "signature_mldsa": <hex>, "alg": "ed25519+mldsa65"}``. When ``signature_mldsa``
+    is present or ``alg`` declares ML-DSA, BOTH signatures must verify (fail-closed).
     """
     try:
         payload_b64 = envelope["payload"]
@@ -246,6 +391,10 @@ def _license_from_envelope(envelope: dict[str, Any], source: str) -> License | N
     except (KeyError, TypeError):
         logger.warning("License envelope missing payload/signature — ignoring.")
         return None
+
+    alg = str(envelope.get("alg") or "ed25519").strip().lower()
+    sig_mldsa = envelope.get("signature_mldsa")
+    require_pq = bool(sig_mldsa) or ("mldsa" in alg)
 
     payload_bytes = base64.b64decode(payload_b64)
     if not _verify_signature(payload_bytes, signature):
@@ -262,6 +411,16 @@ def _license_from_envelope(envelope: dict[str, Any], source: str) -> License | N
                 source,
             )
         return None
+
+    pq_verified = False
+    if require_pq:
+        if not isinstance(sig_mldsa, str) or not sig_mldsa.strip():
+            logger.warning("Hybrid PQ license missing signature_mldsa (source=%s) — rejecting.", source)
+            return None
+        if not _verify_mldsa65_signature(payload_bytes, sig_mldsa):
+            logger.warning("Hybrid ML-DSA-65 signature INVALID (source=%s) — rejecting.", source)
+            return None
+        pq_verified = True
 
     data = json.loads(payload_bytes.decode("utf-8"))
     try:
@@ -288,6 +447,8 @@ def _license_from_envelope(envelope: dict[str, Any], source: str) -> License | N
         issued_at=float(data.get("issued_at", 0) or 0),
         expires_at=float(data.get("expires_at", 0) or 0),
         source=source,
+        alg=HYBRID_ALG_MLDSA65 if pq_verified else "ed25519",
+        pq_verified=pq_verified,
     )
     if lic.is_expired:
         logger.warning("License EXPIRED (source=%s) — falling back to free tier.", source)

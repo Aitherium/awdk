@@ -50,7 +50,7 @@ DEFAULT_PERSONA_PLUGIN_NAME = "aither-persona"
 DEFAULT_PRE_TOOL_MATCHER = "run_command|edit_file|write_file|call_mcp_tool"
 DEFAULT_POST_TOOL_MATCHER = "run_command|edit_file|write_file"
 VALID_HOOK_EVENTS = frozenset(
-    {"SessionStart", "PreInvocation", "PostInvocation", "PreToolUse", "PostToolUse", "Stop"}
+    {"SessionStart", "PreInvocation", "PostInvocation", "PreToolUse", "PostToolUse", "Notification", "Stop"}
 )
 GROUPED_HOOK_EVENTS = frozenset({"PreToolUse", "PostToolUse"})
 
@@ -223,6 +223,9 @@ def build_hooks_config(
             ],
             "PostInvocation": [
                 {"type": "command", "command": cmd("PostInvocation"), "timeout": 10}
+            ],
+            "Notification": [
+                {"type": "command", "command": cmd("Notification"), "timeout": 10}
             ],
             "Stop": [
                 {"type": "command", "command": cmd("Stop"), "timeout": 20}
@@ -957,6 +960,10 @@ def configure_local_antigravity(
     env_vars = {
         "GOOGLE_GEMINI_BASE_URL": base,
         "GEMINI_API_KEY": "local-aither",
+        "AGY_LLM_GATEWAY_URL": base,
+        "AGY_LLM_GATEWAY_API_KEY": "local-aither",
+        "AGY_LLM_GATEWAY_WIRE_PROTOCOL": "openai",
+        "AGY_LLM_GATEWAY_MODELS": "aither-fusion,aither-fusion-max,aitherzeal-35b,bonsai2.5-27b,deepseek-flash,bonsai-4b",
         "ANTHROPIC_BASE_URL": f"{base}/anthropic",
         "ANTHROPIC_AUTH_TOKEN": "local-aither",
         "ANTHROPIC_MODEL": model,
@@ -1056,6 +1063,23 @@ def add_parsers(ag_sub: Any) -> None:
     loc.add_argument("--no-start", action="store_true", help="Write config without starting the bridge daemon")
     loc.add_argument("--dry-run", action="store_true")
     loc.add_argument("--json", dest="json_output", action="store_true")
+
+    tri = ag_sub.add_parser(
+        "triage",
+        help="Triage, retitle, and auto-archive clean automated Antigravity sessions via ConversationService",
+    )
+    tri.add_argument("--hours", type=float, default=48.0, help="Lookback window in hours (default 48)")
+    tri.add_argument("--limit", type=int, default=80, help="Maximum recent conversations to inspect")
+    tri.add_argument("--apply", action="store_true", help="Apply renames and archives (default is dry-run)")
+    tri.add_argument("--no-archive", action="store_true", help="Only retitle; do not archive clean sessions")
+    tri.add_argument("--no-retitle", action="store_true", help="Do not rename titles")
+    tri.add_argument(
+        "--auto-archive",
+        choices=("on", "off", "status"),
+        default="",
+        help="Configure automatic Stop-hook archiving for clean automated sessions",
+    )
+    tri.add_argument("--json", dest="json_output", action="store_true")
 
 
 def cmd_antigravity(args: Any) -> int:
@@ -1174,7 +1198,53 @@ def cmd_antigravity(args: Any) -> int:
                 print("antigravity doctor: CLEAN")
         return rep.exit_code
 
-    print("usage: adk antigravity {setup|doctor}", file=sys.stderr)
+    if sub == "triage":
+        from adk.harnesses import antigravity_conversations as ac
+
+        toggle = getattr(args, "auto_archive", "")
+        if toggle:
+            if toggle == "status":
+                settings = ac.load_triage_settings()
+            else:
+                settings = ac.save_triage_settings({"auto_archive_clean": toggle == "on"})
+            if getattr(args, "json_output", False):
+                print(json.dumps({"ok": True, "path": str(ac.triage_settings_path()), **settings}, indent=2))
+            else:
+                state_str = "ON" if settings["auto_archive_clean"] else "OFF"
+                print(
+                    f"Antigravity auto-archive (clean automated sessions): {state_str} "
+                    f"(retitle={'ON' if settings['retitle_automated'] else 'OFF'}, "
+                    f"path={ac.triage_settings_path()})"
+                )
+            return 0
+
+        res = ac.triage_conversations(
+            hours=float(getattr(args, "hours", 48.0)),
+            limit=int(getattr(args, "limit", 80)),
+            apply=bool(getattr(args, "apply", False)),
+            archive_clean=not bool(getattr(args, "no_archive", False)),
+            retitle=not bool(getattr(args, "no_retitle", False)),
+        )
+        if getattr(args, "json_output", False):
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("ok") else 1
+        if not res.get("ok"):
+            print(f"antigravity triage error: {res.get('error')}", file=sys.stderr)
+            return 1
+        mode_lbl = "APPLIED" if res["apply"] else "DRY-RUN"
+        print(
+            f"[{mode_lbl}] scanned={res['scanned']} unarchived={res['unarchived_examined']} "
+            f"automated={res['automated_count']} archived={res['archived_count']} "
+            f"retitled={res['retitled_count']} action_needed={res['action_needed_count']}"
+        )
+        for d in res["decisions"]:
+            if not d["is_automated"]:
+                continue
+            act = "ARCHIVE" if d["should_archive"] else ("KEEP(action)" if d["verdict"] in ("fail", "action_needed") else "KEEP")
+            print(f"  {d['conversation_id'][:8]} [{d['verdict']:13s} -> {act:12s}] {d['proposed_title']}")
+        return 0
+
+    print("usage: adk antigravity {setup|doctor|local|triage}", file=sys.stderr)
     return 2
 
 

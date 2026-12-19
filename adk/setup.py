@@ -63,6 +63,9 @@ class SystemInfo:
     python_version: str = ""
     ram_gb: float = 0.0
     gpu: GPUInfo = field(default_factory=GPUInfo)
+    awzeal_installed: bool = False
+    awzeal_running: bool = False
+    awzeal_models: list[str] = field(default_factory=list)
     llamacpp_installed: bool = False
     llamacpp_running: bool = False
     llamacpp_models: list[str] = field(default_factory=list)
@@ -70,7 +73,7 @@ class SystemInfo:
     docker_installed: bool = False
     profile: str = "cpu_only"
     # Which inference backend is active (detected at setup time)
-    active_backend: str = ""  # "vllm", "llamacpp", "openai", ""
+    active_backend: str = ""  # "awzeal", "vllm", "llamacpp", "openai", ""
 
 
 @dataclass
@@ -78,9 +81,10 @@ class SetupReport:
     """Result of a full_setup() call."""
     system: SystemInfo = field(default_factory=SystemInfo)
     profile: str = "cpu_only"
+    awzeal_ready: bool = False
     llamacpp_ready: bool = False
     vllm_ready: bool = False
-    backend: str = ""  # "vllm", "llamacpp", "openai"
+    backend: str = ""  # "awzeal", "vllm", "llamacpp", "openai"
     models_pulled: list[str] = field(default_factory=list)
     models_available: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
@@ -240,6 +244,37 @@ async def _detect_ram() -> float:
             except ValueError:
                 pass
     return 0.0
+
+
+async def _check_awzeal() -> tuple[bool, bool, list[str]]:
+    """Check awzeal (AWZ) runtime: (installed, running, served model ids).
+
+    Installed = ``awzeal`` / ``awzeal-server`` binary on PATH or under ``~/.aither/awzeal``.
+    Running = live ``/health`` or ``/v1/models`` answer on the flagship AWZ ports
+    (:8126 5090 AitherZeal-35B v2, :8124 Spark, :8098 Bonsai 2.5).
+    """
+    installed = (
+        shutil.which("awzeal") is not None
+        or shutil.which("awzeal-server") is not None
+        or any((Path.home() / ".aither" / "awzeal").glob("**/awzeal*"))
+    )
+    models: list[str] = []
+    running = False
+    for port in (8126, 8124, 8098):
+        try:
+            async with httpx.AsyncClient(timeout=1.5) as client:
+                r = await client.get(f"http://127.0.0.1:{port}/v1/models")
+                if r.status_code == 200:
+                    running = True
+                    installed = True
+                    data = r.json()
+                    for item in (data.get("data") or []):
+                        mid = item.get("id")
+                        if mid and mid not in models:
+                            models.append(str(mid))
+        except Exception:
+            continue
+    return installed, running, models
 
 
 async def _check_llamacpp() -> tuple[bool, bool, list[str]]:
@@ -596,13 +631,15 @@ class AgentSetup:
         Also queries the llmfit sidecar for cross-validated hardware data
         (it reads CUDA/Metal/ROCm directly and often has better VRAM numbers).
         """
-        gpu, ram, llamacpp_check, vllm_info, docker = await asyncio.gather(
+        gpu, ram, awzeal_check, llamacpp_check, vllm_info, docker = await asyncio.gather(
             _detect_gpu(),
             _detect_ram(),
+            _check_awzeal(),
             _check_llamacpp(),
             _check_vllm(),
             _check_docker(),
         )
+        awzeal_installed, awzeal_running, awzeal_models = awzeal_check
         llamacpp_installed, llamacpp_running, llamacpp_models = llamacpp_check
 
         # ── Cross-validate GPU data with llmfit if available ──────────────
@@ -640,9 +677,11 @@ class AgentSetup:
                     gpu.vendor = "amd"
                 gpu.count = max(gpu.count, llmfit_hw.get("gpu_count", 0))
 
-        # Determine active backend — vLLM takes priority (it's holding GPU memory)
+        # Determine active backend — awzeal (AWZ) is the default flagship local runtime
         active_backend = ""
-        if vllm_info.running:
+        if awzeal_running:
+            active_backend = "awzeal"
+        elif vllm_info.running:
             active_backend = "vllm"
         elif llamacpp_running:
             active_backend = "llamacpp"
@@ -654,6 +693,9 @@ class AgentSetup:
             python_version=platform.python_version(),
             ram_gb=round(ram, 1),
             gpu=gpu,
+            awzeal_installed=awzeal_installed,
+            awzeal_running=awzeal_running,
+            awzeal_models=awzeal_models,
             llamacpp_installed=llamacpp_installed,
             llamacpp_running=llamacpp_running,
             llamacpp_models=llamacpp_models,

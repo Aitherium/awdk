@@ -114,3 +114,107 @@ def test_the_relay_probe_is_cached_and_a_refusal_is_false(monkeypatch):
     assert len(calls) == 1
     assert daemon._relay_reachable("http://y", now=1010.0) is False   # its own probe
     assert len(calls) == 2
+
+
+def test_resolve_default_harness_picks_startable_when_claude_missing():
+    from adk.harnesses.daemon import resolve_default_harness
+
+    allow_all = lambda r: True  # noqa: E731
+    # Omitted harness (default "claude" not installed) resolves to startable relay
+    hid, err = resolve_default_harness(
+        "claude", explicit=False, rows=ROWS, may_drive=allow_all,
+        relay_ok=lambda h: h == "awdk",
+    )
+    assert err == "" and hid == "awdk"
+
+    # Defers `group` when a local single-agent harness is also startable
+    rows_group_first = [
+        {"id": "group", "label": "Group", "transport": RELAY, "installed": True},
+        {"id": "aither", "label": "Aither", "transport": RELAY, "installed": True},
+        {"id": "antigravity", "label": "Google Antigravity", "transport": CLI, "installed": True},
+    ]
+    hid, err = resolve_default_harness(
+        "claude", explicit=False, rows=rows_group_first, may_drive=allow_all,
+        relay_ok=lambda h: True,
+    )
+    assert err == "" and hid == "aither"
+
+    # NEVER auto-route omitted/auto requests into non-local harnesses (antigravity/claude)
+    rows_non_local_only = [
+        {"id": "antigravity", "label": "Google Antigravity", "transport": CLI, "installed": True},
+        {"id": "claude", "label": "Claude Code", "transport": CLI, "installed": True},
+    ]
+    hid, err = resolve_default_harness(
+        "claude", explicit=False, rows=rows_non_local_only, may_drive=allow_all,
+        relay_ok=lambda h: False,
+    )
+    assert hid == "" and "refusing to auto-route into non-local" in err
+
+    # Explicit harness requests are honored unchanged
+    hid, err = resolve_default_harness(
+        "claude", explicit=True, rows=ROWS, may_drive=allow_all,
+        relay_ok=lambda h: False,
+    )
+    assert err == "" and hid == "claude"
+
+    # When nothing is startable, returns a clear error instead of a dead default
+    no_paid = lambda r: not r.get("requires_entitlement")  # noqa: E731
+    hid, err = resolve_default_harness(
+        "claude", explicit=False, rows=ROWS, may_drive=no_paid,
+        relay_ok=lambda h: False,
+    )
+    assert hid == "" and "no startable harness" in err
+
+
+def test_post_sessions_omitted_harness_resolves_and_handles_unstartable_or_ro_fs(client, monkeypatch):
+    import adk.harnesses.daemon as daemon
+    from adk.harnesses import session as session_mod
+    from adk.harnesses.manager import SessionManager
+
+    monkeypatch.setattr(session_mod.HarnessSession, "start", lambda self: None)
+
+    # 1. Exact awrise --executor session body (no `harness` key) resolves to startable `awdk`
+    r = client.post(
+        "/sessions",
+        json={"cwd": "", "permission_mode": "default"},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["harness"] == "awdk"
+
+    # 2. No startable harness -> crisp 400 JSON error (never 500)
+    monkeypatch.setattr(daemon, "_relay_reachable", lambda base, now=None: False)
+    only_uninstalled = staticmethod(lambda with_version=False: [
+        {"id": "claude", "label": "Claude Code", "transport": CLI, "installed": False},
+        {"id": "aither", "label": "Aither", "transport": RELAY, "installed": True},
+    ])
+    monkeypatch.setattr(SessionManager, "harnesses", only_uninstalled)
+    r_none = client.post(
+        "/sessions",
+        json={"cwd": "", "permission_mode": "default"},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert r_none.status_code == 400, r_none.text
+    assert "no startable harness" in r_none.json()["detail"]
+
+    # 3. Read-only session storage OSError -> crisp 503 JSON error (never opaque 500)
+    monkeypatch.setattr(
+        SessionManager,
+        "harnesses",
+        staticmethod(lambda with_version=False: [
+            {"id": "awdk", "label": "awdk", "transport": RELAY, "installed": True},
+        ]),
+    )
+    monkeypatch.setattr(daemon, "_relay_reachable", lambda base, now=None: True)
+
+    def ro_create(self, config, **kw):
+        raise OSError(30, "Read-only file system", "/root/.aither/harness-sessions")
+
+    monkeypatch.setattr(SessionManager, "create", ro_create)
+    r_ro = client.post(
+        "/sessions",
+        json={"cwd": "", "permission_mode": "default"},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert r_ro.status_code == 503, r_ro.text
+    assert "session storage unavailable" in r_ro.json()["detail"]

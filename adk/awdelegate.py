@@ -112,9 +112,9 @@ DEFAULTS: Dict[str, Any] = {
     # in 44.7s, but its brief contradicted itself and invented reason strings.
     # "deepseek-v4-flash-pool" is DeepSeek-V4 on the DGX Spark pool, fully local at
     # ~2 min per brief (p95 153 s measured 2026-11-11, hence the 240 s timeout);
-    # bonsai2-27b on the 5090 is the second link; "none" ships the driver's own draft.
+    # aitherzeal-35b on the 5090 is the second link; "none" ships the driver's own draft.
     # No paid cloud link: the DeepSeek API and OpenRouter routes were removed 2026-11-12.
-    "synth_model": ["deepseek-v4-flash-pool", "bonsai2-27b"],
+    "synth_model": ["deepseek-v4-flash-pool", "aitherzeal-35b"],
     "synth_chars": 120000,
     "synth_timeout_s": 240,
     "daemon_port": 9001,
@@ -612,7 +612,14 @@ def _spine_tls() -> Any:
 
 def chat(cfg: Dict[str, Any], model: str, messages: List[Dict[str, Any]],
          tools: Optional[List[Dict[str, Any]]], max_tokens: int, timeout: float) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    scheme, host, port = spine_address(str(cfg["spine"]))
+    try:
+        from adk.llm.base import normalize_system_messages
+        messages = normalize_system_messages(messages)
+    except ImportError:
+        pass
+    raw_spine = str(cfg["spine"])
+    explicit_http = raw_spine.strip().lower().startswith("http://")
+    scheme, host, port = spine_address(raw_spine)
     body: Dict[str, Any] = {"model": model, "messages": messages, "max_tokens": max_tokens,
                             "temperature": 0.2, "stream": False}
     md = cfg.get("scheduler_metadata")
@@ -622,19 +629,42 @@ def chat(cfg: Dict[str, Any], model: str, messages: List[Dict[str, Any]],
         body["tools"] = tools
         body["tool_choice"] = "auto"
     raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    try:
-        if scheme == "https":
+    from adk._router_probe import is_loopback_host, should_retry_alternate_scheme
+
+    def _send_once(use_scheme: str) -> tuple[Any, bytes]:
+        if use_scheme == "https":
             conn: Any = http.client.HTTPSConnection(
                 host, port, timeout=timeout, context=_spine_tls())
         else:
             conn = http.client.HTTPConnection(host, port, timeout=timeout)
-        conn.request("POST", "/v1/chat/completions", body=raw,
-                     headers={"Content-Type": "application/json", "x-aither-caller": "awdelegate"})
-        resp = conn.getresponse()
-        data = resp.read()
-        conn.close()
+        try:
+            conn.request("POST", "/v1/chat/completions", body=raw,
+                         headers={"Content-Type": "application/json", "x-aither-caller": "awdelegate"})
+            r = conn.getresponse()
+            return r, r.read()
+        finally:
+            conn.close()
+
+    target_url = f"{scheme}://{host}:{port}"
+    try:
+        resp, data = _send_once(scheme)
+    except DriverError:
+        if scheme == "https" and (explicit_http or is_loopback_host(target_url)):
+            try:
+                resp, data = _send_once("http")
+            except (OSError, http.client.HTTPException) as alt_exc:
+                raise DriverError("%s: %s" % (type(alt_exc).__name__, str(alt_exc)[:160]))
+        else:
+            raise
     except (OSError, http.client.HTTPException) as exc:
-        raise DriverError("%s: %s" % (type(exc).__name__, str(exc)[:160]))
+        if should_retry_alternate_scheme(target_url, exc):
+            alt_scheme = "http" if scheme == "https" else "https"
+            try:
+                resp, data = _send_once(alt_scheme)
+            except (OSError, http.client.HTTPException, DriverError) as alt_exc:
+                raise DriverError("%s: %s" % (type(alt_exc).__name__, str(alt_exc)[:160]))
+        else:
+            raise DriverError("%s: %s" % (type(exc).__name__, str(exc)[:160]))
     if resp.status != 200:
         raise DriverError("HTTP %d: %s" % (resp.status, data[:240].decode("utf-8", "replace")))
     try:
@@ -1243,7 +1273,7 @@ def research(args: Dict[str, Any], progress=None, cancelled=None,
                        steps=run["steps"] + second["steps"], models=models, turns=run["turns"] + second["turns"],
                        seconds=round(run["seconds"] + second["seconds"], 1),
                        tool_chars=run["tool_chars"] + second["tool_chars"],
-                       messages=run["messages"] + [{"role": "system", "content": "--- gap pass ---"}] +
+                       messages=run["messages"] + [{"role": "user", "content": "--- gap pass ---"}] +
                        second["messages"],
                        driver_notes=run["driver_notes"] + ["gaps closed by %s in %d calls" % (synth, len(
                            second["steps"]))] + second["driver_notes"])

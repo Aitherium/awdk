@@ -21,15 +21,78 @@ never fabricate agents. The local + a2a-fleet sources still work.
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import json
 import os
+import socket
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
 from adk.config import load_saved_config
+
+
+_TAILNET_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+
+
+def is_tailnet_ip(host: str) -> bool:
+    """Return True if *host* is an IPv4 address in the Tailnet/CGNAT range (100.64.0.0/10)."""
+    try:
+        addr = ipaddress.ip_address((host or "").strip())
+        return isinstance(addr, ipaddress.IPv4Address) and addr in _TAILNET_NETWORK
+    except ValueError:
+        return False
+
+
+def is_ephemeral_tunnel_url(url: str) -> bool:
+    """Return True if *url* points at an ephemeral Cloudflare quick-tunnel (*.trycloudflare.com)."""
+    try:
+        host = (urlparse((url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return False
+    return host.endswith(".trycloudflare.com")
+
+
+def detect_tailnet_overlay_ip() -> str:
+    """Return this node's live Tailnet IPv4 (100.64.0.0/10), or '' if not on Tailnet.
+
+    Checks ``AITHER_MESH_OVERLAY_IP`` first, then queries ``adk.mesh_lend.serving_overlay()``.
+    Never raises.
+    """
+    env_ip = os.environ.get("AITHER_MESH_OVERLAY_IP", "").strip()
+    if env_ip and is_tailnet_ip(env_ip):
+        return env_ip
+    try:
+        from adk import mesh_lend
+
+        ov = mesh_lend.serving_overlay()
+        if isinstance(ov, dict) and ov.get("joined"):
+            cand = str(ov.get("tailnet_ip") or "").strip()
+            if is_tailnet_ip(cand):
+                return cand
+            for ip in ov.get("tailnet_ips") or []:
+                s = str(ip).strip()
+                if is_tailnet_ip(s):
+                    return s
+    except Exception:  # noqa: BLE001 — best-effort overlay detection
+        pass
+    return ""
+
+
+def _tunnel_dns_resolves(url: str) -> bool:
+    """Fast DNS check for an ephemeral tunnel URL. Returns False if host does not resolve."""
+    try:
+        host = (urlparse((url or "").strip()).hostname or "").strip()
+        if not host:
+            return False
+        socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        return True
+    except OSError:
+        return False
 
 
 #: Every chat protocol `adk chat` can speak; anything else in agents.json is ignored.
@@ -153,6 +216,16 @@ def _load_local_agents() -> list[AgentRef]:
     return out
 
 
+def _discovery_timeout() -> httpx.Timeout:
+    """Bounded timeout for cloud mesh discovery (defaults to 3.0s total, 2.0s connect)."""
+    raw = os.getenv("ADK_MESH_DISCOVERY_TIMEOUT_S", "3.0").strip()
+    try:
+        total = max(0.5, min(float(raw), 30.0))
+    except ValueError:
+        total = 3.0
+    return httpx.Timeout(total, connect=min(2.0, total))
+
+
 async def _fetch_registry(warnings: list[str]) -> list[AgentRef]:
     """Cloud agent registry (owner-auth). Fail-closed: no token -> skip + warn."""
     token = _owner_token()
@@ -168,7 +241,7 @@ async def _fetch_registry(warnings: list[str]) -> list[AgentRef]:
     if tid:
         headers["X-Tenant-ID"] = tid
     try:
-        async with httpx.AsyncClient(timeout=15) as c:
+        async with httpx.AsyncClient(timeout=_discovery_timeout()) as c:
             r = await c.get(url, headers=headers)
         if r.status_code in (401, 402, 403):
             warnings.append(f"Cloud registry auth/entitlement error ({r.status_code}).")
@@ -185,14 +258,21 @@ async def _fetch_registry(warnings: list[str]) -> list[AgentRef]:
             continue
         caps = e.get("capabilities", "")
         caps_list = caps.split(",") if isinstance(caps, str) else list(caps or [])
+        invoke_url = str(e.get("invoke_url", e.get("url", "")))
+        status = str(e.get("status", "registered"))
+        if is_ephemeral_tunnel_url(invoke_url) and status != "unreachable":
+            resolves = await asyncio.to_thread(_tunnel_dns_resolves, invoke_url)
+            if not resolves:
+                status = "unreachable"
         out.append(AgentRef(
             name=str(e["name"]),
-            invoke_url=str(e.get("invoke_url", e.get("url", ""))),
+            invoke_url=invoke_url,
             reach=str(e.get("reach", "unknown")),
             model=str(e.get("model", "")),
             provider_hint=str(e.get("provider_hint", "")),
             capabilities=[c.strip() for c in caps_list if c.strip()],
-            status=str(e.get("status", "registered")),
+            public_key=str(e.get("public_key", "") or "").strip(),
+            status=status,
             source="registry",
         ))
     return out
@@ -204,7 +284,7 @@ async def _fetch_a2a_fleet(warnings: list[str]) -> list[AgentRef]:
     url = f"{_portal_base()}/api/genesis/a2a/fleet"
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     try:
-        async with httpx.AsyncClient(timeout=15) as c:
+        async with httpx.AsyncClient(timeout=_discovery_timeout()) as c:
             r = await c.get(url, headers=headers, params={"refresh": "false"})
         r.raise_for_status()
         body = r.json()
@@ -239,6 +319,14 @@ def _merge(*groups: list[AgentRef]) -> list[AgentRef]:
             if cur is None:
                 by_name[a.name] = a
                 continue
+            # Do not let a dead ephemeral tunnel clobber a reachable local/mesh endpoint.
+            if (
+                a.status == "unreachable"
+                and is_ephemeral_tunnel_url(a.invoke_url)
+                and cur.invoke_url
+                and cur.status != "unreachable"
+            ):
+                continue
             # fill blanks + always carry skills/public_key from whichever has them
             cur.invoke_url = a.invoke_url or cur.invoke_url
             cur.reach = a.reach if a.reach not in ("unknown", "") else cur.reach
@@ -253,19 +341,44 @@ def _merge(*groups: list[AgentRef]) -> list[AgentRef]:
     return sorted(by_name.values(), key=lambda x: x.name)
 
 
-async def discover_agents() -> tuple[list[AgentRef], list[str]]:
+async def discover_agents(*, include_remote: bool = True) -> tuple[list[AgentRef], list[str]]:
     """Discover every agent in the mesh. Returns (agents, warnings). Never raises."""
     warnings: list[str] = []
-    a2a = await _fetch_a2a_fleet(warnings)
     local = _load_local_agents()
-    registry = await _fetch_registry(warnings)
+    if not include_remote:
+        return _merge([], local, []), warnings
+    bound = float(_discovery_timeout().read or 3.0) + 0.5
+
+    async def _bounded(coro, label: str) -> list[AgentRef]:
+        try:
+            return await asyncio.wait_for(coro, timeout=bound)
+        except asyncio.TimeoutError:
+            warnings.append(f"{label} timed out after {bound:.1f}s")
+            return []
+
+    a2a, registry = await asyncio.gather(
+        _bounded(_fetch_a2a_fleet(warnings), "A2A fleet"),
+        _bounded(_fetch_registry(warnings), "Cloud registry"),
+    )
     return _merge(a2a, local, registry), warnings
 
 
-async def resolve_agent(name: str) -> AgentRef | None:
+async def resolve_agent(name: str, *, refresh: bool = False) -> AgentRef | None:
     """Resolve one agent by name (case-insensitive) for chat/invoke. None if not found."""
-    agents, _ = await discover_agents()
     lname = name.strip().lower()
+    if not lname:
+        return None
+    force_refresh = os.getenv("ADK_MESH_FORCE_REFRESH", "").strip().lower() in ("1", "true", "yes", "on")
+    if not refresh and not force_refresh:
+        local = _load_local_agents()
+        for a in local:
+            if (
+                a.name.lower() == lname
+                and a.status.lower() == "online"
+                and a.invoke_url.startswith(("http://", "https://"))
+            ):
+                return a
+    agents, _ = await discover_agents()
     for a in agents:
         if a.name.lower() == lname:
             return a

@@ -214,7 +214,7 @@ def test_pair_link_carries_no_relay_secret():
 
 
 NODE = shutil.which("node")
-APP = Path(__file__).resolve().parents[1] / "android" / "kvholder" / "assets"
+APP = Path(__file__).resolve().parents[1] / "android" / "aither" / "assets"
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
@@ -426,3 +426,94 @@ def test_a_device_paired_a_moment_ago_is_let_in_at_its_first_dial(ws_relay):
     for _ in range(5):
         env["gate"].admit(kw.sign_hello(stranger, "127.0.0.1", "kvh-nobody"))
     assert len(calls) <= 1
+
+
+class _FakeClock:
+    def __init__(self) -> None:
+        self.t = 0.0
+        self.sleeps: list[float] = []
+
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, s: float) -> None:
+        self.sleeps.append(s)
+        self.t += s
+
+
+def _probe(answers: list[str]):
+    seen: list[dict] = []
+
+    def probe(**kw_):
+        seen.append(kw_)
+        return answers.pop(0) if answers else ""
+
+    return probe, seen
+
+
+def test_serve_waits_for_the_mesh_address_instead_of_exiting():
+    # logon before the mesh client logs in: the address appears on the third probe
+    clock = _FakeClock()
+    probe, seen = _probe(["", "", "100.64.0.31"])
+    ip = kw.wait_for_overlay(-1.0, probe=probe, sleep=clock.sleep, clock=clock.now, poll_s=15)
+    assert ip == "100.64.0.31"
+    assert clock.sleeps == [15, 15]
+    assert seen[0] == {} and all(s == {"quiet": True} for s in seen[1:])  # one route error
+
+
+def test_wait_for_mesh_gives_up_at_its_bound():
+    clock = _FakeClock()
+    probe, _ = _probe([])
+    ip = kw.wait_for_overlay(40.0, probe=probe, sleep=clock.sleep, clock=clock.now, poll_s=15)
+    assert ip == "" and clock.t == 40.0 and clock.sleeps == [15, 15, 10]
+
+
+def test_mesh_wait_zero_probes_once():
+    clock = _FakeClock()
+    probe, seen = _probe([])
+    assert kw.wait_for_overlay(0.0, probe=probe, sleep=clock.sleep, clock=clock.now) == ""
+    assert len(seen) == 1 and clock.sleeps == []
+
+
+def test_serve_still_exits_2_when_the_bounded_wait_runs_out(monkeypatch, capsys):
+    def no_direct_probe(*_a, **_k):
+        raise AssertionError("run_serve probed overlay_ip directly instead of waiting")
+
+    monkeypatch.setattr(kw, "overlay_ip", no_direct_probe)
+    waits: list[float] = []
+    monkeypatch.setattr(kw, "wait_for_overlay", lambda w: waits.append(w) or "")
+    args = type("A", (), {"public_bind": "", "mesh_wait": 7.0})()
+    assert kw.run_serve(args) == 2
+    assert waits == [7.0]
+    assert "--mesh-wait" in capsys.readouterr().err
+
+
+def test_serve_publishes_on_the_address_the_wait_returns(monkeypatch):
+    # the wiring itself: serve must go through wait_for_overlay with --mesh-wait, never
+    # probe overlay_ip once and give up (that is what left kv.aitherium.com dead)
+    def no_direct_probe(*_a, **_k):
+        raise AssertionError("run_serve probed overlay_ip directly instead of waiting")
+
+    monkeypatch.setattr(kw, "overlay_ip", no_direct_probe)
+    waits: list[float] = []
+    monkeypatch.setattr(kw, "wait_for_overlay", lambda w: waits.append(w) or "100.64.0.31")
+    bound: list[tuple] = []
+
+    def fake_start_relay(master, engine, web, public_addr=None):
+        bound.append(public_addr)
+        raise OSError("stop here")
+
+    monkeypatch.setattr(net, "start_relay", fake_start_relay)
+    args = type("A", (), {"public_bind": "", "mesh_wait": 123.0, "port": 1, "web_port": 2})()
+    assert kw.run_serve(args) == 1  # the OSError path: it got as far as binding
+    assert waits == [123.0]
+    assert bound == [("100.64.0.31", 2)]
+
+
+def test_serve_parser_waits_forever_by_default():
+    import argparse
+
+    p = argparse.ArgumentParser()
+    kw.register(p.add_subparsers(dest="cmd"))
+    assert p.parse_args(["workspace", "serve"]).mesh_wait < 0
+    assert p.parse_args(["workspace", "serve", "--mesh-wait", "30"]).mesh_wait == 30.0

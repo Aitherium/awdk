@@ -411,6 +411,17 @@ def onboard_remote(host: str, user: str, *, port: int = 22, key_path: str = "",
 
     device = wait_online(identity, bearer, node_id, timeout_s=online_timeout_s)
     step("verify", bool(device.get("online")), device)
+    # Auto-converge N×N SSH trust across the mesh right after remote onboarding (fail-soft).
+    if bool(device.get("online")) and not os.getenv("AITHER_SKIP_MESH_SSH_SYNC"):
+        try:
+            from adk.mesh_ssh import sync_mesh_ssh
+            ssh_rep = sync_mesh_ssh(extra_users=[user], explicit_identity=key_path, verify=False)
+            step("ssh-sync", bool(ssh_rep.get("ok")), {
+                "reachable_count": ssh_rep.get("reachable_count", 0),
+                "keys_in_mesh": ssh_rep.get("keys_in_mesh", 0),
+            })
+        except Exception as exc:  # noqa: BLE001
+            step("ssh-sync", False, str(exc))
     return done(bool(device.get("online")), node_id=node_id, device=device)
 
 

@@ -215,6 +215,10 @@ def get_rc_status(
     link_rc_url = (
         str(getattr(link, "rc_url", "") or "").strip() or None if link is not None else None
     )
+    if not link_rc_url and link is not None and link_instance_id:
+        link_tunnel = str(getattr(link, "tunnel_url", "") or "").strip().rstrip("/")
+        if link_tunnel:
+            link_rc_url = f"{link_tunnel}/r/{link_instance_id}"
     link_app_url = (
         str(getattr(link, "app_url", "") or "").strip() or None if link is not None else None
     )

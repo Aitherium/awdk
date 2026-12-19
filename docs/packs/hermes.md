@@ -1,12 +1,12 @@
 # Hermes Architecture Studio
 
-`hermes` · version `4.1.0` · 4.9 KB
+`hermes` · version `4.2.8` · 18.3 KB
 
-**[Download hermes-4.1.0.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.1.0/hermes-4.1.0.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.1.0/hermes-4.1.0.sha256)
+**[Download hermes-4.2.8.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.2.8/hermes-4.2.8.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.2.8/hermes-4.2.8.sha256)
 
 ```bash
-curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.1.0/hermes-4.1.0.tar.gz
-tar xzf hermes-4.1.0.tar.gz
+curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.8/hermes-4.2.8.tar.gz
+tar xzf hermes-4.2.8.tar.gz
 python hermes/install.py
 ```
 
@@ -35,11 +35,17 @@ and strategic code modernization.
 ```
 agent.yaml
 brain_pack.yaml
+integrate.py
+plugin/__init__.py
+plugin/plugin.yaml
 skills/architecture-review.md
+skills/hermes-aither-orchestrator/SKILL.md
 skills/trade-off-analysis.md
+skins/aither.yaml
+tui.py
 ```
 
 ---
 
-sha256 `315e008b568989cdb61bb5559b6db9ef7fb2cd3883e78d37c2db1a4140e76cf6`  
-Built from `v4.1.0` (adk 4.1.0). [All packs](../packs.md)
+sha256 `2c12a3d83c22c7bee8a009d509b593e6d21d97902d5238c08eba93194d6a5884`  
+Built from `v4.2.8` (adk 4.2.8). [All packs](../packs.md)

@@ -147,4 +147,4 @@ def test_pack_registers_env_enroll():
     reg = MockRegistry()
     count = world_model.register(reg)
     names = {getattr(f, "__name__", "") for f in reg.tools}
-    assert count == 4 and "env_enroll" in names, (count, names)
+    assert count == 7 and "env_enroll" in names, (count, names)

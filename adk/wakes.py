@@ -435,17 +435,27 @@ def read_jobs(home: Optional[Path] = None) -> dict[str, Any]:
     ``awrise.store.load()``, which migrates v1 files and quarantines corrupt
     stores on disk).
 
-    Returns ``{installed, schema, migration, error, jobs}`` where ``jobs`` maps
-    name -> projected job. ``installed`` is False only when the file is absent.
+    Returns ``{installed, jobs_initialized, schema, migration, error, jobs}``
+    where ``jobs`` maps name -> projected job. ``installed`` is True when the
+    ``awrise`` binary is resolved on the host OR ``jobs.json`` exists on disk.
+    ``jobs_initialized`` is True only when ``jobs.json`` exists on disk.
     """
     base = home or awrise_home()
     store_name = getattr(_awrise_store, "STORE_NAME", "jobs.json")
     schema_v2 = getattr(_awrise_store, "SCHEMA", 2)
     path = base / store_name
-    out: dict[str, Any] = {"installed": False, "schema": None, "migration": None,
-                           "error": None, "jobs": {}}
+    has_bin = resolve_bin() is not None
+    has_file = path.is_file()
+    out: dict[str, Any] = {
+        "installed": bool(has_file or has_bin),
+        "jobs_initialized": has_file,
+        "schema": None,
+        "migration": None,
+        "error": None,
+        "jobs": {},
+    }
     try:
-        if not path.is_file():
+        if not has_file:
             return out
         if _awrise_store is not None:
             text = _awrise_store.read_bytes(path).decode("utf-8")
@@ -453,9 +463,11 @@ def read_jobs(home: Optional[Path] = None) -> dict[str, Any]:
             text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         out["installed"] = True
+        out["jobs_initialized"] = True
         out["error"] = f"jobs.json unreadable: {exc}"
         return out
     out["installed"] = True
+    out["jobs_initialized"] = True
     try:
         raw = json.loads(text)
     except ValueError as exc:
@@ -780,6 +792,7 @@ def snapshot(home: Optional[Path] = None, now: Optional[datetime] = None,
 
     return {
         "installed": jobs["installed"],
+        "jobs_initialized": bool(jobs.get("jobs_initialized", False)),
         "home": str(base),
         "schema": jobs["schema"],
         "migration": jobs["migration"],

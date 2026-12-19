@@ -1,15 +1,20 @@
-"""World model pack — observation, surprise, and learn-safely exploration.
+"""World model pack — World Models v2 dual-plane imagination, hypothesis VoI,
+observation, surprise, enrollment gating, and learn-safely exploration.
 
-Registers three tools:
-  - wm_observe: buffer transitions into the world model
+Registers seven tools:
+  - wm_observe: buffer transitions into the world model (training/journal plane)
   - wm_surprise: compute prediction error (surprise) for anomaly detection
-  - wm_status: get model health
+  - wm_status: get training + fast-plane health status
+  - env_enroll: enroll an EnvironmentAdapter and persist sandbox proof
+  - wm_imagine: fast "AWWM" v2 latent rollout & risk-sensitive scoring (CVaR/minimax/expected)
+  - wm_hypothesize: Bayesian causal hypothesis falsification & highest-VoI probe selection
+  - wm_enroll_check: structured sandbox-proof readiness verdict for gating mutating tools
 
 Also exposes explore() and CursorWorldAdapter for learn-safely exploration loops
 (importable via `from adk.packs.world_model.safe_explore import explore`).
 
-All tools fail-soft dict-returners. In-process fallback (MLPWorldModel) is used
-when AITHER_OFFLINE=1 or the remote service is unreachable.
+All tools are fail-soft dict-returners with lazy imports so `torch` and
+`awpredict` are never loaded at pack import or registration time.
 """
 
 from __future__ import annotations
@@ -25,11 +30,14 @@ _TOOL_NAMES = [
     "wm_surprise",
     "wm_status",
     "env_enroll",
+    "wm_imagine",
+    "wm_hypothesize",
+    "wm_enroll_check",
 ]
 
 
 def register(registry) -> int:
-    """Register all wm_* tools. Returns the number registered.
+    """Register all world-model pack tools. Returns the number registered.
 
     Each tool fails soft with actionable guidance; one bad tool never sinks
     the pack.
@@ -39,7 +47,7 @@ def register(registry) -> int:
     except Exception as exc:
         logger.warning(
             "world_model pack unavailable (%s) — 0 tools registered",
-            exc
+            exc,
         )
         return 0
 

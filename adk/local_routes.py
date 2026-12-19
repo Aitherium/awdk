@@ -23,6 +23,7 @@ passed through verbatim rather than re-wrapped.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from datetime import datetime, timezone
@@ -229,6 +230,92 @@ def local_awrun_list(kind: str = "", include_closed: bool = False) -> dict[str, 
     return {"runs": parsed}
 
 
+def _parse_int_field(
+    val: Any,
+    name: str,
+    default: int,
+    *,
+    minimum: int | None = None,
+    maximum: int | None = None,
+) -> int:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        raise HTTPException(400, f"{name} must be an integer")
+    if isinstance(val, int):
+        num = val
+    elif isinstance(val, float):
+        if not math.isfinite(val) or not val.is_integer():
+            raise HTTPException(400, f"{name} must be an integer")
+        num = int(val)
+    elif isinstance(val, str):
+        s = val.strip()
+        if not s:
+            raise HTTPException(400, f"{name} must be an integer")
+        try:
+            num = int(s)
+        except ValueError:
+            raise HTTPException(400, f"{name} must be an integer")
+    else:
+        raise HTTPException(400, f"{name} must be an integer")
+    if minimum is not None and num < minimum:
+        raise HTTPException(400, f"{name} must be >= {minimum}")
+    if maximum is not None and num > maximum:
+        raise HTTPException(400, f"{name} must be <= {maximum}")
+    return num
+
+
+def _parse_float_field(
+    val: Any,
+    name: str,
+    default: float,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+) -> float:
+    if val is None:
+        return default
+    if isinstance(val, bool) or not isinstance(val, (int, float, str)):
+        raise HTTPException(400, f"{name} must be a finite number")
+    if isinstance(val, str) and not val.strip():
+        raise HTTPException(400, f"{name} must be a finite number")
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        raise HTTPException(400, f"{name} must be a finite number")
+    if not math.isfinite(num):
+        raise HTTPException(400, f"{name} must be a finite number")
+    if minimum is not None and num < minimum:
+        raise HTTPException(400, f"{name} must be >= {minimum}")
+    if maximum is not None and num > maximum:
+        raise HTTPException(400, f"{name} must be <= {maximum}")
+    return num
+
+
+def _parse_str_list_field(val: Any, name: str) -> list[str] | None:
+    if val is None:
+        return None
+    if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+        raise HTTPException(400, f"{name} must be a list of strings")
+    return val
+
+
+def _parse_dict_field(val: Any, name: str) -> dict[str, Any] | None:
+    if val is None:
+        return None
+    if not isinstance(val, dict):
+        raise HTTPException(400, f"{name} must be an object")
+    return val
+
+
+def _parse_str_field(val: Any, name: str, default: str = "") -> str:
+    if val is None:
+        return default
+    if not isinstance(val, str):
+        raise HTTPException(400, f"{name} must be a string")
+    return val or default
+
+
 @router.post("/awrun")
 def local_awrun_submit(body: dict[str, Any]) -> dict[str, Any]:
     from adk.builtin_tools import queue_submit
@@ -237,26 +324,33 @@ def local_awrun_submit(body: dict[str, Any]) -> dict[str, Any]:
     # the caller's OWN session bearer -- see the harness daemon's identical
     # refusal for the full reasoning. This route authenticates the daemon's
     # bearer, not a per-caller session, so that kind is refused here too.
-    kind = str(body.get("kind") or "agent")
+    kind = _parse_str_field(body.get("kind"), "kind", "agent")
     if kind == "comet-deploy":
         return {
             "error": "comet-deploy is not available through this route — "
                      "use `awrun submit --kind comet-deploy` on the machine "
                      "holding the session.",
         }
+    priority = _parse_int_field(
+        body.get("priority"), "priority", 0, minimum=-1000, maximum=1000
+    )
+    paths = _parse_str_list_field(body.get("paths"), "paths")
+    adk_args = _parse_str_list_field(body.get("adk_args"), "adk_args")
+    inputs = _parse_dict_field(body.get("inputs"), "inputs")
+    spec = _parse_dict_field(body.get("spec"), "spec")
     return json.loads(queue_submit(
         kind,
-        priority=int(body.get("priority") or 0),
-        paths=body.get("paths"),
-        task=str(body.get("task") or ""),
-        agent=str(body.get("agent") or ""),
-        adk_args=body.get("adk_args"),
-        workflow=str(body.get("workflow") or ""),
-        ref=str(body.get("ref") or ""),
-        inputs=body.get("inputs"),
-        service_name=str(body.get("service_name") or ""),
-        target=str(body.get("target") or ""),
-        spec=body.get("spec"),
+        priority=priority,
+        paths=paths,
+        task=_parse_str_field(body.get("task"), "task"),
+        agent=_parse_str_field(body.get("agent"), "agent"),
+        adk_args=adk_args,
+        workflow=_parse_str_field(body.get("workflow"), "workflow"),
+        ref=_parse_str_field(body.get("ref"), "ref"),
+        inputs=inputs,
+        service_name=_parse_str_field(body.get("service_name"), "service_name"),
+        target=_parse_str_field(body.get("target"), "target"),
+        spec=spec,
     ))
 
 
@@ -294,20 +388,31 @@ async def local_image_backends() -> dict[str, Any]:
 async def local_image_generate(body: dict[str, Any]) -> dict[str, Any]:
     from adk import images as _img
 
-    size = str(body.get("size") or "768x768")
+    size = body.get("size")
+    if size is None:
+        size = "768x768"
+    if not isinstance(size, str):
+        raise HTTPException(400, f"size must look like 768x768, got {size!r}")
     try:
         w_s, h_s = size.lower().split("x", 1)
         width, height = int(w_s), int(h_s)
     except (ValueError, AttributeError):
         raise HTTPException(400, f"size must look like 768x768, got {size!r}")
+    if not (1 <= width <= 8192 and 1 <= height <= 8192):
+        raise HTTPException(400, "width and height must be between 1 and 8192")
+
+    steps = _parse_int_field(body.get("steps"), "steps", 20, minimum=1, maximum=200)
+    cfg = _parse_float_field(body.get("cfg"), "cfg", 6.0, minimum=0.0, maximum=50.0)
+    raw_seed = body.get("seed")
+    seed = None if raw_seed is None else _parse_int_field(raw_seed, "seed", 0)
 
     req = _img.ImageRequest(
         prompt=str(body.get("prompt") or ""),
         negative=str(body.get("negative_prompt") or ""),
         width=width, height=height,
-        steps=int(body.get("steps") or 20),
-        cfg=float(body.get("cfg") or 6.0),
-        seed=body.get("seed"),
+        steps=steps,
+        cfg=cfg,
+        seed=seed,
         model=str(body.get("model") or ""),
         backend=str(body.get("backend") or ""),
     )

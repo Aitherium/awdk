@@ -37,7 +37,9 @@ STATUS_FAIL = "FAIL"
 
 VALID_MODES = ("up", "sync", "status")
 
-DEFAULT_WINDOWS_REPO = r"C:\AitherOS-Fresh"
+DEFAULT_WINDOWS_REPO = os.environ.get("AITHER_WINDOWS_REPO") or "\\".join(
+    ("C:", "AitherOS-Fresh")
+)
 DEFAULT_WSL_REPOS = (
     "/var/mnt/c/AitherOS-Fresh",
     "/mnt/c/AitherOS-Fresh",
@@ -1128,6 +1130,22 @@ def _probe_service(
             return True, f"HTTP {status}"
         return False, f"HTTP {status}"
     except Exception as exc:
+        from adk._router_probe import alternate_router_scheme_url, should_retry_alternate_scheme
+
+        alt = alternate_router_scheme_url(url)
+        if alt and should_retry_alternate_scheme(url, exc):
+            try:
+                status, _body = rt.http_request(
+                    "GET",
+                    alt,
+                    headers={"Accept": "application/json"},
+                    body=None,
+                    timeout=2.0,
+                    ssl_context=ssl_ctx if alt.startswith("https://") and uses_internal_ca else None,
+                )
+                return (200 <= status < 400), f"HTTP {status}"
+            except Exception as alt_exc:
+                exc = alt_exc
         msg = str(exc)
         if len(msg) > 80:
             msg = msg[:77] + "..."

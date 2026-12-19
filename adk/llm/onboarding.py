@@ -106,7 +106,7 @@ PROVIDER_GUIDES: Dict[str, Dict[str, object]] = {
         "aliases": ["google-plan", "ai-plan"],
     },
     "local-bridge": {
-        "label": "Aither Local Bridge (:8287 — RTX 5090 bonsai2-27b / bonsai-4b)",
+        "label": "Aither Local Bridge (:8287 — AitherZeal-35B / AitherBits-4B)",
         "kind": "local",
         "steps": [
             "Start bridge: adk antigravity local enable",
@@ -146,6 +146,17 @@ PROVIDER_GUIDES: Dict[str, Dict[str, object]] = {
             "Test:             adk ask \"hello\"   (gateway is the default fallback)",
         ],
         "aliases": ["aitherium", "aither"],
+    },
+    "awzeal": {
+        "label": "awzeal / AWZ (default local runtime — AitherZeal-35B v2 & AitherBits-4B v2)",
+        "kind": "local",
+        "steps": [
+            "Start default AWZ runtime:  adk setup --tier awzeal  (starts local AWZ service)",
+            "Verify health:              curl http://127.0.0.1:8126/health",
+            "Configure:                  adk backend set awzeal --base-url http://127.0.0.1:8126/v1 --model aitherzeal-35b",
+            "Test:                       adk ask \"hello\" --backend awzeal",
+        ],
+        "aliases": ["awz", "aitherzeal", "zeal"],
     },
     "vllm": {
         "label": "vLLM (local GPU server, OpenAI-compatible)",

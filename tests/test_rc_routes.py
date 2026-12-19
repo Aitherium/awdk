@@ -288,3 +288,22 @@ def test_session_verbs_safe_remote_url_and_rc_resolution():
     )
     assert session_verbs.remote_url({"instance_id": ".."}) == ""
     assert session_verbs.remote_url({"bridge_session_id": ".."}) == ""
+
+
+def test_get_rc_status_derives_rc_url_from_link_tunnel_url_fallback(tmp_path):
+    state_file = tmp_path / "rc-state.json"
+    link = SimpleNamespace(
+        connected=True,
+        node_id="node-live",
+        instance_id="bright-falcon-7099",
+        tunnel_url="https://tunnel.aitherium.com",
+        rc_url="",
+        app_url="",
+    )
+    st = rc_routes.get_rc_status(
+        state_path=state_file,
+        link_provider=lambda: link,
+        pid_alive_fn=lambda _p: False,
+    )
+    assert st["active"] is True
+    assert st["rc_url"] == "https://tunnel.aitherium.com/r/bright-falcon-7099"

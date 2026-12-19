@@ -69,9 +69,26 @@ def get_service_url(name: str, default_port: int | None = None) -> str:
     return f"http://{host}:{get_port(name, default_port)}"
 
 
+# Documented stable port range scanned/used by awdk local services. Third-party
+# local tools (e.g. Wesyn) can safely bind outside ADK_PORT_SCAN_RANGE and
+# ADK_RESERVED_PORTS (e.g. 8211–8280 or 3200–3299) without colliding with awdk.
+ADK_PORT_SCAN_RANGE: tuple[int, int] = (8080, 8099)
+ADK_RESERVED_PORTS: frozenset[int] = frozenset({
+    8000, 8001, 8080, 8081, 8088, 8089, 8090, 8092, 8093, 8096,
+    8107, 8108, 8120, 8127, 8133, 8139, 8141, 8150, 8164, 8199,
+    8200, 8201, 8202, 8203, 8209, 8287, 8362, 8369, 8889, 9001,
+})
+
+
 def llamacpp_url() -> str:
-    """Resolve the local llama-server base URL (``AITHER_LLAMACPP_URL``, default :8080)."""
-    return (os.getenv("AITHER_LLAMACPP_URL") or "http://127.0.0.1:8080").rstrip("/")
+    """Resolve the local llama-server base URL (``AITHER_LLAMACPP_URL``, default :8200)."""
+    return (os.getenv("AITHER_LLAMACPP_URL") or "http://127.0.0.1:8200").rstrip("/")
 
 
-__all__ = ["get_port", "get_service_url", "llamacpp_url"]
+__all__ = [
+    "ADK_PORT_SCAN_RANGE",
+    "ADK_RESERVED_PORTS",
+    "get_port",
+    "get_service_url",
+    "llamacpp_url",
+]

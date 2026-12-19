@@ -61,6 +61,7 @@ import logging
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -1299,10 +1300,49 @@ def register_parser(sub: Any) -> None:
                     choices=["pending", "approve", "revoke"],
                     help="pending (default), approve <code>, revoke")
     pr.add_argument("code", nargs="?", default="", help="the 6-digit code the extension shows")
+    nh = asub.add_parser(
+        "native-host",
+        help="Run the Chromium Native Messaging host stdio bridge (or --install-manifest)",
+    )
+    nh.add_argument(
+        "--install-manifest",
+        action="store_true",
+        help="Write com.aitherium.awconnect.json into Chromium/Chrome NativeMessagingHosts",
+    )
+    nh.add_argument(
+        "--dir",
+        dest="manifest_dir",
+        default="",
+        help="Target NativeMessagingHosts directory (defaults to Chromium/Chrome user dirs)",
+    )
+    nh.add_argument(
+        "--host-path",
+        default="",
+        help="Executable path for the native host (defaults to resolved adk-awconnect-host)",
+    )
+    nh.add_argument("--json", action="store_true")
+    hu = asub.add_parser(
+        "handoff-url",
+        help="Upgrade an aitherium.com URL via local daemon SSO handoff (fail-soft)",
+    )
+    hu.add_argument("--url", required=True, help="Target URL to open")
+    hu.add_argument(
+        "--timeout",
+        type=float,
+        default=1.5,
+        help="Local daemon timeout in seconds (default 1.5)",
+    )
+    from adk.lan_discovery import register_awconnect_actions
+
+    register_awconnect_actions(asub)
 
 
-def _pair_daemon_request(path: str, method: str = "GET",
-                         body: Optional[Dict[str, Any]] = None) -> Tuple[int, Any]:
+def _pair_daemon_request(
+    path: str,
+    method: str = "GET",
+    body: Optional[Dict[str, Any]] = None,
+    timeout: float = 30.0,
+) -> Tuple[int, Any]:
     """Call the local daemon's extension-pair door AS THE OWNER.
 
     The owner credential is ``~/.aither/daemon-token`` (adk.local_auth) -- mode
@@ -1324,7 +1364,7 @@ def _pair_daemon_request(path: str, method: str = "GET",
     if data is not None:
         req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=30.0) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status, json.loads(resp.read() or b"{}")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")
@@ -1400,9 +1440,206 @@ def cmd_awconnect_pair(args: Any) -> int:
     return 0
 
 
+NATIVE_HOST_NAME = "com.aitherium.awconnect"
+_MAX_NATIVE_MSG_BYTES = 1024 * 1024
+_NATIVE_HANDOFF_ORIGIN_RE = re.compile(r"^https://([a-z0-9][a-z0-9-]*\.)?aitherium\.com$")
+_NATIVE_LOCAL_DEV_ORIGINS = frozenset({
+    "https://www.openaw.org",
+    "https://openaw.org",
+    "https://aionyn.com",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+})
+
+
+def _valid_native_target_origin(origin: str) -> bool:
+    return bool(
+        origin and (origin in _NATIVE_LOCAL_DEV_ORIGINS or _NATIVE_HANDOFF_ORIGIN_RE.match(origin))
+    )
+
+
+def _resolve_native_host_executable(explicit: str = "") -> str:
+    if explicit:
+        return explicit
+    found = shutil.which("adk-awconnect-host")
+    if found:
+        return found
+    sibling = Path(sys.executable).resolve().parent / "adk-awconnect-host"
+    if sibling.exists():
+        return str(sibling)
+    return "adk-awconnect-host"
+
+
+def build_native_host_manifest(host_path: str = "") -> Dict[str, Any]:
+    from adk.extension_id import FIRST_PARTY_EXTENSION_IDS
+
+    return {
+        "name": NATIVE_HOST_NAME,
+        "description": "Awconnect local daemon pairing and SSO handoff bridge",
+        "path": _resolve_native_host_executable(host_path),
+        "type": "stdio",
+        "allowed_origins": [f"chrome-extension://{eid}/" for eid in FIRST_PARTY_EXTENSION_IDS],
+    }
+
+
+def _default_native_host_dirs() -> List[Path]:
+    home = Path.home()
+    return [
+        home / ".config" / "chromium" / "NativeMessagingHosts",
+        home / ".config" / "google-chrome" / "NativeMessagingHosts",
+        home / ".config" / "BraveSoftware" / "Brave-Browser" / "NativeMessagingHosts",
+        home / ".config" / "microsoft-edge" / "NativeMessagingHosts",
+    ]
+
+
+def install_native_host_manifest(
+    target_dir: str = "", host_path: str = ""
+) -> List[Path]:
+    manifest = build_native_host_manifest(host_path=host_path)
+    dirs = [Path(target_dir)] if target_dir else _default_native_host_dirs()
+    written: List[Path] = []
+    payload = json.dumps(manifest, indent=2) + "\n"
+    for d in dirs:
+        d.mkdir(parents=True, exist_ok=True)
+        out = d / f"{NATIVE_HOST_NAME}.json"
+        out.write_text(payload, encoding="utf-8", newline="\n")
+        written.append(out)
+    return written
+
+
+def handle_native_host_message(msg: Any) -> Dict[str, Any]:
+    """Process one Chrome Native Messaging JSON request dict."""
+    if not isinstance(msg, dict):
+        return {"ok": False, "error": "invalid request payload"}
+    op = str(msg.get("op") or "").strip().lower()
+    if op == "ping":
+        from adk.daemon_endpoint import resolve_daemon_url
+
+        return {"ok": True, "daemon_url": resolve_daemon_url(), "host": NATIVE_HOST_NAME}
+    if op == "pair":
+        from adk import extension_pair
+        from adk.extension_id import allowed_extension_origins
+
+        origin = str(msg.get("origin") or "").strip().rstrip("/")
+        if origin not in allowed_extension_origins():
+            return {"ok": False, "error": "untrusted extension origin"}
+        token, ttl_s = extension_pair.issue(origin)
+        return {"ok": True, "token": token, "expires_in": ttl_s, "origin": origin}
+    if op == "whoami":
+        status, payload = _pair_daemon_request("/identity/whoami", "GET")
+        if status == 200 and isinstance(payload, dict):
+            return {"ok": True, **payload}
+        return {"ok": False, "status": status, "error": str(payload)}
+    if op == "handoff":
+        target_origin = str(msg.get("target_origin") or "https://aitherium.com").strip()
+        if not _valid_native_target_origin(target_origin):
+            return {"ok": False, "error": "target_origin not allowed"}
+        status, payload = _pair_daemon_request(
+            "/identity/handoff", "POST", {"target_origin": target_origin}
+        )
+        if status == 200 and isinstance(payload, dict):
+            return {"ok": True, **payload}
+        return {"ok": False, "status": status, "error": str(payload)}
+    return {"ok": False, "error": f"unsupported op: {op or 'missing'}"}
+
+
+def native_host_main(stdin: Any = None, stdout: Any = None) -> int:
+    """Chrome Native Messaging stdio loop (4-byte LE uint32 length prefix + JSON)."""
+    inp = stdin if stdin is not None else sys.stdin.buffer
+    out = stdout if stdout is not None else sys.stdout.buffer
+    while True:
+        raw_len = inp.read(4)
+        if not raw_len or len(raw_len) < 4:
+            return 0
+        (msg_len,) = struct.unpack("<I", raw_len)
+        if msg_len == 0 or msg_len > _MAX_NATIVE_MSG_BYTES:
+            return 1
+        raw_body = inp.read(msg_len)
+        if len(raw_body) < msg_len:
+            return 1
+        try:
+            req = json.loads(raw_body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            resp = {"ok": False, "error": "invalid JSON"}
+        else:
+            resp = handle_native_host_message(req)
+        encoded = json.dumps(resp).encode("utf-8")
+        out.write(struct.pack("<I", len(encoded)))
+        out.write(encoded)
+        out.flush()
+
+
+def build_handoff_url(target_url: str, *, timeout: float = 1.5) -> str:
+    """Upgrade a first-party aitherium.com URL via local daemon SSO handoff (fail-soft)."""
+    import urllib.parse
+
+    raw = (target_url or "").strip()
+    if not raw:
+        return target_url
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return target_url
+    if parsed.scheme != "https" or not parsed.netloc:
+        return target_url
+    origin = f"https://{parsed.netloc.lower()}"
+    if not _NATIVE_HANDOFF_ORIGIN_RE.match(origin):
+        return target_url
+    try:
+        status_code, payload = _pair_daemon_request(
+            "/identity/handoff",
+            "POST",
+            {"target_origin": origin},
+            timeout=timeout,
+        )
+    except Exception:  # noqa: BLE001 -- fail-soft launcher helper
+        return target_url
+    if status_code != 200 or not isinstance(payload, dict):
+        return target_url
+    ticket = payload.get("ticket")
+    if not isinstance(ticket, str) or not ticket.strip():
+        return target_url
+    q_ticket = urllib.parse.quote(ticket.strip(), safe="")
+    q_ret = urllib.parse.quote(raw, safe="")
+    return f"https://api.aitherium.com/api/auth/local-handoff?ticket={q_ticket}&return={q_ret}"
+
+
+def cmd_awconnect_handoff_url(args: Any) -> int:
+    target = getattr(args, "url", "") or ""
+    timeout = float(getattr(args, "timeout", 1.5) or 1.5)
+    print(build_handoff_url(target, timeout=timeout))
+    return 0
+
+
+def cmd_awconnect_native_host(args: Any) -> int:
+    if bool(getattr(args, "install_manifest", False)):
+        target_dir = getattr(args, "manifest_dir", "") or ""
+        host_path = getattr(args, "host_path", "") or ""
+        written = install_native_host_manifest(target_dir=target_dir, host_path=host_path)
+        if bool(getattr(args, "json", False)):
+            print(json.dumps({"ok": True, "files": [str(p) for p in written]}, indent=2))
+        else:
+            for p in written:
+                print(f"wrote {p}")
+        return 0
+    return native_host_main()
+
+
 def cmd_awconnect(args: Any) -> int:
     action = getattr(args, "awconnect_action", None) or "status"
     as_json = bool(getattr(args, "json", False))
+    if action == "scan":
+        from adk.lan_discovery import cmd_scan
+
+        return cmd_scan(args)
+    if action == "beacon":
+        from adk.lan_discovery import cmd_beacon
+
+        return cmd_beacon(args)
+    if action == "handoff-url":
+        return cmd_awconnect_handoff_url(args)
+    if action == "native-host":
+        return cmd_awconnect_native_host(args)
     if action == "pair":
         return cmd_awconnect_pair(args)
     if action == "path":

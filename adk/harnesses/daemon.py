@@ -33,6 +33,8 @@ import hashlib
 import hmac
 import json
 import logging
+
+logger = logging.getLogger(__name__)
 import math
 import os
 import re
@@ -154,8 +156,23 @@ def _is_offline(env: Optional[dict] = None) -> bool:
     return (env.get("AITHER_OFFLINE") or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _resolve_hub_port(env: Optional[dict] = None) -> int:
+    """Resolve the local aw-hub port (AW_HUB_PORT -> AWNIX_HUB_PORT -> harness+1 -> 47933)."""
+    env = os.environ if env is None else env
+    for key in ("AW_HUB_PORT", "AWNIX_HUB_PORT"):
+        raw = (env.get(key) or "").strip()
+        if raw.isdigit() and 1 <= int(raw) <= 65535:
+            return int(raw)
+    hraw = (env.get("AWNIX_HARNESS_PORT") or "").strip()
+    if hraw.isdigit() and 1 <= int(hraw) < 65535:
+        return int(hraw) + 1
+    return 47933
+
+
 DEFAULT_BIND_HOST = _default_bind_host()
-DEFAULT_PORT = int(os.environ.get("AITHER_HARNESS_PORT", "8362"))
+DEFAULT_PORT = int(
+    os.environ.get("AITHER_HARNESS_PORT") or os.environ.get("AWNIX_HARNESS_PORT") or "8362"
+)
 TOKEN_PATH = Path.home() / ".aither" / "harness_token"
 
 #: OPTIONAL token->principal registry. Absent on every existing install, and its
@@ -402,11 +419,22 @@ def _relay_reachable(base_url: str, now: Optional[float] = None) -> bool:
     if not _relay_probe_lock.acquire(blocking=False):
         return bool(hit[1]) if hit else False
     try:
+        import ssl
+        import urllib.parse
         import urllib.request
 
         ok = False
+        url = f"{base_url.rstrip('/')}/health"
+        kwargs: dict[str, Any] = {"timeout": 2}
+        if url.lower().startswith("https://"):
+            host = (urllib.parse.urlparse(url).hostname or "").lower()
+            if host in ("127.0.0.1", "localhost", "::1") or host.startswith(("10.89.", "100.64.")):
+                ctx = ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                kwargs["context"] = ctx
         try:
-            with urllib.request.urlopen(f"{base_url.rstrip('/')}/health", timeout=2) as resp:
+            with urllib.request.urlopen(url, **kwargs) as resp:
                 ok = 200 <= int(getattr(resp, "status", 0) or 0) < 500
         except Exception as e:  # noqa: BLE001 -- unreachable IS the answer
             logging.getLogger("adk.harnesses.daemon").debug("relay probe %s: %s", base_url, e)
@@ -448,31 +476,56 @@ def resolve_default_harness(
     rows: list,
     may_drive,
     relay_ok,
+    allow_non_local_auto: bool = False,
 ) -> tuple[str, str]:
     """Resolve the harness id for ``POST /sessions`` -> ``(harness_id, error_detail)``.
 
+    Local-first Copilot Fusion policy:
     - Explicit non-empty harness names (other than ``"auto"``) are preserved so
-      callers and tests naming a specific harness keep exact semantics.
-    - When the caller omitted ``harness`` (receiving the default ``"claude"``)
-      or passed ``""`` / ``"auto"``, keep ``"claude"`` if it is startable on this
-      host; otherwise pick the first startable harness (preferring single-agent
-      harnesses whose binary/relay actually answers). If none is startable,
-      return ``("", reason)`` so the route answers 400 instead of spawning a
-      dead default session or crashing 500.
+      callers naming a specific harness keep exact semantics (and pass through
+      the non-local Fairy escalation gate in ``POST /sessions``).
+    - When the caller omitted ``harness`` or passed ``""`` / ``"auto"`` (e.g.
+      ``awrise --executor session``), ALWAYS prefer startable **local $0**
+      harnesses (``awdk``, ``aither``, ``harness2``, ...) and NEVER silently
+      auto-route to non-local credit-consuming harnesses (``antigravity``,
+      ``claude``, ``gemini``, ``codex``) unless ``allow_non_local_auto=True``.
+      If only non-local harnesses are installed and no local relay answers,
+      return a clear refusal naming the local relays and the Fairy escalation
+      path so background wakes cannot burn Antigravity/cloud tokens.
     """
+    from adk.fusion_gate import LOCAL_HARNESS_PRIORITY, is_non_local_harness
+
     raw = (requested or "").strip()
     if explicit and raw and raw.lower() != "auto":
         return raw, ""
 
     startable = startable_harnesses(rows, may_drive=may_drive, relay_ok=relay_ok)
     startable_ids = [h["id"] for h in startable]
-    if "claude" in startable_ids:
-        return "claude", ""
-    for hid in startable_ids:
+
+    local_ids = [hid for hid in startable_ids if not is_non_local_harness(hid)]
+    non_local_ids = [hid for hid in startable_ids if is_non_local_harness(hid)]
+
+    for preferred in LOCAL_HARNESS_PRIORITY:
+        if preferred in local_ids:
+            return preferred, ""
+    for hid in local_ids:
         if hid not in _AUTO_HARNESS_DEFER:
             return hid, ""
-    if startable_ids:
-        return startable_ids[0], ""
+    if local_ids:
+        return local_ids[0], ""
+
+    if non_local_ids and not allow_non_local_auto:
+        return "", (
+            "no startable local harness on this host "
+            f"(refusing to auto-route into non-local harness(es) {non_local_ids} "
+            "without Fairy approval; start local awdk/aither relay or escalate via "
+            "Copilot Fusion POST /v1/fusion/escalate)"
+        )
+    if non_local_ids and allow_non_local_auto:
+        for hid in non_local_ids:
+            if hid not in _AUTO_HARNESS_DEFER:
+                return hid, ""
+        return non_local_ids[0], ""
 
     installed_ids = [
         str(r.get("id") or "")
@@ -512,6 +565,102 @@ LINK_ACTOR_OWNER = "owner"
 LOCAL_CLIENT_HOSTS = ("127.0.0.1", "::1")
 
 
+def _peer_principals_paths(primary: Path) -> list[Path]:
+    """Counterpart WSL2 <-> Windows ``.aither/harness_tokens.json`` paths on the same host.
+
+    On WSL2 machines where both Windows ``adk.harnesses.daemon`` (0.0.0.0:8362) and
+    WSL2 ``adk.harnesses.daemon`` (127.0.0.1:8362 via wslrelay) run side-by-side,
+    each daemon previously read its own ``~/.aither/harness_tokens.json``. Any brief
+    WSL2 restart routed ``127.0.0.1:8362`` to the other daemon, which returned 403 and
+    caused ``awconnect``/``awcopilot`` to wipe its saved pairing token and re-prompt.
+
+    Skipped whenever ``AITHER_HARNESS_PRINCIPALS`` is explicitly set (test/custom mode).
+    """
+    if os.environ.get("AITHER_HARNESS_PRINCIPALS", "").strip():
+        return []
+    skip_users = {"public", "default", "default user", "all users", "defaultapppool"}
+    peers: list[Path] = []
+    seen: set[str] = {str(primary)}
+    for root in (Path("/var/mnt/c/Users"), Path("/mnt/c/Users")):
+        if not root.is_dir():
+            continue
+        try:
+            for user_dir in sorted(root.iterdir()):
+                if not user_dir.is_dir() or user_dir.name.lower() in skip_users:
+                    continue
+                cand = user_dir / ".aither" / "harness_tokens.json"
+                if cand.is_file() and str(cand) not in seen:
+                    seen.add(str(cand))
+                    peers.append(cand)
+        except OSError:
+            continue
+        break  # prefer /var/mnt/c/Users when both symlinks/mounts exist
+    return peers
+
+
+def _is_live_awconnect_entry(entry: Any, now: float) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("label") != "awconnect" and not str(entry.get("principal") or "").startswith("awconnect:"):
+        return False
+    exp = float(entry.get("expires_at") or 0)
+    return exp == 0 or exp > now
+
+
+def sync_peer_principals(primary: Path = None, peers: list[Path] = None) -> dict[str, int]:
+    """Bidirectionally merge live ``awconnect`` token hashes across primary + peer registries.
+
+    Only SHA-256 hashes (never plaintext tokens) are copied, and only live ``awconnect``
+    principals are mirrored so host-specific owner/agent tokens stay isolated.
+    """
+    p = primary or PRINCIPALS_PATH
+    peer_list = list(peers) if peers is not None else _peer_principals_paths(p)
+    if not peer_list:
+        return {"added_primary": 0, "added_peers": 0}
+    now = time.time()
+    all_paths = [p, *peer_list]
+    loaded: dict[Path, dict] = {}
+    awconnect_union: dict[str, dict] = {}
+    for fp in all_paths:
+        if fp.is_file():
+            try:
+                data = json.loads(fp.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    loaded[fp] = data
+                    for digest, entry in data.items():
+                        if _is_live_awconnect_entry(entry, now) and digest not in awconnect_union:
+                            awconnect_union[digest] = entry
+            except (OSError, ValueError):
+                continue
+    added_primary = 0
+    added_peers = 0
+    for fp in all_paths:
+        if fp not in loaded:
+            continue
+        missing = {k: v for k, v in awconnect_union.items() if k not in loaded[fp]}
+        if not missing:
+            continue
+        try:
+            with _registry_lock(fp):
+                fresh = json.loads(fp.read_text(encoding="utf-8"))
+                if not isinstance(fresh, dict):
+                    continue
+                changed = 0
+                for k, v in missing.items():
+                    if k not in fresh:
+                        fresh[k] = v
+                        changed += 1
+                if changed:
+                    _write_registry(fp, fresh)
+                    if fp == p:
+                        added_primary += changed
+                    else:
+                        added_peers += changed
+        except (OSError, ValueError, TimeoutError):
+            continue
+    return {"added_primary": added_primary, "added_peers": added_peers}
+
+
 def load_principals(path: Path = None) -> dict:
     """Read the token->principal registry. Unreadable or malformed = empty.
 
@@ -522,17 +671,32 @@ def load_principals(path: Path = None) -> dict:
     a support call.
     """
     p = path or PRINCIPALS_PATH
-    if not p.exists():
-        return {}
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError) as exc:
-        sys.stderr.write(
-            f"[harness] {p} is unreadable ({exc}); falling back to the single "
-            f"shared bearer. Per-client identity is OFF until this parses.\n"
-        )
-        return {}
+    reg: dict = {}
+    if p.exists():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                reg = dict(data)
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(
+                f"[harness] {p} is unreadable ({exc}); falling back to the single "
+                f"shared bearer. Per-client identity is OFF until this parses.\n"
+            )
+            return {}
+    # When using the default host registry, union live awconnect hashes from WSL2/Windows
+    # peer registries so split-brain :8362 listeners never reject a valid paired extension.
+    if path is None:
+        now = time.time()
+        for peer in _peer_principals_paths(p):
+            try:
+                pdata = json.loads(peer.read_text(encoding="utf-8"))
+                if isinstance(pdata, dict):
+                    for digest, entry in pdata.items():
+                        if digest not in reg and _is_live_awconnect_entry(entry, now):
+                            reg[digest] = entry
+            except (OSError, ValueError):
+                continue
+    return reg
 
 
 def mint_scoped_token(
@@ -567,6 +731,16 @@ def mint_scoped_token(
     with _registry_lock(target):
         _mint_locked(target, digest, principal_id, paths, plan, entitlements, ttl_days, now,
                      label=label)
+    # Mirror freshly paired awconnect hashes to any WSL2/Windows peer harness_tokens.json
+    # so both :8362 listeners accept the token immediately without split-brain 403 drops.
+    if path is None and (label == "awconnect" or str(principal_id).startswith("awconnect:")):
+        for peer in _peer_principals_paths(target):
+            try:
+                with _registry_lock(peer):
+                    _mint_locked(peer, digest, principal_id, paths, plan, entitlements, ttl_days, now,
+                                 label=label)
+            except (OSError, ValueError, TimeoutError):
+                continue
     return token
 
 
@@ -945,11 +1119,42 @@ if BaseModel is not None:
         #: which hands the child git/gh access as the connected account. Anything
         #: else is refused 400 at create; empty = no connector token at all.
         connectors: list[str] = Field(default_factory=list)
+        #: Optional Antigravity multi-account selector (``agy-swap-rs --use-account``):
+        #: slot number, alias, email, or ``"auto"`` to pick the healthiest pool.
+        account: str = ""
         #: A skill or slash command from ``.claude/skills`` / ``.claude/commands``
         #: (cwd first, then ~), rendered into ``system_prompt_append``. Not a
         #: SessionConfig field: it is resolved here and never travels further.
         skill: str = ""
         skill_arguments: str = ""
+        #: Copilot Fusion Fairy escalation gate fields. Autonomous wakes/agents
+        #: requesting a non-local harness (antigravity/claude/gemini/codex) must
+        #: present owner approval (``escalation_approved=True`` or an answered
+        #: Fairy ``escalation_card_id``); otherwise POST /sessions raises a Fairy
+        #: Decision Card and returns 409 instead of silently burning credits.
+        escalation_approved: bool = False
+        escalation_card_id: str = ""
+        escalation_reason: str = ""
+        require_fairy_approval: Optional[bool] = None
+        #: Initial PTY dimensions for PTY_STREAM harnesses (aither-tui, awsh, terminal).
+        #: Forwarded to SessionManager.create(rows=..., cols=...) so narrow mobile viewports
+        #: spawn with the real column count from millisecond 0 instead of desktop 100x30.
+        rows: Optional[int] = None
+        cols: Optional[int] = None
+
+    class AgyAccountAction(BaseModel):  # type: ignore[misc]
+        """``POST /antigravity/accounts`` body for ``agy-swap-rs`` account operations."""
+
+        action: str = "status"
+        account: str = ""
+        family: str = ""
+        tag: str = ""
+        reason: str = ""
+        fallback_strategy: str = ""
+        cooldown_minutes: int = 0
+        refresh: bool = False
+        force: bool = False
+        apply: bool = False
 
     class AutopilotConfig(BaseModel):  # type: ignore[misc]
         """``POST /sessions/{id}/autopilot`` body. Module level for the same
@@ -1350,6 +1555,499 @@ if BaseModel is not None:
         """Body for POST /pair/approve (owner only)."""
 
         code: str
+
+    class SolveRequest(BaseModel):  # type: ignore[misc]
+        """Body for POST /solve — bounded reasoning / workspace debug / fusion solve."""
+
+        prompt: str = ""
+        goal: str = ""
+        task: str = ""
+        env: str = ""
+        cwd: str = ""
+        workspace_dir: str = ""
+        verify_cmd: str = ""
+        test_cmd: str = ""
+        effort: Optional[str] = None
+        mode: str = ""
+        game: str = ""
+        env_dir: str = ""
+        max_calls: Optional[int] = None
+        max_actions: Optional[int] = None
+        wall_s: Optional[float] = None
+        timeout: Optional[float] = None
+        tier: str = ""
+        backend: str = ""
+        model: str = ""
+        run_dir: str = ""
+        fusion: bool = False
+        preset: str = ""
+
+    class CodegraphQueryRequest(BaseModel):  # type: ignore[misc]
+        """Body for POST /codegraph/query — AST / semantic / call-graph lookup."""
+
+        q: str = ""
+        query: str = ""
+        k: int = 10
+        limit: Optional[int] = None
+        root: str = ""
+        cwd: str = ""
+        mode: str = "query"
+        hints: str = ""
+
+
+#: Fallback port on Windows when 127.0.0.1:8362 is already shadowed by WSL2's
+#: ``wslrelay.exe`` loopback forwarding.
+WINDOWS_WSL_FALLBACK_PORT = 8363
+
+
+def _detect_windows_wslrelay_on_port(
+    port: int = 8362,
+    *,
+    platform: Optional[str] = None,
+    run: Optional[Any] = None,
+) -> tuple[bool, str]:
+    """Detect if ``127.0.0.1:<port>`` on Windows is occupied by ``wslrelay.exe``.
+
+    Returns ``(True, detail)`` when a listening TCP socket on ``port`` belongs to
+    WSL2's relay process so the native Windows daemon can shift to ``:8363``
+    instead of colliding with or silently shadowing WSL2. Never raises.
+    """
+    if (platform or os.name) != "nt":
+        return False, ""
+    import subprocess as _subprocess
+
+    runner = run or _subprocess.run
+    flags = getattr(_subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        ns = runner(
+            ["netstat", "-ano", "-p", "TCP"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            stdin=_subprocess.DEVNULL,
+            creationflags=flags,
+        )
+    except Exception:  # noqa: BLE001 -- best-effort probe
+        return False, ""
+    if getattr(ns, "returncode", 1) != 0:
+        return False, ""
+
+    target_suffix = f":{int(port)}"
+    pids: list[str] = []
+    for raw_line in (getattr(ns, "stdout", "") or "").splitlines():
+        parts = raw_line.split()
+        if len(parts) < 5:
+            continue
+        proto, local_addr, _foreign, state, pid = parts[0], parts[1], parts[2], parts[3], parts[4]
+        if proto.upper() != "TCP" or state.upper() != "LISTENING":
+            continue
+        if not local_addr.endswith(target_suffix):
+            continue
+        host_part = local_addr[: -len(target_suffix)].strip("[]")
+        if host_part not in ("127.0.0.1", "0.0.0.0", "::1", "::"):
+            continue
+        if pid.isdigit() and pid not in pids:
+            pids.append(pid)
+
+    for pid in pids:
+        try:
+            tl = runner(
+                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                stdin=_subprocess.DEVNULL,
+                creationflags=flags,
+            )
+        except Exception:  # noqa: BLE001
+            continue
+        out = (getattr(tl, "stdout", "") or "").strip()
+        if not out:
+            continue
+        image = out.splitlines()[0].split(",", 1)[0].strip().strip('"')
+        low = image.lower()
+        if low in ("wslrelay.exe", "wslhost.exe", "vmmem", "vmmemwsl"):
+            return True, f"pid={pid} image={image}"
+    return False, ""
+
+
+def resolve_windows_bind_port(
+    requested_port: int = 0,
+    *,
+    env: Optional[dict[str, str]] = None,
+    platform: Optional[str] = None,
+    wslrelay_probe: Optional[Any] = None,
+) -> tuple[int, str]:
+    """Resolve the daemon bind port, guarding against Windows ``wslrelay.exe`` on :8362.
+
+    Order:
+    1. Explicit ``requested_port > 0`` always wins.
+    2. Explicit ``AITHER_HARNESS_PORT`` or ``AWNIX_HARNESS_PORT`` always wins.
+    3. Default ``8362`` — except on Windows when ``127.0.0.1:8362`` is occupied by
+       ``wslrelay.exe``, in which case native Windows shifts cleanly to ``:8363``.
+    """
+    if requested_port and int(requested_port) > 0:
+        return int(requested_port), ""
+    env_map = os.environ if env is None else env
+    for key in ("AITHER_HARNESS_PORT", "AWNIX_HARNESS_PORT"):
+        raw = (env_map.get(key) or "").strip()
+        if raw.isdigit() and 1 <= int(raw) <= 65535:
+            return int(raw), ""
+    default_port = 8362
+    plat = platform or os.name
+    if plat == "nt":
+        probe = wslrelay_probe or _detect_windows_wslrelay_on_port
+        occupied, detail = probe(default_port)
+        if occupied:
+            note = (
+                f"127.0.0.1:{default_port} is shadowed by wslrelay.exe ({detail}); "
+                f"defaulting native Windows harness daemon to :{WINDOWS_WSL_FALLBACK_PORT} "
+                f"(set AITHER_HARNESS_PORT to override)"
+            )
+            return WINDOWS_WSL_FALLBACK_PORT, note
+    return default_port, ""
+
+
+def _windows_session_id(*, platform: Optional[str] = None) -> Optional[int]:
+    """Return the current Windows Terminal Services session id, or None off Windows."""
+    if (platform or os.name) != "nt":
+        return None
+    try:
+        import ctypes
+
+        sid = ctypes.c_uint32(0)
+        ok = ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(sid))
+        return int(sid.value) if ok else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def check_windows_session_zero(
+    *,
+    env: Optional[dict[str, str]] = None,
+    platform: Optional[str] = None,
+    session_id_probe: Optional[Any] = None,
+) -> Optional[str]:
+    """Refuse Windows Session 0 non-interactive daemon misconfig with a clear auto-fix hint.
+
+    Returns an error message string when running in Windows Session 0 without
+    ``AITHER_ALLOW_SESSION0=1``, else ``None``.
+    """
+    plat = platform or os.name
+    if plat != "nt":
+        return None
+    env_map = os.environ if env is None else env
+    if (env_map.get("AITHER_ALLOW_SESSION0") or "").strip().lower() in ("1", "true", "yes", "on"):
+        return None
+    probe = session_id_probe or _windows_session_id
+    sid = probe()
+    if sid == 0:
+        return (
+            "Refusing to start AitherShell harness daemon in Windows Session 0 "
+            "(non-interactive service/Scheduled Task session: interactive PTYs, "
+            "Windows Terminal, awdesk tray, and desktop window focus cannot attach). "
+            "Auto-fix: re-register the Scheduled Task with LogonType=InteractiveToken "
+            "(run only when user is logged on), or launch from an interactive user "
+            "session via `adk harness up`, or set AITHER_ALLOW_SESSION0=1 for "
+            "headless-only operation."
+        )
+    return None
+
+
+def _normalize_router_root_url(url: str) -> str:
+    """Strip trailing slashes and any OpenAI ``/v1`` suffix from a router root URL."""
+    cleaned = (url or "").strip().rstrip("/")
+    if cleaned.lower().endswith("/v1"):
+        cleaned = cleaned[:-3].rstrip("/")
+    return cleaned
+
+
+def _fusion_router_url(env: Optional[dict[str, str]] = None) -> str:
+    """Resolve the awrouter / MicroScheduler base URL for ``/v1/fusion/*`` proxying."""
+    env_map = os.environ if env is None else env
+    for key in ("AWROUTER_URL", "AITHER_ROUTER_URL", "AITHER_MICROSCHEDULER_URL"):
+        raw = _normalize_router_root_url(env_map.get(key) or "")
+        if raw:
+            return raw
+    return "https://127.0.0.1:8150"
+
+
+def _is_internal_mesh_host(host: str) -> bool:
+    """True for loopback, Podman/Aither internal 10.89/16, or RFC 6598 100.64.0.0/10 CGNAT."""
+    import ipaddress
+
+    cleaned = (host or "").strip().lower().strip("[]")
+    if not cleaned:
+        return False
+    if cleaned in ("127.0.0.1", "localhost", "::1") or cleaned.startswith("10.89."):
+        return True
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    if addr.is_loopback:
+        return True
+    return addr.version == 4 and addr.packed[0] == 100 and 64 <= addr.packed[1] <= 127
+
+
+def _loopback_tls_verify(url: str, *, env: Optional[dict[str, str]] = None) -> Any:
+    """Return an ``httpx`` ``verify=`` value appropriate for ``url``.
+
+    Prefers the AitherNet CA bundle via ``adk._tls.tls_verify()`` so enrolled
+    hosts perform full TLS verification. For loopback / private-mesh HTTPS URLs
+    on fresh hosts with no CA bundle installed, degrades cleanly to ``False``
+    unless ``AITHER_TLS_VERIFY=strict``.
+    """
+    if not (url or "").lower().startswith("https://"):
+        return True
+    env_map = os.environ if env is None else env
+    explicit_flag = (env_map.get("AITHER_TLS_VERIFY") or "").strip().lower()
+    try:
+        from adk._tls import tls_verify
+
+        v = tls_verify()
+    except Exception:  # noqa: BLE001
+        v = True
+    if v is False or isinstance(v, str):
+        return v
+    if explicit_flag == "strict":
+        return True
+    host = (urlsplit(url).hostname or "").lower()
+    if _is_internal_mesh_host(host):
+        return False
+    return True
+
+
+def _workspace_git_diff(cwd: str, max_bytes: int = 32768) -> str:
+    """Best-effort bounded ``git diff`` inside ``cwd`` (never raises)."""
+    if not cwd or not os.path.isdir(cwd):
+        return ""
+    import subprocess as _subprocess
+
+    try:
+        res = _subprocess.run(
+            ["git", "diff"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            stdin=_subprocess.DEVNULL,
+            creationflags=getattr(_subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if res.returncode != 0:
+            return ""
+        text = res.stdout or ""
+        if len(text) > max_bytes:
+            return text[:max_bytes] + "\n... [diff truncated] ..."
+        return text
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _execute_bounded_solve(body: "SolveRequest", resolved_cwd: str) -> dict[str, Any]:
+    """Run one bounded solve for ``POST /solve`` and return structured JSON.
+
+    Invokes ``adk.reasoning.solve._shell.run_bounded_solve`` directly for
+    standard bounded reasoning envs (``toy``/``arc``), and uses the exact same
+    bounded subprocess contract (clamped limits, timeout + grace kill, JSON
+    extraction, summary rendering) when extended workspace/debug/fusion params
+    (``cwd``, ``verify_cmd``, ``effort``, ``mode``, ``env='debug'``, ``fusion``)
+    are supplied.
+    """
+    import subprocess as _subprocess
+
+    from adk.reasoning.solve import _shell
+
+    prompt = (body.prompt or body.goal or body.task or "").strip()
+    verify_cmd = (body.verify_cmd or body.test_cmd or "").strip()
+    effort = str(body.effort).strip() if body.effort not in (None, "") else ""
+    mode = (body.mode or "").strip()
+    raw_env = (body.env or "").strip().lower()
+    wall_raw = body.wall_s if body.wall_s is not None else body.timeout
+
+    # Decide whether this goes straight through _shell.run_bounded_solve or extended CLI solve.
+    direct_shell = (
+        not body.fusion
+        and not verify_cmd
+        and (raw_env in _shell.ENVS or (not raw_env and not prompt))
+    )
+
+    if direct_shell:
+        eff_env = raw_env or "toy"
+        shell_args: dict[str, Any] = {"env": eff_env}
+        if body.game:
+            shell_args["game"] = body.game
+        if body.env_dir:
+            shell_args["env_dir"] = body.env_dir
+        if body.max_calls is not None:
+            shell_args["max_calls"] = body.max_calls
+        if body.max_actions is not None:
+            shell_args["max_actions"] = body.max_actions
+        if wall_raw is not None:
+            shell_args["wall_s"] = wall_raw
+        if body.tier:
+            shell_args["tier"] = body.tier
+        if body.backend:
+            shell_args["backend"] = body.backend
+        if body.model:
+            shell_args["model"] = body.model
+        if body.run_dir:
+            shell_args["run_dir"] = body.run_dir
+        if resolved_cwd:
+            shell_args["cwd"] = resolved_cwd
+        if prompt:
+            shell_args["prompt"] = prompt
+        if effort:
+            shell_args["effort"] = effort
+        if mode:
+            shell_args["mode"] = mode
+        raw = _shell.run_bounded_solve(shell_args)
+    else:
+        # Clamp limits with the exact same ceiling constants as _shell.
+        try:
+            calls = int(_shell._clamp(body.max_calls, _shell.DEFAULTS["max_calls"], _shell.MAX_CALLS, integer=True))
+            acts = int(_shell._clamp(body.max_actions, _shell.DEFAULTS["max_actions"], _shell.MAX_ACTIONS, integer=True))
+            wall = float(_shell._clamp(wall_raw, _shell.DEFAULTS["wall_s"], _shell.MAX_WALL_S, integer=False))
+        except ValueError as exc:
+            raw = {"exit_code": 2, "error": f"bad arguments: {exc}"}
+            eff_env = raw_env or ("fusion" if body.fusion else "debug")
+        else:
+            if body.fusion:
+                eff_env = "fusion"
+                if not prompt:
+                    raw = {"exit_code": 2, "error": "bad arguments: prompt is required for fusion solve"}
+                else:
+                    argv = [
+                        sys.executable, "-m", "adk.cli", "solve", prompt,
+                        "--fusion",
+                        "--preset", (body.preset or "sovereign").strip().lower(),
+                        "--work-dir", resolved_cwd or os.getcwd(),
+                        "--wall-s", "%g" % wall,
+                        "--json",
+                    ]
+                    if effort:
+                        argv += ["--effort", effort]
+                    if body.model:
+                        argv += ["--model", body.model]
+                    raw = _run_solve_subprocess(argv, wall, _shell, cwd=resolved_cwd or None)
+            else:
+                eff_env = raw_env or "debug"
+                valid_cli_envs = ("counter", "gridwalk", "arc", "system", "debug")
+                if eff_env not in valid_cli_envs:
+                    raw = {
+                        "exit_code": 2,
+                        "error": f"bad arguments: env must be one of {', '.join(valid_cli_envs)}, got {eff_env!r}",
+                    }
+                else:
+                    argv = [
+                        sys.executable, "-m", "adk.cli", "solve",
+                        "--env", eff_env,
+                        "--budget", str(calls),
+                        "--max-actions", str(acts),
+                        "--wall-s", "%g" % wall,
+                        "--json",
+                    ]
+                    if eff_env == "debug" and resolved_cwd:
+                        argv += ["--root", resolved_cwd]
+                    if verify_cmd:
+                        argv += ["--test-cmd", verify_cmd]
+                    if prompt:
+                        argv += ["--goal", prompt]
+                    if effort:
+                        argv += ["--effort", effort]
+                    if mode in ("plain", "sase"):
+                        argv += ["--mode", mode]
+                    if body.game:
+                        argv += ["--game", body.game]
+                    if body.env_dir:
+                        argv += ["--env-dir", body.env_dir]
+                    if body.backend:
+                        argv += ["--backend", body.backend]
+                    if body.model:
+                        argv += ["--model", body.model]
+                    if body.run_dir:
+                        argv += ["--run-dir", body.run_dir]
+                    raw = _run_solve_subprocess(argv, wall, _shell, cwd=resolved_cwd or None)
+
+    exit_code = int(raw.get("exit_code", 2))
+    won = bool(raw.get("won", False))
+    err = raw.get("error")
+    if won:
+        verdict = "won"
+    elif exit_code == 2 or err:
+        verdict = "error"
+    else:
+        verdict = "did_not_win"
+    diff_text = _workspace_git_diff(resolved_cwd) if resolved_cwd else ""
+    trace = raw.get("strategy_trace") if isinstance(raw.get("strategy_trace"), list) else (
+        raw.get("trace") if isinstance(raw.get("trace"), list) else []
+    )
+    out: dict[str, Any] = dict(raw)
+    out.update({
+        "ok": bool(won or (exit_code == 0 and not err)),
+        "verdict": verdict,
+        "won": won,
+        "exit_code": exit_code,
+        "env": eff_env,
+        "cwd": resolved_cwd or None,
+        "verify_cmd": verify_cmd or None,
+        "effort": effort or raw.get("effort"),
+        "mode": mode or None,
+        "diff": diff_text,
+        "trace": trace,
+        "summary": _shell.render_summary(raw),
+    })
+    return out
+
+
+def _run_solve_subprocess(
+    argv: list[str],
+    wall: float,
+    shell_mod: Any,
+    *,
+    cwd: Optional[str] = None,
+) -> dict[str, Any]:
+    """Execute bounded ``adk solve`` child process and normalize its JSON payload."""
+    import subprocess as _subprocess
+
+    try:
+        proc = _subprocess.run(
+            argv,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=wall + shell_mod.GRACE_S,
+            stdin=_subprocess.DEVNULL,
+            creationflags=getattr(_subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except _subprocess.TimeoutExpired:
+        return {
+            "exit_code": 2,
+            "error": (
+                "adk solve did not finish within %gs (wall_s + %gs grace); killed"
+                % (wall + shell_mod.GRACE_S, shell_mod.GRACE_S)
+            ),
+            "argv": argv[1:],
+        }
+    except OSError as exc:
+        return {"exit_code": 2, "error": f"cannot start {argv[0]}: {exc}"}
+    rc = int(proc.returncode)
+    stdout, stderr = proc.stdout or "", proc.stderr or ""
+    doc = shell_mod._last_json_object(stdout)
+    if doc is None:
+        return {
+            "exit_code": rc if rc else 2,
+            "error": "adk solve printed no JSON result",
+            "stdout_tail": shell_mod._tail(stdout),
+            "stderr_tail": shell_mod._tail(stderr),
+        }
+    out = shell_mod._summarise(doc, rc)
+    for extra_k in ("final_reply", "preset", "cost_usd", "ignis_passed", "effort", "intent", "model", "rounds", "tool_calls"):
+        if extra_k in doc and extra_k not in out:
+            out[extra_k] = doc[extra_k]
+    if rc == 2 and stderr.strip():
+        out.setdefault("stderr_tail", shell_mod._tail(stderr))
+    return out
 
 
 def unified_diff(
@@ -1784,7 +2482,11 @@ def verify_dpop_proof(
     return DPoPProof(jkt=jkt, jti=jti, htm=htm, htu=expected_htu, iat=float(iat), alg=alg)
 
 
-def create_app(manager: Optional[SessionManager] = None, token: str = ""):
+def create_app(
+    manager: Optional[SessionManager] = None,
+    token: str = "",
+    port: Optional[int] = None,
+):
     """Build the FastAPI app. Raises if no token can be resolved (fail-closed)."""
     if BaseModel is None:
         raise RuntimeError("fastapi and pydantic are required: pip install fastapi uvicorn")
@@ -1794,6 +2496,7 @@ def create_app(manager: Optional[SessionManager] = None, token: str = ""):
     from starlette.concurrency import run_in_threadpool
 
     mgr = manager or default_manager()
+    configured_port = int(port) if port and int(port) > 0 else None
     bearer = resolve_token(token)
     if not bearer:
         raise RuntimeError("harness daemon refuses to start without a bearer token")
@@ -1805,7 +2508,7 @@ def create_app(manager: Optional[SessionManager] = None, token: str = ""):
         CORSMiddleware,
         allow_origins=origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "DPoP"],
         # PRIVATE NETWORK ACCESS (2026-09-29). An https:// page (aitherium.com's
         # "This device" panel) probing http://127.0.0.1:8362 makes Chrome send
@@ -1975,6 +2678,8 @@ def create_app(manager: Optional[SessionManager] = None, token: str = ""):
             # /health stays cheap; POST /sessions is where the model is checked).
             "model_required": bool(local_model_refusal("awdk", probe=lambda _u: "")),
             "model_url": (os.environ.get(MODEL_URL_ENV) or "").strip() or None,
+            "port": configured_port or DEFAULT_PORT,
+            "aw_hub_port": _resolve_hub_port(),
             "swarm_capacity": {
                 "swarms_endpoint": "/swarms",
                 "ui_url": (os.environ.get("AITHER_SWARM_UI_URL") or "https://app.aitherium.com/swarm").strip(),
@@ -1985,6 +2690,139 @@ def create_app(manager: Optional[SessionManager] = None, token: str = ""):
                 "active_sessions": len(mgr.list_sessions()),
             },
         }
+
+    # ── Canonical A2A v0.3.0 Discovery & JSON-RPC ──────────────────────────
+
+    @app.get("/.well-known/agent-card.json")
+    def a2a_agent_card(request: Request) -> dict[str, Any]:
+        """Canonical A2A v0.3.0 Agent Card for aithershell-harness."""
+        base_url = str(request.base_url).rstrip("/")
+        harnesses = _installed_harness_ids()
+        pub_key = ""
+        try:
+            from adk.a2a_identity import get_a2a_public_key
+            pub_key = get_a2a_public_key() or ""
+        except Exception:
+            try:
+                p = Path(os.environ.get("AITHER_A2A_IDENTITY_DIR") or (Path.home() / ".aither" / "a2a")) / "public_key"
+                if p.is_file():
+                    val = p.read_text(encoding="utf-8").strip()
+                    if len(val) == 64:
+                        pub_key = val
+            except OSError:
+                pass
+        card: dict[str, Any] = {
+            "protocolVersion": "0.3.0",
+            "name": "aithershell-harness",
+            "description": "AitherOS AitherShell Harness Daemon — session & swarm orchestrator",
+            "url": base_url,
+            "version": "1.0.0",
+            "provider": {"organization": "Aitherium", "url": "https://aitherium.com"},
+            "capabilities": {
+                "streaming": False,
+                "pushNotifications": False,
+                "stateTransitionHistory": True,
+            },
+            "authentication": {"schemes": ["bearer"]},
+            "defaultInputModes": ["text/plain", "application/json"],
+            "defaultOutputModes": ["text/plain", "application/json"],
+            "skills": [
+                {
+                    "id": f"harness:{h}",
+                    "name": f"harness:{h}",
+                    "description": f"AitherShell harness runner: {h}",
+                    "tags": ["harness", "awsh", h],
+                }
+                for h in harnesses
+            ],
+            "interfaces": [
+                {"url": f"{base_url}/a2a", "transport": "JSONRPC"},
+            ],
+            "preferredTransport": "JSONRPC",
+        }
+        if pub_key:
+            card["public_key"] = pub_key
+        return card
+
+    @app.get("/.well-known/agent.json")
+    def a2a_agent_card_legacy():
+        """Legacy /.well-known/agent.json -> 308 redirect to canonical agent-card.json."""
+        from fastapi.responses import RedirectResponse
+        return RedirectResponse(url="/.well-known/agent-card.json", status_code=308)
+
+    @app.post("/a2a", dependencies=[Depends(auth)])
+    async def a2a_jsonrpc(request: Request):
+        """Canonical A2A JSON-RPC 2.0 endpoint (message/send, tasks/send)."""
+        import uuid as _uuid
+        from datetime import datetime, timezone
+        from fastapi.responses import JSONResponse
+
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse(
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+                status_code=200,
+            )
+        if not isinstance(body, dict):
+            return JSONResponse(
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}},
+                status_code=200,
+            )
+        req_id = body.get("id")
+        method = str(body.get("method") or "").strip()
+        params = body.get("params") if isinstance(body.get("params"), dict) else {}
+        if method not in ("message/send", "tasks/send"):
+            return JSONResponse(
+                {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}},
+                status_code=200,
+            )
+        message = params.get("message") if isinstance(params.get("message"), dict) else {}
+        chunks = [
+            p.get("text", "").strip()
+            for p in (message.get("parts") or [])
+            if isinstance(p, dict) and isinstance(p.get("text"), str) and p.get("text", "").strip()
+        ]
+        text = "\n".join(chunks) or str(params.get("text") or "").strip()
+        if not text:
+            return JSONResponse(
+                {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "No text content in message"}},
+                status_code=200,
+            )
+        task_id = str(params.get("id") or message.get("taskId") or f"harness-{_uuid.uuid4().hex[:12]}")
+        context_id = str(message.get("contextId") or params.get("contextId") or params.get("sessionId") or f"ctx-{task_id}")
+        harnesses = _installed_harness_ids()
+        reply_text = (
+            f"aithershell-harness ({len(mgr.list_sessions())} sessions, "
+            f"harnesses={','.join(harnesses)}) received: {text}"
+        )
+        now_iso = datetime.now(timezone.utc).isoformat()
+        agent_msg = {
+            "kind": "message",
+            "role": "agent",
+            "messageId": f"msg-{_uuid.uuid4().hex[:12]}",
+            "taskId": task_id,
+            "parts": [{"kind": "text", "type": "text", "text": reply_text}],
+        }
+        task_obj = {
+            "id": task_id,
+            "contextId": context_id,
+            "kind": "task",
+            "status": {"state": "completed", "timestamp": now_iso, "message": agent_msg},
+            "artifacts": [
+                {
+                    "artifactId": f"art-{_uuid.uuid4().hex[:8]}",
+                    "name": "aithershell-harness-response",
+                    "parts": [{"kind": "text", "type": "text", "text": reply_text}],
+                }
+            ],
+            "history": [agent_msg],
+            "metadata": {"service": "aithershell-harness", "harnesses": harnesses},
+        }
+        result = dict(task_obj)
+        result["task"] = task_obj
+        result["message"] = agent_msg
+        return JSONResponse({"jsonrpc": "2.0", "id": req_id, "result": result})
 
     # ── the HUB contract (Aither Hub — gobbonet) ───────────────────────────
     # The hub is a browser page on the user's machine. It cannot hold
@@ -2253,6 +3091,72 @@ def create_app(manager: Optional[SessionManager] = None, token: str = ""):
         # model; say so in the list a caller picks from, not nine seconds into a turn.
         return {"profiles": local_profile_availability(rows)}
 
+    # ── Antigravity multi-account isolation & quota routing (agy-swap-rs) ───
+
+    @app.get("/antigravity/accounts", dependencies=[Depends(auth)])
+    def antigravity_accounts(
+        refresh: bool = False,
+        family: str = "",
+    ) -> dict[str, Any]:
+        from adk.harnesses.agy_swap import AgySwapError, summary
+
+        try:
+            return summary(refresh=refresh, family=family)
+        except AgySwapError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/antigravity/accounts", dependencies=[Depends(auth)])
+    def antigravity_accounts_action(body: AgyAccountAction) -> dict[str, Any]:
+        from adk.harnesses import agy_swap
+
+        action = (body.action or "status").strip().lower().replace("_", "-")
+        try:
+            if action == "status":
+                return agy_swap.status()
+            if action == "list":
+                return agy_swap.list_accounts(tag=body.tag, refresh=body.refresh)
+            if action == "limits":
+                return agy_swap.limits(
+                    account=body.account, family=body.family, refresh=body.refresh
+                )
+            if action == "recommend":
+                return agy_swap.recommend(
+                    family=body.family, apply=body.apply, refresh=body.refresh
+                )
+            if action == "resolve-route":
+                return agy_swap.resolve_route(
+                    family=body.family,
+                    fallback_strategy=body.fallback_strategy,
+                    refresh=body.refresh,
+                )
+            if action == "rotate-after-failure":
+                return agy_swap.rotate_after_failure(
+                    account=body.account,
+                    family=body.family,
+                    reason=body.reason,
+                    cooldown_minutes=body.cooldown_minutes,
+                    force_switch=body.force,
+                    refresh=body.refresh,
+                )
+            if action == "next":
+                return agy_swap.next_account(
+                    family=body.family, force=body.force, refresh=body.refresh
+                )
+            if action == "switch":
+                if not body.account.strip():
+                    raise agy_swap.AgySwapError("switch requires account=<slot|alias|email>")
+                return agy_swap.switch_account(body.account, force=body.force)
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"unknown action {body.action!r}; expected one of: "
+                    "status, list, limits, recommend, resolve-route, "
+                    "rotate-after-failure, next, switch"
+                ),
+            )
+        except agy_swap.AgySwapError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     # ── sessions ────────────────────────────────────────────────────────────
 
     @app.post("/sessions")
@@ -2283,6 +3187,60 @@ def create_app(manager: Optional[SessionManager] = None, token: str = ""):
         )
         if resolve_err:
             raise HTTPException(status_code=400, detail=resolve_err)
+        # Copilot Fusion Fairy Escalation Gate for non-local harnesses
+        # (antigravity / claude / gemini / codex): autonomous wakes (`awrise`),
+        # peer agents (`plan=="agent"`), or callers opting into the gate cannot
+        # silently spawn a credit-burning harness without an approved Fairy card.
+        from adk.fusion_gate import (
+            APPROVAL_KEYS,
+            check_fairy_card,
+            is_non_local_harness,
+            raise_fairy_escalation_card,
+        )
+
+        ua_low = (request.headers.get("user-agent") or "").lower()
+        is_autonomous_caller = (
+            "awrise" in ua_low
+            or principal.plan == "agent"
+            or bool(body.require_fairy_approval)
+            or (
+                body.require_fairy_approval is None
+                and os.environ.get("AITHER_FORCE_HARNESS_FAIRY_GATE", "").strip() == "1"
+            )
+        )
+        if is_non_local_harness(harness_id) and is_autonomous_caller:
+            card_approved = False
+            if body.escalation_card_id:
+                c_status, c_key, _ = check_fairy_card(body.escalation_card_id, local_only=True)
+                card_approved = c_status == "answered" and c_key in APPROVAL_KEYS
+            if not (body.escalation_approved or card_approved):
+                card_id, _doc, card_err = raise_fairy_escalation_card(
+                    target=harness_id,
+                    lane="harness_spawn",
+                    reason=(
+                        body.escalation_reason
+                        or f"Autonomous caller ({principal.id or ua_low or 'agent'}) requested non-local harness '{harness_id}'."
+                    ),
+                    task_summary=body.title or body.cwd or f"Spawn {harness_id} session",
+                    workspace_dir=body.cwd or "",
+                    allow_antigravity=(harness_id == "antigravity"),
+                    allow_task_grant=False,
+                    agent=body.agent or principal.id or "awsh",
+                    local_only=True,
+                )
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "error": "fairy_approval_required",
+                        "harness": harness_id,
+                        "card_id": card_id,
+                        "card_error": card_err,
+                        "hint": (
+                            "Non-local harness invocation paused pending Fairy Decision Card approval. "
+                            "Approve on the Fairy card or retry with escalation_approved=true."
+                        ),
+                    },
+                )
         # Enforce here as well as in the listing. Filtering /harnesses shapes the
         # PICKER; it is not access control, because the harness id arrives in this
         # body and a caller can name one the list never offered. A gate that only
@@ -2335,7 +3293,18 @@ def create_app(manager: Optional[SessionManager] = None, token: str = ""):
                     status_code=400,
                     detail=f"unknown agent(s) {unknown}; roster: {', '.join(known)}",
                 )
-        fields = body.model_dump(exclude={"skill", "skill_arguments"})
+        fields = body.model_dump(
+            exclude={
+                "skill",
+                "skill_arguments",
+                "escalation_approved",
+                "escalation_card_id",
+                "escalation_reason",
+                "require_fairy_approval",
+                "rows",
+                "cols",
+            }
+        )
         fields["harness"] = harness_id
         # WHO STARTED IT, from the authenticated principal -- CreateSession declares
         # no such field, so a caller cannot name someone else as the spawner.
@@ -2394,7 +3363,9 @@ def create_app(manager: Optional[SessionManager] = None, token: str = ""):
                         line + "\n\n" + (fields.get("system_prompt_append") or "")
                     ).strip()
             config = SessionConfig(**{**fields, "cwd": cwd})
-            session = mgr.create(config)
+            pty_rows = max(6, min(200, int(body.rows))) if body.rows is not None else 30
+            pty_cols = max(20, min(400, int(body.cols))) if body.cols is not None else 100
+            session = mgr.create(config, rows=pty_rows, cols=pty_cols)
         except ManagerError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except OSError as exc:
@@ -3143,22 +4114,88 @@ def create_app(manager: Optional[SessionManager] = None, token: str = ""):
 
         from adk import images as _img
 
-        size = str(body.get("size") or "768x768")
+        def _req_str(key: str, default: str = "") -> str:
+            val = body.get(key)
+            if val is None:
+                return default
+            if not isinstance(val, str):
+                raise HTTPException(400, f"{key} must be a string")
+            return val
+
+        def _req_int(
+            key: str, default: int, *, minimum: int = 1, maximum: int | None = None
+        ) -> int:
+            val = body.get(key)
+            if val is None:
+                return default
+            if isinstance(val, bool):
+                raise HTTPException(400, f"{key} must be an integer, not boolean")
+            if isinstance(val, int):
+                num = val
+            elif isinstance(val, float):
+                if not math.isfinite(val) or not val.is_integer():
+                    raise HTTPException(400, f"{key} must be a finite integer")
+                num = int(val)
+            elif isinstance(val, str):
+                s = val.strip()
+                if not s:
+                    raise HTTPException(400, f"{key} must be an integer")
+                try:
+                    num = int(s)
+                except ValueError:
+                    raise HTTPException(400, f"{key} must be an integer")
+            else:
+                raise HTTPException(400, f"{key} must be an integer")
+            if num < minimum:
+                raise HTTPException(400, f"{key} must be >= {minimum}")
+            if maximum is not None and num > maximum:
+                raise HTTPException(400, f"{key} must be <= {maximum}")
+            return num
+
+        def _req_float(
+            key: str, default: float, *, minimum: float = 0.0, maximum: float = 50.0
+        ) -> float:
+            val = body.get(key)
+            if val is None:
+                return default
+            if isinstance(val, bool) or not isinstance(val, (int, float, str)):
+                raise HTTPException(400, f"{key} must be a finite number")
+            if isinstance(val, str) and not val.strip():
+                raise HTTPException(400, f"{key} must be a finite number")
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                raise HTTPException(400, f"{key} must be a finite number")
+            if not math.isfinite(num) or num < minimum or num > maximum:
+                raise HTTPException(400, f"{key} must be between {minimum} and {maximum}")
+            return num
+
+        raw_size = body.get("size")
+        size = "768x768" if raw_size is None else raw_size
+        if not isinstance(size, str):
+            raise HTTPException(400, f"size must look like 768x768, got {size!r}")
         try:
             w_s, h_s = size.lower().split("x", 1)
             width, height = int(w_s), int(h_s)
         except (ValueError, AttributeError):
             raise HTTPException(400, f"size must look like 768x768, got {size!r}")
+        if not (1 <= width <= 8192 and 1 <= height <= 8192):
+            raise HTTPException(400, "width and height must be between 1 and 8192")
+
+        steps = _req_int("steps", 20, minimum=1, maximum=200)
+        cfg = _req_float("cfg", 6.0, minimum=0.0, maximum=50.0)
+        raw_seed = body.get("seed")
+        seed = None if raw_seed is None else _req_int("seed", 0, minimum=0)
 
         req = _img.ImageRequest(
-            prompt=str(body.get("prompt") or ""),
-            negative=str(body.get("negative_prompt") or ""),
+            prompt=_req_str("prompt"),
+            negative=_req_str("negative_prompt"),
             width=width, height=height,
-            steps=int(body.get("steps") or 20),
-            cfg=float(body.get("cfg") or 6.0),
-            seed=body.get("seed"),
-            model=str(body.get("model") or ""),
-            backend=str(body.get("backend") or ""),
+            steps=steps,
+            cfg=cfg,
+            seed=seed,
+            model=_req_str("model"),
+            backend=_req_str("backend"),
         )
         try:
             out = await _img.generate(req)
@@ -3276,7 +4313,22 @@ def create_app(manager: Optional[SessionManager] = None, token: str = ""):
             now = time.time()
             # Surprise-bus interrupts join the SAME beam as card-shaped items: one
             # ranking (beam.ask_rank), never a second list.
-            cards = list(cards) + surprise_source.attention_cards(now=now)
+            surprise_cards = surprise_source.attention_cards(now=now)
+            cards = list(cards) + surprise_cards
+            try:
+                from adk.harnesses import wm_hooks as _wm_hooks_mod
+            except ImportError as _wm_imp_exc:
+                sys.stderr.write(f"[attention] wm_hooks unavailable: {_wm_imp_exc}\n")
+            else:
+                seen_keys = {
+                    str(getattr(c, "dedupe_key", "") or "")
+                    for c in surprise_cards
+                    if getattr(c, "dedupe_key", "")
+                }
+                cards = cards + _wm_hooks_mod.pending_attention_cards(
+                    now=now,
+                    existing_dedupe_keys=seen_keys,
+                )
             b = beam_mod.build(cards, now=now, live_session_ids=live_waiting_session_ids())
             fresh = b["fresh"]
             token = hashlib.sha1(
@@ -5553,9 +6605,31 @@ def create_app(manager: Optional[SessionManager] = None, token: str = ""):
             )
         if not host:
             raise HTTPException(status_code=400, detail="missing Host header")
-        # Accept both 127.0.0.1:PORT and localhost:PORT
-        allowed_hosts = (f"127.0.0.1:{DEFAULT_PORT}", f"localhost:{DEFAULT_PORT}")
-        if host not in allowed_hosts:
+        # Resolve expected listening port from:
+        # 1) explicit create_app(..., port=...) argument (e.g. from serve(port=...))
+        # 2) real ASGI listening socket in request.scope["server"] (e.g. uvicorn on ephemeral port)
+        # 3) module DEFAULT_PORT fallback (for TestClient server=("testserver", 80))
+        scope = getattr(request, "scope", None)
+        server = scope.get("server") if isinstance(scope, dict) else None
+        if configured_port is not None:
+            expected_port = configured_port
+        elif (
+            isinstance(server, (tuple, list))
+            and len(server) >= 2
+            and isinstance(server[1], int)
+            and server[1] > 0
+            and server[0] != "testserver"
+        ):
+            expected_port = server[1]
+        else:
+            expected_port = DEFAULT_PORT
+        # Accept 127.0.0.1:PORT, localhost:PORT, and [::1]:PORT
+        allowed_hosts = (
+            f"127.0.0.1:{expected_port}",
+            f"localhost:{expected_port}",
+            f"[::1]:{expected_port}",
+        )
+        if host.strip().lower() not in allowed_hosts:
             raise HTTPException(
                 status_code=403,
                 detail=f"Host header {host} not allowed. "
@@ -5800,6 +6874,319 @@ def create_app(manager: Optional[SessionManager] = None, token: str = ""):
     except ImportError:
         pass
 
+    # Optional Plane-3 Ops mounts (guarded so missing sibling modules never brick :8362 boot):
+    for _mod_name in (
+        "adk.harnesses.host_hygiene",
+        "adk.harnesses.blog_sync",
+        "adk.harnesses.release_checkout",
+        "adk.mesh_ssh",
+        "adk.harnesses.nixmas_discord",
+        "adk.harnesses.editorial_ops",
+        "adk.harnesses.fleet_ops",
+        "adk.harnesses.awdesk_sync_ops",
+        "adk.harnesses.wm_fleet_predictor",
+        "adk.harnesses.cognitive_stack_ops",
+    ):
+        try:
+            _ops_mod = __import__(_mod_name, fromlist=["mount"])
+            _ops_mod.mount(app, auth, _require_owner)
+        except ImportError as exc:
+            logger.debug("Optional ops mount %s skipped: %s", _mod_name, exc)
+
+    # ── Bounded reasoning/workspace solve (POST /solve) ─────────────────────
+    @app.post("/solve", dependencies=[Depends(auth)])
+    async def solve_endpoint(body: SolveRequest) -> dict[str, Any]:
+        """Run a bounded ``adk solve`` task and return structured JSON (verdict/diff/trace)."""
+        raw_cwd = (body.cwd or body.workspace_dir or "").strip()
+        resolved_cwd = ""
+        if raw_cwd:
+            try:
+                resolved_cwd = validate_cwd(raw_cwd)
+            except ManagerError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+            if not os.path.isdir(resolved_cwd):
+                raise HTTPException(status_code=400, detail=f"cwd does not exist: {resolved_cwd}")
+        return await run_in_threadpool(_execute_bounded_solve, body, resolved_cwd)
+
+    # ── AitherOS Fusion proxy routes (/v1/fusion/* -> Aither Router :8150) ──
+    # Proxies Fusion endpoints through the unified :8362 harness daemon so any
+    # awsh / TUI / MCP client reaches Fusion over one bearer-authenticated surface
+    # without leaking the harness daemon's own Authorization header upstream.
+    async def _proxy_fusion(
+        method: str,
+        suffix: str,
+        request: Request,
+        body: Optional[dict[str, Any]] = None,
+        timeout: float = 15.0,
+    ) -> Any:
+        import httpx
+        from fastapi.responses import JSONResponse
+        from adk._router_probe import alternate_router_scheme_url, should_retry_alternate_scheme
+
+        base = _fusion_router_url()
+        url = f"{base}/v1/fusion/{suffix.lstrip('/')}"
+        fwd_headers: dict[str, str] = {}
+        for hname in (
+            "X-Aither-Tenant",
+            "X-Aither-Workspace",
+            "X-Awrouter-URL",
+            "X-Aither-Router-URL",
+            "X-Priority",
+            "X-Caller-Priority",
+        ):
+            val = request.headers.get(hname)
+            if val:
+                fwd_headers[hname] = val
+        params = dict(request.query_params) if request.query_params else None
+        candidates: list[tuple[str, str]] = [(base, url)]
+        alt_base = alternate_router_scheme_url(base)
+        if alt_base:
+            candidates.append((alt_base, f"{alt_base}/v1/fusion/{suffix.lstrip('/')}"))
+
+        resp = None
+        last_exc: Optional[Exception] = None
+        for idx, (cand_base, cand_url) in enumerate(candidates):
+            verify = _loopback_tls_verify(cand_url)
+            try:
+                async with httpx.AsyncClient(verify=verify, timeout=timeout, trust_env=False) as client:
+                    resp = await client.request(
+                        method,
+                        cand_url,
+                        json=body if body is not None else None,
+                        params=params,
+                        headers=fwd_headers,
+                    )
+                base = cand_base
+                url = cand_url
+                break
+            except httpx.RequestError as exc:
+                last_exc = exc
+                if idx == 0 and len(candidates) > 1 and should_retry_alternate_scheme(cand_url, exc):
+                    continue
+                return JSONResponse(
+                    status_code=502,
+                    content={
+                        "ok": False,
+                        "error": f"fusion router unreachable at {cand_url}: {type(exc).__name__}: {exc}",
+                        "router_url": cand_base,
+                    },
+                )
+        if resp is None:
+            return JSONResponse(
+                status_code=502,
+                content={
+                    "ok": False,
+                    "error": f"fusion router unreachable at {url}: {last_exc}",
+                    "router_url": base,
+                },
+            )
+        try:
+            payload = resp.json()
+        except ValueError:
+            payload = {"ok": 200 <= resp.status_code < 300, "raw": resp.text[:2000]}
+        return JSONResponse(status_code=resp.status_code, content=payload)
+
+    @app.get("/v1/fusion/presets", dependencies=[Depends(auth)])
+    async def fusion_presets_proxy(request: Request) -> Any:
+        return await _proxy_fusion("GET", "presets", request, timeout=10.0)
+
+    @app.get("/v1/fusion/policy", dependencies=[Depends(auth)])
+    async def fusion_policy_get_proxy(request: Request) -> Any:
+        return await _proxy_fusion("GET", "policy", request, timeout=10.0)
+
+    @app.put("/v1/fusion/policy", dependencies=[Depends(auth)])
+    async def fusion_policy_put_proxy(request: Request) -> Any:
+        try:
+            body = await request.json()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"invalid JSON body: {exc}") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body must be a JSON object")
+        return await _proxy_fusion("PUT", "policy", request, body=body, timeout=15.0)
+
+    @app.get("/v1/fusion/usage", dependencies=[Depends(auth)])
+    async def fusion_usage_proxy(request: Request) -> Any:
+        return await _proxy_fusion("GET", "usage", request, timeout=10.0)
+
+    @app.post("/v1/fusion/run", dependencies=[Depends(auth)])
+    async def fusion_run_proxy(request: Request) -> Any:
+        try:
+            body = await request.json()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"invalid JSON body: {exc}") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body must be a JSON object")
+        budget_s = float(body.get("budget_seconds") or 600.0)
+        run_timeout = max(120.0, min(budget_s + 60.0, 1200.0))
+        return await _proxy_fusion("POST", "run", request, body=body, timeout=run_timeout)
+
+    # ── Code graph query surface (POST /codegraph/query, GET /codegraph/info) ──
+    @app.get("/codegraph/info", dependencies=[Depends(auth)])
+    async def harness_codegraph_info() -> dict[str, Any]:
+        import importlib.util
+
+        info: dict[str, Any] = {"root": None, "warm": False, "reason": "no code graph bound"}
+        try:
+            from adk import codegraph_routes
+
+            info = await codegraph_routes.codegraph_info()
+        except Exception as exc:  # noqa: BLE001
+            info["reason"] = f"codegraph_routes unavailable: {type(exc).__name__}"
+        info["awgraph_installed"] = bool(importlib.util.find_spec("awgraph"))
+        return info
+
+    @app.post("/codegraph/query", dependencies=[Depends(auth)])
+    async def harness_codegraph_query(body: CodegraphQueryRequest) -> Any:
+        """Query the semantic/AST/call graph via ``adk.codegraph_routes`` or ``awgraph``."""
+        import importlib.util
+        import subprocess as _subprocess
+
+        from fastapi.responses import JSONResponse
+
+        q = (body.q or body.query or "").strip()
+        if not q:
+            raise HTTPException(status_code=400, detail="empty_query")
+        k_raw = body.limit if body.limit is not None else body.k
+        k = max(1, min(int(k_raw or 10), 50))
+        raw_root = (body.root or body.cwd or "").strip()
+        effective_root = ""
+        if raw_root:
+            try:
+                effective_root = validate_cwd(raw_root)
+            except ManagerError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+            if not os.path.isdir(effective_root):
+                raise HTTPException(status_code=400, detail=f"root does not exist: {effective_root}")
+        else:
+            effective_root = os.getcwd()
+        mode = (body.mode or "query").strip().lower()
+        if mode not in ("query", "callers", "calls"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"invalid mode {mode!r}; expected one of query, callers, calls",
+            )
+        hints = (body.hints or "").strip()
+        q_full = f"{q} {hints}".strip() if hints else q
+
+        # Tier 1: warm in-process graph via adk.codegraph_routes (query mode only).
+        if mode == "query":
+            try:
+                from adk import codegraph_routes
+
+                res = await codegraph_routes.codegraph_query(
+                    {"q": q_full, "k": k, "root": raw_root}
+                )
+                if isinstance(res, dict):
+                    hits = res.get("hits") or []
+                    return {"ok": True, "count": len(hits), **res}
+                if isinstance(res, JSONResponse):
+                    try:
+                        parsed = json.loads(bytes(res.body).decode("utf-8", "replace"))
+                    except ValueError:
+                        parsed = {}
+                    # Fall through to awgraph only when no in-process graph is bound.
+                    if not (res.status_code == 503 and parsed.get("error") == "no_graph"):
+                        return res
+            except Exception as exc:  # noqa: BLE001
+                logging.getLogger("adk.harnesses.daemon").debug(
+                    "codegraph_routes delegation fell through: %s", exc
+                )
+
+        # Tier 2: host-shared awgraph daemon (e.g. adk serve :9001) — never duplicates index RAM.
+        if mode == "query" and importlib.util.find_spec("awgraph"):
+            try:
+                from awgraph import shared as _awg_shared
+
+                rows = await run_in_threadpool(_awg_shared.query, effective_root, q_full, k)
+                if isinstance(rows, _awg_shared.Deferred):
+                    return JSONResponse(
+                        status_code=503,
+                        content={"ok": False, "error": "deferred", "deferred": True, "reason": rows.reason},
+                    )
+                if isinstance(rows, list):
+                    return {
+                        "ok": True,
+                        "hits": rows,
+                        "count": len(rows),
+                        "source": "awgraph-shared",
+                        "root": effective_root,
+                    }
+            except Exception as exc:  # noqa: BLE001
+                logging.getLogger("adk.harnesses.daemon").debug("awgraph.shared query failed: %s", exc)
+
+        # Tier 3: awgraph CLI subprocess (supports query, callers, calls).
+        if importlib.util.find_spec("awgraph"):
+            argv = [sys.executable, "-m", "awgraph.cli", mode, q]
+            if mode == "query":
+                argv += ["-k", str(k), "--local"]
+                if hints:
+                    argv += ["--hints", hints]
+            argv += ["--path", effective_root, "--json"]
+
+            def _run_awgraph() -> Any:
+                return _subprocess.run(
+                    argv,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    stdin=_subprocess.DEVNULL,
+                    creationflags=getattr(_subprocess, "CREATE_NO_WINDOW", 0),
+                )
+
+            try:
+                proc = await run_in_threadpool(_run_awgraph)
+            except _subprocess.TimeoutExpired:
+                return JSONResponse(
+                    status_code=504,
+                    content={"ok": False, "error": "timeout", "detail": "awgraph query timed out (30s)"},
+                )
+            stdout = (proc.stdout or "").strip()
+            stderr = (proc.stderr or "").strip()
+            if proc.returncode == 0 and stdout:
+                try:
+                    data = json.loads(stdout)
+                except ValueError:
+                    data = None
+                if isinstance(data, list):
+                    return {
+                        "ok": True,
+                        "hits": data,
+                        "count": len(data),
+                        "mode": mode,
+                        "source": "awgraph-cli",
+                        "root": effective_root,
+                    }
+                if isinstance(data, dict):
+                    hits = data.get("hits") if isinstance(data.get("hits"), list) else data.get("results") or []
+                    return {
+                        "ok": True,
+                        "hits": hits,
+                        "count": len(hits),
+                        "mode": mode,
+                        "source": "awgraph-cli",
+                        "root": effective_root,
+                        **data,
+                    }
+            return JSONResponse(
+                status_code=503 if proc.returncode == 2 else 502,
+                content={
+                    "ok": False,
+                    "error": "awgraph_failed",
+                    "exit_code": proc.returncode,
+                    "detail": (stderr or stdout)[:500],
+                    "root": effective_root,
+                },
+            )
+
+        return JSONResponse(
+            status_code=503,
+            content={
+                "ok": False,
+                "error": "no_graph",
+                "detail": "codegraph unavailable (install awgraph or start adk serve)",
+            },
+        )
+
     return app
 
 
@@ -5811,14 +7198,24 @@ def serve(host: str = "", port: int = 0, token: str = "") -> int:
         sys.stderr.write("uvicorn is required: pip install uvicorn fastapi\n")
         return 2
 
+    session_err = check_windows_session_zero()
+    if session_err:
+        sys.stderr.write(f"[harness] {session_err}\n")
+        return 2
+
     # Detached daemon + Windows Terminal as default terminal = every console
     # child (git, nvidia-smi) opens a tab. Install before anything spawns.
     from adk.harnesses._win_no_console import install as _hide_child_consoles
 
     _hide_child_consoles()
     bind_host = host or DEFAULT_BIND_HOST
-    bind_port = port or DEFAULT_PORT
-    app = create_app(token=token)
+    bind_port, port_note = resolve_windows_bind_port(port)
+    if port_note:
+        sys.stderr.write(f"[harness] {port_note}\n")
+    hub_port = _resolve_hub_port()
+    os.environ.setdefault("AW_HUB_PORT", str(hub_port))
+    os.environ.setdefault("AW_HUB_HOME", str(Path.home() / ".aither" / "aw-hub"))
+    app = create_app(token=token, port=bind_port)
     # A background thread owns every session-directory rebuild, so no request
     # (list, stream, health) ever waits on transcript I/O. Started here and not
     # in create_app so an embedded or test app keeps the inline behaviour.

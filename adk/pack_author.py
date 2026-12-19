@@ -461,7 +461,7 @@ LOCAL_MARKER = ".local-install"
 def is_local_bundle(arg: str) -> bool:
     """True when ``adk pack install <arg>`` names a built bundle on disk, not a pack id."""
     p = Path(arg).expanduser()
-    return p.is_file() and p.name.endswith((".tar.gz", ".tgz"))
+    return p.is_file() and p.name.endswith((".tar.gz", ".tgz", ".awpack"))
 
 
 def install_local(bundle: str | Path, packs_dir: str | Path | None = None) -> Path:
@@ -627,7 +627,7 @@ def sign(pack_dir_or_bundle: str | Path, *, key_path: str | Path | None = None,
     target = Path(pack_dir_or_bundle).expanduser().resolve()
     if target.is_dir():
         bundle = build(target, out_dir).tarball
-    elif target.name.endswith((".tar.gz", ".tgz")):
+    elif target.name.endswith((".tar.gz", ".tgz", ".awpack")):
         # Signing bytes that are not a bundle produces a valid signature over garbage,
         # which verifies perfectly and installs nothing. Cheap to refuse here.
         try:

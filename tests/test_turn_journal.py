@@ -13,6 +13,7 @@ import asyncio
 import json
 import os
 import sqlite3
+import threading
 
 import pytest
 
@@ -93,7 +94,7 @@ class Box:
         return tj.journal_at(str(self.db))
 
     def history(self, sid) -> list[tuple[str, str]]:
-        conn = sqlite3.connect(self.db)
+        conn = sqlite3.connect(self.db)  # blocking-ok: test assertion helper on tmp_path db
         try:
             return conn.execute(
                 "SELECT role, content FROM conversations WHERE session_id = ? ORDER BY id",
@@ -400,7 +401,7 @@ async def test_stale_and_auth_bound_turns_are_not_resumed_at_startup(box, monkey
                          auth_bound=False)
     bound = journal.accept("bound", agent="durable", mode="chat", message="m", kwargs={},
                            auth_bound=True)
-    conn = sqlite3.connect(box.db)
+    conn = sqlite3.connect(box.db)  # blocking-ok: test setup mutating tmp_path db
     conn.execute("UPDATE turn_journal SET ts = ts - 200000 WHERE turn_id = ?", (old,))
     conn.commit()
     conn.close()
@@ -485,7 +486,7 @@ async def test_switch_off_writes_nothing(box, monkeypatch):
     resp = await box.agent(ScriptedLLM([_call("step_one"), _text("ok")])).chat(
         "go", session_id="s1")
     assert resp.content == "ok"
-    conn = sqlite3.connect(box.db)
+    conn = sqlite3.connect(box.db)  # blocking-ok: test setup mutating tmp_path db
     try:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master").fetchall()}
     finally:
@@ -675,3 +676,114 @@ async def test_startup_resume_never_starts_a_second_turn_when_the_client_got_the
     assert len(agent.llm.calls) == 1
     turns = box.journal().session_turns("s1")
     assert len(turns) == 1 and turns[0].outcome == tj.RESUMED and turns[0].delivered
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_journal_accept_closes_turn_as_abandoned(box, monkeypatch):
+    journal = box.journal()
+    real_accept = journal.accept
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+
+    def gated_accept(*args, **kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(timeout=5)
+        return real_accept(*args, **kwargs)
+
+    monkeypatch.setattr(journal, "accept", gated_accept)
+    agent = box.agent(ScriptedLLM([_text("should never run")]))
+    task = asyncio.create_task(agent.chat("hello", session_id="s-cancel-accept"))
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    task.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert len(agent.llm.calls) == 0
+    assert journal.open_turns() == []
+    [turn] = journal.session_turns("s-cancel-accept")
+    assert turn.outcome == tj.ABANDONED
+    assert tj.STATS["accepted"] == 1
+    assert tj.STATS[tj.ABANDONED] == 1
+    assert tj.STATS["last"]["outcome"] == tj.ABANDONED
+
+
+@pytest.mark.asyncio
+async def test_double_cancel_during_close_still_finishes_and_updates_stats(box, monkeypatch):
+    journal = box.journal()
+    real_finish = journal.finish
+    loop = asyncio.get_running_loop()
+    llm_entered = asyncio.Event()
+    finish_entered = asyncio.Event()
+    release_finish = threading.Event()
+
+    class BlockingLLM(ScriptedLLM):
+        async def chat(self, messages, **kwargs):
+            llm_entered.set()
+            await asyncio.Event().wait()
+
+    def gated_finish(*args, **kwargs):
+        loop.call_soon_threadsafe(finish_entered.set)
+        assert release_finish.wait(timeout=5)
+        return real_finish(*args, **kwargs)
+
+    monkeypatch.setattr(journal, "finish", gated_finish)
+    agent = box.agent(BlockingLLM([]))
+    task = asyncio.create_task(agent.chat("hello", session_id="s-double-cancel"))
+    await asyncio.wait_for(llm_entered.wait(), timeout=5)
+    task.cancel()
+    await asyncio.wait_for(finish_entered.wait(), timeout=5)
+    task.cancel()
+    await asyncio.sleep(0)
+    release_finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert journal.open_turns() == []
+    [turn] = journal.session_turns("s-double-cancel")
+    assert turn.outcome == tj.ABANDONED
+    assert tj.STATS["accepted"] == 1
+    assert tj.STATS[tj.ABANDONED] == 1
+    assert tj.STATS["last"]["outcome"] == tj.ABANDONED
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_journal_claim_closes_claimed_turn(box, monkeypatch):
+    box.kill_in.add("slow_job")
+    with pytest.raises(_Killed):
+        await box.agent(ScriptedLLM([_call("slow_job")])).chat(
+            "pay", session_id="s-cancel-claim")
+    _restart(monkeypatch)
+    box.kill_in.clear()
+
+    journal = box.journal()
+    real_claim = journal.claim
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+
+    def gated_claim(*args, **kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(timeout=5)
+        return real_claim(*args, **kwargs)
+
+    monkeypatch.setattr(journal, "claim", gated_claim)
+    agent2 = box.agent(ScriptedLLM([_text("should never resume")]))
+    task = asyncio.create_task(agent2.chat("pay", session_id="s-cancel-claim"))
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    task.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert len(agent2.llm.calls) == 0
+    assert journal.open_turns() == []
+    [turn] = journal.session_turns("s-cancel-claim")
+    assert turn.outcome == tj.ABANDONED
+    assert tj.STATS[tj.ABANDONED] == 1
+    assert tj.STATS["last"]["outcome"] == tj.ABANDONED
+    assert tj._RESUMING == {}
+

@@ -244,6 +244,10 @@ class ArcGatewayAdapter:
             "accepted": accepted,
         })
 
+    def raw_grid(self) -> Optional[list]:
+        """Return the current raw 2D grid (list of int rows) for lossless bridges."""
+        return self._current_grid_raw()
+
     # -- internals ------------------------------------------------------------ #
     def _current_grid_raw(self) -> Optional[list]:
         """The current frame's last grid (list-of-lists) or None."""
@@ -255,7 +259,10 @@ class ArcGatewayAdapter:
         if grid is None:
             return "<none>"
         try:
-            return "|".join("".join(str(c) for c in row) for row in grid)
+            rows = [[int(c) for c in row] for row in grid]
+            if all(0 <= c <= 15 for row in rows for c in row):
+                return "|".join("".join(f"{c:x}" for c in row) for row in rows)
+            return "|".join(",".join(str(c) for c in row) for row in rows)
         except Exception:  # noqa: BLE001 — any malformed grid degrades to a token
             return "<grid>"
 

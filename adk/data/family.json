@@ -1,7 +1,7 @@
 {
  "schema": "aither-family/1",
  "generated_by": "gen_ecosystem.py --emit (from ecosystem.yaml); do not edit",
- "count": 97,
+ "count": 104,
  "bricks": [
   {
    "id": "awdk",
@@ -11,9 +11,9 @@
    "install": "pip install awdk",
    "module": "adk",
    "pairs_with": [
-    "AitherConnect",
     "aitheros",
     "awask",
+    "awcopilot",
     "awdaemons",
     "awembed",
     "awflow",
@@ -25,6 +25,30 @@
     "awskills"
    ],
    "harness_surfaces": [
+    {
+     "harness": "awsh",
+     "kind": "command",
+     "run": "adk harness up",
+     "state": "live"
+    },
+    {
+     "harness": "awsh",
+     "kind": "command",
+     "run": "adk harness install",
+     "state": "live"
+    },
+    {
+     "harness": "awsh",
+     "kind": "command",
+     "run": "adk fusion presets",
+     "state": "live"
+    },
+    {
+     "harness": "awsh",
+     "kind": "mcp",
+     "run": "python -m adk.harnesses.mcp_stdio",
+     "state": "live"
+    },
     {
      "harness": "claude-code",
      "kind": "plugin",
@@ -87,7 +111,20 @@
     "awdk",
     "awknowledge"
    ],
-   "harness_surfaces": []
+   "harness_surfaces": [
+    {
+     "harness": "awsh",
+     "kind": "command",
+     "run": "adk harness skills",
+     "state": "live"
+    },
+    {
+     "harness": "awsh",
+     "kind": "command",
+     "run": "adk skills install",
+     "state": "live"
+    }
+   ]
   },
   {
    "id": "awpack",
@@ -120,6 +157,12 @@
    ],
    "harness_surfaces": [
     {
+     "harness": "awsh",
+     "kind": "mcp",
+     "run": "awm mcp",
+     "state": "live"
+    },
+    {
      "harness": "claude-code",
      "kind": "mcp",
      "run": "awm mcp",
@@ -142,7 +185,7 @@
    "install": null,
    "module": null,
    "pairs_with": [
-    "AitherConnect",
+    "awcopilot",
     "awdaemons",
     "awdesk",
     "awdk",
@@ -169,14 +212,14 @@
   },
   {
    "id": "awdesk",
-   "status": "public",
+   "status": "no-pages",
    "kind": "runtime",
    "tagline": "Aither World Desk -- the desktop body of AitherOS Online: tray, avatars, decision cards, the Living Desktop as an overlay.",
    "install": "see the repo -- Electron app (npm install && npx electron .)",
    "module": null,
    "pairs_with": [
-    "AitherConnect",
     "awavatar",
+    "awcopilot",
     "awdaemons",
     "awdk",
     "awnode",
@@ -200,7 +243,14 @@
     "aitherkvcache",
     "awdk"
    ],
-   "harness_surfaces": []
+   "harness_surfaces": [
+    {
+     "harness": "awsh",
+     "kind": "command",
+     "run": "awnode hub serve",
+     "state": "live"
+    }
+   ]
   },
   {
    "id": "awrun",
@@ -222,7 +272,20 @@
     "awseal",
     "awshare"
    ],
-   "harness_surfaces": []
+   "harness_surfaces": [
+    {
+     "harness": "awsh",
+     "kind": "command",
+     "run": "awrun queue",
+     "state": "live"
+    },
+    {
+     "harness": "awsh",
+     "kind": "command",
+     "run": "awrun submit",
+     "state": "live"
+    }
+   ]
   },
   {
    "id": "awpool",
@@ -275,6 +338,18 @@
    ],
    "harness_surfaces": [
     {
+     "harness": "awsh",
+     "kind": "mcp",
+     "run": "awgraph mcp",
+     "state": "live"
+    },
+    {
+     "harness": "awsh",
+     "kind": "command",
+     "run": "awgraph query",
+     "state": "live"
+    },
+    {
      "harness": "claude-code",
      "kind": "mcp",
      "run": "awgraph mcp",
@@ -294,6 +369,18 @@
     "awrelay"
    ],
    "harness_surfaces": [
+    {
+     "harness": "awsh",
+     "kind": "mcp",
+     "run": "awgit mcp",
+     "state": "live"
+    },
+    {
+     "harness": "awsh",
+     "kind": "command",
+     "run": "awgit lease status",
+     "state": "live"
+    },
     {
      "harness": "claude-code",
      "kind": "mcp",
@@ -377,9 +464,45 @@
    "module": "awseal",
    "pairs_with": [
     "awdit",
+    "awpatch",
     "awrena",
     "awrtifact",
     "awshare"
+   ],
+   "harness_surfaces": []
+  },
+  {
+   "id": "awpatch",
+   "status": "unpublished",
+   "kind": "tool",
+   "tagline": "Cryptographically verified security-patch delivery, approval-gated rollout, atomic rollback, and .awpack supply-chain packaging.",
+   "install": "not on PyPI yet (pending publish); install from source (`pip install git+https://github.com/Aitherium/awpatch.git`, tool pack `packs/awpatch`)",
+   "module": "awpatch",
+   "pairs_with": [
+    "awdesk",
+    "awdk",
+    "awpack",
+    "awrise",
+    "awseal"
+   ],
+   "harness_surfaces": []
+  },
+  {
+   "id": "awneuron",
+   "status": "unpublished",
+   "kind": "tool",
+   "tagline": "Parallel auto-firing cognitive neuron swarms across code, memory, git, world-model, routines, and MicroSec.",
+   "install": null,
+   "module": "awneuron",
+   "pairs_with": [
+    "awgit",
+    "awgraph",
+    "awm",
+    "awpatch",
+    "awpredict",
+    "awrecurse",
+    "awrepl",
+    "awrise"
    ],
    "harness_surfaces": []
   },
@@ -394,7 +517,23 @@
     "awclassify",
     "awrecover",
     "awrtifact",
-    "awseal"
+    "awseal",
+    "awspace"
+   ],
+   "harness_surfaces": []
+  },
+  {
+   "id": "awspace",
+   "status": "public",
+   "kind": "tool",
+   "tagline": "Turn any README.md or Space template into a GitHub Pages site and AitherSpaces org/profile card.",
+   "install": "pip install awspace",
+   "module": "awspace",
+   "pairs_with": [
+    "awgit",
+    "awseal",
+    "awshare",
+    "awtunnel"
    ],
    "harness_surfaces": []
   },
@@ -479,7 +618,14 @@
     "awnest",
     "awseal"
    ],
-   "harness_surfaces": []
+   "harness_surfaces": [
+    {
+     "harness": "awsh",
+     "kind": "command",
+     "run": "awpermit verify",
+     "state": "live"
+    }
+   ]
   },
   {
    "id": "awnest",
@@ -563,7 +709,7 @@
    "install": "pip install awexpress",
    "module": "awexpress",
    "pairs_with": [
-    "AitherConnect",
+    "awcopilot",
     "awdesk",
     "awdiscord",
     "awdk",
@@ -640,6 +786,7 @@
    "module": "awrecover",
    "pairs_with": [
     "AitherZero",
+    "awact",
     "awnix",
     "awshare"
    ],
@@ -673,7 +820,7 @@
    "status": "merged",
    "kind": "tool",
    "tagline": "Keep one client in step with a platform — and never confuse \"cannot tell\" with \"fine\".",
-   "install": "ships inside AitherConnect",
+   "install": "ships inside awcopilot",
    "module": null,
    "pairs_with": [
     "awm",
@@ -698,6 +845,12 @@
     "awgit"
    ],
    "harness_surfaces": [
+    {
+     "harness": "awsh",
+     "kind": "mcp",
+     "run": "awrelay mcp",
+     "state": "live"
+    },
     {
      "harness": "claude-code",
      "kind": "mcp",
@@ -777,9 +930,10 @@
    "install": "pip install awcrowd",
    "module": "awcrowd",
    "pairs_with": [
-    "AitherConnect",
     "awask",
+    "awcopilot",
     "awdiscord",
+    "awdiscourse",
     "awdk",
     "awgraph",
     "awm"
@@ -794,7 +948,7 @@
    "install": "https://mediaforge.aitherium.com",
    "module": null,
    "pairs_with": [
-    "AitherConnect",
+    "awcopilot",
     "awdk",
     "awkit",
     "awrelay"
@@ -914,6 +1068,7 @@
    "module": "awdeck",
    "pairs_with": [
     "awdk",
+    "awmusic",
     "awrtifact",
     "awsh",
     "awvoice",
@@ -1061,8 +1216,8 @@
    "install": "git clone https://github.com/Aitherium/awbonsai",
    "module": null,
    "pairs_with": [
-    "AitherConnect",
     "awasp",
+    "awcopilot",
     "awkit",
     "awsprite"
    ],
@@ -1171,7 +1326,7 @@
    "harness_surfaces": []
   },
   {
-   "id": "AitherConnect",
+   "id": "awcopilot",
    "status": "public",
    "kind": "tool",
    "tagline": "Browser extension — federated AI search, page context, and the Living OS overlay.",
@@ -1323,7 +1478,8 @@
    "install": "pip install awpredict",
    "module": "awpredict",
    "pairs_with": [
-    "awm"
+    "awm",
+    "awneuron"
    ],
    "harness_surfaces": []
   },
@@ -1359,7 +1515,20 @@
     "awrelay",
     "awvoice"
    ],
-   "harness_surfaces": []
+   "harness_surfaces": [
+    {
+     "harness": "awsh",
+     "kind": "command",
+     "run": "awsh",
+     "state": "live"
+    },
+    {
+     "harness": "awsh",
+     "kind": "command",
+     "run": "adk tui",
+     "state": "live"
+    }
+   ]
   },
   {
    "id": "awmine",
@@ -1394,7 +1563,20 @@
     "awrun",
     "awsh"
    ],
-   "harness_surfaces": []
+   "harness_surfaces": [
+    {
+     "harness": "awsh",
+     "kind": "command",
+     "run": "awrise status",
+     "state": "live"
+    },
+    {
+     "harness": "awsh",
+     "kind": "command",
+     "run": "awrise list",
+     "state": "live"
+    }
+   ]
   },
   {
    "id": "awkno",
@@ -1641,6 +1823,7 @@
    "install": "pip install awlert",
    "module": "awlert",
    "pairs_with": [
+    "awact",
     "awdiscord",
     "awdit",
     "awnix",
@@ -1684,6 +1867,89 @@
     "awshare"
    ],
    "harness_surfaces": []
+  },
+  {
+   "id": "awdiscourse",
+   "status": "unpublished",
+   "kind": "tool",
+   "tagline": "Drive any Discourse forum from an agent — read threads, draft cited replies, verify webhooks, enforce FTC safeguards, and deploy with OIDC.",
+   "install": "not on PyPI yet (pending publish); install from source (`pip install git+https://github.com/Aitherium/awdiscourse.git`)",
+   "module": "awdiscourse",
+   "pairs_with": [
+    "awbrain",
+    "awcrowd",
+    "awdecide",
+    "awdiscord",
+    "awdk",
+    "awfind",
+    "awiam",
+    "awlert",
+    "awmail",
+    "awnest",
+    "awnix",
+    "awrelay",
+    "awseal",
+    "awwall"
+   ],
+   "harness_surfaces": [
+    {
+     "harness": "claude-code",
+     "kind": "mcp",
+     "run": "awdiscourse mcp",
+     "state": "live"
+    }
+   ]
+  },
+  {
+   "id": "awcode",
+   "status": "public",
+   "kind": "runtime",
+   "tagline": "Native Rust GPUI IDE for AitherOS, awnix & UprizeOS — wired to awrouter, Sovereign Fusion, and persistent agent sessions.",
+   "install": "git clone https://github.com/Aitherium/awcode",
+   "module": null,
+   "pairs_with": [
+    "awdk",
+    "awgit",
+    "awgraph",
+    "awnix",
+    "awrouter",
+    "awsh"
+   ],
+   "harness_surfaces": []
+  },
+  {
+   "id": "awmusic",
+   "status": "unpublished",
+   "kind": "tool",
+   "tagline": "Sovereign audio deck — compose tracks locally, browse your library, and publish signed shares with zero external dependencies.",
+   "install": "not on PyPI yet (pending publish); install from source (`pip install git+https://github.com/Aitherium/awmusic.git`)",
+   "module": "awmusic",
+   "pairs_with": [
+    "awdeck",
+    "awdk",
+    "awrtifact",
+    "awshare",
+    "awvoice"
+   ],
+   "harness_surfaces": []
+  },
+  {
+   "id": "awact",
+   "status": "public",
+   "kind": "tool",
+   "tagline": "Out-of-band GitHub Actions runner substrate for autonomous host watchdogs, cloud LLM triage swarms, and fail-closed remote recovery.",
+   "install": "git clone https://github.com/Aitherium/awact",
+   "module": "awact",
+   "pairs_with": [
+    "awdit",
+    "awdk",
+    "awlert",
+    "awnix",
+    "awpatch",
+    "awrecover",
+    "awrise"
+   ],
+   "harness_surfaces": []
   }
  ],
  "harness": {
@@ -1705,7 +1971,11 @@
    "awgit",
    "awpermit",
    "awrelay",
-   "awnode"
+   "awnode",
+   "awneuron",
+   "awrepl",
+   "awrecurse",
+   "awpatch"
   ]
  }
 }

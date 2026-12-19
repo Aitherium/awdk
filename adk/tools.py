@@ -203,8 +203,12 @@ class ToolRegistry:
         tools: optional subset to export (e.g. an intent-filtered list). When
         None, exports the full registry (backward-compatible).
         """
+        items = sorted(
+            (tools if tools is not None else self._tools.values()),
+            key=lambda td: td.name,
+        )
         result = []
-        for td in (tools if tools is not None else self._tools.values()):
+        for td in items:
             if _backend_down(td.name):
                 continue
             result.append({
@@ -272,6 +276,14 @@ class ToolRegistry:
                     "reason": "principal not authorized",
                 }), "forbidden"
 
+        # Deterministic Tool-Arg Schema Guard: catch missing/empty required args
+        # BEFORE execution and return a crisp 1-line schema correction without
+        # polluting context with Python TypeError stack traces.
+        arguments, schema_err = validate_tool_arguments(td, arguments)
+        if schema_err is not None:
+            _note_result(name, schema_err)
+            return schema_err, "schema_error"
+
         try:
             # Coerce LLM-supplied args toward each parameter's annotated type. Models
             # routinely pass a scalar wrapped in a list/str (e.g. limit=["5"]) which
@@ -292,6 +304,75 @@ class ToolRegistry:
             text = json.dumps({"error": str(e)})
             _note_result(name, text)
             return text, type(e).__name__
+
+
+_NON_EMPTY_STR_PARAMS: frozenset[str] = frozenset({
+    "path", "file", "file_path", "old", "old_text", "old_str",
+    "symbol", "pattern", "command", "cmd", "query",
+})
+
+
+def validate_tool_arguments(td: ToolDef, arguments: Any) -> tuple[dict, str | None]:
+    """Deterministic pre-execution schema guard for LLM tool calls.
+
+    Returns ``(normalized_args_dict, None)`` when valid, or ``({}, crisp_1_line_error)``
+    when required arguments are missing, null, or empty (e.g. ``file_edit`` missing
+    ``path``/``old``/``new``, ``code_graph_query`` missing ``symbol``).
+    """
+    params = td.parameters if isinstance(td.parameters, dict) else {}
+    props = params.get("properties") if isinstance(params.get("properties"), dict) else {}
+    required = list(params.get("required") or [])
+
+    def _sig() -> str:
+        parts = []
+        for pname, pspec in props.items():
+            ptype = pspec.get("type", "any") if isinstance(pspec, dict) else "any"
+            req_mark = "" if pname in required else "?"
+            parts.append(f"{pname}{req_mark}: {ptype}")
+        return f"{td.name}({', '.join(parts)})"
+
+    if arguments is None:
+        args_dict: dict = {}
+    elif isinstance(arguments, str):
+        try:
+            parsed = json.loads(arguments)
+            if not isinstance(parsed, dict):
+                return {}, f"SCHEMA_ERROR {td.name}: arguments must be a JSON object. Expected: {_sig()}"
+            args_dict = parsed
+        except Exception:  # noqa: BLE001
+            return {}, f"SCHEMA_ERROR {td.name}: malformed JSON arguments. Expected: {_sig()}"
+    elif isinstance(arguments, dict):
+        args_dict = dict(arguments)
+    else:
+        return {}, f"SCHEMA_ERROR {td.name}: arguments must be an object, got {type(arguments).__name__}. Expected: {_sig()}"
+
+    missing: list[str] = []
+    empty_req: list[str] = []
+    for req in required:
+        if req not in args_dict or args_dict[req] is None:
+            missing.append(req)
+        elif req in _NON_EMPTY_STR_PARAMS and isinstance(args_dict[req], str) and not args_dict[req].strip():
+            empty_req.append(req)
+
+    if missing:
+        return {}, f"SCHEMA_ERROR {td.name}: missing required arg(s) ({', '.join(missing)}). Expected: {_sig()}"
+    if empty_req:
+        return {}, f"SCHEMA_ERROR {td.name}: required arg(s) cannot be empty ({', '.join(empty_req)}). Expected: {_sig()}"
+
+    # Strip unknown keys when the function does not accept **kwargs so a stray LLM field
+    # doesn't blow up a valid call.
+    try:
+        sig = inspect.signature(td.fn)
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        if not has_var_kw:
+            allowed = set(sig.parameters.keys())
+            unknown = [k for k in args_dict if k not in allowed]
+            for k in unknown:
+                args_dict.pop(k, None)
+    except (TypeError, ValueError):
+        pass
+
+    return args_dict, None
 
 
 def _capture(agent: str, name: str, arguments: Any, text: str, error_kind: str,
@@ -436,13 +517,33 @@ class ToolContext:
         return None
 
 
+#: Conservative synonym table for tool parameters when an LLM passes a standard
+#: alias from another coding harness (e.g. ``file_path`` instead of ``path`` or
+#: ``old_string`` instead of ``old``). Only applied when the canonical parameter
+#: exists on the target function, is missing from the supplied arguments, and
+#: the alias is not itself a declared parameter of the function.
+_PARAM_ALIASES: dict[str, tuple[str, ...]] = {
+    "path": ("file_path", "filepath", "filename", "file", "target_path"),
+    "old": ("old_string", "old_text", "old_str", "search", "find"),
+    "new": ("new_string", "new_text", "new_str", "replace", "replacement"),
+    "content": ("text", "body", "contents", "file_content"),
+    "command": ("cmd", "shell_command", "bash_command"),
+    "pattern": ("query", "regex", "search_pattern"),
+    "start_line": ("offset", "from_line", "line_start"),
+    "end_line": ("to_line", "line_end"),
+}
+
+
 def _coerce_arguments(fn: Callable, arguments: dict) -> dict:
     """Coerce LLM-supplied args toward each parameter's annotated type.
 
     LLMs frequently pass an int as a list or string (``limit=["5"]``,
-    ``angles="3 angles"``); calling the tool then raises ``int() ... not 'list'``
-    mid-loop. This conservatively coerces int/float/bool/str params and leaves
-    everything else untouched. Never raises — returns the args as-is on any problem.
+    ``angles="3 angles"``) or pass a standard cross-harness alias
+    (``file_path`` for ``path``, ``old_string`` for ``old``); calling the tool
+    then raises ``TypeError`` mid-loop. This conservatively resolves missing
+    canonical params from unambiguous aliases and coerces int/float/bool/str
+    params, leaving everything else untouched. Never raises — returns the args
+    as-is on any problem.
     """
     try:
         # Same postponed-annotations issue as _extract_parameters: modules with
@@ -458,6 +559,13 @@ def _coerce_arguments(fn: Callable, arguments: dict) -> dict:
     except (TypeError, ValueError):
         return arguments
     out = dict(arguments)
+    has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    for canonical, aliases in _PARAM_ALIASES.items():
+        if canonical in params and canonical not in out:
+            for alias in aliases:
+                if alias in out and alias not in params:
+                    out[canonical] = out.pop(alias) if not has_var_kw else out[alias]
+                    break
     for pname, value in list(out.items()):
         if pname in params:
             out[pname] = _coerce_value(value, hints.get(pname))

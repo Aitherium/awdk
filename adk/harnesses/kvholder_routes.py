@@ -17,6 +17,7 @@ No response carries a token: a mesh holder collects its join token from the rela
 """
 
 import json
+import math
 
 from adk.harnesses.owner_steer import OWNER_ASSERTION_FIELD
 
@@ -58,20 +59,89 @@ def parse_action(body, action, principal_plan, verifier, target=TARGET):
     return args, ""
 
 
+def _parse_int_arg(
+    val, name: str, default: int, *, minimum: int = 1, maximum: int | None = None
+) -> int:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        raise ValueError(f"{name} must be an integer, not boolean")
+    if isinstance(val, int):
+        num = val
+    elif isinstance(val, float):
+        if not math.isfinite(val) or not val.is_integer():
+            raise ValueError(f"{name} must be a finite integer")
+        num = int(val)
+    elif isinstance(val, str):
+        s = val.strip()
+        if not s:
+            raise ValueError(f"{name} must be an integer")
+        try:
+            num = int(s)
+        except ValueError as exc:
+            raise ValueError(f"{name} must be an integer") from exc
+    else:
+        raise ValueError(f"{name} must be an integer")
+    if num < minimum:
+        raise ValueError(f"{name} must be >= {minimum}")
+    if maximum is not None and num > maximum:
+        raise ValueError(f"{name} must be <= {maximum}")
+    return num
+
+
+def _parse_str_arg(val, name: str, default: str) -> str:
+    if val is None:
+        return default
+    if not isinstance(val, str):
+        raise ValueError(f"{name} must be a string")
+    return val or default
+
+
+def validate_action_args(action: str, args: dict) -> dict:
+    """Validate and normalize parsed action args; raises ValueError on bad types/values."""
+    if action == "pending":
+        return {}
+    if action == "join":
+        code = args.get("code")
+        if code is not None and not isinstance(code, str):
+            raise ValueError("code must be a string")
+        decision = args.get("decision")
+        if decision is not None and not isinstance(decision, str):
+            raise ValueError("decision must be a string")
+        return {"code": code or "", "approve": decision != "deny"}
+    count = _parse_int_arg(args.get("count"), "count", 1, minimum=1, maximum=16)
+    minutes = _parse_int_arg(args.get("minutes"), "minutes", 30, minimum=1)
+    max_mb = _parse_int_arg(args.get("max_mb"), "max_mb", 4096, minimum=1)
+    workflow = _parse_str_arg(args.get("workflow"), "workflow", "kvholder-runner.yml")
+    ref = _parse_str_arg(args.get("ref"), "ref", "develop")
+    dry_run_raw = args.get("dry_run", True)
+    if dry_run_raw is not None and not isinstance(dry_run_raw, bool):
+        raise ValueError("dry_run must be a boolean")
+    return {
+        "count": count,
+        "minutes": minutes,
+        "max_mb": max_mb,
+        "workflow": workflow,
+        "ref": ref,
+        "dry_run": dry_run_raw is not False,
+    }
+
+
 def run_action(action, args):
     from adk import kvholder_mesh as mesh
 
+    clean = validate_action_args(action, args)
     if action == "pending":
         return {"pending": mesh.pending()}
     if action == "join":
-        return mesh.decide(str(args.get("code") or ""), args.get("decision") != "deny")
+        return mesh.decide(clean["code"], clean["approve"])
     return mesh.elastic(
-        count=int(args.get("count") or 1),
-        minutes=int(args.get("minutes") or 30),
-        max_mb=int(args.get("max_mb") or 4096),
-        workflow=str(args.get("workflow") or "kvholder-runner.yml"),
-        ref=str(args.get("ref") or "develop"),
-        dry_run=args.get("dry_run", True) is not False,
+        count=clean["count"],
+        minutes=clean["minutes"],
+        max_mb=clean["max_mb"],
+        workflow=clean["workflow"],
+        ref=clean["ref"],
+        dry_run=clean["dry_run"],
     )
 
 
@@ -95,6 +165,10 @@ def mount(app, auth, verifier) -> None:
         args, error = parse_action(body, action, getattr(principal, "plan", ""), verifier)
         if error:
             raise HTTPException(status_code=403, detail=error)
+        try:
+            validate_action_args(action, args)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
         try:
             return run_action(action, args)
         except (OSError, RuntimeError, ValueError) as e:

@@ -76,6 +76,8 @@ class LaunchSpec:
     session_id: str = ""
     #: The session's display title, for harnesses that can carry one (`--name`).
     title: str = ""
+    #: Optional multi-account selector for Antigravity (`agy-swap-rs --use-account`).
+    account: str = ""
 
 
 @dataclass
@@ -141,6 +143,9 @@ class HarnessSpec:
     #: Adjusts the child env in place after the session has scrubbed it (an auth
     #: profile, a config home). Never puts a secret VALUE in the env itself.
     child_env: Optional[Callable[[dict[str, str]], None]] = None
+    #: Optional custom binary resolver (e.g. credential-gated or cross-OS WSL2 interop).
+    #: Runs after explicit AITHER_HARNESS_<ID>_BIN overrides and sandbox checks.
+    binary_resolver: Optional[Callable[["HarnessSpec"], Optional[str]]] = None
 
     def translate(self, obj: Any) -> list[HarnessEvent]:
         return ADAPTERS[self.adapter](obj)
@@ -215,6 +220,29 @@ def _claude_encode(text: str) -> str:
             "message": {"role": "user", "content": [{"type": "text", "text": text}]},
         }
     )
+
+
+def _resolve_aither_tui_bin(spec: HarnessSpec) -> Optional[str]:
+    """Prefer dedicated awsh-tui v3 binaries over any legacy ``aither`` CLI shim."""
+    candidates = [
+        *spec.fallback_paths,
+        shutil.which("aither-tui") or "",
+        shutil.which("awsh-tui") or "",
+        shutil.which(spec.binary) or "",
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path):
+            return path
+    return None
+
+
+def _aither_tui_argv(spec: HarnessSpec, launch: LaunchSpec) -> list[str]:
+    """Interactive Aither TUI (awsh-tui v3) behind a daemon-owned pseudo-terminal."""
+    argv = [spec.binary]
+    if launch.model:
+        argv += ["-m", launch.model]
+    argv += launch.extra_args
+    return argv
 
 
 def _claude_tty_argv(spec: HarnessSpec, launch: LaunchSpec) -> list[str]:
@@ -302,13 +330,64 @@ def _gemini_argv(spec: HarnessSpec, launch: LaunchSpec) -> list[str]:
     return argv
 
 
+_AG_SESSION_CTX_RE = re.compile(r"<session-context>.*?</session-context>", re.S)
+_AG_BOILERPLATE_RE = re.compile(
+    r"(?:"
+    r"\[local-first[^\]]*\]\s*"
+    r"|IMPORTANT:\s*(?:Use\s+)?shell_exec\s+[^.\n]*\.\s*"
+    r"|Use\s+shell_exec\s+[^.\n]*\.\s*"
+    r"|Never\s+call\s+[^.\n]*:\s*"
+    r"|Work\s+in\s+/\S+\.\s*"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def derive_antigravity_title(prompt: str, title: str = "", *, max_len: int = 96) -> str:
+    """Return a clean, scannable Antigravity conversation title.
+
+    Strips injected ``<session-context>`` doctrine blocks and ``shell_exec``
+    preamble boilerplate so automated sessions never surface as
+    "Six Pillars Reasoning Framework Guidelines".
+    """
+    raw_title = " ".join(_AG_SESSION_CTX_RE.sub("", title or "").split()).strip()
+    if raw_title and not raw_title.lower().startswith("## how to reason"):
+        return raw_title[:max_len]
+    body = _AG_SESSION_CTX_RE.sub("", prompt or "")
+    body = " ".join(body.split()).strip()
+    for _ in range(4):
+        nxt = _AG_BOILERPLATE_RE.sub("", body, count=1).strip()
+        if nxt == body:
+            break
+        body = nxt
+    if not body:
+        return ""
+    return body if len(body) <= max_len else body[: max_len - 1].rstrip() + "…"
+
+
 def _antigravity_argv(spec: HarnessSpec, launch: LaunchSpec) -> list[str]:
-    """Drive Google Antigravity via ``agentapi`` (Antigravity 2.0) or ``agy`` (CLI).
+    """Drive Google Antigravity via ``agentapi``, ``agy``, or isolated ``agy-swap-rs``.
+
+    When ``launch.account`` is set (``<slot|alias|email>``), wraps ``agy`` through
+    ``agy-swap-rs run --use-account <account>`` so concurrent sessions get isolated
+    overlay ``HOME`` directories without mutating ``~/.gemini``.
 
     When ``resume_session_id`` is set under ``agentapi``, sends the turn to the
     existing conversation via ``send-message``; otherwise opens a new conversation
     via ``new-conversation``. When pointed at ``agy``, runs ``agy -p <prompt>``.
     """
+    if launch.account:
+        from adk.harnesses.agy_swap import build_isolated_argv
+
+        agy_args = ["-p", launch.prompt]
+        if launch.model:
+            agy_args += ["--model", launch.model]
+        agy_args += launch.extra_args
+        return build_isolated_argv(
+            launch.account,
+            agy_args,
+            dir_path=launch.cwd,
+        )
     exe = os.path.basename(spec.binary or "").lower()
     if exe.startswith("agy"):
         argv = [spec.binary, "-p", launch.prompt]
@@ -316,18 +395,21 @@ def _antigravity_argv(spec: HarnessSpec, launch: LaunchSpec) -> list[str]:
             argv += ["--model", launch.model]
         argv += launch.extra_args
         return argv
+    effective_title = derive_antigravity_title(launch.prompt, launch.title) if (
+        launch.title or "<session-context>" in (launch.prompt or "")
+    ) else ""
     if launch.resume_session_id:
         argv = [spec.binary, "send-message"]
-        if launch.title:
-            argv += [f"--title={launch.title}"]
+        if effective_title:
+            argv += [f"--title={effective_title}"]
         argv += [launch.resume_session_id, launch.prompt]
         argv += launch.extra_args
         return argv
     argv = [spec.binary, "new-conversation"]
     if launch.model:
         argv += [f"--model={launch.model}"]
-    if launch.title:
-        argv += [f"--title={launch.title}"]
+    if effective_title:
+        argv += [f"--title={effective_title}"]
     argv += [launch.prompt]
     argv += launch.extra_args
     return argv
@@ -421,6 +503,69 @@ register(
         fallback_paths=[
             os.path.expanduser("~/.gemini/antigravity/bin/agentapi"),
             os.path.expanduser("~/.local/bin/agy"),
+        ],
+    )
+)
+
+register(
+    HarnessSpec(
+        id="aither-tui",
+        label="Aither TUI (awsh v4)",
+        description=(
+            "AitherOS interactive TUI (awsh-tui v4) behind a daemon-owned "
+            "pseudo-terminal — steerable from desktop, AitherVeil, the Fairies, and the Aither Android mobile app"
+        ),
+        transport=Transport.PTY_STREAM,
+        binary="aither",
+        version_argv=["--version"],
+        install_hint="uv tool install awsh-tui (or curl -fsSL https://a30.sh/awsh | sh)",
+        adapter="text",
+        supports_model_binding=False,
+        supports_resume=False,
+        build_argv=_aither_tui_argv,
+        binary_resolver=_resolve_aither_tui_bin,
+        fallback_paths=[
+            os.path.expanduser("~/.local/share/awsh-tui/.venv/bin/aither"),
+            os.path.expanduser("~/.local/share/uv/tools/awsh-tui/bin/aither"),
+            os.path.expanduser("~/.local/bin/aither-tui"),
+            os.path.expanduser("~/.local/bin/awsh"),
+            os.path.expanduser("~/.local/bin/aither"),
+            os.path.expanduser("~/.local/share/awsh-tui/.venv/Scripts/aither.exe"),
+            os.path.join(
+                os.environ.get("LOCALAPPDATA", ""),
+                "aither",
+                "awsh-tui",
+                ".venv",
+                "Scripts",
+                "aither.exe",
+            ),
+        ],
+    )
+)
+
+register(
+    HarnessSpec(
+        id="awsh",
+        label="awsh (Aither TUI v4)",
+        description=(
+            "Alias for Aither TUI (awsh-tui v4) behind a daemon-owned pseudo-terminal — "
+            "steerable from desktop, AitherVeil, the Fairies, and the Aither Android mobile app"
+        ),
+        transport=Transport.PTY_STREAM,
+        binary="awsh",
+        version_argv=["--version"],
+        install_hint="uv tool install awsh-tui (or curl -fsSL https://a30.sh/awsh | sh)",
+        adapter="text",
+        supports_model_binding=False,
+        supports_resume=False,
+        build_argv=_aither_tui_argv,
+        binary_resolver=_resolve_aither_tui_bin,
+        fallback_paths=[
+            os.path.expanduser("~/.local/bin/awsh"),
+            os.path.expanduser("~/.local/bin/aither"),
+            os.path.expanduser("~/.local/share/uv/tools/awsh-tui/bin/awsh"),
+            os.path.expanduser("~/.local/share/uv/tools/awsh-tui/bin/aither"),
+            os.path.expanduser("~/.local/bin/aither-tui"),
         ],
     )
 )
@@ -568,11 +713,18 @@ def sandbox_up(name: str, ttl: float = 30.0) -> bool:
     return up
 
 
+def _bin_override_env(spec: HarnessSpec) -> Optional[str]:
+    """Explicit binary override env var, normalizing hyphens to POSIX underscores."""
+    norm = spec.id.upper().replace("-", "_")
+    return os.environ.get(f"AITHER_HARNESS_{norm}_BIN") or os.environ.get(
+        f"AITHER_HARNESS_{spec.id.upper()}_BIN"
+    )
+
+
 def uses_sandbox(spec: HarnessSpec) -> bool:
     """Whether this launch goes into the spec's sandbox. An explicit
     AITHER_HARNESS_<ID>_BIN override wins, so resolve_binary and build_argv agree."""
-    return bool(spec.sandbox) and not os.environ.get(
-        f"AITHER_HARNESS_{spec.id.upper()}_BIN") and sandbox_up(spec.sandbox)
+    return bool(spec.sandbox) and not _bin_override_env(spec) and sandbox_up(spec.sandbox)
 
 
 def sandbox_exec_argv(name: str, *argv: str) -> list[str]:
@@ -592,8 +744,56 @@ def _hades_argv(spec: HarnessSpec, launch: LaunchSpec) -> list[str]:
     policy = os.environ.get("AITHER_HARNESS_HADES_POLICY") or "guarded"
     return sandbox_exec_argv(
         spec.sandbox, "hades", "turn", "--session", session, launch.prompt,
-        "--model", launch.model or "bonsai-27b", "--root", "/work",
+        "--model", launch.model or "aitherzeal-35b", "--root", "/work",
         "--policy", policy, "--cage", "on")
+
+
+_WSL_USERS_ROOTS: tuple[str, ...] = ("/var/mnt/c/Users", "/mnt/c/Users")
+_HERMES_ULTRA_PREFIX = "google-ai-ultra:"
+
+
+def _resolve_hermes_ultra_binary(spec: HarnessSpec) -> Optional[str]:
+    """Locate a Hermes binary that actually has a Google AI Ultra account signed in.
+
+    Checks native Hermes home first (``HERMES_HOME`` or ``~/.hermes``), then native
+    Windows ``%LOCALAPPDATA%\\hermes``, then WSL2 Windows interop mounts so a WSL
+    daemon can drive a signed-in Windows Hermes install without copying single-use
+    DPoP refresh tokens across OS boundaries.
+    """
+    home_raw = os.environ.get("HERMES_HOME", "").strip()
+    native_home = Path(home_raw).expanduser() if home_raw else Path.home() / ".hermes"
+    if (native_home / "credentials" / "google_accounts.json").is_file():
+        found = shutil.which("hermes")
+        if found:
+            return found
+        local_bin = Path.home() / ".local" / "bin" / "hermes"
+        if local_bin.is_file():
+            return str(local_bin)
+
+    local_appdata = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_appdata:
+        win_root = Path(local_appdata) / "hermes"
+        win_exe = win_root / "bin" / "hermes.exe"
+        if (win_root / "credentials" / "google_accounts.json").is_file() and win_exe.is_file():
+            return str(win_exe)
+
+    for users_root in _WSL_USERS_ROOTS:
+        root_path = Path(users_root)
+        if not root_path.is_dir():
+            continue
+        try:
+            entries = sorted(root_path.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            continue
+        for user_dir in entries:
+            if not user_dir.is_dir():
+                continue
+            win_root = user_dir / "AppData" / "Local" / "hermes"
+            win_exe = win_root / "bin" / "hermes.exe"
+            if (win_root / "credentials" / "google_accounts.json").is_file() and win_exe.is_file():
+                return str(win_exe)
+
+    return None
 
 
 def _hermes_argv(spec: HarnessSpec, launch: LaunchSpec) -> list[str]:
@@ -604,9 +804,25 @@ def _hermes_argv(spec: HarnessSpec, launch: LaunchSpec) -> list[str]:
     from stdin (mutually exclusive with ``-q``). Set ``AITHER_HARNESS_PROMPT_ON_ARGV=1``
     to fall back to legacy ``-q <prompt>``.
     """
-    argv = [spec.binary, "chat"]
-    if launch.model:
-        argv += ["--model", launch.model]
+    model = (launch.model or "").strip()
+    if model.startswith(_HERMES_ULTRA_PREFIX):
+        ultra_model = model[len(_HERMES_ULTRA_PREFIX):].strip() or "gemini-4-neon"
+        argv = [spec.binary, "--provider", "google-ai-ultra", "--model", ultra_model, "chat"]
+    else:
+        argv = [spec.binary, "chat"]
+        if model:
+            argv += ["--model", model]
+    if prompt_on_argv_forced():
+        return [*argv, "-q", launch.prompt]
+    return [*argv, "--query-file", "-"]
+
+
+def _hermes_ultra_argv(spec: HarnessSpec, launch: LaunchSpec) -> list[str]:
+    """Hermes Agent pinned to the personal Google AI Ultra OAuth allowance."""
+    model = (launch.model or "gemini-4-neon").strip()
+    if model.startswith(_HERMES_ULTRA_PREFIX):
+        model = model[len(_HERMES_ULTRA_PREFIX):].strip() or "gemini-4-neon"
+    argv = [spec.binary, "--provider", "google-ai-ultra", "--model", model, "chat"]
     if prompt_on_argv_forced():
         return [*argv, "-q", launch.prompt]
     return [*argv, "--query-file", "-"]
@@ -740,6 +956,29 @@ for _late in (
         ],
     ),
     HarnessSpec(
+        id="hermes-ultra",
+        # Mechanical IP boundary: Google AI Ultra pilot runs under Gemini API Unpaid
+        # Services Terms, so never inject private AitherOS doctrine or recalled awm
+        # memory into <session-context> on this harness.
+        prompt_carries_context=False,
+        prompt_on_stdin=True,
+        label="Hermes Agent (Google AI Ultra)",
+        description=(
+            "Nous Research Hermes pinned to Google AI Ultra OAuth (Gemini 4 Hydrogen/Neon/Carbon; "
+            "Unpaid Services Terms — public/OSS/benchmark work only, no AitherOS context injection)"
+        ),
+        transport=Transport.ONESHOT_PER_TURN,
+        binary="hermes",
+        version_argv=["--version"],
+        install_hint=(
+            "hermes auth add google-ai-ultra (personal Google AI Ultra plan; "
+            "WSL2 auto-discovers signed-in Windows Hermes)"
+        ),
+        adapter="text",
+        build_argv=_hermes_ultra_argv,
+        binary_resolver=_resolve_hermes_ultra_binary,
+    ),
+    HarnessSpec(
         id="harness2",
         prompt_carries_context=True,
         label="Harness² (recursive harness refinement)",
@@ -811,11 +1050,13 @@ def resolve_binary(spec: HarnessSpec) -> Optional[str]:
     On Windows an npm-installed CLI resolves to its ``.cmd`` shim; when that shim
     names a real ``.exe`` next to it, answer the ``.exe`` (see ``exe_from_cmd_shim``).
     """
-    override = os.environ.get(f"AITHER_HARNESS_{spec.id.upper()}_BIN")
+    override = _bin_override_env(spec)
     if override:
         return override if os.path.exists(override) else shutil.which(override)
     if uses_sandbox(spec):
         return shutil.which(_sandbox_prefix()[0])
+    if spec.binary_resolver is not None:
+        return spec.binary_resolver(spec)
     if not spec.binary:
         return None
     found = shutil.which(spec.binary)
@@ -834,6 +1075,7 @@ def probe_version(spec: HarnessSpec, timeout: float = 12.0) -> str:
     try:
         proc = subprocess.run(
             [path, *spec.version_argv],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout,

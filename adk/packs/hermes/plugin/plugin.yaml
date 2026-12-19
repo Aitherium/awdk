@@ -1,0 +1,14 @@
+name: aitheros
+label: AitherOS Orchestrator
+kind: standalone
+version: "1.0.0"
+manifest_version: 2
+requires_hermes: ">=0.23.6"
+provides_tools:
+  - aither_fusion
+  - aither_router
+  - aither_awsh
+  - aither_gateway
+  - aither_ask
+description: Thin local orchestrator plugin delegating coding, research, swarms, and Genesis/Aitherium platform ops to Aither, awdk, AitherOS Fusion, and AitherMCPGateway at $0 local cost.
+author: Aitherium

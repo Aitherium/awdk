@@ -21,6 +21,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Optional
 
@@ -48,7 +49,7 @@ def _find_factory_dir() -> Optional[Path]:
 
 async def _run_factory(deployment_dir: Path, args: list[str]) -> tuple[int, dict]:
     """Run ``python -m factory.cli <args> --json`` in the factory dir."""
-    cmd = ["python", "-m", "factory.cli", *args, "--json"]
+    cmd = [sys.executable, "-m", "factory.cli", *args, "--json"]
     try:
         proc = await asyncio.to_thread(
             subprocess.run, cmd, capture_output=True, text=True,
@@ -68,11 +69,18 @@ async def _run_factory(deployment_dir: Path, args: list[str]) -> tuple[int, dict
 
 def register_admin_factory_routes(app: FastAPI, *, state: dict[str, Any]) -> None:
     """Register ``/admin/factory/*`` on *app* (bearer-gated by the existing middleware)."""
+    from adk.server import read_json_dict
 
     def _selector(body: dict) -> tuple[Optional[list[str]], Optional[str]]:
         """Build the --product/--scope selector args from a request body."""
-        product = (body.get("product") or "").strip()
-        scope = (body.get("scope") or "").strip()
+        raw_product = body.get("product")
+        raw_scope = body.get("scope")
+        if raw_product is not None and not isinstance(raw_product, str):
+            return None, "product must be a string"
+        if raw_scope is not None and not isinstance(raw_scope, str):
+            return None, "scope must be a string"
+        product = (raw_product or "").strip()
+        scope = (raw_scope or "").strip()
         if product:
             if not _NAME_RE.match(product):
                 return None, "invalid product name"
@@ -106,7 +114,9 @@ def register_admin_factory_routes(app: FastAPI, *, state: dict[str, Any]) -> Non
         d = _find_factory_dir()
         if d is None:
             return JSONResponse(status_code=503, content={"error": "factory_unavailable"})
-        body = await request.json()
+        body, json_err = await read_json_dict(request)
+        if json_err is not None:
+            return json_err
         sel, err = _selector(body)
         if err:
             return JSONResponse(status_code=400, content={"error": err})
@@ -118,14 +128,22 @@ def register_admin_factory_routes(app: FastAPI, *, state: dict[str, Any]) -> Non
         d = _find_factory_dir()
         if d is None:
             return JSONResponse(status_code=503, content={"error": "factory_unavailable"})
-        body = await request.json()
+        body, json_err = await read_json_dict(request)
+        if json_err is not None:
+            return json_err
         sel, err = _selector(body)
         if err:
             return JSONResponse(status_code=400, content={"error": err})
-        target = (body.get("target") or "iso").strip()
+        raw_target = body.get("target")
+        if raw_target is not None and not isinstance(raw_target, str):
+            return JSONResponse(status_code=400, content={"error": "target must be a string"})
+        target = (raw_target or "iso").strip()
         if target not in _TARGETS:
             return JSONResponse(status_code=400, content={"error": f"invalid target {target!r}"})
-        tier = (body.get("tier") or "").strip()
+        raw_tier = body.get("tier")
+        if raw_tier is not None and not isinstance(raw_tier, str):
+            return JSONResponse(status_code=400, content={"error": "tier must be a string"})
+        tier = (raw_tier or "").strip()
         if tier not in _TIERS:
             return JSONResponse(status_code=400, content={"error": f"invalid tier {tier!r}"})
 

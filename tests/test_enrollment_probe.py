@@ -118,7 +118,6 @@ def test_default_candidates_order_and_bonsai_port(monkeypatch):
         ("8099", "llama-server"),
         ("8090", "awnode"),
         ("8120", "vllm"),
-        ("1234", "lmstudio"),
     ]
 
 

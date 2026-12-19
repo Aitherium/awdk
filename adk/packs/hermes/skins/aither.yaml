@@ -1,0 +1,163 @@
+name: aither
+description: Aitherium Obsidian — Prime Spirit TUI over AitherOS, awdk, and Fusion
+
+colors:
+  banner_border: "#1E293B"
+  banner_title: "#00E5FF"
+  banner_accent: "#38BDF8"
+  banner_dim: "#64748B"
+  banner_text: "#E2E8F0"
+  ui_accent: "#00E5FF"
+  ui_label: "#7C5CFF"
+  ui_ok: "#34D399"
+  ui_error: "#F87171"
+  ui_warn: "#F59E0B"
+  prompt: "#00E5FF"
+  input_rule: "#1E3A5F"
+  response_border: "#00E5FF"
+  status_bar_bg: "#0C0E13"
+  status_bar_text: "#CBD5E1"
+  status_bar_strong: "#00E5FF"
+  status_bar_dim: "#64748B"
+  status_bar_good: "#34D399"
+  status_bar_warn: "#F59E0B"
+  status_bar_bad: "#FB923C"
+  status_bar_critical: "#F87171"
+  session_label: "#7C5CFF"
+  session_border: "#1E293B"
+  completion_menu_bg: "#0C0E13"
+  completion_menu_current_bg: "#172033"
+  completion_menu_meta_bg: "#07080B"
+  completion_menu_meta_current_bg: "#1E293B"
+  selection_bg: "#1E3A5F"
+  shell_dollar: "#38BDF8"
+  voice_status_bg: "#0C0E13"
+
+light_colors:
+  banner_border: "#0284C7"
+  banner_title: "#0369A1"
+  banner_accent: "#0284C7"
+  banner_dim: "#475569"
+  banner_text: "#0F172A"
+  ui_accent: "#0284C7"
+  ui_label: "#6D28D9"
+  ui_ok: "#15803D"
+  ui_error: "#B91C1C"
+  ui_warn: "#B45309"
+  prompt: "#0369A1"
+  input_rule: "#94A3B8"
+  response_border: "#0284C7"
+  status_bar_bg: "#EEF2F7"
+  status_bar_text: "#0F172A"
+  status_bar_strong: "#0369A1"
+  status_bar_dim: "#64748B"
+  status_bar_good: "#15803D"
+  status_bar_warn: "#B45309"
+  status_bar_bad: "#C2410C"
+  status_bar_critical: "#B91C1C"
+  session_label: "#6D28D9"
+  session_border: "#94A3B8"
+  completion_menu_bg: "#F8FAFC"
+  completion_menu_current_bg: "#E0F2FE"
+  selection_bg: "#BAE6FD"
+  shell_dollar: "#0284C7"
+  voice_status_bg: "#EEF2F7"
+
+spinner:
+  waiting_faces:
+    - "(◈)"
+    - "(❖)"
+    - "(⟐)"
+    - "(⟁)"
+    - "(◎)"
+  thinking_faces:
+    - "(◈)"
+    - "(⟁)"
+    - "(❖)"
+    - "(⟐)"
+    - "(✦)"
+  thinking_verbs:
+    - "routing silicon"
+    - "dispatching awdk"
+    - "running Fusion"
+    - "probing MCTS branches"
+    - "verifying with Ignis"
+    - "querying AitherOS"
+    - "checking live proof"
+    - "orchestrating fleet"
+  wings:
+    - ["⟪◈", "◈⟫"]
+    - ["⟪❖", "❖⟫"]
+    - ["⟪⟐", "⟐⟫"]
+    - ["⟪✦", "✦⟫"]
+
+branding:
+  agent_name: "Aither"
+  welcome: "Aither online — AitherOS · awdk · Fusion. Type a task or /help for commands."
+  goodbye: "Aither standing by. ◈"
+  response_label: " ◈ Aither "
+  prompt_symbol: "◈"
+  help_header: "◈ Aither Commands"
+
+tool_prefix: "│"
+
+tool_emojis:
+  "*": "◈"
+  aither_fusion: "⟁"
+  aither_router: "◈"
+  aither_awsh: "❖"
+  aither_gateway: "⟐"
+  aither_ask: "✦"
+  terminal: "›"
+  process_manage: "◇"
+  read_file: "≡"
+  write_file: "+"
+  patch: "±"
+  search_files: "⌕"
+  web_search: "⌕"
+  web_extract: "↓"
+  execute_code: "λ"
+  delegate_task: "❖"
+  todo_list: "▪"
+  session_search: "⌕"
+  memory: "◎"
+  skills_list: "≡"
+  skill_view: "≡"
+  skill_manage: "±"
+  vision_analyze: "◉"
+  clarify: "?"
+  send_message: "→"
+  cronjob_manage: "◷"
+  browser_navigate: "↗"
+  browser_snapshot: "▫"
+  browser_click: "▸"
+  browser_type: "›"
+  browser_press: "›"
+  browser_exec: "λ"
+  browser_vision: "◉"
+  browser_get_images: "▫"
+  browser_back: "←"
+  image_generate: "✦"
+  text_to_speech: "◉"
+
+banner_logo: |-
+  [bold #00E5FF] █████╗ ██╗████████╗██╗  ██╗███████╗██████╗        ██████╗ ███████╗[/]
+  [bold #1AD1FF]██╔══██╗██║╚══██╔══╝██║  ██║██╔════╝██╔══██╗      ██╔═══██╗██╔════╝[/]
+  [#38BDF8]███████║██║   ██║   ███████║█████╗  ██████╔╝█████╗██║   ██║███████╗[/]
+  [#5B9DF9]██╔══██║██║   ██║   ██╔══██║██╔══╝  ██╔══██╗╚════╝██║   ██║╚════██║[/]
+  [#7C5CFF]██║  ██║██║   ██║   ██║  ██║███████╗██║  ██║      ╚██████╔╝███████║[/]
+  [#6D28D9]╚═╝  ╚═╝╚═╝   ╚═╝   ╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝       ╚═════╝ ╚══════╝[/]
+
+banner_hero: |-
+  [#00E5FF]⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀[/]
+  [#00E5FF]⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣴⣿⣿⣦⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀[/]
+  [#38BDF8]⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣴⡿⠋⠀⠀⠙⢿⣦⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀[/]
+  [#38BDF8]⠀⠀⠀⠀⠀⠀⠀⢀⣴⡿⠋⠀⠀⣠⣄⠀⠀⠙⢿⣦⡀⠀⠀⠀⠀⠀⠀⠀[/]
+  [#5B9DF9]⠀⠀⠀⠀⠀⢀⣴⡿⠋⠀⠀⢀⣾⣿⣿⣷⡀⠀⠀⠙⢿⣦⡀⠀⠀⠀⠀⠀[/]
+  [#7C5CFF]⠀⠀⠀⢀⣴⡿⠋⠀⠀⢀⣴⡿⠋◈⠙⢿⣦⡀⠀⠀⠙⢿⣦⡀⠀⠀⠀[/]
+  [#7C5CFF]⠀⠀⠀⠀⠙⢿⣦⡀⠀⠀⠙⢿⣦⡀⢀⣴⡿⠋⠀⠀⢀⣴⡿⠋⠀⠀⠀⠀[/]
+  [#5B9DF9]⠀⠀⠀⠀⠀⠀⠙⢿⣦⡀⠀⠀⠙⠿⠿⠋⠀⠀⢀⣴⡿⠋⠀⠀⠀⠀⠀⠀[/]
+  [#38BDF8]⠀⠀⠀⠀⠀⠀⠀⠀⠙⢿⣦⡀⠀⠀⠀⠀⢀⣴⡿⠋⠀⠀⠀⠀⠀⠀⠀⠀[/]
+  [#00E5FF]⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⢿⣦⡀⢀⣴⡿⠋⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀[/]
+  [#00E5FF]⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀[/]
+  [#64748B]⠀⠀⠀⠀⠀⠀⠀⠀⠀aither prime spirit⠀⠀⠀⠀⠀⠀⠀⠀⠀[/]

@@ -63,14 +63,26 @@ LEGACY_ALIAS_SCRIPT = "aither-adk"
 #: launchers do NOT run it (no arguments = help and exit; AitherDesktop's
 #: test_products pins that). Same fence argument as above: it is a
 #: distinct binary from `aither`, and it is pinned here rather than allowed by prefix.
-PRODUCT_SCRIPTS = {"aither-hearth": "adk.home.cli:main"}
+PRODUCT_SCRIPTS = {
+    "aither-hearth": "adk.home.cli:main",
+    "awpack": "adk.pack_manager_cli:main",
+    "awsh": "adk.default_stack:awsh_main",
+    "awzeal": "adk.awzeal_cli:main",
+}
+OPTIONAL_PRODUCT_SCRIPTS: dict[str, str] = {}
 
 
 def test_only_adk_prefixed_scripts() -> None:
     """All awdk console_scripts must be `adk`, `adk-*`, the dist name or a pinned product."""
     data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
     scripts = data.get("project", {}).get("scripts", {})
-    allowed = {"adk", DISTRIBUTION_SCRIPT, LEGACY_ALIAS_SCRIPT, *PRODUCT_SCRIPTS}
+    allowed = {
+        "adk",
+        DISTRIBUTION_SCRIPT,
+        LEGACY_ALIAS_SCRIPT,
+        *PRODUCT_SCRIPTS,
+        *OPTIONAL_PRODUCT_SCRIPTS,
+    }
     bad = [
         name for name in scripts
         if not (name in allowed or name.startswith("adk-"))

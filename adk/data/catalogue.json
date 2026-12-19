@@ -1,11 +1,11 @@
 {
  "counts": {
   "app": 2,
-  "brick": 72,
+  "brick": 91,
   "integration": 5,
-  "product": 14,
-  "skill": 105,
-  "stack": 30
+  "product": 25,
+  "skill": 106,
+  "stack": 32
  },
  "entries": [
   {
@@ -17,7 +17,7 @@
     ]
    ],
    "aliases": [
-    "AitherConnect"
+    "awcopilot"
    ],
    "detect": [],
    "gap": "",
@@ -26,14 +26,14 @@
    "price": "free",
    "public": true,
    "remove": "aither remove awconnect",
-   "remove_note": "remove Awconnect from your browser's extensions page",
+   "remove_note": "remove awcopilot from your browser's extensions page",
    "remove_steps": [],
    "requires": [],
-   "see": "the Awconnect icon in your browser toolbar",
+   "see": "the awcopilot icon in your browser toolbar",
    "size": "",
    "source": "https://aitherium.com/install",
    "status": "available",
-   "title": "Awconnect browser extension",
+   "title": "awcopilot browser extension",
    "verified": "",
    "what": "The Chrome and Edge extension: page context and the overlay in your browser."
   },
@@ -2830,6 +2830,41 @@
    "what": "Join the OmniNode P2P inference mesh in one command."
   },
   {
+   "add": "aither add skill:openaw",
+   "add_steps": [
+    [
+     "adk",
+     "skills",
+     "install",
+     "openaw"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "skill:openaw",
+   "kind": "skill",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove skill:openaw",
+   "remove_steps": [
+    [
+     "adk",
+     "skills",
+     "remove",
+     "openaw"
+    ]
+   ],
+   "requires": [],
+   "see": "~/.claude/skills/openaw/SKILL.md",
+   "size": "1 file",
+   "source": "https://github.com/Aitherium/awskills/blob/main/skills/openaw.md",
+   "status": "available",
+   "title": "openaw",
+   "verified": "",
+   "what": "Connect any agent or script to openAW (https://www.openaw.org) via its Bearer-authenticated REST API, Streamable HTTP MCP server (14..."
+  },
+  {
    "add": "aither add skill:openclaw",
    "add_steps": [
     [
@@ -3809,6 +3844,42 @@
    "what": "Near-optimal KV cache quantization for LLM inference - sub-byte compression."
   },
   {
+   "add": "aither add awact",
+   "add_steps": [
+    [
+     "git",
+     "clone",
+     "--depth",
+     "1",
+     "https://github.com/Aitherium/awact",
+     "{src}/awact"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Evaluate one host telemetry JSON snapshot with `awact evaluate` or render a boot-on-start out-of-band runner install...",
+   "gap": "",
+   "id": "awact",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awact",
+   "remove_steps": [
+    [
+     "rmtree",
+     "{src}/awact"
+    ]
+   ],
+   "requires": [],
+   "see": "the folder printed above",
+   "size": "",
+   "source": "https://github.com/Aitherium/awact",
+   "status": "available",
+   "title": "awact",
+   "verified": "install line checked against the public index in CI",
+   "what": "Out-of-band GitHub Actions runner substrate for autonomous host watchdogs, cloud LLM triage swarms, and fail-closed remote recovery."
+  },
+  {
    "add": "aither add awask",
    "add_steps": [
     [
@@ -3842,6 +3913,42 @@
    "title": "awask",
    "verified": "install line checked against the public index in CI",
    "what": "Your agent asks you a question - and acts on your answer."
+  },
+  {
+   "add": "aither add awasp",
+   "add_steps": [
+    [
+     "git",
+     "clone",
+     "--depth",
+     "1",
+     "https://github.com/Aitherium/awasp",
+     "{src}/awasp"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Stream one GGUF from any Range+CORS URL into a bounded buffer, resumable from the device's own cache.",
+   "gap": "",
+   "id": "awasp",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awasp",
+   "remove_steps": [
+    [
+     "rmtree",
+     "{src}/awasp"
+    ]
+   ],
+   "requires": [],
+   "see": "the folder printed above",
+   "size": "",
+   "source": "https://github.com/Aitherium/awasp",
+   "status": "available",
+   "title": "awasp",
+   "verified": "install line checked against the public index in CI",
+   "what": "Stream a multi-gigabyte model onto a device that cannot hold it all at once."
   },
   {
    "add": "aither add awavatar",
@@ -3950,6 +4057,41 @@
    "what": "A spatial canvas for a page - arrange things, connect them, and keep the arrangement."
   },
   {
+   "add": "aither add awbench",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awbench"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Point it at any OpenAI-compatible endpoint, score one model on items that each have an exact oracle, and compare it...",
+   "gap": "",
+   "id": "awbench",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awbench",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awbench"
+    ]
+   ],
+   "requires": [],
+   "see": "awbench --help",
+   "size": "",
+   "source": "https://github.com/Aitherium/awbench",
+   "status": "available",
+   "title": "awbench",
+   "verified": "install line checked against the public index in CI",
+   "what": "A hard-oracle benchmark for a served model -- no LLM judge, and no comparison across different item sets."
+  },
+  {
    "add": "aither add awbonsai",
    "add_steps": [
     [
@@ -4056,6 +4198,76 @@
    "what": "A portable browser client - navigate, console, network, DOM, screenshot."
   },
   {
+   "add": "aither add awcams",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awcams"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Point it at one RTSP camera, enable it, and read back a one-line description of each event.",
+   "gap": "",
+   "id": "awcams",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awcams",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awcams"
+    ]
+   ],
+   "requires": [],
+   "see": "awcams --help",
+   "size": "",
+   "source": "https://github.com/Aitherium/awcams",
+   "status": "available",
+   "title": "awcams",
+   "verified": "install line checked against the public index in CI",
+   "what": "Private camera recording and one-line event summaries, on storage you own."
+  },
+  {
+   "add": "aither add awcap",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awcap"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Describe one capability in one file and get the same name, arguments and JSON back from CLI, Python, MCP and relay.",
+   "gap": "",
+   "id": "awcap",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awcap",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awcap"
+    ]
+   ],
+   "requires": [],
+   "see": "awcap --help",
+   "size": "",
+   "source": "https://github.com/Aitherium/awcap",
+   "status": "available",
+   "title": "awcap",
+   "verified": "install line checked against the public index in CI",
+   "what": "Describe a capability once; call it the same way from CLI, Python, MCP and relay."
+  },
+  {
    "add": "aither add awclassify",
    "add_steps": [
     [
@@ -4089,6 +4301,77 @@
    "title": "awclassify",
    "verified": "install line checked against the public index in CI",
    "what": "Classify any document -- what it is, who may read it, who it is for, what it is about."
+  },
+  {
+   "add": "aither add awcode",
+   "add_steps": [
+    [
+     "git",
+     "clone",
+     "--depth",
+     "1",
+     "https://github.com/Aitherium/awcode",
+     "{src}/awcode"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Open any repository in a native Rust GPUI workspace with Open VSX extensions and zero Electron overhead.",
+   "gap": "",
+   "id": "awcode",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awcode",
+   "remove_steps": [
+    [
+     "rmtree",
+     "{src}/awcode"
+    ]
+   ],
+   "requires": [],
+   "see": "the folder printed above",
+   "size": "",
+   "source": "https://github.com/Aitherium/awcode",
+   "status": "available",
+   "title": "awcode",
+   "verified": "install line checked against the public index in CI",
+   "what": "Native Rust GPUI IDE for AitherOS, awnix & UprizeOS - wired to awrouter, Sovereign Fusion, and persistent agent sessions."
+  },
+  {
+   "add": "aither add awcrowd",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awcrowd"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Collect votes, answers and comments into one file and ask it a question with the answers cited.",
+   "gap": "",
+   "id": "awcrowd",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awcrowd",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awcrowd"
+    ]
+   ],
+   "requires": [],
+   "see": "awcrowd --help",
+   "size": "",
+   "source": "https://github.com/Aitherium/awcrowd",
+   "status": "available",
+   "title": "awcrowd",
+   "verified": "install line checked against the public index in CI",
+   "what": "Ask your crowd, keep every answer, and ask the answers a question."
   },
   {
    "add": "aither add awdecide",
@@ -4126,6 +4409,41 @@
    "what": "One typed-decision contract -- choice / score / bool with a probability -- over a ladder of backends you already run (rules, tiny local..."
   },
   {
+   "add": "aither add awdeck",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awdeck"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Turn a JSON outline into a narrated MP4, and read back which voice actually spoke it.",
+   "gap": "",
+   "id": "awdeck",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awdeck",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awdeck"
+    ]
+   ],
+   "requires": [],
+   "see": "awdeck --help",
+   "size": "",
+   "source": "https://github.com/Aitherium/awdeck",
+   "status": "available",
+   "title": "awdeck",
+   "verified": "install line checked against the public index in CI",
+   "what": "An outline becomes a narrated video -- and the file says which voice really spoke it."
+  },
+  {
    "add": "aither add awdelphi",
    "add_steps": [
     [
@@ -4161,25 +4479,38 @@
    "what": "Anonymous multi-round expert panels - a converged answer with a trace."
   },
   {
-   "add": "",
-   "add_steps": [],
+   "add": "aither add awdiscord",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awdiscord"
+    ]
+   ],
    "aliases": [],
    "detect": [],
    "first_step": "Put an agent you already run into your Discord server as a bot with /ask.",
-   "gap": "no one-step add yet (pip install git+https://github.com/Aitherium/awdiscord.git)",
+   "gap": "",
    "id": "awdiscord",
    "kind": "brick",
    "price": "free",
    "public": true,
-   "remove": "",
-   "remove_steps": [],
+   "remove": "aither remove awdiscord",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awdiscord"
+    ]
+   ],
    "requires": [],
-   "see": "",
+   "see": "awdiscord --help",
    "size": "",
    "source": "https://github.com/Aitherium/awdiscord",
-   "status": "listed",
+   "status": "available",
    "title": "awdiscord",
-   "verified": "",
+   "verified": "install line checked against the public index in CI",
    "what": "Put any agent on Discord as a real bot, with an operator in the loop."
   },
   {
@@ -4358,6 +4689,41 @@
    "what": "Point an agent at a file and a command that scores it, and let it improve."
   },
   {
+   "add": "aither add awexpress",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awexpress"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Write one pack manifest over your master images and build a Discord, Telegram, Slack and post-ready bundle from it with...",
+   "gap": "",
+   "id": "awexpress",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awexpress",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awexpress"
+    ]
+   ],
+   "requires": [],
+   "see": "awexpress --help",
+   "size": "",
+   "source": "https://github.com/Aitherium/awexpress",
+   "status": "available",
+   "title": "awexpress",
+   "verified": "install line checked against the public index in CI",
+   "what": "One expression pack of stickers, emoji, captions and sounds, compiled for every app."
+  },
+  {
    "add": "aither add awfind",
    "add_steps": [
     [
@@ -4463,6 +4829,41 @@
    "what": "See, search and steer every Claude session from one command."
   },
   {
+   "add": "aither add awgather",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awgather"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Schedule one voice-channel hangout, let people RSVP, and read back who was reminded and who came.",
+   "gap": "",
+   "id": "awgather",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awgather",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awgather"
+    ]
+   ],
+   "requires": [],
+   "see": "awgather --help",
+   "size": "",
+   "source": "https://github.com/Aitherium/awgather",
+   "status": "available",
+   "title": "awgather",
+   "verified": "install line checked against the public index in CI",
+   "what": "Community events that live in your calendar and your Discord at once."
+  },
+  {
    "add": "aither add awgit",
    "add_steps": [
     [
@@ -4496,6 +4897,41 @@
    "title": "awgit",
    "verified": "install line checked against the public index in CI",
    "what": "Semantic version control on top of git - edit-ops and leases."
+  },
+  {
+   "add": "aither add awgov",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awgov"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Run one command through the decision point and read back allow, deny with the lane to use instead, or needs-owner with...",
+   "gap": "",
+   "id": "awgov",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awgov",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awgov"
+    ]
+   ],
+   "requires": [],
+   "see": "awgov --help",
+   "size": "",
+   "source": "https://github.com/Aitherium/awgov",
+   "status": "available",
+   "title": "awgov",
+   "verified": "install line checked against the public index in CI",
+   "what": "One policy decision for every agent tool call -- allow, deny with the lane to use, or needs-owner."
   },
   {
    "add": "aither add awgraph",
@@ -4603,6 +5039,41 @@
    "what": "Who is this caller? A directory and session store that fails honestly."
   },
   {
+   "add": "aither add awindex",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awindex"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Resolve an .aither keyword, or check an entry's evidence-based trust tier, offline.",
+   "gap": "",
+   "id": "awindex",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awindex",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awindex"
+    ]
+   ],
+   "requires": [],
+   "see": "awindex --help",
+   "size": "",
+   "source": "https://github.com/Aitherium/awindex",
+   "status": "available",
+   "title": "awindex",
+   "verified": "install line checked against the public index in CI",
+   "what": "A curated, git-backed map of the internet - .aither keywords and trust you can check."
+  },
+  {
    "add": "aither add awkit",
    "add_steps": [
     [
@@ -4696,6 +5167,41 @@
    "what": "How to run a coding agent so the result survives - the laws, with evidence."
   },
   {
+   "add": "aither add awlert",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awlert"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Watch systemd unit transitions, container image digest diffs and bootc atomic status, coalesce restarts from updates...",
+   "gap": "",
+   "id": "awlert",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awlert",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awlert"
+    ]
+   ],
+   "requires": [],
+   "see": "awlert --help",
+   "size": "",
+   "source": "https://github.com/Aitherium/awlert",
+   "status": "available",
+   "title": "awlert",
+   "verified": "install line checked against the public index in CI",
+   "what": "Tamper-evident, Ed25519-signed and AES-256-GCM encrypted lifecycle alerts for services, container updates and atomic OS transitions."
+  },
+  {
    "add": "aither add awm",
    "add_steps": [
     [
@@ -4766,25 +5272,38 @@
    "what": "Give an agent an email address - send, and actually receive."
   },
   {
-   "add": "",
-   "add_steps": [],
+   "add": "aither add awmine",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awmine"
+    ]
+   ],
    "aliases": [],
    "detect": [],
    "first_step": "Point it at one transcript directory and read back what those sessions learned, with the line each lesson came from.",
-   "gap": "no one-step add yet (pip install git+https://github.com/Aitherium/awmine.git)",
+   "gap": "",
    "id": "awmine",
    "kind": "brick",
    "price": "free",
    "public": true,
-   "remove": "",
-   "remove_steps": [],
+   "remove": "aither remove awmine",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awmine"
+    ]
+   ],
    "requires": [],
-   "see": "",
+   "see": "awmine --help",
    "size": "",
    "source": "https://github.com/Aitherium/awmine",
-   "status": "listed",
+   "status": "available",
    "title": "awmine",
-   "verified": "",
+   "verified": "install line checked against the public index in CI",
    "what": "Mine what your agents did -- outcomes, lessons and procedures out of the transcripts they left behind."
   },
   {
@@ -4912,7 +5431,7 @@
    "status": "listed",
    "title": "awnix",
    "verified": "",
-   "what": "A Linux you can hand to an agent - immutable base, capabilities included."
+   "what": "A Linux you can hand to an agent - immutable x86_64 & ARM64 (aarch64) base, capabilities included."
   },
   {
    "add": "aither add awnode",
@@ -5010,6 +5529,41 @@
    "what": "Let an agent through your door with a scope, a spend cap, and someone accountable."
   },
   {
+   "add": "aither add awplay",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awplay"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Pair a phone with a Steam Deck and start a stream, then read back which route it used.",
+   "gap": "",
+   "id": "awplay",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awplay",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awplay"
+    ]
+   ],
+   "requires": [],
+   "see": "awplay --help",
+   "size": "",
+   "source": "https://github.com/Aitherium/awplay",
+   "status": "available",
+   "title": "awplay",
+   "verified": "install line checked against the public index in CI",
+   "what": "Stream a game from your own handheld or PC to your phone, over your own network."
+  },
+  {
    "add": "aither add awpool",
    "add_steps": [
     [
@@ -5045,25 +5599,73 @@
    "what": "The free half of the elastic work pool: dispatches public-safe work onto the free GitHub-hosted runners of the public aw* mirrors, so their..."
   },
   {
-   "add": "",
-   "add_steps": [],
+   "add": "aither add awport",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awport"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Open a TTL-bounded TCP or UDP port forward or an X25519+Ed25519+AES-256-GCM encrypted relay with fail-closed egress...",
+   "gap": "",
+   "id": "awport",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awport",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awport"
+    ]
+   ],
+   "requires": [],
+   "see": "awport --help",
+   "size": "",
+   "source": "https://github.com/Aitherium/awport",
+   "status": "available",
+   "title": "awport",
+   "verified": "install line checked against the public index in CI",
+   "what": "Leased, firewall-gated, forward-secret encrypted TCP/UDP port forwarding across overlay meshes and untrusted hops."
+  },
+  {
+   "add": "aither add awpredict",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awpredict"
+    ]
+   ],
    "aliases": [],
    "detect": [],
    "first_step": "Wrap an environment you already have and ask it what happens next.",
-   "gap": "no one-step add yet (pip install git+https://github.com/Aitherium/awpredict.git)",
+   "gap": "",
    "id": "awpredict",
    "kind": "brick",
    "price": "free",
    "public": true,
-   "remove": "",
-   "remove_steps": [],
+   "remove": "aither remove awpredict",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awpredict"
+    ]
+   ],
    "requires": [],
-   "see": "",
+   "see": "awpredict --help",
    "size": "",
    "source": "https://github.com/Aitherium/awpredict",
-   "status": "listed",
+   "status": "available",
    "title": "awpredict",
-   "verified": "",
+   "verified": "install line checked against the public index in CI",
    "what": "Predict what your environment does next, and how surprised you were."
   },
   {
@@ -5100,6 +5702,41 @@
    "title": "awprism",
    "verified": "install line checked against the public index in CI",
    "what": "Turn a failure into ranked hypotheses - and say what would confirm each one."
+  },
+  {
+   "add": "aither add awprove",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awprove"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Write one journey as a real user takes it, name the truths that must hold on the page, and get back a PASS/FAIL plus a...",
+   "gap": "",
+   "id": "awprove",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awprove",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awprove"
+    ]
+   ],
+   "requires": [],
+   "see": "awprove --help",
+   "size": "",
+   "source": "https://github.com/Aitherium/awprove",
+   "status": "available",
+   "title": "awprove",
+   "verified": "install line checked against the public index in CI",
+   "what": "Drive a page as the real user, check what rendered, and get a test that goes red if it stops being true."
   },
   {
    "add": "aither add awreason",
@@ -5522,6 +6159,41 @@
    "what": "A priority-aware queue and dispatcher for agentic runs and ad-hoc CI builds. It also judges whether the runner pool is big enough for the..."
   },
   {
+   "add": "aither add awscope",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awscope"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Give one household read access to one person's calendar, check it, then revoke it.",
+   "gap": "",
+   "id": "awscope",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awscope",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awscope"
+    ]
+   ],
+   "requires": [],
+   "see": "awscope --help",
+   "size": "",
+   "source": "https://github.com/Aitherium/awscope",
+   "status": "available",
+   "title": "awscope",
+   "verified": "install line checked against the public index in CI",
+   "what": "One scope graph for work and home, where crossing between them takes consent."
+  },
+  {
    "add": "aither add awscreen",
    "add_steps": [
     [
@@ -5704,6 +6376,41 @@
    "what": "Portable agent skills - self-contained procedures an agent loads on demand."
   },
   {
+   "add": "aither add awspace",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awspace"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Run awspace init && awspace build on any repo with a README.md.",
+   "gap": "",
+   "id": "awspace",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awspace",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awspace"
+    ]
+   ],
+   "requires": [],
+   "see": "awspace --help",
+   "size": "",
+   "source": "https://github.com/Aitherium/awspace",
+   "status": "available",
+   "title": "awspace",
+   "verified": "install line checked against the public index in CI",
+   "what": "Turn any README.md or Space template into a GitHub Pages site and AitherSpaces org/profile card."
+  },
+  {
    "add": "aither add awsprite",
    "add_steps": [
     [
@@ -5772,6 +6479,41 @@
    "title": "awstorage",
    "verified": "install line checked against the public index in CI",
    "what": "Every drive on every node, indexed, classified and diffed -- so you can see what you own before you delete it."
+  },
+  {
+   "add": "aither add awstream",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awstream"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Serve a transparent 1920x1080 Browser Source overlay on localhost, control OBS scenes and privacy shield over OBS...",
+   "gap": "",
+   "id": "awstream",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awstream",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awstream"
+    ]
+   ],
+   "requires": [],
+   "see": "awstream --help",
+   "size": "",
+   "source": "https://github.com/Aitherium/awstream",
+   "status": "available",
+   "title": "awstream",
+   "verified": "install line checked against the public index in CI",
+   "what": "Dual-stream producer for YouTube Live and Discord Voice with OBS control and a live 1080p Browser Source HUD."
   },
   {
    "add": "aither add awsuite",
@@ -7004,6 +7746,139 @@
    "what": "Research you can check: 4 parts that work together (awresearch, awfind, awbrowse, awm)"
   },
   {
+   "add": "aither add community-forum",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awiam"
+    ],
+    [
+     "pip",
+     "install",
+     "awnest"
+    ],
+    [
+     "pip",
+     "install",
+     "awmail"
+    ],
+    [
+     "pip",
+     "install",
+     "awdecide"
+    ],
+    [
+     "pip",
+     "install",
+     "awcrowd"
+    ],
+    [
+     "pip",
+     "install",
+     "awwall"
+    ],
+    [
+     "pip",
+     "install",
+     "awseal"
+    ],
+    [
+     "pip",
+     "install",
+     "awrelay"
+    ],
+    [
+     "pip",
+     "install",
+     "awdiscord"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "adds the parts that are ready; not addable yet: awdiscourse",
+   "id": "community-forum",
+   "kind": "stack",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove community-forum",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awiam"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awnest"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awmail"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awdecide"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awcrowd"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awwall"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awseal"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awrelay"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awdiscord"
+    ]
+   ],
+   "requires": [
+    "awdiscourse",
+    "awiam",
+    "awnest",
+    "awmail",
+    "awdecide",
+    "awcrowd",
+    "awwall",
+    "awseal",
+    "awrelay",
+    "awdiscord"
+   ],
+   "see": "aither find community-forum",
+   "size": "",
+   "source": "config/ecosystem.yaml#stacks",
+   "status": "available",
+   "title": "Sovereign community forum",
+   "verified": "",
+   "what": "Sovereign community forum"
+  },
+  {
    "add": "aither add creator-stack",
    "add_steps": [
     [
@@ -7071,7 +7946,7 @@
     "awbonsai",
     "awdk",
     "awnode",
-    "AitherConnect",
+    "awcopilot",
     "awrtifact"
    ],
    "see": "aither find creator-stack",
@@ -7247,7 +8122,7 @@
    ],
    "aliases": [],
    "detect": [],
-   "gap": "adds the parts that are ready; not addable yet: awnix, awcache",
+   "gap": "adds the parts that are ready; not addable yet: awnix, awboot",
    "id": "inference-commons",
    "kind": "stack",
    "price": "free",
@@ -7311,9 +8186,9 @@
    ],
    "requires": [
     "awnix",
+    "awboot",
     "awnode",
     "awnet",
-    "awcache",
     "awswarm",
     "awpool",
     "aitherkvcache",
@@ -7333,6 +8208,11 @@
   {
    "add": "aither add mine-what-you-ran",
    "add_steps": [
+    [
+     "pip",
+     "install",
+     "awmine"
+    ],
     [
      "pip",
      "install",
@@ -7364,13 +8244,19 @@
    ],
    "aliases": [],
    "detect": [],
-   "gap": "adds the parts that are ready; not addable yet: awmine, awdata",
+   "gap": "",
    "id": "mine-what-you-ran",
    "kind": "stack",
    "price": "free",
    "public": true,
    "remove": "aither remove mine-what-you-ran",
    "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awmine"
+    ],
     [
      "pip",
      "uninstall",
@@ -7404,7 +8290,6 @@
     "awmine",
     "awtoll",
     "awm",
-    "awdata",
     "awdecide",
     "awskills",
     "awdk",
@@ -7566,6 +8451,93 @@
    "what": "The scheduler, open -- route, queue, clock"
   },
   {
+   "add": "aither add out-of-band-ops",
+   "add_steps": [
+    [
+     "git",
+     "clone",
+     "--depth",
+     "1",
+     "https://github.com/Aitherium/awact",
+     "{src}/awact"
+    ],
+    [
+     "pip",
+     "install",
+     "awlert"
+    ],
+    [
+     "pip",
+     "install",
+     "awrecover"
+    ],
+    [
+     "pip",
+     "install",
+     "awrise"
+    ],
+    [
+     "pip",
+     "install",
+     "awdit"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "adds the parts that are ready; not addable yet: awpatch",
+   "id": "out-of-band-ops",
+   "kind": "stack",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove out-of-band-ops",
+   "remove_steps": [
+    [
+     "rmtree",
+     "{src}/awact"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awlert"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awrecover"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awrise"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awdit"
+    ]
+   ],
+   "requires": [
+    "awact",
+    "awlert",
+    "awrecover",
+    "awpatch",
+    "awrise",
+    "awdit",
+    "awdk"
+   ],
+   "see": "aither find out-of-band-ops",
+   "size": "",
+   "source": "config/ecosystem.yaml#stacks",
+   "status": "available",
+   "title": "Out-of-Band Autonomous Recovery",
+   "verified": "",
+   "what": "Out-of-Band Autonomous Recovery"
+  },
+  {
    "add": "aither add personal-agent-home",
    "add_steps": [
     [
@@ -7669,7 +8641,7 @@
    ],
    "requires": [
     "awdesk",
-    "AitherConnect",
+    "awcopilot",
     "awsprite",
     "awdk",
     "awm",
@@ -7838,7 +8810,7 @@
    ],
    "aliases": [],
    "detect": [],
-   "gap": "adds the parts that are ready; not addable yet: awdata",
+   "gap": "",
    "id": "retrieval-you-trained",
    "kind": "stack",
    "price": "free",
@@ -7872,7 +8844,6 @@
    ],
    "requires": [
     "awembed",
-    "awdata",
     "awgraph",
     "awfind",
     "awm",
@@ -8207,6 +9178,14 @@
    "add": "aither add the-daily-driver",
    "add_steps": [
     [
+     "git",
+     "clone",
+     "--depth",
+     "1",
+     "https://github.com/Aitherium/awcode",
+     "{src}/awcode"
+    ],
+    [
      "pip",
      "install",
      "awnode"
@@ -8230,6 +9209,10 @@
    "remove": "aither remove the-daily-driver",
    "remove_steps": [
     [
+     "rmtree",
+     "{src}/awcode"
+    ],
+    [
      "pip",
      "uninstall",
      "-y",
@@ -8243,6 +9226,7 @@
    "requires": [
     "awsh",
     "awdk",
+    "awcode",
     "awnode",
     "awdesk",
     "awskills"
@@ -8253,7 +9237,7 @@
    "status": "available",
    "title": "The daily driver",
    "verified": "",
-   "what": "The daily driver: 5 parts that work together (awsh, awdk, awnode, awdesk ...)"
+   "what": "The daily driver: 6 parts that work together (awsh, awdk, awcode, awnode ...)"
   },
   {
    "add": "aither add the-front-door",
@@ -8505,7 +9489,7 @@
    ],
    "aliases": [],
    "detect": [],
-   "gap": "adds the parts that are ready; not addable yet: awdata, awlab",
+   "gap": "",
    "id": "train-what-you-run",
    "kind": "stack",
    "price": "free",
@@ -8533,8 +9517,6 @@
    ],
    "requires": [
     "awrise",
-    "awdata",
-    "awlab",
     "awevolve",
     "awdecide",
     "awdk"
@@ -8612,6 +9594,11 @@
     [
      "pip",
      "install",
+     "awpredict"
+    ],
+    [
+     "pip",
+     "install",
      "awdecide"
     ],
     [
@@ -8627,7 +9614,7 @@
    ],
    "aliases": [],
    "detect": [],
-   "gap": "adds the parts that are ready; not addable yet: awpredict",
+   "gap": "",
    "id": "wake-learning-loop",
    "kind": "stack",
    "price": "free",
@@ -8645,6 +9632,12 @@
      "uninstall",
      "-y",
      "awm"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awpredict"
     ],
     [
      "pip",
@@ -8854,6 +9847,73 @@
    "what": "Your own AI agent on your own machine, free to install with pip."
   },
   {
+   "add": "aither add aither-and-the-fairies-pack",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/aither-and-the-fairies-pack"
+    ]
+   ],
+   "aliases": [
+    "fairies"
+   ],
+   "detect": [],
+   "gap": "",
+   "id": "aither-and-the-fairies-pack",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [],
+   "price": "$2.99 once",
+   "public": true,
+   "remove": "aither remove aither-and-the-fairies-pack",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/aither-and-the-fairies-pack",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/aither-and-the-fairies-pack",
+   "status": "paid",
+   "title": "Aither & the Fairies \u2014 Discord Pack",
+   "verified": "",
+   "what": "Twelve reaction stickers and emoji of Aither and the Collective fairies (Aither, Hera, Iris, Saga, Vera, Lyra, Atlas, Demiurge, Chaos..."
+  },
+  {
+   "add": "aither add aither-holiday-mini-pack",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/aither-holiday-mini-pack"
+    ]
+   ],
+   "aliases": [
+    "holiday",
+    "mini-pack"
+   ],
+   "detect": [],
+   "gap": "",
+   "id": "aither-holiday-mini-pack",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [],
+   "price": "$2.99 once",
+   "public": true,
+   "remove": "aither remove aither-holiday-mini-pack",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/aither-holiday-mini-pack",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/aither-holiday-mini-pack",
+   "status": "paid",
+   "title": "Aither Holiday Mini-Pack",
+   "verified": "",
+   "what": "Six original Thanksgiving and winter Discord reaction stickers and emoji in the Aitherium house style (Cozy Ship, Turkey Deploy, Snow Day..."
+  },
+  {
    "add": "aither add aither-pass",
    "add_steps": [
     [
@@ -8884,7 +9944,41 @@
    "status": "paid",
    "title": "Aither Pass",
    "verified": "",
-   "what": "One subscription, your pick: choose any three of Aither Hearth, Deep Research Studio, Saga and the Saga world packs."
+   "what": "One $20/mo solo pass for all of Aitherium: includes OpenCopilot Pro + Managed Aither Router (api.aitherium.com/v1, 96.1% prefix cache..."
+  },
+  {
+   "add": "aither add aither-social-media-pack",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/aither-social-media-pack"
+    ]
+   ],
+   "aliases": [
+    "fairies-",
+    "social"
+   ],
+   "detect": [],
+   "gap": "",
+   "id": "aither-social-media-pack",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [],
+   "price": "$2.99 once",
+   "public": true,
+   "remove": "aither remove aither-social-media-pack",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/aither-social-media-pack",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/aither-social-media-pack",
+   "status": "paid",
+   "title": "Aither & the Fairies: Social Media Pack",
+   "verified": "",
+   "what": "Profile emblems, X and LinkedIn header banners, and 9:16 Instagram story backdrops in the Eusyra cyan and ember studio palette, cut and..."
   },
   {
    "add": "aither add aithershell-free",
@@ -8894,9 +9988,7 @@
      "https://shop.aitherium.com/shop/aithershell-free"
     ]
    ],
-   "aliases": [
-    "aithershell"
-   ],
+   "aliases": [],
    "detect": [],
    "gap": "",
    "id": "aithershell-free",
@@ -8913,9 +10005,9 @@
    "size": "",
    "source": "https://shop.aitherium.com/shop/aithershell-free",
    "status": "available",
-   "title": "AitherShell \u2014 Free",
+   "title": "AitherOS WS \u2014 Free",
    "verified": "",
-   "what": "Your personal AI agent, running on your hardware."
+   "what": "Your local-first AitherOS WS workstation (awnix + awdk + awnode + Aionyn + openAW) - local inference with Ollama or vLLM, MCP server for..."
   },
   {
    "add": "aither add commerce-starter-monthly",
@@ -9141,6 +10233,37 @@
    "what": "$25 of hosted credits for Iris and Media Forge jobs on Aitherium's GPUs."
   },
   {
+   "add": "aither add credits-50",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/credits-50"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "credits-50",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [],
+   "price": "$50.00 once",
+   "public": true,
+   "remove": "aither remove credits-50",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/credits-50",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/credits-50",
+   "status": "paid",
+   "title": "Hosted Credits \u2014 $50",
+   "verified": "",
+   "what": "$50 of hosted credits for Iris and Media Forge jobs on Aitherium's GPUs."
+  },
+  {
    "add": "aither add deepresearch-lifetime",
    "add_steps": [
     [
@@ -9149,8 +10272,7 @@
     ]
    ],
    "aliases": [
-    "research",
-    "studio"
+    "research"
    ],
    "detect": [],
    "gap": "",
@@ -9175,6 +10297,213 @@
    "title": "Deep Research Studio \u2014 Lifetime",
    "verified": "",
    "what": "A research assistant on your own computer: searches the web, reads the pages, cites every claim and hands back a Markdown, PDF or DOCX..."
+  },
+  {
+   "add": "aither add grokbot-concierge-setup",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/grokbot-concierge-setup"
+    ],
+    [
+     "adk",
+     "login"
+    ],
+    [
+     "adk",
+     "integrate",
+     "grokbot"
+    ]
+   ],
+   "aliases": [
+    "done-for-you"
+   ],
+   "detect": [],
+   "gap": "",
+   "id": "grokbot-concierge-setup",
+   "kind": "product",
+   "next_steps": [
+    "curl -fsSL https://aitherium.com/grokbot.sh | bash"
+   ],
+   "packs": [
+    "grokbot-power-pack",
+    "grokbot-concierge",
+    "deep-research",
+    "openaw"
+   ],
+   "price": "$149.00 once",
+   "public": true,
+   "remove": "aither remove grokbot-concierge-setup",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/grokbot-concierge-setup",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/grokbot-concierge-setup",
+   "status": "paid",
+   "title": "GrokBot Ops \u2014 Done-For-You Setup",
+   "verified": "",
+   "what": "Includes the full AitherOS for GrokBot Power Pack plus a hands-on engineering session wiring custom X growth pipelines, lead intake..."
+  },
+  {
+   "add": "aither add grokbot-power-pack",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/grokbot-power-pack"
+    ],
+    [
+     "adk",
+     "login"
+    ],
+    [
+     "adk",
+     "integrate",
+     "grokbot"
+    ],
+    [
+     "adk",
+     "harness",
+     "health",
+     "&&",
+     "awsh",
+     "cron",
+     "doctor"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "grokbot-power-pack",
+   "kind": "product",
+   "next_steps": [
+    "curl -fsSL https://aitherium.com/grokbot.sh | bash"
+   ],
+   "packs": [
+    "grokbot-power-pack",
+    "deep-research",
+    "openaw"
+   ],
+   "price": "$29.00 once",
+   "public": true,
+   "remove": "aither remove grokbot-power-pack",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/grokbot-power-pack",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/grokbot-power-pack",
+   "status": "paid",
+   "title": "AitherOS for GrokBot \u2014 Power Pack",
+   "verified": "",
+   "what": "Install the full AitherOS agent workstation inside your GrokBot VM in 90 seconds with one pasted prompt."
+  },
+  {
+   "add": "aither add iris-pro-monthly",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/iris-pro-monthly"
+    ]
+   ],
+   "aliases": [
+    "eusyra"
+   ],
+   "detect": [],
+   "gap": "",
+   "id": "iris-pro-monthly",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [
+    "iris-pro"
+   ],
+   "price": "$19.00/month",
+   "public": true,
+   "remove": "aither remove iris-pro-monthly",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/iris-pro-monthly",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/iris-pro-monthly",
+   "status": "paid",
+   "title": "Eusyra Studio \u2014 Creator Pro",
+   "verified": "",
+   "what": "Eusyra Studio Creator Pro (Iris Pro), hosted: consistent art for your comic, mascot or brand, priority studio GPU queue, and 15,000..."
+  },
+  {
+   "add": "aither add nixmas-content-pack-1",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/nixmas-content-pack-1"
+    ]
+   ],
+   "aliases": [
+    "nixmas",
+    "content"
+   ],
+   "detect": [],
+   "gap": "",
+   "id": "nixmas-content-pack-1",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [],
+   "price": "$2.99 once",
+   "public": true,
+   "remove": "aither remove nixmas-content-pack-1",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/nixmas-content-pack-1",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/nixmas-content-pack-1",
+   "status": "paid",
+   "title": "25 Days of Nixmas \u2014 Content Pack #1",
+   "verified": "",
+   "what": "25 Days of Nixmas Content Pack #1 (Post-Quantum Sovereign Edition) from Eusyra Studio: awnix PQC/CNSA 2.0 security-by-design stickers..."
+  },
+  {
+   "add": "aither add revengineers-shinobi-pack",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/revengineers-shinobi-pack"
+    ]
+   ],
+   "aliases": [
+    "revengineers",
+    "shinobi"
+   ],
+   "detect": [],
+   "gap": "",
+   "id": "revengineers-shinobi-pack",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [],
+   "price": "$2.99 once",
+   "public": true,
+   "remove": "aither remove revengineers-shinobi-pack",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/revengineers-shinobi-pack",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/revengineers-shinobi-pack",
+   "status": "paid",
+   "title": "REVENGineers \u00d7 Aitherium Shinobi \u2014 32 Emote & Sticker Pack",
+   "verified": "",
+   "what": "Thirty-two original chibi shinobi Discord emoji, die-cut stickers, and server icons from Eusyra Studio featuring Aither, nineteen..."
   },
   {
    "add": "aither add saga-lifetime",
@@ -9280,6 +10609,72 @@
    "title": "Saga World Pack \u2014 Elysium",
    "verified": "",
    "what": "The Elysium world for Saga: a mythic setting with its own factions, cast and lore, ready to play."
+  },
+  {
+   "add": "aither add silly-discord-dev-reactions",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/silly-discord-dev-reactions"
+    ]
+   ],
+   "aliases": [
+    "silly"
+   ],
+   "detect": [],
+   "gap": "",
+   "id": "silly-discord-dev-reactions",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [],
+   "price": "$2.99 once",
+   "public": true,
+   "remove": "aither remove silly-discord-dev-reactions",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/silly-discord-dev-reactions",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/silly-discord-dev-reactions",
+   "status": "paid",
+   "title": "Silly Discord Dev Reactions + Soundboard",
+   "verified": "",
+   "what": "Twelve silly engineering-culture Discord stickers (Who Merged This, It Was DNS, Works on My Container, I Touched Prod, 5090 Is Busy, Take..."
+  },
+  {
+   "add": "aither add world-studio-pro",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/world-studio-pro"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "world-studio-pro",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [
+    "world-studio-pro"
+   ],
+   "price": "$210.00/month",
+   "public": true,
+   "remove": "aither remove world-studio-pro",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/world-studio-pro",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/world-studio-pro",
+   "status": "paid",
+   "title": "World Studio Pro (BYO-Key API)",
+   "verified": "",
+   "what": "Scalable multi-tenant BYO-key API for autonomous Genie 4 world capture, studio asset turntables, trailer look-dev, and CPU 3D-pose to..."
   }
  ],
  "generated_by": "gen_catalogue",

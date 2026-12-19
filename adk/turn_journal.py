@@ -177,8 +177,8 @@ def pid_alive(pid: int) -> bool:
         import psutil  # type: ignore
 
         return bool(psutil.pid_exists(pid))
-    except ImportError:
-        pass
+    except ImportError as exc:
+        logger.debug("psutil unavailable for pid_alive: %s", exc)
     if os.name == "nt":
         import ctypes
 
@@ -646,6 +646,32 @@ STATS: dict[str, Any] = {"accepted": 0, FINISHED: 0, FAILED: 0, RESUMED: 0,
 _RESUMING: dict[tuple[str, str, str], tuple["asyncio.Future", str]] = {}
 
 
+async def _await_shielded(coro_or_fut) -> tuple[Any, Optional[asyncio.CancelledError]]:
+    """Run an awaitable/Future to completion, shielding it from caller cancellation.
+
+    Returns ``(result, cancelled_exc)`` on success or raises the inner non-cancel
+    exception if the underlying work failed. If the caller is cancelled once or
+    multiple times while the work is in flight, this keeps awaiting via
+    ``asyncio.shield`` until the work finishes so committed DB writes (and their
+    returned ``turn_id`` / attempt) are never lost.
+    """
+    task = asyncio.ensure_future(coro_or_fut)
+    cancelled: Optional[asyncio.CancelledError] = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+        except Exception:
+            break
+    exc = None if task.cancelled() else task.exception()
+    if exc is not None:
+        if cancelled is not None:
+            raise cancelled
+        raise exc
+    return task.result(), cancelled
+
+
 async def _write(journal: TurnJournal, session_id: str, turn_id: str, kind: str,
                  payload: dict) -> bool:
     """One row, in a worker thread. A cancellation that arrives while the row is
@@ -654,19 +680,21 @@ async def _write(journal: TurnJournal, session_id: str, turn_id: str, kind: str,
     writing = asyncio.ensure_future(
         asyncio.to_thread(journal.append, session_id, turn_id, kind, payload))
     try:
-        await asyncio.shield(writing)
-        return True
+        _, cancelled = await _await_shielded(writing)
     except asyncio.CancelledError:
-        try:
-            await writing
-        except Exception as exc:  # noqa: BLE001
-            STATS["journal_errors"] += 1
-            logger.warning("turn journal write failed (%s %s): %s", kind, turn_id, exc)
+        if writing.done() and not writing.cancelled():
+            db_exc = writing.exception()
+            if db_exc is not None:
+                STATS["journal_errors"] += 1
+                logger.warning("turn journal write failed (%s %s): %s", kind, turn_id, db_exc)
         raise
     except Exception as exc:  # noqa: BLE001 -- the turn goes on without the journal
         STATS["journal_errors"] += 1
         logger.warning("turn journal write failed (%s %s): %s", kind, turn_id, exc)
         return False
+    if cancelled is not None:
+        raise cancelled
+    return True
 
 
 def _repeat_safe(registry: Any, name: str) -> bool:
@@ -738,8 +766,9 @@ async def _run_step(act: _Active, registry: Any, inner: Callable[..., Awaitable[
             await asyncio.shield(_write(
                 act.journal, act.session_id, act.turn_id, "tool_finished",
                 {**base, "error": "cancelled before it returned"}))
-        except asyncio.CancelledError:
-            pass      # cancelled again while recording: the first one is re-raised
+        except asyncio.CancelledError as exc:
+            # cancelled again while recording: the first one is re-raised
+            logger.debug("turn journal tool_finished write cancelled (%s): %s", act.turn_id, exc)
         raise
     except Exception as exc:  # noqa: BLE001 -- recorded, then the loop sees it as before
         await _write(act.journal, act.session_id, act.turn_id, "tool_finished", {
@@ -787,19 +816,19 @@ def resume_note(turn: TurnState) -> str:
     for step in turn.steps.values():
         args = _canonical(step.arguments)[:400]
         if step.status == "finished":
-            lines.append(f"- DONE {step.name}({args}) -> {step.result[:600]}")
+            lines += [f"- DONE {step.name}({args}) -> {step.result[:600]}"]
         elif step.status == "error":
-            lines.append(f"- FAILED {step.name}({args}) -> {step.error[:300]}")
+            lines += [f"- FAILED {step.name}({args}) -> {step.error[:300]}"]
         else:
-            lines.append(
+            lines += [
                 f"- IN FLIGHT WHEN KILLED {step.name}({args}) -> outcome unknown; it "
-                "was not run again")
+                "was not run again"]
     if len(lines) == 1:
-        lines.append("- no tool call had been recorded")
-    lines.append(
+        lines += ["- no tool call had been recorded"]
+    lines += [
         "Do not repeat a DONE step: calling it again with the same arguments returns "
         "the recorded result without running it. For an in-flight step, check its "
-        "effect before deciding whether to run it again. Then finish the turn.")
+        "effect before deciding whether to run it again. Then finish the turn."]
     return "\n".join(lines)
 
 
@@ -909,8 +938,11 @@ async def _run_turn(agent: Any, call, mode: str, journal: TurnJournal, session_i
             await _emit_outcome(agent, candidate.turn_id, session_id, ABANDONED,
                                 "resume attempts exhausted", candidate.attempts)
             continue
-        claimed = await asyncio.to_thread(journal.claim, candidate.turn_id)
+        claimed, claim_cancelled = await _await_shielded(
+            asyncio.to_thread(journal.claim, candidate.turn_id))
         if not claimed:
+            if claim_cancelled is not None:
+                raise claim_cancelled
             # Lost the claim to a resume that started at the same moment in this
             # process: it is registered by now, and this request joins it.
             running = _RESUMING.get(key)
@@ -923,6 +955,18 @@ async def _run_turn(agent: Any, call, mode: str, journal: TurnJournal, session_i
             # find the resume to join instead of starting the request again.
             future = asyncio.get_running_loop().create_future()
             _RESUMING[key] = (future, candidate.turn_id)
+            if claim_cancelled is not None:
+                act = _Active(journal, turn.turn_id, session_id, attempt=attempt,
+                              replay=dict(turn.steps))
+                try:
+                    await _close(
+                        agent, journal, act, ABANDONED, "cancelled before it finished")
+                finally:
+                    if not future.done():
+                        future.cancel()
+                    if (_RESUMING.get(key) or (None,))[0] is future:
+                        _RESUMING.pop(key, None)
+                raise claim_cancelled
             break
     if turn is None and not only and any(
             c.is_open and c.message == message and c.attempts > 0
@@ -944,7 +988,7 @@ async def _run_turn(agent: Any, call, mode: str, journal: TurnJournal, session_i
         # The startup resume came for one specific turn and somebody else (the
         # reconnecting client) already carries it. Starting a NEW turn here would
         # run the request twice.
-        raise _NotResumed(only)
+        raise _NotResumedError(only)
     if turn is None and recent:
         last = recent[-1]
         if (last.outcome == RESUMED and not last.delivered and last.message == message
@@ -973,35 +1017,43 @@ async def _execute_turn(agent: Any, call, mode: str, journal: TurnJournal,
     note = None
     if turn is None:
         try:
-            turn_id = await asyncio.to_thread(
+            turn_id, accept_cancelled = await _await_shielded(asyncio.to_thread(
                 functools.partial(
                     journal.accept, session_id, agent=str(getattr(agent, "name", "")),
                     mode=mode, message=message,
                     kwargs=_replayable_kwargs(mode, arguments),
                     auth_bound=arguments.get("auth") is not None,
-                    cwd=TURN_CWD.get()))
+                    cwd=TURN_CWD.get())))
+        except asyncio.CancelledError:
+            # journal.accept itself failed (no row committed) while cancelled:
+            # propagate cancellation instead of running the turn undurably.
+            raise
         except Exception as exc:  # noqa: BLE001 -- run the turn undurably, loudly
             STATS["journal_errors"] += 1
             logger.warning("turn journal accept failed, turn runs without it: %s", exc)
             return await call()
         STATS["accepted"] += 1
         act = _Active(journal, turn_id, session_id)
+        if accept_cancelled is not None:
+            await _close(agent, journal, act, ABANDONED, "cancelled before it finished")
+            raise accept_cancelled
     else:
         turn_id = turn.turn_id
         act = _Active(journal, turn_id, session_id, attempt=attempt,
                       replay=dict(turn.steps))
         logger.info("turn %s (session %s) resumes, attempt %d, %d recorded step(s)",
                     turn_id, session_id, attempt, len(turn.steps))
-        try:
-            await asyncio.to_thread(journal.trim_dangling_user, session_id, message)
-            await _trim_conversation_store(session_id, message)
-        except Exception as exc:  # noqa: BLE001 -- a duplicate row, not a failed turn
-            logger.debug("dangling user row not trimmed: %s", exc)
-        note = resume_note(turn)
 
     _hook_tools(agent)
     token = _ACTIVE.set(act)
     try:
+        if turn is not None:
+            try:
+                await asyncio.to_thread(journal.trim_dangling_user, session_id, message)
+                await _trim_conversation_store(session_id, message)
+            except Exception as exc:  # noqa: BLE001 -- a duplicate row, not a failed turn
+                logger.debug("dangling user row not trimmed: %s", exc)
+            note = resume_note(turn)
         response = await call(note)
     except asyncio.CancelledError:
         await _close(agent, journal, act, ABANDONED, "cancelled before it finished")
@@ -1049,13 +1101,32 @@ def _plain_list(value: Any) -> list:
 
 async def _close(agent: Any, journal: TurnJournal, act: _Active, outcome: str,
                  reason: str, **extra: Any) -> None:
+    finish_task = asyncio.ensure_future(asyncio.to_thread(functools.partial(
+        journal.finish, act.turn_id, act.session_id, outcome, reason=reason, **extra)))
+    finish_cancelled: Optional[asyncio.CancelledError] = None
     try:
-        await asyncio.shield(asyncio.to_thread(functools.partial(
-            journal.finish, act.turn_id, act.session_id, outcome, reason=reason, **extra)))
+        _, finish_cancelled = await _await_shielded(finish_task)
+    except asyncio.CancelledError as exc:
+        finish_cancelled = exc
+        if finish_task.done() and not finish_task.cancelled():
+            db_exc = finish_task.exception()
+            if db_exc is not None:
+                STATS["journal_errors"] += 1
+                logger.warning("turn journal finish failed (%s): %s", act.turn_id, db_exc)
     except Exception as exc:  # noqa: BLE001
         STATS["journal_errors"] += 1
         logger.warning("turn journal finish failed (%s): %s", act.turn_id, exc)
-    await _emit_outcome(agent, act.turn_id, act.session_id, outcome, reason, act.attempt)
+    try:
+        _, emit_cancelled = await _await_shielded(
+            _emit_outcome(agent, act.turn_id, act.session_id, outcome, reason, act.attempt))
+    except asyncio.CancelledError as exc:
+        if finish_cancelled is None:
+            finish_cancelled = exc
+    else:
+        if emit_cancelled is not None and finish_cancelled is None:
+            finish_cancelled = emit_cancelled
+    if finish_cancelled is not None:
+        raise finish_cancelled
 
 
 async def _trim_conversation_store(session_id: str, message: str) -> None:
@@ -1077,7 +1148,7 @@ _RESUME_ONLY: contextvars.ContextVar[str] = contextvars.ContextVar(
     "adk_turn_journal_resume_only", default="")
 
 
-class _NotResumed(Exception):
+class _NotResumedError(Exception):
     """The startup resume found its turn already carried by someone else."""
 
 
@@ -1096,7 +1167,7 @@ async def _resume_one(agent: Any, turn: TurnState) -> None:
                                      session_id=turn.session_id, **kwargs)
         else:
             await agent.chat(turn.message, session_id=turn.session_id, **kwargs)
-    except _NotResumed:
+    except _NotResumedError:
         logger.info("turn %s is already being resumed by its client", turn.turn_id)
     except Exception as exc:  # noqa: BLE001 -- recorded as the turn's outcome already
         logger.warning("resumed turn %s failed: %s: %s", turn.turn_id,
@@ -1126,13 +1197,13 @@ async def resume_open_turns(get_agent: Callable[..., Awaitable[Any]],
     paths = {home.db_path}
     try:
         paths.update(str(p) for p in Path(home.db_path).parent.glob("*.db"))
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.debug("turn journal directory scan failed (%s): %s", home.db_path, exc)
     tasks = []
     for path in sorted(paths):
         try:
             journal = journal_at(path)
-            if path != home.db_path and not _has_journal(path):
+            if path != home.db_path and not await asyncio.to_thread(_has_journal, path):
                 continue
             open_turns = await asyncio.to_thread(journal.open_turns)
             report["pruned"] = report.get("pruned", 0) + await asyncio.to_thread(
@@ -1150,7 +1221,7 @@ async def resume_open_turns(get_agent: Callable[..., Awaitable[Any]],
                                         reason="older than the resume window")
                 await _emit_outcome(default, turn.turn_id, turn.session_id, ABANDONED,
                                     "older than the resume window", turn.attempts)
-                report["abandoned"].append(brief)
+                report["abandoned"] += [brief]
                 continue
             if turn.attempts >= max_attempts():
                 await asyncio.to_thread(
@@ -1158,25 +1229,25 @@ async def resume_open_turns(get_agent: Callable[..., Awaitable[Any]],
                     reason=f"resume attempts exhausted ({turn.attempts})")
                 await _emit_outcome(default, turn.turn_id, turn.session_id, ABANDONED,
                                     "resume attempts exhausted", turn.attempts)
-                report["abandoned"].append(brief)
+                report["abandoned"] += [brief]
                 continue
             if turn.auth_bound:
                 # It ran under a caller's authority; without that caller it would
                 # run with none, which is MORE than it had. It waits for them.
-                report["waiting"].append(brief)
+                report["waiting"] += [brief]
                 continue
             try:
                 agent = default if turn.agent in ("", getattr(default, "name", "")) \
                     else await get_agent(turn.agent)
             except Exception as exc:  # noqa: BLE001
-                report["skipped"].append({**brief, "why": f"{type(exc).__name__}: {exc}"})
+                report["skipped"] += [{**brief, "why": f"{type(exc).__name__}: {exc}"}]
                 continue
             own = journal_for(agent)
             if own is None or own.db_path != path:
-                report["skipped"].append({**brief, "why": "agent does not own this store"})
+                report["skipped"] += [{**brief, "why": "agent does not own this store"}]
                 continue
-            report["resumed"].append(brief)
-            tasks.append(asyncio.create_task(_resume_one(agent, turn)))
+            report["resumed"] += [brief]
+            tasks += [asyncio.create_task(_resume_one(agent, turn))]
     report["tasks"] = len(tasks)
     if tasks:
         logger.info("turn resume: %d interrupted turn(s) resuming", len(tasks))

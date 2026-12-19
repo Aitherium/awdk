@@ -140,7 +140,10 @@ def _infer_lane_for_model(model_id: str) -> str:
 
 
 def _parse_env_backends() -> list[BackendEntry]:
-    raw = os.environ.get("ADK_ROUTER_BACKENDS", "").strip()
+    raw = (
+        os.environ.get("AWROUTER_BACKENDS", "").strip()
+        or os.environ.get("ADK_ROUTER_BACKENDS", "").strip()
+    )
     if not raw:
         return []
     out: list[BackendEntry] = []
@@ -148,7 +151,7 @@ def _parse_env_backends() -> list[BackendEntry]:
         try:
             items = json.loads(raw)
         except json.JSONDecodeError:
-            log.warning("ADK_ROUTER_BACKENDS is invalid JSON; ignoring")
+            log.warning("AWROUTER_BACKENDS/ADK_ROUTER_BACKENDS is invalid JSON; ignoring")
             return []
         for idx, item in enumerate(items):
             if not isinstance(item, dict) or not item.get("base_url"):
@@ -772,7 +775,7 @@ def _make_handler(state: RouterState) -> type[BaseHTTPRequestHandler]:
                 now = int(time.time())
                 for mid in ("auto",):
                     seen.add(mid)
-                    items.append({"id": mid, "object": "model", "created": now, "owned_by": "aither-router"})
+                    items.append({"id": mid, "object": "model", "created": now, "owned_by": "awrouter"})
                 for b in state.backends:
                     for mid in ([b.model] if b.model else []) + list(b.models):
                         if mid and mid not in seen:
@@ -1387,10 +1390,11 @@ def run_fast_probe(backends: list[BackendEntry], timeout_s: float = 15.0) -> lis
 
 
 def register_parser(sub: Any) -> None:
-    """Register ``adk router <up|connect|status|calibrate>`` under CLI subparsers."""
+    """Register ``awdk awrouter <up|connect|status|calibrate>`` (aliases: ``router``, ``aither-router``)."""
     router_p = sub.add_parser(
-        "router",
-        help="Zero-Docker local multi-model router (OpenAI + Anthropic Messages API)",
+        "awrouter",
+        aliases=["router", "aither-router"],
+        help="Zero-Docker local multi-model router (awrouter; aliases: router, aither-router)",
     )
     router_sub = router_p.add_subparsers(dest="router_command")
 
@@ -1431,7 +1435,7 @@ def cmd_router(args: Any) -> int:
         return _cmd_status(args)
     if sub_cmd == "calibrate":
         return _cmd_calibrate(args)
-    print("Usage: adk router <up|connect|status|calibrate> [options]", file=sys.stderr)
+    print("Usage: awdk awrouter <up|connect|status|calibrate> [options]  (aliases: router, aither-router)", file=sys.stderr)
     return 1
 
 
@@ -1446,7 +1450,7 @@ def _cmd_up(args: Any) -> int:
         lane_models=lane_models,
         profile_store=store,
     )
-    print(f"Aither Local Router listening on {server.base_url}")
+    print(f"awrouter listening on {server.base_url}")
     print(f"  OpenAI endpoint:    {server.base_url}/v1/chat/completions")
     print(f"  Anthropic endpoint: {server.base_url}/v1/messages")
     print(f"  Backends:           {len(backends)} ({sum(1 for b in backends if b.healthy)} healthy)")
@@ -1520,10 +1524,10 @@ def _cmd_status(args: Any) -> int:
         return 0
 
     state_str = f"RUNNING on 127.0.0.1:{port}" if payload["router_running"] else f"STOPPED (port {port})"
-    print(f"Aither Router: {state_str}")
+    print(f"awrouter: {state_str}")
     print("\nBackends:")
     if not payload["backends"]:
-        print("  (none discovered — start Ollama/vLLM/LM Studio/llama-server or set ADK_ROUTER_BACKENDS)")
+        print("  (none discovered — start Ollama/vLLM/LM Studio/llama-server or set AWROUTER_BACKENDS)")
     for b in payload["backends"]:
         st = f"OK ({b['latency_ms']}ms)" if b["healthy"] else "DOWN"
         print(f"  - {b['name']:12s} {b['base_url']:28s} {st:14s} model={b['model'] or '-'} lane={b['lane'] or '-'}")
@@ -1576,7 +1580,7 @@ def _cmd_calibrate(args: Any) -> int:
     if as_json:
         print(json.dumps({"mode": "fast_probe", "results": rows}, indent=2))
         return 0
-    print("Aither Router Fast Calibration Probe:")
+    print("awrouter Fast Calibration Probe:")
     if not rows:
         print("  No healthy local backends discovered.")
         return 1

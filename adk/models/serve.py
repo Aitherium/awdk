@@ -19,6 +19,7 @@ server to the whole network.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -32,6 +33,8 @@ CHAT_PORT = 8080
 CHAT_ALIAS = "bonsai-selfhost"
 #: The port ``adk.embeddings`` probes on this machine in the aither-code-embed space.
 EMBED_PORT = 8229
+#: Single loopback port for unified ``--omni`` serving (replaces the dual-PID 8080 + 8229 split).
+OMNI_PORT = CHAT_PORT
 Say = Callable[[str], None]
 
 
@@ -174,6 +177,121 @@ def start(model: Dict[str, Any], gguf: Path, port: int, root: Optional[Path] = N
                      f"running as pid {proc.pid}. The log is at {log}")
 
 
+def active_model_state_path() -> Path:
+    """Path to the unified active-model.json read by awnix-model-serve and awnix-console."""
+    override = os.environ.get("AWNIX_ACTIVE_MODEL_JSON", "").strip()
+    if override:
+        return Path(override)
+    if os.environ.get("AITHER_BONSAI_ROOT", "").strip():
+        return install_root() / "active-model.json"
+    xdg = os.environ.get("XDG_STATE_HOME", "").strip()
+    base = Path(xdg) if xdg else (Path.home() / ".local" / "state")
+    return base / "awnix" / "active-model.json"
+
+
+def write_active_model_state(
+    model: Dict[str, Any],
+    gguf: Path,
+    *,
+    ple_file: Optional[Path] = None,
+    mmproj: Optional[Path] = None,
+    drafter_file: Optional[Path] = None,
+    state_path: Optional[Path] = None,
+) -> Optional[Path]:
+    """Persist the active cartridge pointer to ``active-model.json`` (best-effort)."""
+    target = state_path or active_model_state_path()
+    payload = {
+        "schema": 1,
+        "id": str(model.get("id") or ""),
+        "runtime": str(model.get("runtime") or "llama.cpp"),
+        "file": str(gguf),
+        "ple_file": str(ple_file) if ple_file else "",
+        "mmproj": str(mmproj) if mmproj else "",
+        "drafter_file": str(drafter_file) if drafter_file else "",
+        "updated_at": int(time.time()),
+    }
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        return target
+    except OSError:
+        return None
+
+
+def bench_live(
+    port: int,
+    *,
+    model_id: str = CHAT_ALIAS,
+    max_tokens: int = 64,
+    prompt: str = "Write a concise 4-line Python function that checks whether a string is a palindrome.",
+    timeout: float = 120.0,
+) -> Dict[str, Any]:
+    """Measure real single-agent batch=1 TTFT (ms) and decode tok/s against loopback /v1."""
+    url = f"http://127.0.0.1:{port}/v1/chat/completions"
+    body = json.dumps({
+        "model": model_id,
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": int(max_tokens),
+        "temperature": 0.0,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json", "X-Priority": "critical"},
+        method="POST",
+    )
+    t0 = time.perf_counter()
+    first_tok_t: Optional[float] = None
+    chunks = 0
+    completion_tokens = 0
+    resolved_model = model_id
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            for raw in resp:
+                line = raw.decode("utf-8", "replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                data_s = line[5:].strip()
+                if data_s == "[DONE]":
+                    break
+                try:
+                    ev = json.loads(data_s)
+                except ValueError:
+                    continue
+                if isinstance(ev.get("model"), str) and ev["model"]:
+                    resolved_model = ev["model"]
+                usage = ev.get("usage")
+                if isinstance(usage, dict) and isinstance(usage.get("completion_tokens"), int):
+                    completion_tokens = int(usage["completion_tokens"])
+                choices = ev.get("choices") or []
+                if choices:
+                    delta = (choices[0] or {}).get("delta") or {}
+                    text = (delta.get("content") or "") + (delta.get("reasoning_content") or "")
+                    if text:
+                        if first_tok_t is None:
+                            first_tok_t = time.perf_counter()
+                        chunks += 1
+    except (urllib.error.URLError, OSError) as exc:
+        raise ServeError(f"bench failed against {url}: {exc}") from exc
+
+    t1 = time.perf_counter()
+    tok_count = completion_tokens or chunks
+    ttft_ms = ((first_tok_t - t0) * 1000.0) if first_tok_t is not None else ((t1 - t0) * 1000.0)
+    decode_s = max((t1 - (first_tok_t or t0)), 1e-6)
+    tps = (max(tok_count - 1, 1) / decode_s) if tok_count > 1 else (tok_count / max(t1 - t0, 1e-6))
+    return {
+        "endpoint": f"http://127.0.0.1:{port}/v1",
+        "model": resolved_model,
+        "batch": 1,
+        "tokens": tok_count,
+        "ttft_ms": round(ttft_ms, 1),
+        "decode_tps": round(tps, 2),
+        "total_s": round(t1 - t0, 3),
+    }
+
+
 def backend_config(model: Dict[str, Any], port: int) -> Dict[str, str]:
     """The saved-config keys that point adk at this served model.
 
@@ -187,3 +305,341 @@ def backend_config(model: Dict[str, Any], port: int) -> Dict[str, str]:
                 "embed_space": str(model["id"])}
     return {"default_backend": "vllm", "inference_url": url,
             "default_model": CHAT_ALIAS, "local_model_id": str(model["id"])}
+
+
+# ---------------------------------------------------------------------------
+# Unified single-process Omni serving (--omni)
+# ---------------------------------------------------------------------------
+
+
+def _normalize_loopback_base(base_url: str) -> str:
+    clean = (base_url or "").strip().rstrip("/")
+    if clean.endswith("/v1"):
+        clean = clean[:-3].rstrip("/")
+    return clean
+
+
+def discover_omni_companions(
+    models_root: Path,
+    extra_dirs: Optional[List[Path]] = None,
+) -> Dict[str, Optional[Path]]:
+    """Auto-discover vision ``mmproj``, Whisper STT, and embedding weights for ``--omni``."""
+    search_dirs: List[Path] = []
+    seen_dirs: set[str] = set()
+    for d in [models_root, *(extra_dirs or [])]:
+        try:
+            key = str(d.resolve())
+        except OSError:
+            key = str(d)
+        if key not in seen_dirs and d.is_dir():
+            seen_dirs.add(key)
+            search_dirs.append(d)
+
+    mmproj_candidates: List[Path] = []
+    whisper_candidates: List[Path] = []
+    embed_candidates: List[Path] = []
+
+    for d in search_dirs:
+        try:
+            entries = list(d.iterdir())
+        except OSError:
+            continue
+        for p in entries:
+            if not p.is_file():
+                continue
+            low = p.name.lower()
+            if low.endswith(".part") or low.endswith(".tmp"):
+                continue
+            if low.endswith(".gguf") and "mmproj" in low:
+                mmproj_candidates.append(p)
+            elif (low.endswith(".gguf") or low.endswith(".bin")) and "whisper" in low:
+                whisper_candidates.append(p)
+            elif low.endswith(".gguf") and "embed" in low and "mmproj" not in low:
+                embed_candidates.append(p)
+
+    def _newest(paths: List[Path]) -> Optional[Path]:
+        if not paths:
+            return None
+        return max(paths, key=lambda x: x.stat().st_mtime)
+
+    return {
+        "mmproj": _newest(mmproj_candidates),
+        "whisper_model": _newest(whisper_candidates),
+        "embed_model": _newest(embed_candidates),
+    }
+
+
+def omni_server_args(
+    gguf: Path,
+    port: int = OMNI_PORT,
+    *,
+    mmproj: Optional[Path] = None,
+    whisper_model: Optional[Path] = None,
+    embed_model: Optional[Path] = None,
+    alias: str = CHAT_ALIAS,
+    ctx_size: int = 16384,
+    engine: str = "awzeal",
+) -> List[str]:
+    """Build single-process Omni server arguments on ONE loopback port.
+
+    Replaces the dual-PID ``8080`` (chat) + ``8229`` (embed) split with one process
+    serving chat + ``--mmproj`` vision + ``--whisper-model`` STT + ``--embed-model``
+    embeddings on ``127.0.0.1:<port>``.
+    """
+    if engine == "awzeal":
+        argv = [
+            "--omni",
+            "--model", str(gguf),
+            "--alias", alias,
+            "--host", "127.0.0.1",
+            "--port", str(port),
+            "--ctx", str(ctx_size),
+        ]
+    else:
+        argv = [
+            "--model", str(gguf),
+            "--host", "127.0.0.1",
+            "--port", str(port),
+            "--ctx-size", str(ctx_size),
+            "--reasoning-budget", "2048",
+            "--alias", alias,
+            "-fa", "on",
+            "--temp", "1.0",
+            "--top-p", "0.95",
+            "--top-k", "20",
+            "-ngl", "99",
+            "--embedding",
+        ]
+    if mmproj is not None:
+        argv.extend(["--mmproj", str(mmproj)])
+    if whisper_model is not None:
+        argv.extend(["--whisper-model", str(whisper_model)])
+    if embed_model is not None:
+        argv.extend(["--embed-model", str(embed_model)])
+    return argv
+
+
+def omni_server_command(
+    gguf: Path,
+    port: int = OMNI_PORT,
+    *,
+    mmproj: Optional[Path] = None,
+    whisper_model: Optional[Path] = None,
+    embed_model: Optional[Path] = None,
+    root: Optional[Path] = None,
+    alias: str = CHAT_ALIAS,
+    ctx_size: int = 16384,
+    awzeal_root: Optional[Path] = None,
+) -> List[str]:
+    """Resolve the full argv for the unified Omni process (prefers ``awzeal_serve.py``)."""
+    az_root = awzeal_root or Path("/opt/awzeal")
+    az_serve = az_root / "awzeal_serve.py"
+    if az_serve.is_file():
+        return [
+            sys.executable,
+            str(az_serve),
+            *omni_server_args(
+                gguf,
+                port,
+                mmproj=mmproj,
+                whisper_model=whisper_model,
+                embed_model=embed_model,
+                alias=alias,
+                ctx_size=ctx_size,
+                engine="awzeal",
+            ),
+        ]
+    server = server_binary(root)
+    return [
+        str(server),
+        *omni_server_args(
+            gguf,
+            port,
+            mmproj=mmproj,
+            whisper_model=whisper_model,
+            embed_model=embed_model,
+            alias=alias,
+            ctx_size=ctx_size,
+            engine="llama-server",
+        ),
+    ]
+
+
+def omni_env_overrides(
+    port: int = OMNI_PORT,
+    host: str = "127.0.0.1",
+    *,
+    embed_model: Optional[str] = None,
+) -> Dict[str, str]:
+    """Environment overrides that auto-point voice STT and embeddings at the Omni loopback URL."""
+    base = f"http://{host}:{port}"
+    out: Dict[str, str] = {
+        "AITHER_OMNI_URL": base,
+        "AITHER_INFERENCE_URL": f"{base}/v1",
+        "AITHER_EMBEDDINGS_URL": base,
+        "AITHER_VOICE_URL": base,
+        "AITHER_AWZEAL_AUDIO_URL": base,
+        "AITHER_VOICE_BACKEND": "service",
+    }
+    if embed_model:
+        out["AITHER_EMBED_MODEL"] = embed_model
+    return out
+
+
+def apply_omni_env(
+    base_url: str,
+    *,
+    embed_model: Optional[str] = None,
+    env: Optional[Dict[str, str]] = None,
+) -> Dict[str, str]:
+    """Apply unified Omni loopback URL overrides to ``env`` (default ``os.environ``)."""
+    clean = _normalize_loopback_base(base_url)
+    target = os.environ if env is None else env
+    applied: Dict[str, str] = {
+        "AITHER_OMNI_URL": clean,
+        "AITHER_INFERENCE_URL": f"{clean}/v1",
+        "AITHER_EMBEDDINGS_URL": clean,
+        "AITHER_VOICE_URL": clean,
+        "AITHER_AWZEAL_AUDIO_URL": clean,
+        "AITHER_VOICE_BACKEND": "service",
+    }
+    if embed_model:
+        applied["AITHER_EMBED_MODEL"] = embed_model
+    target.update(applied)
+    # Also wire voice_http's live STT target when updating the process environment.
+    if env is None:
+        try:
+            from adk.voice_http import configure_omni_stt
+
+            configure_omni_stt(clean)
+        except Exception:  # noqa: BLE001
+            pass
+    return applied
+
+
+def omni_backend_config(
+    model_id: str,
+    port: int = OMNI_PORT,
+    *,
+    embed_model_id: str = "aither-code-embed",
+) -> Dict[str, Any]:
+    """Saved-config keys pointing chat, embeddings, and voice STT at ONE Omni loopback port."""
+    base = f"http://127.0.0.1:{port}"
+    v1 = f"{base}/v1"
+    return {
+        "omni": True,
+        "omni_url": base,
+        "default_backend": "vllm",
+        "inference_url": v1,
+        "default_model": CHAT_ALIAS,
+        "local_model_id": str(model_id),
+        "embeddings_url": v1,
+        "embeddings_model": str(embed_model_id),
+        "embed_space": str(embed_model_id),
+        "voice_url": base,
+        "stt_url": f"{v1}/audio/transcriptions",
+    }
+
+
+def start_omni(
+    model: Dict[str, Any],
+    gguf: Path,
+    port: int = OMNI_PORT,
+    *,
+    mmproj: Optional[Path] = None,
+    whisper_model: Optional[Path] = None,
+    embed_model: Optional[Path] = None,
+    root: Optional[Path] = None,
+    say: Say = print,
+    wait_s: float = 300.0,
+    awzeal_root: Optional[Path] = None,
+) -> int:
+    """Serve chat + vision + STT + embeddings in ONE loopback Omni process. -> pid.
+
+    Stops any previously managed chat (``server.pid``) AND embedding (``embed.pid``)
+    processes so the legacy dual-PID ``8080`` + ``8229`` split collapses into one PID.
+    """
+    root = root or install_root()
+    az_root = awzeal_root or Path("/opt/awzeal")
+    az_serve = az_root / "awzeal_serve.py"
+    using_awzeal = az_serve.is_file()
+    server = az_serve if using_awzeal else server_binary(root)
+    if not server.is_file():
+        from adk.home.models import bonsai_install_hint
+
+        raise ServeError(
+            f"no Omni server at {server}. Install /opt/awzeal or run the Bonsai installer: "
+            f"{bonsai_install_hint()}"
+        )
+
+    # Collapse legacy dual-PID split (8080 chat + 8229 embed) into a single Omni process.
+    stop_ours(root, "chat", say)
+    stop_ours(root, "embedding", say)
+
+    deadline = time.monotonic() + 15
+    while _answers(port) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    if _answers(port):
+        raise ServeError(
+            f"127.0.0.1:{port} is in use by a program this did not start; "
+            "it was left running. Pass --port to use another port."
+        )
+
+    companions = discover_omni_companions(gguf.parent, extra_dirs=[models_dir(root)])
+    resolved_mmproj = mmproj if mmproj is not None else companions["mmproj"]
+    resolved_whisper = whisper_model if whisper_model is not None else companions["whisper_model"]
+    resolved_embed = embed_model if embed_model is not None else companions["embed_model"]
+
+    cmd = omni_server_command(
+        gguf,
+        port,
+        mmproj=resolved_mmproj,
+        whisper_model=resolved_whisper,
+        embed_model=resolved_embed,
+        root=root,
+        alias=str(model.get("alias") or CHAT_ALIAS),
+        awzeal_root=az_root,
+    )
+
+    from adk.home.bonsai2 import _server_env
+
+    log = root / "omni.log"
+    root.mkdir(parents=True, exist_ok=True)
+    kw: Dict[str, Any] = {}
+    if sys.platform == "win32":
+        kw["creationflags"] = (
+            subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
+            | subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+    else:
+        kw["start_new_session"] = True
+    env = os.environ.copy() if using_awzeal else _server_env(server)
+    with open(log, "ab") as logf:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(server.parent),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=logf,
+            stderr=logf,
+            **kw,
+        )
+    _pidfile(root, "chat").write_text(f"{proc.pid} {port}\n", encoding="utf-8")
+    say(f"  started unified Omni server pid {proc.pid} on 127.0.0.1:{port}; loading {gguf.name}")
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            _pidfile(root, "chat").unlink(missing_ok=True)
+            raise ServeError(
+                f"Omni server exited {proc.returncode} while loading {gguf.name}. "
+                f"The log is at {log}"
+            )
+        if _healthy(port):
+            apply_omni_env(f"http://127.0.0.1:{port}")
+            return proc.pid
+        time.sleep(1)
+    raise ServeError(
+        f"Omni server did not become healthy in {wait_s:.0f}s; it is still "
+        f"running as pid {proc.pid}. The log is at {log}"
+    )

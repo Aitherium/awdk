@@ -45,21 +45,16 @@ def spine_url(env: Optional[dict] = None) -> str:
 
 
 def _http_fetch(url: str, timeout: float) -> Any:
-    """GET ``url`` as JSON. The spine is loopback https with the fleet's own CA, which
-    a host process may not hold; this is a read of a public listing on 127.0.0.1, so
-    the certificate is not verified for a loopback host (and is for any other)."""
-    ctx = None
-    if url.startswith("https://127.0.0.1") or url.startswith("https://localhost"):
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-    # ProxyHandler({}): never consult the Windows proxy registry for a loopback read.
-    handlers: list = [urllib.request.ProxyHandler({})]
-    if ctx is not None:
-        handlers.append(urllib.request.HTTPSHandler(context=ctx))
-    opener = urllib.request.build_opener(*handlers)
-    with opener.open(url, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", "replace"))
+    """GET ``url`` as JSON, falling back across ``https://`` <-> ``http://`` on TLS mismatch."""
+    from adk._router_probe import urlopen_with_scheme_fallback
+
+    _used, _status, raw = urlopen_with_scheme_fallback(
+        url,
+        headers={"Accept": "application/json"},
+        method="GET",
+        timeout=timeout,
+    )
+    return json.loads(raw.decode("utf-8", "replace"))
 
 
 def spine_models(fetch: Optional[Fetch] = None, timeout: float = 4.0,
@@ -193,11 +188,7 @@ def annotate_profiles(rows: list, fetch: Optional[Fetch] = None) -> list:
     try:
         from adk.harnesses.models import load_profile_tool
 
-        tool = load_profile_tool()
-    except BaseException:  # noqa: BLE001
-        tool = None
-    try:
-        aliases = bridge_aliases(tool)
+        aliases = bridge_aliases(load_profile_tool())
     except BaseException:  # noqa: BLE001
         aliases = {}
     for row in rows:

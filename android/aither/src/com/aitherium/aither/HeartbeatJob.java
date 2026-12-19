@@ -58,15 +58,22 @@ public class HeartbeatJob extends JobService {
     static boolean checkIn(Context ctx) {
         boolean family = beat(ctx);
         FamilyNotices.poll(ctx);
-        // approval cards: on duty, DutyService holds the inbox open; otherwise read it here
-        if (new Config(ctx).approvalsOnDuty()) DutyService.sync(ctx);
-        else Notices.poll(ctx, 0);
+        // approval cards: on duty, DutyService holds the inbox open; if Android blocked
+        // background FGS start or killed DutyService, still poll here so alerts never drop.
+        if (new Config(ctx).approvalsOnDuty()) {
+            DutyService.sync(ctx);
+            if (!DutyService.isAlive()) Notices.poll(ctx, 0);
+        } else {
+            Notices.poll(ctx, 0);
+        }
         // the family storage pool: run this phone's jobs while it may lend (Wi-Fi, charging,
         // within quota); before the Identity beat, so the beat reports what it holds now
         StorageWorker.drain(ctx, 3 * 60_000L);
         NodeLink node = new NodeLink(ctx);
         node.ensureLinked();
         boolean commands = node.checkIn();
+        // Home-aware presence, geofence, mesh tracker & Find My Device ring check-in
+        HomePresenceClient.checkIn(ctx, false);
         new Updater(ctx).maybeCheck();
         // Hearth's real calendar: this phone's next 14 days, when the owner allowed it
         boolean calendar = HearthLink.push(ctx);
@@ -93,11 +100,12 @@ public class HeartbeatJob extends JobService {
             last = "not in a household yet";
             return true;
         }
+        HttpURLConnection c = null;
         try {
             String token = new JSONObject(dev).optString("token", "");
             if (token.isEmpty()) return true;
-            String cookie = CookieManager.getInstance().getCookie(API);
-            HttpURLConnection c = (HttpURLConnection) new URL(API + "/api/tutor/me/device/heartbeat").openConnection();
+            String cookie = Session.cookiesForApi();
+            c = (HttpURLConnection) new URL(API + "/api/tutor/me/device/heartbeat").openConnection();
             c.setRequestMethod("POST");
             c.setConnectTimeout(20000);
             c.setReadTimeout(30000);
@@ -105,7 +113,7 @@ public class HeartbeatJob extends JobService {
             c.setRequestProperty("Content-Type", "application/json");
             c.setRequestProperty("Origin", "https://aitherium.com");
             c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) Aither/0.2");
-            if (cookie != null) c.setRequestProperty("Cookie", cookie);
+            if (cookie != null && !cookie.isEmpty()) c.setRequestProperty("Cookie", cookie);
             // what this phone runs, so the owner's "are my devices up to date?" has an answer
             JSONObject body = new JSONObject().put("token", token);
             for (java.util.Map.Entry<String, String> e : telemetry(ctx).entrySet()) body.put(e.getKey(), e.getValue());
@@ -174,6 +182,8 @@ public class HeartbeatJob extends JobService {
         } catch (Exception e) {
             last = "heartbeat failed: " + e.getClass().getSimpleName();
             return false;
+        } finally {
+            if (c != null) c.disconnect();
         }
     }
 }

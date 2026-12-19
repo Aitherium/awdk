@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "aitherbench": {
+      "command": "/usr/bin/python3.11",
+      "args": [
+        "-S",
+        "/root/.gemini/config/plugins/aitherbench/mcp_server.py"
+      ]
+    }
+  }
+}

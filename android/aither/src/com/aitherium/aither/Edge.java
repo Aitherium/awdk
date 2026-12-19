@@ -3,6 +3,7 @@ package com.aitherium.aither;
 import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.view.View;
 import android.view.Window;
@@ -17,22 +18,27 @@ import android.view.WindowInsetsController;
 final class Edge {
     private Edge() {}
 
-    /** Ensure light (white) status/nav bar icons against dark Aither surfaces. */
+    /** Ensure dark Obsidian window/status backdrop with crisp light (white) status/nav bar icons. */
     static void darkBars(Activity a) {
         if (a == null) return;
         Window w = a.getWindow();
         if (w == null) return;
+        w.setBackgroundDrawable(new ColorDrawable(Ui.BG));
+        View decor = w.getDecorView();
+        if (decor != null) decor.setBackgroundColor(Ui.BG);
         if (Build.VERSION.SDK_INT >= 30) {
             w.setDecorFitsSystemWindows(false);
             w.setStatusBarColor(Color.TRANSPARENT);
             w.setNavigationBarColor(Color.TRANSPARENT);
             w.setStatusBarContrastEnforced(false);
             w.setNavigationBarContrastEnforced(false);
+            int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             WindowInsetsController c = w.getInsetsController();
-            if (c != null) {
-                c.setSystemBarsAppearance(0,
-                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            if (c != null) c.setSystemBarsAppearance(0, mask);
+            if (decor != null) {
+                WindowInsetsController dc = decor.getWindowInsetsController();
+                if (dc != null && dc != c) dc.setSystemBarsAppearance(0, mask);
             }
         } else {
             darkBarsLegacy(w);
@@ -84,6 +90,7 @@ final class Edge {
         if (Build.VERSION.SDK_INT < 30) return;
         int l = v.getPaddingLeft(), t = v.getPaddingTop(), r = v.getPaddingRight(), b = v.getPaddingBottom();
         v.setOnApplyWindowInsetsListener((view, ins) -> {
+            if (view.getContext() instanceof Activity) darkBars((Activity) view.getContext());
             Insets bars = ins.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             Insets ime = ins.getInsets(WindowInsets.Type.ime());
             boolean keyboard = ime.bottom > 0;

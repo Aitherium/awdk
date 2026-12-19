@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -120,6 +121,8 @@ def _mask_config(cfg: dict) -> dict:
     for k, v in cfg.items():
         if isinstance(v, str) and v and _SECRET_HINT.search(k):
             out[k] = _mask_key(v)
+        elif isinstance(v, float) and not math.isfinite(v):
+            out[k] = None
         elif isinstance(v, dict):
             out[k] = _mask_config(v)
         else:
@@ -129,6 +132,8 @@ def _mask_config(cfg: dict) -> dict:
 
 def _json_safe(v: Any) -> Any:
     """Coerce a config field value into something JSON-serializable."""
+    if isinstance(v, float) and not math.isfinite(v):
+        return None
     if v is None or isinstance(v, (str, int, float, bool)):
         return v
     if isinstance(v, (list, tuple)):
@@ -270,7 +275,13 @@ def _load_pack_settings(pack_id: str) -> dict:
     cfg = load_saved_config()
     all_settings = cfg.get("packs_settings") or {}
     s = all_settings.get(pack_id) if isinstance(all_settings, dict) else None
-    return dict(s) if isinstance(s, dict) else {}
+    if not isinstance(s, dict):
+        return {}
+    return {
+        k: v
+        for k, v in s.items()
+        if not (isinstance(v, float) and not math.isfinite(v))
+    }
 
 
 def _save_pack_settings(pack_id: str, settings: dict) -> None:
@@ -278,6 +289,37 @@ def _save_pack_settings(pack_id: str, settings: dict) -> None:
     all_settings = dict(cfg.get("packs_settings") or {})
     all_settings[pack_id] = dict(settings)
     save_saved_config({"packs_settings": all_settings})
+
+
+_CONFIG_STR_FIELDS = frozenset({"model", "cloud_mode", "log_level"})
+_CONFIG_BOOL_FIELDS = frozenset({"prefer_local", "phonehome_enabled", "json_logging"})
+
+
+def _validate_config_patch_value(field: str, val: Any) -> str | None:
+    if field in _CONFIG_STR_FIELDS:
+        if not isinstance(val, str):
+            return f"{field} must be a string"
+        return None
+    if field in _CONFIG_BOOL_FIELDS:
+        if not isinstance(val, bool):
+            return f"{field} must be a boolean"
+        return None
+    if field == "temperature":
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            return "temperature must be a number"
+        num = float(val)
+        if not math.isfinite(num) or num < 0.0 or num > 2.0:
+            return "temperature must be finite and between 0.0 and 2.0"
+        return None
+    if field == "max_tokens":
+        if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+            return "max_tokens must be an integer >= 1"
+        return None
+    if field == "effort_default":
+        if isinstance(val, bool) or not isinstance(val, int) or not (1 <= val <= 10):
+            return "effort_default must be an integer between 1 and 10"
+        return None
+    return None
 
 
 AgentGetter = Callable[..., Awaitable[Any]]
@@ -295,6 +337,8 @@ def register_admin_routes(
     admin surface operates on the live agent (backend swap, pack reload, and MCP
     registration all take effect without a restart).
     """
+
+    from adk.server import _opt_str, read_json_dict
 
     # Pending MCP additions awaiting confirmation (prepare→confirm), by token.
     _pending_mcp: dict[str, dict] = {}
@@ -336,8 +380,10 @@ def register_admin_routes(
 
     @app.patch("/admin/config")
     async def admin_patch_config(request: Request):
-        body = await request.json()
-        patch = body.get("config", body) if isinstance(body, dict) else {}
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        patch = body.get("config", body)
         if not isinstance(patch, dict):
             return JSONResponse(status_code=400, content={"error": "expected an object"})
         rejected = [k for k in patch if k not in _CONFIG_ALLOWLIST]
@@ -354,7 +400,15 @@ def register_admin_routes(
                     ),
                 },
             )
-        accepted = {k: patch[k] for k in patch}
+        accepted: dict[str, Any] = {}
+        for k, v in patch.items():
+            verr = _validate_config_patch_value(k, v)
+            if verr is not None:
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": "invalid_payload", "field": k, "message": verr},
+                )
+            accepted[k] = v
         save_saved_config(accepted)
         await _push_settings()
         return {
@@ -394,17 +448,32 @@ def register_admin_routes(
 
     @app.post("/admin/llm/switch")
     async def admin_llm_switch(request: Request):
-        body = await request.json()
-        provider = (body.get("provider") or "").strip()
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        provider, err = _opt_str(body, "provider")
+        if err is not None:
+            return err
         if not provider:
             return JSONResponse(status_code=400, content={"error": "provider required"})
-        model = body.get("model") or None
-        base_url = body.get("base_url") or None
+        model, err = _opt_str(body, "model")
+        if err is not None:
+            return err
+        base_url, err = _opt_str(body, "base_url")
+        if err is not None:
+            return err
+        req_key, err = _opt_str(body, "api_key")
+        if err is not None:
+            return err
+        model_val = model or None
+        base_url_val = base_url or None
         # Prefer a stored key over any key echoed in the request.
-        api_key = _load_provider_keys().get(provider) or body.get("api_key") or None
+        api_key = _load_provider_keys().get(provider) or req_key or None
         agent = await get_agent()
         try:
-            agent.llm.switch_backend(provider, base_url=base_url, api_key=api_key, model=model)
+            agent.llm.switch_backend(
+                provider, base_url=base_url_val, api_key=api_key, model=model_val
+            )
         except Exception as exc:  # noqa: BLE001
             return JSONResponse(
                 status_code=400,
@@ -412,7 +481,9 @@ def register_admin_routes(
             )
         persist = body.get("persist", True)
         if persist:
-            save_saved_config({"llm_provider": provider, **({"model": model} if model else {})})
+            save_saved_config(
+                {"llm_provider": provider, **({"model": model_val} if model_val else {})}
+            )
             await _push_settings()
         return {
             "ok": True,
@@ -423,9 +494,15 @@ def register_admin_routes(
 
     @app.post("/admin/llm/keys")
     async def admin_llm_set_key(request: Request):
-        body = await request.json()
-        provider = (body.get("provider") or "").strip()
-        key = (body.get("api_key") or "").strip()
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        provider, err = _opt_str(body, "provider")
+        if err is not None:
+            return err
+        key, err = _opt_str(body, "api_key")
+        if err is not None:
+            return err
         if provider not in _KNOWN_PROVIDERS:
             return JSONResponse(
                 status_code=400,
@@ -444,8 +521,12 @@ def register_admin_routes(
 
     @app.post("/admin/llm/test")
     async def admin_llm_test(request: Request):
-        body = await request.json()
-        provider = (body.get("provider") or "").strip()
+        body, err = await read_json_dict(request, allow_empty=True)
+        if err is not None:
+            return err
+        provider, err = _opt_str(body, "provider")
+        if err is not None:
+            return err
         agent = await get_agent()
         target = provider or agent.llm.provider_name
         try:
@@ -509,10 +590,18 @@ def register_admin_routes(
 
     @app.post("/admin/packs/enable")
     async def admin_packs_enable(request: Request):
-        body = await request.json()
-        pack = (body.get("pack") or body.get("id") or "").strip()
+        from adk.pack_scope import valid_pack_id
+
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        pack, err = _opt_str(body, "pack", "id")
+        if err is not None:
+            return err
         if not pack:
             return JSONResponse(status_code=400, content={"error": "pack required"})
+        if not valid_pack_id(pack):
+            return JSONResponse(status_code=400, content={"error": "invalid_pack_id"})
         saved = load_saved_config()
         enabled = list(saved.get("required_packs") or [])
         if pack not in enabled:
@@ -524,8 +613,18 @@ def register_admin_routes(
 
     @app.post("/admin/packs/disable")
     async def admin_packs_disable(request: Request):
-        body = await request.json()
-        pack = (body.get("pack") or body.get("id") or "").strip()
+        from adk.pack_scope import valid_pack_id
+
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        pack, err = _opt_str(body, "pack", "id")
+        if err is not None:
+            return err
+        if not pack:
+            return JSONResponse(status_code=400, content={"error": "pack required"})
+        if not valid_pack_id(pack):
+            return JSONResponse(status_code=400, content={"error": "invalid_pack_id"})
         saved = load_saved_config()
         enabled = [p for p in (saved.get("required_packs") or []) if p != pack]
         save_saved_config({"required_packs": enabled})
@@ -551,8 +650,12 @@ def register_admin_routes(
         """
         from adk.pack_install import PackCollisionError, install_from, pack_roots
 
-        body = await request.json()
-        raw = str(body.get("path") or body.get("from") or "").strip()
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        raw, err = _opt_str(body, "path", "from")
+        if err is not None:
+            return err
         overwrite = body.get("overwrite") is True
         if not raw:
             return JSONResponse(status_code=400, content={"error": "path required"})
@@ -604,8 +707,12 @@ def register_admin_routes(
         import shutil
         from pathlib import Path
 
-        body = await request.json()
-        pack = (body.get("pack") or body.get("id") or "").strip()
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        pack, err = _opt_str(body, "pack", "id")
+        if err is not None:
+            return err
         if not pack or "/" in pack or "\\" in pack or pack.startswith("."):
             return JSONResponse(status_code=400, content={"error": "valid pack name required"})
         packs_dir = Path(__file__).parent / "packs"
@@ -660,6 +767,10 @@ def register_admin_routes(
 
     @app.get("/admin/packs/{pack_id}")
     async def admin_pack_detail(pack_id: str):
+        from adk.pack_scope import valid_pack_id
+
+        if not valid_pack_id(pack_id):
+            return JSONResponse(status_code=400, content={"error": "invalid_pack_id"})
         m = _discover_manifests().get(pack_id)
         if m is None:
             return JSONResponse(status_code=404, content={"error": "pack_not_found"})
@@ -681,16 +792,26 @@ def register_admin_routes(
 
     @app.get("/admin/packs/{pack_id}/settings")
     async def admin_pack_settings_get(pack_id: str):
+        from adk.pack_scope import valid_pack_id
+
+        if not valid_pack_id(pack_id):
+            return JSONResponse(status_code=400, content={"error": "invalid_pack_id"})
         if _discover_manifests().get(pack_id) is None:
             return JSONResponse(status_code=404, content={"error": "pack_not_found"})
         return {"pack": pack_id, "settings": _mask_config(_load_pack_settings(pack_id))}
 
     @app.patch("/admin/packs/{pack_id}/settings")
     async def admin_pack_settings_patch(pack_id: str, request: Request):
+        from adk.pack_scope import valid_pack_id
+
+        if not valid_pack_id(pack_id):
+            return JSONResponse(status_code=400, content={"error": "invalid_pack_id"})
         if _discover_manifests().get(pack_id) is None:
             return JSONResponse(status_code=404, content={"error": "pack_not_found"})
-        body = await request.json()
-        patch = body.get("settings", body) if isinstance(body, dict) else None
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        patch = body.get("settings", body)
         if not isinstance(patch, dict):
             return JSONResponse(status_code=400, content={"error": "expected an object"})
         current = _load_pack_settings(pack_id)
@@ -704,6 +825,11 @@ def register_admin_routes(
                     content={"error": "value_too_long", "field": key, "max": 2000},
                 )
             elif isinstance(v, (str, int, float, bool)):
+                if isinstance(v, float) and not math.isfinite(v):
+                    return JSONResponse(
+                        status_code=400,
+                        content={"error": "finite_numbers_only", "field": key},
+                    )
                 # Pack settings are scalars only — no nested config, no lists —
                 # so a pack UI cannot smuggle structured payloads into config.yaml.
                 current[key] = v
@@ -758,11 +884,10 @@ def register_admin_routes(
                     content={"error": "builtin_tool_not_bridgeable", "tool": tool_name})
         except ImportError:
             pass
-        try:
-            body = await request.json()
-        except (ValueError, RuntimeError):
-            body = {}
-        args = body.get("args", {}) if isinstance(body, dict) else {}
+        body, err = await read_json_dict(request, allow_empty=True)
+        if err is not None:
+            return err
+        args = body.get("args", {})
         if not isinstance(args, dict):
             return JSONResponse(status_code=400, content={"error": "args must be an object"})
         # Long-running research tools need more than a web timeout; cap at 10 min.
@@ -972,14 +1097,23 @@ def register_admin_routes(
 
     @app.post("/admin/mcp/servers/prepare")
     async def admin_mcp_prepare(request: Request):
-        body = await request.json()
-        url = (body.get("url") or "").strip()
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        url, err = _opt_str(body, "url")
+        if err is not None:
+            return err
         if not url:
             return JSONResponse(status_code=400, content={"error": "url required"})
         safe, reason = _url_is_safe(url)
         if not safe:
             return JSONResponse(status_code=400, content={"error": "unsafe_url", "detail": reason})
         headers = body.get("headers") or None
+        if headers is not None and not isinstance(headers, dict):
+            return JSONResponse(status_code=400, content={"error": "headers must be an object"})
+        srv_name, err = _opt_str(body, "name")
+        if err is not None:
+            return err
         try:
             from adk.core.mcp import mcp_tools
             tools = await mcp_tools(url, headers=headers)
@@ -995,7 +1129,7 @@ def register_admin_routes(
             for t in tools
         ]
         _pending_mcp[token] = {"url": url, "headers": headers,
-                               "name": body.get("name") or url, "tools": preview}
+                               "name": srv_name or url, "tools": preview}
         return {
             "confirm_token": token,
             "url": url,
@@ -1009,8 +1143,12 @@ def register_admin_routes(
 
     @app.post("/admin/mcp/servers/confirm")
     async def admin_mcp_confirm(request: Request):
-        body = await request.json()
-        token = (body.get("confirm_token") or "").strip()
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        token, err = _opt_str(body, "confirm_token")
+        if err is not None:
+            return err
         pending = _pending_mcp.pop(token, None)
         if not pending:
             return JSONResponse(status_code=400,
@@ -1105,9 +1243,15 @@ def register_admin_routes(
         import asyncio
         import subprocess
 
-        body = await request.json()
-        command = (body.get("command") or "").strip()
-        args = body.get("args") or []
+        body, err = await read_json_dict(request)
+        if err is not None:
+            return err
+        command, err = _opt_str(body, "command")
+        if err is not None:
+            return err
+        args = body.get("args")
+        if args is None:
+            args = []
         if not command:
             return JSONResponse(status_code=400, content={"error": "command is required"})
         if not isinstance(args, list):

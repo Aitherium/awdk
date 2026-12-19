@@ -41,17 +41,19 @@ final class FamilyNotices {
 
     static boolean allowed(Context c) {
         NotificationManager nm = c.getSystemService(NotificationManager.class);
-        return nm != null && nm.areNotificationsEnabled()
-                && c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == 0;
+        if (nm == null || !nm.areNotificationsEnabled()) return false;
+        if (android.os.Build.VERSION.SDK_INT < 33) return true;
+        return c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == 0;
     }
 
     /** New unread notes since the last check -> notifications. Never throws. */
     static void poll(Context ctx) {
         if (!allowed(ctx)) return;
+        HttpURLConnection c = null;
         try {
-            String cookie = CookieManager.getInstance().getCookie(HeartbeatJob.API);
+            String cookie = Session.cookiesForApi();
             if (cookie == null || cookie.isEmpty()) return;
-            HttpURLConnection c = (HttpURLConnection) new URL(HeartbeatJob.API + "/api/tutor/me/messages?limit=10").openConnection();
+            c = (HttpURLConnection) new URL(HeartbeatJob.API + "/api/tutor/me/messages?limit=10").openConnection();
             c.setConnectTimeout(20000);
             c.setReadTimeout(30000);
             c.setRequestProperty("Origin", "https://aitherium.com");
@@ -79,6 +81,9 @@ final class FamilyNotices {
             while (seen.size() > MAX_SEEN) seen.remove(0);
             p.edit().putString("seen", String.join(",", seen)).apply();
         } catch (Exception e) { /* next check-in tries again */ }
+        finally {
+            if (c != null) c.disconnect();
+        }
     }
 
     private static void show(Context ctx, String id, String text) {
@@ -106,11 +111,13 @@ final class FamilyNotices {
      */
     static boolean askAlerts(Activity act, int requestCode) {
         NotificationManager nm = act.getSystemService(NotificationManager.class);
-        boolean granted = act.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == 0;
+        boolean granted = android.os.Build.VERSION.SDK_INT < 33
+                || act.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == 0;
         boolean enabled = nm != null && nm.areNotificationsEnabled();
         SharedPreferences p = act.getSharedPreferences("push", Context.MODE_PRIVATE);
         String how = ApprovalCard.askHow(granted, enabled, p.getBoolean("notif_asked", false),
-                act.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS));
+                android.os.Build.VERSION.SDK_INT >= 33
+                        && act.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS));
         if ("none".equals(how)) return true;
         if ("dialog".equals(how)) {
             p.edit().putBoolean("notif_asked", true).apply();
@@ -137,6 +144,12 @@ final class FamilyNotices {
         @JavascriptInterface
         public void openNativeSettings() {
             act.runOnUiThread(() -> act.startActivity(new android.content.Intent(act, SettingsActivity.class)));
+        }
+
+        /** Open native Android UprizeOS mode (zero WebView: concentric radial menu + native cards). */
+        @JavascriptInterface
+        public void openUprizeNative() {
+            act.runOnUiThread(() -> act.startActivity(new android.content.Intent(act, UprizeActivity.class)));
         }
 
         /** True while a phone call (ringing, cellular, VoIP) is going on: pages never listen then. */

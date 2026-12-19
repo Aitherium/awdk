@@ -12,7 +12,8 @@ callers (AitherShell/TypeScript) read the same JSON file.
 Resolution order, most specific first:
   1. ``ADK_DAEMON_URL`` env — explicit override always wins.
   2. ``~/.aither/daemon.json`` — written by the running daemon.
-  3. ``DEFAULT_URL`` — last-resort default so a cold start still has a target.
+  3. ``AWNIX_AGENT_PORT`` env — per-user awnix port block (e.g. ``10001``) on ``127.0.0.1``.
+  4. ``DEFAULT_URL`` — last-resort default so a cold start still has a target.
 """
 from __future__ import annotations
 
@@ -47,6 +48,11 @@ def resolve_daemon_url() -> str:
             return url.rstrip("/")
     except (OSError, ValueError):
         pass
+    awnix_port = os.environ.get("AWNIX_AGENT_PORT", "").strip()
+    if awnix_port.isdigit():
+        port_num = int(awnix_port)
+        if 1 <= port_num <= 65535:
+            return f"http://{DEFAULT_HOST}:{port_num}"
     return DEFAULT_URL
 
 

@@ -41,7 +41,8 @@ public class SettingsActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         cfg = new Config(this);
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != 0) {
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != 0) {
             getSharedPreferences("push", MODE_PRIVATE).edit().putBoolean("notif_asked", true).apply();
             requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
@@ -67,7 +68,10 @@ public class SettingsActivity extends Activity {
         if (!lite) {
             pFleet.addView(Ui.section(this, "Fleet command & nodes"));
             LinearLayout meshCard = Ui.card(this);
-            row(meshCard, Ui.action(this, "AitherMesh nodes & postures", v ->
+            row(meshCard, Ui.action(this, "Native Radial & Voice OS (AitherOS / UprizeOS)", v ->
+                    startActivity(new Intent(this, UprizeActivity.class))),
+                    "Shared native radial quick menu, 1-tap Voice, ShadowBroker, BeadSpace & ZeroAuthy with AitherOS / UprizeOS / GargBot skins.");
+            row(meshCard, Ui.action(this, "AitherMesh nodes & voice", v ->
                     startActivity(new Intent(this, MeshActivity.class))),
                     "Route voice/inference to DGX Spark, 5090 PC or OptiPlex and switch postures.");
             meshStatus = dim();

@@ -537,7 +537,7 @@ def read_status() -> dict | None:
 # ---------------------------------------------------------------- pairing (Android app)
 
 
-def overlay_ip() -> str:
+def overlay_ip(quiet: bool = False) -> str:
     """This machine's AitherNet / Tailscale address (100.64.0.0/10), or ""."""
     try:
         infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
@@ -549,12 +549,53 @@ def overlay_ip() -> str:
             s.connect(("100.100.100.100", 53))
             ips.append(s.getsockname()[0])
     except OSError as e:  # no route to the overlay: the hostname's addresses decide
-        print(f"kvholder: no overlay route ({e})", file=sys.stderr)
+        if not quiet:
+            print(f"kvholder: no overlay route ({e})", file=sys.stderr)
     for ip in ips:
         a, b = (int(x) for x in ip.split(".")[:2])
         if a == 100 and 64 <= b <= 127:
             return ip
     return ""
+
+
+MESH_POLL_S = 15.0
+
+
+def wait_for_overlay(
+    wait_s: float,
+    probe: Callable[..., str] = overlay_ip,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    poll_s: float = MESH_POLL_S,
+) -> str:
+    """The mesh address, waiting for it to appear: ``wait_s`` < 0 waits forever, 0 probes once.
+
+    The relay starts at logon, often before the mesh client has logged in (or while its
+    control server is down). Exiting there is final: neither a logon task nor the HKCU Run
+    key restarts a process that exited non-zero, so the tunnel route points at an address
+    nothing listens on until someone notices. Waiting here keeps the relay alive and lets it
+    publish the moment the address comes back.
+    """
+    deadline = None if wait_s < 0 else clock() + wait_s
+    ip = probe()
+    announced = False
+    while not ip:
+        if deadline is not None and clock() >= deadline:
+            return ""
+        if not announced:
+            limit = "until it appears" if deadline is None else f"up to {wait_s:.0f}s"
+            print(
+                f"kvholder: no mesh address (100.64/10) yet; waiting {limit}, "
+                f"checking every {poll_s:.0f}s",
+                file=sys.stderr,
+                flush=True,
+            )
+            announced = True
+        sleep(poll_s if deadline is None else max(0.0, min(poll_s, deadline - clock())))
+        ip = probe(quiet=True)
+    if announced:
+        print(f"kvholder: mesh address {ip} is up", file=sys.stderr, flush=True)
+    return ip
 
 
 def pair_link(relay_url: str, identity: str, code: str, device_id: str, mb: int) -> str:
@@ -590,6 +631,13 @@ def register(s) -> None:
         "--public-bind",
         default="",
         help="address the tunnel reaches (default: this machine's 100.64/10 mesh address)",
+    )
+    sv.add_argument(
+        "--mesh-wait",
+        type=float,
+        default=-1.0,
+        help="seconds to wait for the mesh address before giving up (default: forever; "
+        "0 = fail at once)",
     )
     sv.add_argument("--public-host", default=DEFAULT_PUBLIC_HOST, help="the relay's public host")
     sv.add_argument(
@@ -684,10 +732,11 @@ def serve_relay_ids(public_host: str, bound_ip: str) -> set[str]:
 def run_serve(args) -> int:
     from adk import kvholder_net as net
 
-    pub_ip = args.public_bind or overlay_ip()
+    pub_ip = args.public_bind or wait_for_overlay(getattr(args, "mesh_wait", -1.0))
     if not pub_ip:
         print(
-            "kvholder: no mesh address (100.64/10) to publish on; pass --public-bind",
+            "kvholder: no mesh address (100.64/10) to publish on; pass --public-bind "
+            "or a longer --mesh-wait",
             file=sys.stderr,
         )
         return 2

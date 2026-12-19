@@ -32,18 +32,42 @@ public final class FairyOverlayState {
         public final String summary;
         public final String urgency;
         public final String agent;
+        public final String source;
+        public final String host;
         public final List<OptionItem> options;
 
         public DecisionItem(String id, String title, String summary, String urgency,
                             String agent, List<OptionItem> options) {
+            this(id, title, summary, urgency, agent, "", "", options);
+        }
+
+        public DecisionItem(String id, String title, String summary, String urgency,
+                            String agent, String source, String host, List<OptionItem> options) {
             this.id = id == null ? "" : id;
             this.title = title == null ? "" : title;
             this.summary = summary == null ? "" : summary;
             this.urgency = urgency == null ? "normal" : urgency;
             this.agent = agent == null ? "" : agent;
+            this.source = source == null ? "" : source;
+            this.host = host == null ? "" : host;
             this.options = options == null
                     ? Collections.emptyList()
                     : Collections.unmodifiableList(new ArrayList<>(options));
+        }
+
+        public String originBadge() {
+            StringBuilder sb = new StringBuilder();
+            String s = !source.isEmpty() ? source : agent;
+            if (!s.isEmpty()) sb.append(s);
+            if (!host.isEmpty() && !s.toLowerCase(java.util.Locale.ROOT).contains(host.toLowerCase(java.util.Locale.ROOT))) {
+                if (sb.length() > 0) sb.append(" · ");
+                sb.append(host);
+            }
+            if (!id.isEmpty()) {
+                if (sb.length() > 0) sb.append(" · ");
+                sb.append(id);
+            }
+            return sb.toString();
         }
 
         public boolean isUrgent() {
@@ -222,10 +246,21 @@ public final class FairyOverlayState {
                             String title = field(obj, "title");
                             String summary = field(obj, "summary");
                             String agent = field(obj, "agent");
-                            if (agent == null || agent.isEmpty()) {
-                                String srcObj = objectField(obj, "source");
-                                if (srcObj != null) agent = field(srcObj, "agent");
+                            String sourceName = "";
+                            String hostName = field(obj, "host");
+                            if (hostName == null || hostName.isEmpty()) hostName = field(obj, "node");
+                            String srcObj = objectField(obj, "source");
+                            if (srcObj != null) {
+                                if (agent == null || agent.isEmpty()) agent = field(srcObj, "agent");
+                                sourceName = field(srcObj, "service");
+                                if (sourceName == null || sourceName.isEmpty()) sourceName = field(srcObj, "app");
+                                if (sourceName == null || sourceName.isEmpty()) sourceName = field(srcObj, "name");
+                                if (hostName == null || hostName.isEmpty()) hostName = field(srcObj, "host");
+                                if (hostName == null || hostName.isEmpty()) hostName = field(srcObj, "node");
+                            } else {
+                                sourceName = field(obj, "source");
                             }
+                            if (sourceName == null || sourceName.isEmpty()) sourceName = field(obj, "origin");
                             List<OptionItem> opts = parseOptions(obj);
                             items.add(new DecisionItem(
                                     id == null ? "" : id,
@@ -233,6 +268,8 @@ public final class FairyOverlayState {
                                     summary == null ? "" : summary,
                                     urgency == null ? "normal" : urgency,
                                     agent == null ? "" : agent,
+                                    sourceName == null ? "" : sourceName,
+                                    hostName == null ? "" : hostName,
                                     opts));
                         }
                     }

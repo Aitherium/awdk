@@ -28,6 +28,7 @@ from adk.agent import AitherAgent, AgentResponse
 from adk.config import Config
 from adk.identity import load_identity
 from adk.llm import LLMRouter
+from adk.llm.base import normalize_system_messages
 
 logger = logging.getLogger("adk.aeon")
 
@@ -240,7 +241,7 @@ class AeonSession:
                 "role": msg.role,
                 "content": prefix + msg.content,
             })
-        return msgs
+        return normalize_system_messages(msgs)
 
     def _build_synthesis_prompt(self, responses: list[AeonMessage]) -> str:
         """Build the synthesis prompt for the orchestrator."""

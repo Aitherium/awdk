@@ -33,6 +33,14 @@ from adk.harnesses.session import (
 #: Sessions kept after exit so a client can still read the final transcript.
 REAP_AFTER_SECONDS = float(os.environ.get("AITHER_HARNESS_REAP_SECONDS", "1800"))
 
+#: Idle-session TTLs: stop untouched IDLE sessions so finished wakes can never
+#: exhaust MAX_SESSIONS and wedge POST /sessions with HTTP 400. Transcripts
+#: stay on disk and remain resumable via wake(). Set <= 0 to disable.
+IDLE_TTL_SECONDS = float(os.environ.get("AITHER_HARNESS_IDLE_TTL_SECONDS", "1800"))
+AWRISE_IDLE_TTL_SECONDS = float(
+    os.environ.get("AITHER_HARNESS_AWRISE_IDLE_TTL_SECONDS", "600")
+)
+
 #: Refuse to start more than this many concurrent sessions. Each is a real
 #: coding agent with a model budget; an unbounded count is a runaway bill.
 MAX_SESSIONS = int(os.environ.get("AITHER_HARNESS_MAX_SESSIONS", "24"))
@@ -70,13 +78,68 @@ class SessionManager:
         session.start()
         return session
 
+    @staticmethod
+    def _is_awrise_session(session: HarnessSession) -> bool:
+        owner = (getattr(session.config, "owner", "") or "").strip().lower()
+        title = (getattr(session.config, "title", "") or "").strip().lower()
+        return owner == "awrise" or title.startswith(("[awrise:", "fix wake:", "triage wake:"))
+
+    def evict_idle(self, *, now: Optional[float] = None) -> int:
+        """Stop IDLE sessions past their idle TTL so live capacity cannot wedge.
+
+        Transcripts remain on disk and can still be resumed via ``wake()``.
+        """
+        ts = time.time() if now is None else float(now)
+        stale: list[HarnessSession] = []
+        with self._lock:
+            for session in list(self._sessions.values()):
+                if session.state != SessionState.IDLE:
+                    continue
+                ttl = (
+                    AWRISE_IDLE_TTL_SECONDS
+                    if self._is_awrise_session(session)
+                    else IDLE_TTL_SECONDS
+                )
+                if ttl <= 0:
+                    continue
+                last = float(getattr(session, "last_activity", session.created_at) or session.created_at)
+                if ts - last >= ttl:
+                    stale.append(session)
+        for session in stale:
+            try:
+                session.stop()
+            except Exception:
+                pass
+            with self._lock:
+                self._exited_at[session.id] = ts
+        return len(stale)
+
     def _check_capacity(self) -> None:
+        self.evict_idle()
         with self._lock:
             live = [s for s in self._sessions.values() if s.state not in _DEAD]
-            if len(live) >= MAX_SESSIONS:
-                raise ManagerError(
-                    f"session limit reached ({MAX_SESSIONS} live). Close one first."
-                )
+            if len(live) < MAX_SESSIONS:
+                return
+            # Under capacity pressure, evict the oldest idle awrise session
+            # before rejecting new work with HTTP 400.
+            awrise_idle = sorted(
+                [s for s in live if s.state == SessionState.IDLE and self._is_awrise_session(s)],
+                key=lambda s: float(getattr(s, "last_activity", s.created_at) or s.created_at),
+            )
+            victim = awrise_idle[0] if awrise_idle else None
+        if victim is not None:
+            try:
+                victim.stop()
+            except Exception:
+                pass
+            with self._lock:
+                self._exited_at[victim.id] = time.time()
+                live = [s for s in self._sessions.values() if s.state not in _DEAD]
+                if len(live) < MAX_SESSIONS:
+                    return
+        raise ManagerError(
+            f"session limit reached ({MAX_SESSIONS} live). Close one first."
+        )
 
     def _build(
         self, config: SessionConfig, *, rows: int = 30, cols: int = 100, session_id: str = "",
@@ -98,6 +161,19 @@ class SessionManager:
             try:
                 binding = resolve_binding(config.model_profile)
             except ProfileError as exc:
+                raise ManagerError(str(exc)) from exc
+
+        if config.account:
+            if spec.id != "antigravity":
+                raise ManagerError(
+                    f"harness '{spec.id}' does not support multi-account isolation "
+                    "(account is supported for harness='antigravity' via agy-swap-rs)"
+                )
+            from adk.harnesses.agy_swap import AgySwapError, resolve_account
+
+            try:
+                config.account = resolve_account(config.account)
+            except AgySwapError as exc:
                 raise ManagerError(str(exc)) from exc
 
         if config.cwd:
@@ -311,7 +387,9 @@ class SessionManager:
     # ── housekeeping ────────────────────────────────────────────────────────
 
     def reap(self) -> int:
-        """Drop long-exited sessions from memory. Transcripts stay on disk."""
+        """Evict expired idle sessions and drop long-exited sessions from memory.
+        Transcripts stay on disk."""
+        self.evict_idle()
         now = time.time()
         removed = 0
         with self._lock:

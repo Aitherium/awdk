@@ -7,16 +7,20 @@ import android.util.Base64;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
@@ -32,16 +36,28 @@ import javax.net.ssl.X509TrustManager;
  */
 final class WearMesh {
     private static final String PREFS = "wear_mesh";
+    static final String CLOUD_THREAD_API = MeshThreadClient.CLOUD_THREAD_BASE;
     private static volatile SSLSocketFactory meshSsl;
+    private volatile HttpURLConnection activeEventConn;
 
     static final String[][] TARGETS = {
-        {"cloud", "Cloud (anywhere)"},
-        {"phone", "Phone (Local AI)"},
         {"auto", "Mesh: Auto"},
+        {"phone", "Phone (Local AI)"},
         {"dgx-spark", "DGX Spark"},
         {"pc", "PC 5090"},
         {"awnix0", "awnix0 (5070)"},
+        {"cloud", "Cloud (anywhere)"},
         {"optiplex", "OptiPlex"},
+    };
+
+    /** Compact 1-tap target pills shown directly under the watch mic Orb. */
+    static final String[][] QUICK_TARGETS = {
+        {"auto", "Auto"},
+        {"phone", "Phone"},
+        {"dgx-spark", "Spark"},
+        {"pc", "5090"},
+        {"awnix0", "5070"},
+        {"cloud", "Cloud"},
     };
 
     static final class Node {
@@ -117,11 +133,11 @@ final class WearMesh {
         return directPaired() || cloudSignedIn();
     }
 
-    /** "cloud" | "auto" | "dgx-spark" | "pc" | "optiplex". */
+    /** "auto" | "phone" | "dgx-spark" | "pc" | "awnix0" | "cloud" | "optiplex". */
     String target() {
-        String t = p.getString("target", "cloud");
+        String t = p.getString("target", "auto");
         for (String[] row : TARGETS) if (row[0].equals(t)) return t;
-        return "cloud";
+        return "auto";
     }
 
     void setTarget(String t) {
@@ -387,6 +403,8 @@ final class WearMesh {
         c.setReadTimeout(readMs);
         c.setInstanceFollowRedirects(false);
         c.setRequestProperty("Authorization", "Bearer " + wearBearer());
+        c.setRequestProperty("Origin",
+                urlStr.startsWith(MeshThreadClient.CLOUD_ORIGIN) ? MeshThreadClient.CLOUD_ORIGIN : "https://aitherium.com");
         c.setRequestProperty("Accept", "application/json");
         try {
             if (jsonBody != null) {
@@ -460,6 +478,176 @@ final class WearMesh {
         } finally {
             c.disconnect();
         }
+    }
+
+    /** Live continuous mesh thread SSE callbacks for the Wear OS watch. */
+    interface ThreadEventListener {
+        void onTurn(MeshThreadClient.Turn turn, long seq);
+        void onPill(MeshThreadClient.Pill pill, long seq);
+        void onAlert(MeshThreadClient.Alert alert, long seq);
+        void onPresence(String activeSpeakerMode, String activeSpeakerDeviceId);
+    }
+
+    String deviceId() {
+        String id = p.getString("mesh_device_id", "");
+        if (id == null || id.isEmpty()) {
+            String model = android.os.Build.MODEL == null ? ""
+                    : android.os.Build.MODEL.replaceAll("[^A-Za-z0-9_-]", "");
+            id = "watch-" + (model.isEmpty() ? "wear" : model);
+            p.edit().putString("mesh_device_id", id).apply();
+        }
+        return id;
+    }
+
+    /** Fetch canonical continuous thread snapshot (`primary-<uid>`): direct mesh hub first, then off-LAN https://app.aitherium.com/api/conversation/primary. */
+    MeshThreadClient.Snapshot fetchPrimaryThread(int limit) {
+        if (!paired()) return null;
+        if (directPaired()) {
+            for (String h : hubs()) {
+                try {
+                    Resp r = call("GET", h + "/api/thread/primary?limit=" + limit, null, 3000, 5000);
+                    if (r.code == 200 && r.body != null && !r.body.isEmpty()) {
+                        MeshThreadClient.Snapshot s = MeshThreadClient.parsePrimarySnapshot(r.body);
+                        if (!s.sessionId.isEmpty()) return s;
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+        if (cloudSignedIn()) {
+            try {
+                Resp r = cloudCall("GET", MeshThreadClient.cloudPrimaryUrl(limit), null, 4500, 8000);
+                if (r.code == 200 && r.body != null && !r.body.isEmpty()) {
+                    MeshThreadClient.Snapshot s = MeshThreadClient.parsePrimarySnapshot(r.body);
+                    if (!s.sessionId.isEmpty()) return s;
+                }
+            } catch (Exception ignored) {}
+        }
+        return null;
+    }
+
+    /** Heartbeat watch presence for voice arbitration: direct mesh hub first, then off-LAN https://app.aitherium.com/api/conversation/presence. */
+    void postPresence(String sessionId, boolean focused, boolean micLive) {
+        if (!paired()) return;
+        String body = MeshThreadClient.buildPresenceBody(
+                sessionId == null ? "" : sessionId, deviceId(), "watch", "Wear Watch", focused, micLive, focused || micLive);
+        if (directPaired()) {
+            for (String h : hubs()) {
+                try {
+                    Resp r = call("POST", h + "/api/thread/presence", body, 2500, 4000);
+                    if (r.code == 200) return;
+                } catch (Exception ignored) {}
+            }
+        }
+        if (cloudSignedIn()) {
+            try { cloudCall("POST", MeshThreadClient.cloudPresenceUrl(), body, 3500, 5000); }
+            catch (Exception ignored) {}
+        }
+    }
+
+    /** Detach an in-flight watch voice request onto 5090/DGX Spark when the user lowers their wrist: direct mesh first, then off-LAN https://app.aitherium.com/api/conversation/errand. */
+    void detachErrand(String sessionId, String message, String targetNode, String modality) {
+        if (!paired() || message == null || message.trim().isEmpty()) return;
+        String body = MeshThreadClient.buildErrandBody(
+                sessionId == null ? "" : sessionId,
+                message.trim(),
+                targetNode == null ? "" : targetNode,
+                modality, true, deviceId(), "watch", "Wear Watch");
+        if (directPaired()) {
+            for (String h : hubs()) {
+                try {
+                    Resp r = call("POST", h + "/api/thread/errand", body, 3000, 7000);
+                    if (r.code == 200) return;
+                } catch (Exception ignored) {}
+            }
+        }
+        if (cloudSignedIn()) {
+            try { cloudCall("POST", MeshThreadClient.cloudErrandUrl(), body, 4500, 8000); }
+            catch (Exception ignored) {}
+        }
+    }
+
+    /** Immediately close any open SSE stream (called in onPause to save watch battery). */
+    void closeEventStream() {
+        HttpURLConnection c = activeEventConn;
+        activeEventConn = null;
+        if (c != null) {
+            try { c.disconnect(); } catch (Exception ignored) {}
+        }
+    }
+
+    /** Stream live multi-device SSE events (pills, briefings, nudges, errand_done, turns, presence): direct mesh first, then off-LAN https://app.aitherium.com/api/conversation/events. */
+    boolean streamThreadEvents(String sessionId, long afterSeq, AtomicBoolean running, ThreadEventListener listener) {
+        if (!paired() || sessionId == null || sessionId.isEmpty() || listener == null) return false;
+        String devId = deviceId();
+        String directQs = MeshThreadClient.directEventsQuery(sessionId, devId, afterSeq);
+        List<String> urls = new ArrayList<>();
+        if (directPaired()) {
+            for (String h : hubs()) urls.add(h + "/api/thread/events" + directQs);
+        }
+        if (cloudSignedIn()) {
+            urls.add(MeshThreadClient.cloudEventsUrl(sessionId, devId, afterSeq));
+        }
+        for (String urlStr : urls) {
+            if (!running.get()) return false;
+            HttpURLConnection c = null;
+            try {
+                boolean isPrivate = urlStr.contains("/api/thread/events");
+                if (isPrivate && !MeshRemote.isPrivateMeshHost(new URL(urlStr).getHost())) continue;
+                c = (HttpURLConnection) new URL(urlStr).openConnection();
+                activeEventConn = c;
+                if (!running.get()) return false;
+                if (isPrivate && c instanceof HttpsURLConnection) {
+                    HttpsURLConnection hc = (HttpsURLConnection) c;
+                    hc.setSSLSocketFactory(privateMeshSsl());
+                    hc.setHostnameVerifier((h, s) -> MeshRemote.isPrivateMeshHost(h));
+                    hc.setRequestProperty("Authorization", "Bearer " + token());
+                } else {
+                    c.setRequestProperty("Authorization", "Bearer " + wearBearer());
+                    c.setRequestProperty("Origin", MeshThreadClient.CLOUD_ORIGIN);
+                }
+                if (afterSeq > 0) c.setRequestProperty("Last-Event-ID", String.valueOf(afterSeq));
+                c.setRequestMethod("GET");
+                c.setConnectTimeout(4000);
+                c.setReadTimeout(45000);
+                c.setRequestProperty("Accept", "text/event-stream");
+                if (c.getResponseCode() != 200) continue;
+                try (BufferedReader br = new BufferedReader(
+                        new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
+                    String evName = "";
+                    long evId = afterSeq;
+                    String line;
+                    while (running.get() && (line = br.readLine()) != null) {
+                        if (line.isEmpty()) {
+                            evName = "";
+                            continue;
+                        }
+                        if (line.startsWith("id:")) {
+                            try { evId = Long.parseLong(line.substring(3).trim()); } catch (NumberFormatException ignored) {}
+                        } else if (line.startsWith("event:")) {
+                            evName = line.substring(6).trim();
+                        } else if (line.startsWith("data:")) {
+                            String data = line.substring(5).trim();
+                            MeshThreadClient.ThreadEvent ev = MeshThreadClient.parseSseEvent(evName, data, evId);
+                            if (ev == null) continue;
+                            if (!ev.activeSpeakerMode.isEmpty()) {
+                                listener.onPresence(ev.activeSpeakerMode, ev.activeSpeakerDeviceId);
+                            }
+                            if (ev.turn != null) listener.onTurn(ev.turn, evId);
+                            if (ev.pill != null) listener.onPill(ev.pill, evId);
+                            if (ev.alert != null) listener.onAlert(ev.alert, evId);
+                        }
+                    }
+                }
+                return true;
+            } catch (Exception ignored) {
+            } finally {
+                if (activeEventConn == c) activeEventConn = null;
+                if (c != null) {
+                    try { c.disconnect(); } catch (Exception ignored) {}
+                }
+            }
+        }
+        return false;
     }
 
     /** Open a live awzeal-core Omni-Duplex WSS session against the first reachable private mesh hub. */

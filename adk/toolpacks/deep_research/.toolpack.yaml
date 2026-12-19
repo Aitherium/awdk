@@ -1,15 +1,18 @@
 id: deep_research
 name: Deep Research — Multi-Engine Web Research & Report Writing
-version: 1.0.0
+version: 1.1.0
 description: >-
-  A full deep-research workflow as agent tools: multi-angle web sweeps
-  (dr_deep_research), keyless multi-engine search (dr_web_search), page fetch +
-  readability extraction with a dedup cache (dr_fetch_url), same-domain mirroring
-  (dr_mirror_website), a citable findings knowledge graph (dr_save_finding /
-  dr_recall / dr_knowledge_graph), and cited report generation to
-  markdown/PDF/DOCX (dr_generate_*). Wraps the deep-research engine that already
-  ships as an ADK agent template; a token-savings ledger credits dedup/cache
-  hits. Web search is keyless (DuckDuckGo + HTML-scrape fallback), so free tier.
+  A full deep-research workflow as agent tools: multi-angle web sweeps with
+  optional AitherOS Fusion QA synthesis (dr_deep_research with use_fusion=True
+  / fusion_preset='balanced' via POST /v1/fusion/run mode='qa' + neurons,
+  falling back cleanly if :8150 is offline), keyless multi-engine search
+  (dr_web_search), page fetch + readability extraction with a dedup cache
+  (dr_fetch_url), same-domain mirroring (dr_mirror_website), a citable findings
+  knowledge graph (dr_save_finding / dr_recall / dr_knowledge_graph), and cited
+  report generation to markdown/PDF/DOCX (dr_generate_*). Wraps the
+  deep-research engine that already ships as an ADK agent template; a
+  token-savings ledger credits dedup/cache hits. Web search is keyless
+  (DuckDuckGo + HTML-scrape fallback), so free tier.
 category: tool_packs
 author: Aitherium
 icon: magnifying-glass
@@ -42,4 +45,4 @@ ui:
       icon: magnifying-glass
 
 persona_fragments:
-  - "You can run genuine deep research with dr_* tools: dr_deep_research sweeps a topic from several angles at once; dr_web_search hits multiple engines; dr_fetch_url reads pages (cached); dr_mirror_website crawls a site; dr_save_finding / dr_recall / dr_knowledge_graph build a citable findings graph; dr_generate_markdown / dr_generate_pdf / dr_generate_docx write a cited report. Prefer these over guessing — cite sources."
+  - "You can run genuine deep research with dr_* tools: dr_deep_research sweeps a topic from several angles at once (pass use_fusion=True, fusion_preset='balanced' to synthesize via AitherOS Fusion /v1/fusion/run mode='qa' with Platform Neurons and clean offline fallback); dr_web_search hits multiple engines; dr_fetch_url reads pages (cached); dr_mirror_website crawls a site; dr_save_finding / dr_recall / dr_knowledge_graph build a citable findings graph; dr_generate_markdown / dr_generate_pdf / dr_generate_docx write a cited report. Prefer these over guessing — cite sources."

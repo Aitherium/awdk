@@ -110,22 +110,28 @@ class SwarmLeaseConflictError(SwarmApiError):
 
 
 def _load_awrun() -> tuple[Any, Any, Any]:
-    """Lazily import ``awrun`` store/confine/handoff behind ``ImportError``."""
+    """Lazily import ``awrun`` store/confine/handoff (fail-soft on missing/broken deps)."""
     try:
         from awrun import confine as _confine, handoff as _handoff, store as _store
 
         return _store, _confine, _handoff
     except ImportError:
         return None, None, None
+    except Exception as exc:  # noqa: BLE001 -- e.g. in-place upgraded transitive dep
+        logger.warning("awrun unavailable due to import error: %s: %s", type(exc).__name__, exc)
+        return None, None, None
 
 
 def _load_awseal() -> Any:
-    """Lazily import ``awseal.seal`` behind ``ImportError``."""
+    """Lazily import ``awseal.seal`` (fail-soft on missing/broken deps)."""
     try:
         from awseal import seal as _awseal
 
         return _awseal
     except ImportError:
+        return None
+    except Exception as exc:  # noqa: BLE001 -- e.g. cryptography upgraded under long-lived daemon
+        logger.warning("awseal unavailable due to import error: %s: %s", type(exc).__name__, exc)
         return None
 
 
@@ -136,6 +142,9 @@ def _load_awzeal_provider() -> Any:
 
         return AwzealZeroLibcProvider
     except ImportError:
+        return None
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("awzeal provider unavailable due to import error: %s: %s", type(exc).__name__, exc)
         return None
 
 
@@ -309,13 +318,13 @@ def _resolve_awseal_primitives(awseal_mod: Any) -> Dict[str, Any]:
                     from awseal.seal import canonical as pkg_canonical  # noqa: PLC0415
 
                     seal_canonical = pkg_canonical
-                except ImportError:
+                except Exception:  # noqa: BLE001
                     pass
             if tree_digest_fn is None:
                 tree_digest_fn = getattr(pkg_awseal, "tree_digest", None)
             if diff_fn is None:
                 diff_fn = getattr(pkg_awseal, "diff", None)
-    except ImportError:
+    except Exception:  # noqa: BLE001
         pass
 
     return {
@@ -737,12 +746,6 @@ def _prepare_awrun_track(
             "awrun_dir": "",
         }
 
-    if isolation is not None and not isinstance(isolation, dict):
-        raise SwarmApiError(
-            f"isolation must be a mapping, got {type(isolation).__name__}",
-            status=422,
-        )
-
     store_mod, confine_mod, _handoff_mod = _load_awrun()
     heavy_demands = bool(
         egress is not None
@@ -770,6 +773,11 @@ def _prepare_awrun_track(
         "slot_id": slot_id,
         "pool": pool,
     }
+    if isolation is not None and not isinstance(isolation, dict):
+        raise SwarmApiError(
+            f"isolation must be a mapping, got {type(isolation).__name__}",
+            status=422,
+        )
     if isolation:
         spec["isolation"] = dict(isolation)
     lineage: Dict[str, str] = {"goal": _safe_lineage_id(swarm_id)}

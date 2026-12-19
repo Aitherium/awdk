@@ -26,6 +26,7 @@ public class PhoneControlService extends AccessibilityService {
     private static volatile PhoneControlService active;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<float[]> strokePoints = new ArrayList<>();
+    private final List<String> undoStack = new ArrayList<>();
     private long strokeDownAt;
 
     static PhoneControlService instance() {
@@ -183,6 +184,154 @@ public class PhoneControlService extends AccessibilityService {
                     }
                 } else if (keycode == 66) { // Enter
                     focus.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
+                }
+            } finally {
+                focus.recycle();
+            }
+        });
+    }
+
+    private void pushUndo(String prev) {
+        if (prev == null) return;
+        if (!undoStack.isEmpty() && prev.equals(undoStack.get(undoStack.size() - 1))) return;
+        undoStack.add(prev);
+        while (undoStack.size() > 16) undoStack.remove(0);
+    }
+
+    /** Inject dictated text into the currently focused input field with auto-leading-space. */
+    void injectDictation(String text, boolean pressEnter) {
+        if (text == null || text.isEmpty()) return;
+        main.post(() -> {
+            AccessibilityNodeInfo focus = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (focus == null) return;
+            try {
+                CharSequence cur = focus.getText();
+                String existing = cur == null ? "" : cur.toString();
+                pushUndo(existing);
+                String next = DictationCommands.withAutoLeadingSpace(existing, text);
+                Bundle args = new Bundle();
+                args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, next);
+                focus.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+                if (pressEnter) {
+                    focus.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
+                }
+            } finally {
+                focus.recycle();
+            }
+        });
+    }
+
+    /** Replace the entire focused input field (used by "select all and replace with ..."). */
+    void replaceAllText(String newText) {
+        main.post(() -> {
+            AccessibilityNodeInfo focus = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (focus == null) return;
+            try {
+                CharSequence cur = focus.getText();
+                pushUndo(cur == null ? "" : cur.toString());
+                Bundle args = new Bundle();
+                args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        newText == null ? "" : newText);
+                focus.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+            } finally {
+                focus.recycle();
+            }
+        });
+    }
+
+    /** Inline voice replace ("replace X with Y") inside the focused input field. */
+    void editFocusedField(String oldText, String newText) {
+        if (oldText == null || oldText.isEmpty()) return;
+        main.post(() -> {
+            AccessibilityNodeInfo focus = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (focus == null) return;
+            try {
+                CharSequence cur = focus.getText();
+                String existing = cur == null ? "" : cur.toString();
+                String updated = DictationCommands.applyExactReplace(existing, oldText, newText);
+                if (updated != null && !updated.equals(existing)) {
+                    pushUndo(existing);
+                    Bundle args = new Bundle();
+                    args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, updated);
+                    focus.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+                }
+            } finally {
+                focus.recycle();
+            }
+        });
+    }
+
+    /** Strip the last sentence from the focused input field ("delete last sentence"). */
+    void deleteLastSentence() {
+        main.post(() -> {
+            AccessibilityNodeInfo focus = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (focus == null) return;
+            try {
+                CharSequence cur = focus.getText();
+                String existing = cur == null ? "" : cur.toString();
+                if (existing.isEmpty()) return;
+                pushUndo(existing);
+                String next = DictationCommands.deleteLastSentence(existing);
+                Bundle args = new Bundle();
+                args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, next);
+                focus.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+            } finally {
+                focus.recycle();
+            }
+        });
+    }
+
+    /** Dispatch keyboard-free input/navigation actions from voice or Fairy overlay bar. */
+    void sendControlAction(String cmd) {
+        if (cmd == null) return;
+        switch (cmd) {
+            case "enter": handleKey(66); return;
+            case "backspace": handleKey(67); return;
+            case "escape": performNav("back"); return;
+            case "home": performNav("home"); return;
+            default: break;
+        }
+        main.post(() -> {
+            AccessibilityNodeInfo focus = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (focus == null) return;
+            try {
+                CharSequence cur = focus.getText();
+                String existing = cur == null ? "" : cur.toString();
+                if ("select_all".equals(cmd)) {
+                    Bundle args = new Bundle();
+                    args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0);
+                    args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, existing.length());
+                    focus.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args);
+                } else if ("copy".equals(cmd)) {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null && !existing.isEmpty()) {
+                        cm.setPrimaryClip(ClipData.newPlainText("Aither", existing));
+                    }
+                    focus.performAction(AccessibilityNodeInfo.ACTION_COPY);
+                } else if ("paste".equals(cmd)) {
+                    if (!focus.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
+                        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null
+                                && cm.getPrimaryClip().getItemCount() > 0) {
+                            CharSequence clip = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                            if (clip != null) {
+                                pushUndo(existing);
+                                Bundle args = new Bundle();
+                                args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                                        existing + clip.toString());
+                                focus.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+                            }
+                        }
+                    }
+                } else if ("undo".equals(cmd)) {
+                    if (!undoStack.isEmpty()) {
+                        String prev = undoStack.remove(undoStack.size() - 1);
+                        Bundle args = new Bundle();
+                        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, prev);
+                        focus.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+                    }
+                } else if ("tab".equals(cmd)) {
+                    focus.performAction(AccessibilityNodeInfo.ACTION_NEXT_HTML_ELEMENT);
                 }
             } finally {
                 focus.recycle();

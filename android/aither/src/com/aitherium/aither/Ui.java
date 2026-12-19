@@ -28,8 +28,8 @@ final class Ui {
     static final int INK = 0xFFEEEEEE;     // text-primary
     static final int DIM = 0xFF9BA6B1;     // text-secondary
     static final int FAINT = 0xFF69737D;   // text-dim
-    static final int ACCENT = 0xFF2AD7D7;  // aitherium (element cyan)
-    static final int PRESS = 0x332AD7D7;   // the accent as a touch ripple
+    static final int ACCENT = 0xFF00E5FF;  // aitherium (element cyan)
+    static final int PRESS = 0x3300E5FF;   // the accent as a touch ripple
     static final float RADIUS = 16;        // rounded.lg: panels
     static final float RADIUS_SM = 10;     // rounded.md: compact overlays
 
@@ -96,7 +96,7 @@ final class Ui {
         s.setPadding(0, dp(c, 10), 0, dp(c, 2));
         int[][] states = {{android.R.attr.state_checked}, {}};
         s.setThumbTintList(new ColorStateList(states, new int[] {ACCENT, DIM}));
-        s.setTrackTintList(new ColorStateList(states, new int[] {0x882AD7D7, LINE}));
+        s.setTrackTintList(new ColorStateList(states, new int[] {0x8800E5FF, LINE}));
         return s;
     }
 

@@ -73,6 +73,15 @@ public final class MeshRemoteCheck {
         eq("awnix0 route", r5.node, "awnix0");
         eq("awnix0 mesh", r5.meshRelevant, true);
         eq("awnix0 alias", MeshRemote.normalizeNode("5070", "auto"), "awnix0");
+        eq("laptop alias", MeshRemote.normalizeNode("laptop", "auto"), "awnix0");
+
+        MeshRemote.IntentRoute r6 = MeshRemote.routeIntent("On my laptop, check git status");
+        eq("laptop route", r6.node, "awnix0");
+        eq("laptop mesh", r6.meshRelevant, true);
+
+        MeshRemote.IntentRoute r7 = MeshRemote.routeIntent("On my phone, check battery");
+        eq("phone route", r7.node, "phone");
+        eq("phone mesh", r7.meshRelevant, true);
 
         // Omni-Duplex WSS URL builder (strict private mesh boundary)
         eq("omni wss ok", MeshRemote.omniWsUrl("https://100.64.0.1:9448", "AbCdEf0123456789"),

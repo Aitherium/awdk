@@ -53,7 +53,8 @@ public class MainActivity extends Activity implements Shell.Host {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         cfg = new Config(this);
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != 0) {
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != 0) {
             requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
         shell = new Shell(this, cfg.childDevice(), this);
@@ -68,6 +69,7 @@ public class MainActivity extends Activity implements Shell.Host {
         HeartbeatJob.schedule(this);
         Shortcuts.apply(this, cfg.childDevice());
         AitherFunctionService.sync(this, AitherFunctionService.child(cfg));
+        if (cfg.approvalsOnDuty()) DutyService.sync(this);
         if (cfg.llmEnabled()) startForegroundService(new Intent(this, LlmService.class));
         if (cfg.enabled()) startForegroundService(new Intent(this, HolderService.class));
         freshIfAsked();
@@ -101,6 +103,7 @@ public class MainActivity extends Activity implements Shell.Host {
     @Override
     public WebView newWeb() {
         WebView web = new WebView(this);
+        web.setBackgroundColor(Ui.BG);
         webs.add(new java.lang.ref.WeakReference<>(web));
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -166,6 +169,10 @@ public class MainActivity extends Activity implements Shell.Host {
                 if (Purchases.refuse(Flavor.STORE, u.getHost())) { // Play payments policy
                     android.widget.Toast.makeText(MainActivity.this, Purchases.REFUSED,
                             android.widget.Toast.LENGTH_LONG).show();
+                    return true;
+                }
+                if (!cfg.childDevice() && UprizeLauncher.isUprizeUri(u.toString())) {
+                    startActivity(new Intent(MainActivity.this, UprizeActivity.class).setData(u));
                     return true;
                 }
                 // docs/plans/2026-10-17-mobile-shell.md: app pages stay in the app (a tap on
@@ -445,6 +452,7 @@ public class MainActivity extends Activity implements Shell.Host {
         if (owner != null && owner != cfg.platformOwner()) {
             cfg.set("platform_owner", owner.booleanValue()); // the OS gates its own apps
         }
+        if (cfg.approvalsOnDuty()) DutyService.sync(this);
         long sinceReload = System.currentTimeMillis() - lastSignedIn;
         // a page that stays on the sign-in page with a good session is reloaded once, not in a loop
         if (Session.troubled || (shell.onSignIn() && sinceReload > 10 * 60_000)) {
@@ -539,6 +547,7 @@ public class MainActivity extends Activity implements Shell.Host {
     @Override
     protected void onResume() {
         super.onResume();
+        Edge.darkBars(this);
         if (callWatch == null) callWatch = Calls.watch(this, this::callChanged);
         if (freshIfAsked()) shell.reloadAll();
         readHousehold(false); // every open checks in, even on the native Home
@@ -547,6 +556,12 @@ public class MainActivity extends Activity implements Shell.Host {
         ticks.postDelayed(poll, 5000);
         // Family Shield: Android's one-time VPN prompt, once the guardian turned it on
         ShieldVpnService.askConsent(this, SHIELD_CONSENT);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) Edge.darkBars(this);
     }
 
     /** A call started or ended: stop listening and speaking, and tell every page. */

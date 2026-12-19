@@ -44,12 +44,14 @@ logger = logging.getLogger("adk.harnesses.local_bridge")
 
 DEFAULT_HOST = os.environ.get("AITHER_LOCAL_BRIDGE_HOST", "127.0.0.1").strip() or "127.0.0.1"
 DEFAULT_PORT = int(os.environ.get("AITHER_LOCAL_BRIDGE_PORT", "8287"))
+DEFAULT_FUSION_MODE = (os.environ.get("AITHER_LOCAL_BRIDGE_MODE", "fusion").strip().lower() or "fusion")
+VALID_FUSION_MODES = ("fusion", "local", "cloud-first")
 HEALTH_MARKER = "aither-local-bridge"
 
 
 @dataclass
 class UpstreamSpec:
-    """One local OpenAI-compatible inference lane."""
+    """One OpenAI-compatible inference lane (local GPU or configured cloud API)."""
 
     name: str
     base_url: str
@@ -58,13 +60,43 @@ class UpstreamSpec:
     context_window: int = 131072
     verify_tls: bool = False
     priority: int = 10
+    api_key: str = ""
+    is_cloud: bool = False
+    multimodal: bool = False
+    extra_headers: Dict[str, str] = field(default_factory=dict)
+
+
+def _resolve_deepseek_api_key() -> str:
+    """Resolve DEEPSEEK_API_KEY from env or a 0600 secret file (never logged)."""
+    direct = (os.environ.get("DEEPSEEK_API_KEY") or "").strip()
+    if direct:
+        return direct
+    key_file = (os.environ.get("DEEPSEEK_API_KEY_FILE") or "").strip()
+    candidates = [key_file] if key_file else []
+    candidates.extend([
+        os.path.expanduser("~/.aither/secrets/deepseek_api_key"),
+        "/etc/aither/deepseek_api_key",
+        "/root/.aither/secrets/deepseek_api_key",
+    ])
+    for cand in candidates:
+        if not cand:
+            continue
+        try:
+            if os.path.isfile(cand):
+                with open(cand, "r", encoding="utf-8") as fh:
+                    val = fh.read().strip()
+                if val:
+                    return val
+        except OSError:
+            continue
+    return ""
 
 
 def default_upstreams() -> List[UpstreamSpec]:
-    """Build the ordered list of local inference lanes from env or standard fleet ports."""
+    """Build the ordered list of local + configured cloud API inference lanes."""
     custom = (os.environ.get("AITHER_LOCAL_BRIDGE_UPSTREAM") or "").strip()
     if custom:
-        model = (os.environ.get("AITHER_LOCAL_BRIDGE_MODEL") or "bonsai2-27b").strip()
+        model = (os.environ.get("AITHER_LOCAL_BRIDGE_MODEL") or "aitherzeal-35b").strip()
         return [
             UpstreamSpec(
                 name="custom",
@@ -75,71 +107,162 @@ def default_upstreams() -> List[UpstreamSpec]:
             )
         ]
 
+    awzeal35_url = (os.environ.get("AITHER_AWZEAL35_URL") or "http://127.0.0.1:8126").strip().rstrip("/")
+    awzeal35_dgx_url = (os.environ.get("AITHER_AWZEAL35_DGX_URL") or "http://100.64.0.1:8124").strip().rstrip("/")
     bonsai2_url = (os.environ.get("AITHER_BONSAI2_URL") or "http://127.0.0.1:8098").strip().rstrip("/")
     bonsai4b_url = (os.environ.get("AITHER_BONSAI4B_URL") or "http://127.0.0.1:8267").strip().rstrip("/")
-    micro_url = (os.environ.get("AITHER_MICROSCSHEDULER_URL") or os.environ.get("AITHER_MICROS_URL") or "https://127.0.0.1:8150").strip().rstrip("/")
-    awzeal_url = (os.environ.get("AITHER_AWZEAL_URL") or "http://127.0.0.1:8098").strip().rstrip("/")
+    micro_url = (
+        os.environ.get("AWROUTER_URL")
+        or os.environ.get("AITHER_ROUTER_URL")
+        or os.environ.get("AITHER_MICROSCHEDULER_URL")
+        or os.environ.get("AITHER_MICROSCSHEDULER_URL")
+        or os.environ.get("AITHER_MICROS_URL")
+        or "https://127.0.0.1:8150"
+    ).strip().rstrip("/")
+    awzeal_url = (os.environ.get("AITHER_AWZEAL_URL") or "http://127.0.0.1:8126").strip().rstrip("/")
 
-    return [
+    lanes: List[UpstreamSpec] = [
         UpstreamSpec(
-            name="bonsai2.5",
-            base_url=bonsai2_url,
-            default_model="bonsai2-27b",
+            name="aitherzeal-35b-5090",
+            base_url=awzeal35_url,
+            default_model="aitherzeal-35b",
             aliases=(
-                "bonsai2.5",
-                "bonsai2.5-27b",
-                "bonsai-2.5-27b",
-                "bonsai2.5-27b-5090",
-                "ternary-bonsai-2.5-27b",
-                "bonsai2",
-                "bonsai2-27b",
-                "bonsai2-27b-5090",
-                "bonsai2-5090",
-                "local-bonsai2",
+                "aitherzeal-35b",
+                "aitherzeal-35b-v2",
+                "aitherzeal-35b-v2-256e",
+                "aitherzeal-35b-v2-128e",
+                "aitherzeal-35b-v2-128e-5070",
+                "aitherzeal-35b-5090",
+                "qwen4-35b-a3b-ptq1-mote",
+                "aither-fusion",
+                "aither-fusion-balanced",
+                "aither-fusion-standard",
+                "aither-fusion-sovereign",
+                "fusion",
                 "aither-orchestrator",
                 "aither-best",
+                "aither-vision",
                 "local",
                 "default",
             ),
             context_window=131072,
             verify_tls=False,
             priority=1,
+            multimodal=True,
         ),
         UpstreamSpec(
-            name="bonsai4b",
-            base_url=bonsai4b_url,
-            default_model="bonsai-4b",
+            name="aitherzeal-35b-dgx",
+            base_url=awzeal35_dgx_url,
+            default_model="aitherzeal-35b-dgx",
             aliases=(
-                "bonsai-4b",
-                "bonsai-4b-5090",
-                "bonsai4b",
-                "aither-tiny",
-                "aither-fast",
-                "local-fast",
+                "aitherzeal-35b-dgx",
+                "aitherzeal-dgx",
+                "aither-long-context",
+                "long-context",
+            ),
+            context_window=1048576,
+            verify_tls=False,
+            priority=2,
+            multimodal=True,
+        ),
+        UpstreamSpec(
+            name="bonsai2.5",
+            base_url=bonsai2_url,
+            default_model="bonsai2.5-27b",
+            aliases=(
+                "bonsai2.5",
+                "bonsai2.5-27b",
+                "bonsai-2.5-27b",
+                "bonsai2.5-27b-5090",
+                "bonsai2.5-5090",
+                "ternary-bonsai-2.5-27b",
+                "bonsai2",
+                "bonsai2-27b",
+                "bonsai2-27b-5090",
+                "bonsai2-5090",
+                "local-bonsai2",
             ),
             context_window=32768,
             verify_tls=False,
-            priority=2,
-        ),
-        UpstreamSpec(
-            name="awzeal",
-            base_url=awzeal_url,
-            default_model="awzeal-local",
-            aliases=("awzeal", "awzeal-local", "zero-libc"),
-            context_window=32768,
-            verify_tls=False,
             priority=3,
+            multimodal=True,
         ),
         UpstreamSpec(
             name="microscheduler",
             base_url=micro_url,
-            default_model="bonsai2-27b-5090",
+            default_model="aitherzeal-35b",
             aliases=("microscheduler", "deepseek-v4-flash-pool", "gemma4-12b"),
             context_window=131072,
             verify_tls=False,
             priority=4,
+            extra_headers={"X-Priority": "critical", "X-Caller-Priority": "0"},
+        ),
+        UpstreamSpec(
+            name="aitherbits4b",
+            base_url=bonsai4b_url,
+            default_model="aitherbits-4b-v2",
+            aliases=(
+                "aitherbits-4b-v2",
+                "aitherbits-4b",
+                "aither-mini",
+                "aither-tiny",
+                "aither-fast",
+                "aither-fusion-fast",
+                "local-fast",
+                "bonsai-4b",
+                "bonsai-4b-5090",
+                "bonsai4b",
+            ),
+            context_window=32768,
+            verify_tls=False,
+            priority=5,
+        ),
+        UpstreamSpec(
+            name="awzeal",
+            base_url=awzeal_url,
+            default_model="aitherzeal-35b",
+            aliases=("awzeal", "awzeal-local", "aither-zeal-27b-5090", "zero-libc"),
+            context_window=32768,
+            verify_tls=False,
+            priority=6,
+            multimodal=True,
         ),
     ]
+
+    deepseek_key = _resolve_deepseek_api_key()
+    deepseek_disabled = (os.environ.get("AITHER_LOCAL_BRIDGE_NO_DEEPSEEK") or "").strip() == "1"
+    if deepseek_key and not deepseek_disabled:
+        ds_url = (os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com").strip().rstrip("/")
+        if ds_url.endswith("/v1"):
+            ds_url = ds_url[:-3]
+        ds_model = (os.environ.get("DEEPSEEK_MODEL") or "deepseek-flash").strip() or "deepseek-flash"
+        lanes.append(
+            UpstreamSpec(
+                name="deepseek-api",
+                base_url=ds_url,
+                default_model=ds_model,
+                aliases=(
+                    "deepseek-flash",
+                    "deepseek-v4.1-flash",
+                    "deepseek-v4-flash",
+                    "deepseek-v4-pro",
+                    "deepseek-chat",
+                    "deepseek-reasoner",
+                    "ds-deepseek-flash",
+                    "deepseek-api",
+                    "deepseek-cloud",
+                    "cloud-deepseek",
+                    "aither-fusion-max",
+                    "cloud",
+                ),
+                context_window=1048576,
+                verify_tls=True,
+                priority=50,
+                api_key=deepseek_key,
+                is_cloud=True,
+            )
+        )
+    return lanes
 
 
 def _ssl_context(url: str, verify_tls: bool) -> Optional[ssl.SSLContext]:
@@ -156,7 +279,10 @@ def _ssl_context(url: str, verify_tls: bool) -> Optional[ssl.SSLContext]:
 def probe_upstream(spec: UpstreamSpec, timeout_s: float = 2.0) -> Dict[str, Any]:
     """Probe an upstream's ``/v1/models`` endpoint and return status + served model ids."""
     url = f"{spec.base_url}/v1/models"
-    req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
+    hdrs: Dict[str, str] = {"Accept": "application/json"}
+    if spec.api_key:
+        hdrs["Authorization"] = f"Bearer {spec.api_key}"
+    req = urllib.request.Request(url, headers=hdrs, method="GET")
     t0 = time.monotonic()
     try:
         with urllib.request.urlopen(req, timeout=timeout_s, context=_ssl_context(url, spec.verify_tls)) as resp:
@@ -174,6 +300,7 @@ def probe_upstream(spec: UpstreamSpec, timeout_s: float = 2.0) -> Dict[str, Any]
                 "status": resp.status,
                 "latency_ms": round((time.monotonic() - t0) * 1000, 1),
                 "default_model": spec.default_model,
+                "is_cloud": spec.is_cloud,
                 "models": models,
             }
     except Exception as exc:  # noqa: BLE001
@@ -184,6 +311,7 @@ def probe_upstream(spec: UpstreamSpec, timeout_s: float = 2.0) -> Dict[str, Any]
             "status": 0,
             "latency_ms": round((time.monotonic() - t0) * 1000, 1),
             "default_model": spec.default_model,
+            "is_cloud": spec.is_cloud,
             "models": [],
             "error": str(exc)[:200],
         }
@@ -210,6 +338,30 @@ _ANTHROPIC_STOP_MAP = {
 }
 
 
+def _virtual_fusion_preset(requested_model: str) -> str:
+    low = (requested_model or "").strip().lower()
+    if low.startswith("models/"):
+        low = low[len("models/"):]
+    if low == "aither-fusion-sovereign":
+        return "sovereign"
+    if low == "aither-fusion-max":
+        return "max"
+    if low == "aither-fusion-fast":
+        return "fast"
+    if low in ("aither-fusion", "aither-fusion-balanced", "aither-fusion-standard"):
+        return "balanced"
+    if "aither-fusion" in low:
+        return "balanced"
+    return ""
+
+
+def _is_heavy_or_fusion_no_4b(requested_model: str, want_fast: bool) -> bool:
+    if want_fast:
+        return False
+    low = (requested_model or "").strip().lower()
+    return ("27b" in low or "35b" in low or "aither-fusion" in low or "zeal" in low)
+
+
 def resolve_target(
     requested_model: str,
     upstreams: List[UpstreamSpec],
@@ -223,27 +375,218 @@ def resolve_target(
 
     # Fast-tier cloud names (flash-lite / haiku) prefer bonsai4b if healthy, else primary
     want_fast = any(tok in low for tok in ("lite", "haiku", "4b", "tiny", "fast"))
+    force_local = low == "aither-fusion-sovereign"
+    no_compact_4b = _is_heavy_or_fusion_no_4b(low, want_fast)
+
+    pool = [s for s in upstreams if not s.is_cloud] if force_local else list(upstreams)
+    if no_compact_4b:
+        non_4b = [s for s in pool if s.name not in ("aitherbits4b", "bonsai4b")]
+        if non_4b:
+            pool = non_4b
 
     # 1. Exact alias match first
-    for spec in upstreams:
+    for spec in pool:
         if low == spec.default_model.lower() or low in {a.lower() for a in spec.aliases}:
             if health_cache is None or health_cache.get(spec.name, True):
                 return spec, spec.default_model
 
     # 2. Fast-tier preference for small/haiku/flash-lite cloud model ids
     if want_fast:
-        for spec in upstreams:
-            if spec.name == "bonsai4b" and (health_cache is None or health_cache.get(spec.name, True)):
+        for spec in pool:
+            if spec.name in ("aitherbits4b", "bonsai4b") and (health_cache is None or health_cache.get(spec.name, True)):
                 return spec, spec.default_model
 
-    # 3. First healthy primary upstream (e.g. bonsai2 on :8092)
-    for spec in upstreams:
+    # 3. First healthy primary upstream (e.g. aitherzeal-35b-5090 / bonsai2)
+    for spec in pool:
         if health_cache is None or health_cache.get(spec.name, True):
             return spec, spec.default_model
 
-    # 4. Fallback to first configured upstream even if probe hasn't succeeded yet
-    first = upstreams[0]
+    # 4. Fallback to first configured upstream in pool
+    first = pool[0] if pool else upstreams[0]
     return first, first.default_model
+
+
+_QUOTA_ERR_RE = re.compile(
+    r"(quota|resource_exhausted|out of credits|insufficient[_\s-]*(balance|quota|funds)|billing|payment required|credit limit)",
+    re.IGNORECASE,
+)
+_CTX_OVERFLOW_RE = re.compile(
+    r"(context[_\s-]*(length|window|limit)|n_ctx|maximum context|too many tokens|prompt is too long)",
+    re.IGNORECASE,
+)
+
+
+def classify_failover(status: int, err_text: str = "", *, is_cloud: bool = False) -> Tuple[bool, float, str]:
+    """Decide whether an upstream status/error should fail over to the next lane.
+
+    Returns ``(should_failover, cooldown_seconds, reason_tag)``.
+    """
+    low = (err_text or "").lower()
+    if status == 0:
+        return True, 30.0, "upstream_unreachable"
+    if status == 402 or _QUOTA_ERR_RE.search(low):
+        return True, 300.0, "quota_exhausted"
+    if status == 429:
+        return True, 60.0, "rate_limited"
+    if status in (401, 403) and is_cloud:
+        return True, 300.0, "cloud_auth_error"
+    if status in (408, 500, 502, 503, 504, 529) or status >= 500:
+        return True, 30.0, f"upstream_{status}"
+    if status == 404:
+        return True, 15.0, "model_not_found"
+    if status in (400, 413) and _CTX_OVERFLOW_RE.search(low):
+        return True, 0.0, "context_overflow"
+    if status == 400 and "vision_unavailable" in low:
+        return True, 0.0, "vision_unavailable"
+    return False, 0.0, f"client_{status}"
+
+
+def _payload_has_media(body: Dict[str, Any]) -> bool:
+    """True when an OpenAI, Anthropic, or Gemini request includes images/audio."""
+    for m in body.get("messages") or []:
+        if not isinstance(m, dict):
+            continue
+        c = m.get("content")
+        if isinstance(c, list):
+            for blk in c:
+                if isinstance(blk, dict) and blk.get("type") in (
+                    "image_url", "image", "input_audio", "audio", "video", "video_url"
+                ):
+                    return True
+    for turn in body.get("contents") or []:
+        if not isinstance(turn, dict):
+            continue
+        for part in turn.get("parts") or []:
+            if isinstance(part, dict) and (
+                "inlineData" in part or "inline_data" in part or "fileData" in part or "file_data" in part
+            ):
+                return True
+    return False
+
+
+def resolve_candidates(
+    requested_model: str,
+    upstreams: List[UpstreamSpec],
+    health_cache: Optional[Dict[str, bool]] = None,
+    *,
+    mode: str = "fusion",
+    cooldowns: Optional[Dict[str, float]] = None,
+    now: Optional[float] = None,
+    has_media: bool = False,
+    est_tokens: int = 0,
+) -> List[Tuple[UpstreamSpec, str, str]]:
+    """Build a Copilot-Fusion-style ordered failover chain ``[(spec, model, reason), ...]``.
+
+    Modes:
+      - ``fusion``: zero-credit local first for standard turns (``aitherzeal-35b-5090`` ->
+        ``aitherzeal-35b-dgx`` -> ``bonsai2.5`` -> ``microscheduler`` -> ``bonsai4b`` -> cloud);
+        multimodal turns prefer ``bonsai2.5``; long-context (>28k tokens) prefers 1M-ctx
+        ``aitherzeal-35b-dgx`` / cloud; explicit ``*-max`` / ``cloud`` / ``deepseek-*`` models
+        try cloud first and fail over seamlessly down the local GPU chain on 429/402/5xx/timeout.
+      - ``local``: strictly local lanes only (never touches cloud upstreams).
+      - ``cloud-first``: tries cloud lanes first (unless in cooldown), then fails over to local.
+    """
+    if not upstreams:
+        return []
+    ts = time.monotonic() if now is None else now
+    cd = cooldowns or {}
+    eff_mode = mode if mode in VALID_FUSION_MODES else "fusion"
+
+    raw = (requested_model or "").strip()
+    if raw.startswith("models/"):
+        raw = raw[len("models/"):]
+    low = raw.lower()
+
+    want_fast = any(tok in low for tok in ("lite", "haiku", "4b", "tiny", "fast"))
+    want_max = any(tok in low for tok in ("fusion-max", "cloud", "deepseek", "opus-5", "pro-max"))
+    want_long_ctx = est_tokens >= 28000 or "long-context" in low or "dgx" in low
+    force_local = low == "aither-fusion-sovereign"
+    no_compact_4b = _is_heavy_or_fusion_no_4b(low, want_fast)
+    if force_local:
+        eff_mode = "local"
+
+    def _is_available(spec: UpstreamSpec) -> bool:
+        if eff_mode == "local" and spec.is_cloud:
+            return False
+        if no_compact_4b and spec.name in ("aitherbits4b", "bonsai4b"):
+            return False
+        if health_cache is not None and not health_cache.get(spec.name, True):
+            return False
+        if cd.get(spec.name, 0.0) > ts:
+            return False
+        return True
+
+    eligible = [s for s in upstreams if not (eff_mode == "local" and s.is_cloud)]
+    if no_compact_4b:
+        eligible = [s for s in eligible if s.name not in ("aitherbits4b", "bonsai4b")]
+    if not eligible and not force_local:
+        eligible = list(upstreams)
+
+    ordered: List[Tuple[UpstreamSpec, str, str]] = []
+    seen: set[str] = set()
+
+    def _push(spec: UpstreamSpec, reason: str, model_override: str = "") -> None:
+        if spec.name in seen:
+            return
+        seen.add(spec.name)
+        ordered.append((spec, model_override or spec.default_model, reason))
+
+    # Pass 1: healthy & not-in-cooldown preferred matches
+    avail = [s for s in eligible if _is_available(s)]
+    cloud_avail = [s for s in avail if s.is_cloud]
+    local_avail = [s for s in avail if not s.is_cloud]
+
+    # 1a. Multimodal requests prefer AitherZeal-35B by default (native vision on :8126),
+    #     or legacy bonsai only if explicitly requested.
+    if has_media:
+        want_legacy_bonsai = "bonsai" in low
+        mm_lanes = [s for s in local_avail if s.multimodal]
+        if want_legacy_bonsai:
+            mm_lanes.sort(key=lambda x: (0 if x.name == "bonsai2.5" else 1, x.priority))
+        else:
+            mm_lanes.sort(key=lambda x: (0 if "aitherzeal" in x.name else 1, x.priority))
+        for s in mm_lanes:
+            _push(s, "fusion_multimodal")
+
+    # 1b. Cloud-first mode or explicit fusion-max / deepseek cloud escalation
+    if (eff_mode == "cloud-first" or (eff_mode == "fusion" and want_max)) and not want_fast:
+        for s in cloud_avail:
+            # Preserve requested cloud model if it matches an alias (e.g. deepseek-v4-pro)
+            mdl = raw if low in {a.lower() for a in s.aliases} and raw.startswith("deepseek") else s.default_model
+            _push(s, "fusion_cloud_primary", mdl)
+
+    # 1c. Fast-tier / compact requests prefer aitherbits4b (aitherbits-4b-v2 / aither-mini) when available
+    if want_fast:
+        for s in local_avail:
+            if s.name in ("aitherbits4b", "bonsai4b"):
+                _push(s, "fusion_fast_tier")
+
+    # 1d. Long-context requests prefer >=128k / 1M context lanes first (aitherzeal-35b-dgx, microscheduler, cloud)
+    if want_long_ctx:
+        for s in sorted(local_avail, key=lambda x: (-x.context_window, x.priority)):
+            if s.context_window >= 131072:
+                _push(s, "fusion_long_context")
+
+    # 1e. Exact alias match on an available lane
+    for s in avail:
+        if low == s.default_model.lower() or low in {a.lower() for a in s.aliases}:
+            _push(s, "alias_match")
+
+    # 1f. Remaining healthy local lanes ordered by priority (skipping compact 4B lane until after full-size lanes)
+    for s in sorted(local_avail, key=lambda x: (1 if x.name in ("aitherbits4b", "bonsai4b") else 0, x.priority)):
+        _push(s, "local_failover")
+
+    # 1g. Healthy cloud lanes as last-resort overflow in fusion mode (never in local-only mode)
+    if eff_mode != "local":
+        for s in sorted(cloud_avail, key=lambda x: x.priority):
+            _push(s, "cloud_overflow")
+
+    # Pass 2: if everything was unhealthy/in-cooldown, still include non-cloud fallback so we try once
+    if not ordered:
+        for s in sorted(eligible, key=lambda x: (1 if x.is_cloud else 0, x.priority)):
+            _push(s, "last_resort")
+
+    return ordered
 
 
 def _estimate_tokens(obj: Any) -> int:
@@ -347,6 +690,29 @@ def gemini_to_openai_request(
 
     if not messages:
         messages.append({"role": "user", "content": ""})
+    else:
+        try:
+            from adk.llm.base import normalize_system_messages
+        except ImportError:
+            def normalize_system_messages(msgs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+                out: List[Dict[str, Any]] = []
+                started = False
+                for m in msgs:
+                    if m.get("role") == "system":
+                        if started:
+                            m = {**m, "role": "user"}
+                        elif out:
+                            prev = out[-1].get("content", "")
+                            cur = m.get("content", "")
+                            if isinstance(prev, str) and isinstance(cur, str):
+                                sep = "\n\n" if (prev and cur) else ""
+                                out[-1] = {**out[-1], "content": f"{prev}{sep}{cur}"}
+                                continue
+                    else:
+                        started = True
+                    out.append(m)
+                return out
+        messages = normalize_system_messages(messages)
 
     oai: Dict[str, Any] = {
         "model": target_model,
@@ -470,7 +836,7 @@ def openai_to_gemini_response(oai_resp: Dict[str, Any], *, requested_model: str 
             "candidatesTokenCount": ct,
             "totalTokenCount": tt,
         },
-        "modelVersion": str(oai_resp.get("model") or requested_model or "bonsai2-27b"),
+        "modelVersion": str(oai_resp.get("model") or requested_model or "aitherzeal-35b"),
         "responseId": str(oai_resp.get("id") or f"resp_{uuid.uuid4().hex[:12]}"),
     }
 
@@ -530,6 +896,8 @@ def anthropic_to_openai_request(
             messages.append(msg)
         elif role == "user" and isinstance(content, list):
             text_parts = []
+            mm_parts: List[Dict[str, Any]] = []
+            has_image = False
             tool_results: List[Dict[str, Any]] = []
             for blk in content:
                 if not isinstance(blk, dict):
@@ -546,10 +914,27 @@ def anthropic_to_openai_request(
                         "content": c_str,
                     })
                 elif btype == "text":
-                    text_parts.append(str(blk.get("text") or ""))
+                    txt_val = str(blk.get("text") or "")
+                    text_parts.append(txt_val)
+                    if txt_val:
+                        mm_parts.append({"type": "text", "text": txt_val})
+                elif btype == "image":
+                    src = blk.get("source") if isinstance(blk.get("source"), dict) else {}
+                    stype = str(src.get("type") or "").lower()
+                    img_url = ""
+                    if stype == "base64" and src.get("data"):
+                        media = str(src.get("media_type") or "image/png")
+                        img_url = f"data:{media};base64,{src['data']}"
+                    elif stype == "url" and src.get("url"):
+                        img_url = str(src["url"])
+                    if img_url:
+                        has_image = True
+                        mm_parts.append({"type": "image_url", "image_url": {"url": img_url}})
             for tr in tool_results:
                 messages.append(tr)
-            if text_parts or not tool_results:
+            if has_image:
+                messages.append({"role": "user", "content": mm_parts})
+            elif text_parts or not tool_results:
                 messages.append({"role": "user", "content": "".join(text_parts)})
         else:
             messages.append({"role": role, "content": _anthropic_text_of(content)})
@@ -635,7 +1020,7 @@ def openai_to_anthropic_response(oai_resp: Dict[str, Any], *, requested_model: s
         "id": str(oai_resp.get("id") or f"msg_{uuid.uuid4().hex[:14]}"),
         "type": "message",
         "role": "assistant",
-        "model": str(requested_model or oai_resp.get("model") or "bonsai2-27b"),
+        "model": str(requested_model or oai_resp.get("model") or "aitherzeal-35b"),
         "content": blocks,
         "stop_reason": stop_reason,
         "stop_sequence": None,
@@ -875,18 +1260,337 @@ _GEMINI_MODEL_GET_RE = re.compile(r"^/v1(?:beta)?/models/([^/:]+)$")
 class BridgeRuntime:
     upstreams: List[UpstreamSpec] = field(default_factory=default_upstreams)
     upstream_timeout_s: float = 180.0
+    fusion_mode: str = field(default_factory=lambda: DEFAULT_FUSION_MODE if DEFAULT_FUSION_MODE in VALID_FUSION_MODES else "fusion")
+    #: Fairy approval gate before any ``spec.is_cloud`` lane is invoked.
+    #: ``None`` (default) enables the gate in live serving (``transport is None``)
+    #: whenever ``AITHER_LOCAL_BRIDGE_FAIRY_GATE`` / ``AITHER_FUSION_FAIRY_GATE`` is not ``0``.
+    fairy_gate_enabled: Optional[bool] = None
+    fairy_gate_timeout_s: float = field(
+        default_factory=lambda: float(os.environ.get("AITHER_LOCAL_BRIDGE_FAIRY_TIMEOUT_S", "45") or "45")
+    )
+    #: Injectable gate callback for unit tests: ``(spec, requested_model, target_model, route_reason) -> (approved, card_id, decision)``.
+    fairy_gate_fn: Optional[Callable[[UpstreamSpec, str, str, str], Tuple[bool, str, str]]] = None
     _health_cache: Dict[str, bool] = field(default_factory=dict)
     _health_ts: float = 0.0
+    _cooldown_until: Dict[str, float] = field(default_factory=dict)
+    _cooldown_reason: Dict[str, str] = field(default_factory=dict)
+    _stats: Dict[str, Any] = field(
+        default_factory=lambda: {
+            "requests_total": 0,
+            "local_requests": 0,
+            "cloud_requests": 0,
+            "failover_count": 0,
+            "cloud_blocked_local_first": 0,
+            "fairy_approved": 0,
+            "fairy_denied": 0,
+            "last_route": None,
+            "recent_failovers": [],
+        }
+    )
     _lock: threading.Lock = field(default_factory=threading.Lock)
     # Injectable HTTP caller for unit tests: (spec, path, payload, stream) -> (status, headers, body_or_iter)
     transport: Optional[Callable[[UpstreamSpec, str, Optional[Dict[str, Any]], bool], Tuple[int, Dict[str, str], Any]]] = None
+
+    def _fairy_gate_active(self) -> bool:
+        if self.fairy_gate_enabled is not None:
+            return bool(self.fairy_gate_enabled)
+        if self.fairy_gate_fn is not None:
+            return True
+        if self.transport is not None:
+            return False
+        env_specific = (os.environ.get("AITHER_LOCAL_BRIDGE_FAIRY_GATE") or "").strip().lower()
+        if env_specific in ("0", "false", "no", "off"):
+            return False
+        env_global = (os.environ.get("AITHER_FUSION_FAIRY_GATE") or "").strip().lower()
+        if env_global in ("0", "false", "no", "off"):
+            return False
+        return True
+
+    def _check_cloud_fairy_gate(
+        self,
+        *,
+        spec: UpstreamSpec,
+        requested_model: str,
+        target_model: str,
+        route_reason: str,
+        escalation_approved: bool = False,
+        escalation_card_id: str = "",
+        caller_id: str = "",
+    ) -> Tuple[bool, str, str]:
+        if escalation_approved:
+            return True, escalation_card_id, "header_approved"
+        if escalation_card_id:
+            try:
+                from adk.fusion_gate import APPROVAL_KEYS, check_fairy_card
+
+                st, key, _ = check_fairy_card(escalation_card_id)
+                if st == "answered" and key in APPROVAL_KEYS:
+                    return True, escalation_card_id, key
+            except Exception:  # noqa: BLE001
+                pass
+        if self.fairy_gate_fn is not None:
+            approved, cid, dec = self.fairy_gate_fn(spec, requested_model, target_model, route_reason)
+            with self._lock:
+                if approved:
+                    self._stats["fairy_approved"] += 1
+                else:
+                    self._stats["fairy_denied"] += 1
+                    self._stats["cloud_blocked_local_first"] += 1
+            return bool(approved), str(cid or ""), str(dec or ("approve_once" if approved else "stay_local"))
+        try:
+            from adk.fusion_gate import request_fairy_escalation
+
+            verdict = request_fairy_escalation(
+                target=f"{spec.name}:{target_model}",
+                lane="local_bridge",
+                reason=f"Bridge route '{route_reason}' requested non-local cloud lane '{spec.name}' for model '{requested_model}'.",
+                task_summary=f"requested_model={requested_model} caller={caller_id or 'local-bridge'}",
+                local_model="aitherzeal-35b",
+                scope_key=f"bridge:{caller_id or 'default'}",
+                wait=True,
+                timeout_s=self.fairy_gate_timeout_s,
+                allow_antigravity=False,
+                allow_task_grant=True,
+                agent="aither-local-bridge",
+            )
+            with self._lock:
+                if verdict.approved:
+                    self._stats["fairy_approved"] += 1
+                else:
+                    self._stats["fairy_denied"] += 1
+                    self._stats["cloud_blocked_local_first"] += 1
+            return verdict.approved, verdict.card_id, verdict.decision
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[fusion] fairy gate unavailable (%s); failing closed to local ($0)", exc)
+            with self._lock:
+                self._stats["fairy_denied"] += 1
+                self._stats["cloud_blocked_local_first"] += 1
+            return False, "", "stay_local"
+
+    def set_fusion_mode(self, mode: str) -> str:
+        clean = (mode or "").strip().lower()
+        if clean not in VALID_FUSION_MODES:
+            raise ValueError(f"mode must be one of {VALID_FUSION_MODES}, got {mode!r}")
+        with self._lock:
+            self.fusion_mode = clean
+        return clean
+
+    def clear_cooldowns(self) -> None:
+        with self._lock:
+            self._cooldown_until.clear()
+            self._cooldown_reason.clear()
+
+    def mark_cooldown(self, lane_name: str, cooldown_s: float, reason: str) -> None:
+        if cooldown_s <= 0:
+            return
+        until = time.monotonic() + float(cooldown_s)
+        with self._lock:
+            self._cooldown_until[lane_name] = max(self._cooldown_until.get(lane_name, 0.0), until)
+            self._cooldown_reason[lane_name] = reason
+
+    def active_cooldowns(self) -> Dict[str, Dict[str, Any]]:
+        now = time.monotonic()
+        out: Dict[str, Dict[str, Any]] = {}
+        with self._lock:
+            expired = [k for k, v in self._cooldown_until.items() if v <= now]
+            for k in expired:
+                self._cooldown_until.pop(k, None)
+                self._cooldown_reason.pop(k, None)
+            for k, until in self._cooldown_until.items():
+                out[k] = {
+                    "remaining_s": round(max(0.0, until - now), 1),
+                    "reason": self._cooldown_reason.get(k, "cooldown"),
+                }
+        return out
+
+    def fusion_status(self) -> Dict[str, Any]:
+        cds = self.active_cooldowns()
+        with self._lock:
+            total = int(self._stats["requests_total"])
+            local_n = int(self._stats["local_requests"])
+            cloud_n = int(self._stats["cloud_requests"])
+            return {
+                "mode": self.fusion_mode,
+                "fairy_gate_enabled": self._fairy_gate_active(),
+                "requests_total": total,
+                "local_requests": local_n,
+                "cloud_requests": cloud_n,
+                "local_pct": round((local_n / total) * 100.0, 1) if total else 100.0,
+                "failover_count": int(self._stats["failover_count"]),
+                "cloud_blocked_local_first": int(self._stats.get("cloud_blocked_local_first", 0)),
+                "fairy_approved": int(self._stats.get("fairy_approved", 0)),
+                "fairy_denied": int(self._stats.get("fairy_denied", 0)),
+                "active_cooldowns": cds,
+                "last_route": self._stats["last_route"],
+                "recent_failovers": list(self._stats["recent_failovers"][-10:]),
+            }
+
+    def record_route(
+        self,
+        *,
+        requested_model: str,
+        served_spec: UpstreamSpec,
+        served_model: str,
+        route_reason: str,
+        failover_from: str = "",
+        failover_reason: str = "",
+    ) -> None:
+        with self._lock:
+            self._stats["requests_total"] += 1
+            if served_spec.is_cloud:
+                self._stats["cloud_requests"] += 1
+            else:
+                self._stats["local_requests"] += 1
+            entry = {
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "requested_model": requested_model,
+                "lane": served_spec.name,
+                "model": served_model,
+                "is_cloud": served_spec.is_cloud,
+                "reason": route_reason,
+            }
+            if failover_from:
+                self._stats["failover_count"] += 1
+                entry["failover_from"] = failover_from
+                entry["failover_reason"] = failover_reason
+                self._stats["recent_failovers"].append(entry)
+                if len(self._stats["recent_failovers"]) > 25:
+                    self._stats["recent_failovers"] = self._stats["recent_failovers"][-25:]
+            self._stats["last_route"] = entry
+
+    def call_with_failover(
+        self,
+        requested_model: str,
+        build_payload: Callable[[UpstreamSpec, str], Dict[str, Any]],
+        *,
+        stream: bool = False,
+        has_media: bool = False,
+        est_tokens: int = 0,
+        escalation_approved: bool = False,
+        escalation_card_id: str = "",
+        caller_id: str = "",
+    ) -> Tuple[int, Dict[str, str], Any, Dict[str, str]]:
+        """Execute a request down the Fusion failover chain with zero client error on transient/quota faults."""
+        if not self._health_cache and self.transport is None:
+            self.refresh_health(force=True)
+        with self._lock:
+            mode = self.fusion_mode
+            health = dict(self._health_cache) if self._health_cache else None
+            cds = dict(self._cooldown_until)
+        candidates = resolve_candidates(
+            requested_model,
+            self.upstreams,
+            health,
+            mode=mode,
+            cooldowns=cds,
+            has_media=has_media,
+            est_tokens=est_tokens,
+        )
+        if not candidates:
+            return 503, {}, b"No configured inference upstreams", {"X-Aither-Fusion-Mode": mode}
+
+        first_lane = candidates[0][0].name
+        last_status = 503
+        last_err: Any = b"All inference lanes unavailable"
+        failover_reason = ""
+        tried_failed: List[str] = []
+        fairy_gate_on = self._fairy_gate_active()
+
+        for idx, (spec, target_model, route_reason) in enumerate(candidates):
+            if spec.is_cloud and fairy_gate_on:
+                approved, cid, dec = self._check_cloud_fairy_gate(
+                    spec=spec,
+                    requested_model=requested_model,
+                    target_model=target_model,
+                    route_reason=route_reason,
+                    escalation_approved=escalation_approved,
+                    escalation_card_id=escalation_card_id,
+                    caller_id=caller_id,
+                )
+                if not approved:
+                    tried_failed.append(f"{spec.name}:fairy_{dec}")
+                    failover_reason = f"fairy_{dec}"
+                    last_status = 402
+                    last_err = json.dumps({
+                        "error": "fairy_approval_required",
+                        "lane": spec.name,
+                        "model": target_model,
+                        "decision": dec,
+                        "card_id": cid,
+                        "hint": "Non-local cloud lane paused pending Fairy approval; staying local ($0).",
+                    }).encode("utf-8")
+                    if idx + 1 < len(candidates):
+                        logger.info("[fusion] cloud lane %s held by Fairy gate (%s); continuing down local chain", spec.name, dec)
+                        continue
+                    break
+
+            payload = build_payload(spec, target_model)
+            try:
+                status, resp_hdrs, resp_data = self.call_upstream(
+                    spec, "/v1/chat/completions", payload, stream=stream
+                )
+            except Exception as exc:  # noqa: BLE001
+                err_s = f"Upstream '{spec.name}' unreachable: {exc}"
+                should_fo, cd_s, tag = classify_failover(0, err_s, is_cloud=spec.is_cloud)
+                self.mark_cooldown(spec.name, cd_s, tag)
+                tried_failed.append(f"{spec.name}:{tag}")
+                failover_reason = tag
+                last_status = 503
+                last_err = err_s.encode("utf-8")
+                if should_fo and idx + 1 < len(candidates):
+                    logger.warning("[fusion] %s failed (%s); failing over -> %s", spec.name, tag, candidates[idx + 1][0].name)
+                    continue
+                break
+
+            if status == 200:
+                _preset = _virtual_fusion_preset(requested_model) or mode
+                meta_headers: Dict[str, str] = {
+                    "X-Aither-Lane": spec.name,
+                    "X-Aither-Model": target_model,
+                    "X-Aither-Fusion-Mode": mode,
+                    "X-Aither-Preset": _preset,
+                    "X-Aither-Is-Local": "1" if not spec.is_cloud else "0",
+                }
+                fo_from = first_lane if tried_failed else ""
+                if fo_from:
+                    meta_headers["X-Aither-Failover"] = f"{fo_from}->{spec.name} ({failover_reason})"
+                self.record_route(
+                    requested_model=requested_model,
+                    served_spec=spec,
+                    served_model=target_model,
+                    route_reason=route_reason,
+                    failover_from=fo_from,
+                    failover_reason=failover_reason,
+                )
+                return 200, resp_hdrs, resp_data, meta_headers
+
+            err_txt = (
+                resp_data.decode("utf-8", errors="replace")
+                if isinstance(resp_data, (bytes, bytearray))
+                else str(resp_data)
+            )
+            should_fo, cd_s, tag = classify_failover(status, err_txt, is_cloud=spec.is_cloud)
+            last_status = status
+            last_err = err_txt.encode("utf-8")
+            if should_fo and idx + 1 < len(candidates):
+                self.mark_cooldown(spec.name, cd_s, tag)
+                tried_failed.append(f"{spec.name}:{tag}")
+                failover_reason = tag
+                logger.warning("[fusion] %s HTTP %s (%s); failing over -> %s", spec.name, status, tag, candidates[idx + 1][0].name)
+                continue
+            break
+
+        return last_status, {}, last_err, {
+            "X-Aither-Fusion-Mode": mode,
+            "X-Aither-Failover-Tried": ",".join(tried_failed),
+        }
 
     def refresh_health(self, *, force: bool = False) -> List[Dict[str, Any]]:
         now = time.monotonic()
         with self._lock:
             if not force and self._health_cache and (now - self._health_ts) < 10.0:
                 return [
-                    {"name": s.name, "base_url": s.base_url, "healthy": self._health_cache.get(s.name, False), "default_model": s.default_model}
+                    {"name": s.name, "base_url": s.base_url, "healthy": self._health_cache.get(s.name, False), "default_model": s.default_model, "is_cloud": s.is_cloud}
                     for s in self.upstreams
                 ]
         results = [probe_upstream(s) for s in self.upstreams]
@@ -919,6 +1623,10 @@ class BridgeRuntime:
             conn = http.client.HTTPConnection(host, port, timeout=self.upstream_timeout_s)
 
         headers = {"Accept": "text/event-stream" if stream else "application/json"}
+        if spec.extra_headers:
+            headers.update(spec.extra_headers)
+        if spec.api_key:
+            headers["Authorization"] = f"Bearer {spec.api_key}"
         body_bytes: Optional[bytes] = None
         method = "GET" if payload is None else "POST"
         if payload is not None:
@@ -953,12 +1661,15 @@ def make_handler(runtime: BridgeRuntime) -> type[BaseHTTPRequestHandler]:
         def log_message(self, fmt: str, *args: Any) -> None:
             logger.debug(fmt, *args)
 
-        def _send_json(self, status: int, obj: Any) -> None:
+        def _send_json(self, status: int, obj: Any, extra_headers: Optional[Dict[str, str]] = None) -> None:
             body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            for k, v in (extra_headers or {}).items():
+                if v:
+                    self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
 
@@ -971,11 +1682,19 @@ def make_handler(runtime: BridgeRuntime) -> type[BaseHTTPRequestHandler]:
                 return {}
             return doc if isinstance(doc, dict) else {}
 
-        def _stream_bytes(self, chunks: Iterator[bytes], content_type: str = "text/event-stream; charset=utf-8") -> None:
+        def _stream_bytes(
+            self,
+            chunks: Iterator[bytes],
+            content_type: str = "text/event-stream; charset=utf-8",
+            extra_headers: Optional[Dict[str, str]] = None,
+        ) -> None:
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "close")
+            for k, v in (extra_headers or {}).items():
+                if v:
+                    self.send_header(k, v)
             self.end_headers()
             for chunk in chunks:
                 if not chunk:
@@ -984,9 +1703,15 @@ def make_handler(runtime: BridgeRuntime) -> type[BaseHTTPRequestHandler]:
                 self.wfile.flush()
             self.close_connection = True
 
+        @staticmethod
+        def _norm_path(raw_path: str) -> str:
+            if raw_path.startswith("/v1/v1/"):
+                return raw_path[3:]
+            return raw_path
+
         def do_GET(self) -> None:  # noqa: N802
             parsed = urllib.parse.urlparse(self.path)
-            path = parsed.path
+            path = self._norm_path(parsed.path)
 
             if path == "/__local_bridge_health":
                 body = HEALTH_MARKER.encode("utf-8")
@@ -995,6 +1720,10 @@ def make_handler(runtime: BridgeRuntime) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                return
+
+            if path == "/fusion/status":
+                self._send_json(200, runtime.fusion_status())
                 return
 
             if path in ("/health", "/"):
@@ -1008,6 +1737,7 @@ def make_handler(runtime: BridgeRuntime) -> type[BaseHTTPRequestHandler]:
                         "default_lane": spec.name,
                         "default_model": model,
                         "protocols": ["gemini-v1beta", "anthropic-v1", "openai-v1"],
+                        "fusion": runtime.fusion_status(),
                         "upstreams": probed,
                     },
                 )
@@ -1017,6 +1747,16 @@ def make_handler(runtime: BridgeRuntime) -> type[BaseHTTPRequestHandler]:
                 probed = runtime.refresh_health(force=False)
                 seen: set[str] = set()
                 rows: List[Dict[str, Any]] = []
+                for virtual_id in (
+                    "aither-fusion",
+                    "aither-fusion-balanced",
+                    "aither-fusion-standard",
+                    "aither-fusion-sovereign",
+                    "aither-fusion-max",
+                    "aither-fusion-fast",
+                ):
+                    seen.add(virtual_id)
+                    rows.append({"id": virtual_id, "object": "model", "owned_by": "aither-fusion"})
                 for p in probed:
                     if not p["healthy"] and runtime.transport is None:
                         continue
@@ -1024,18 +1764,33 @@ def make_handler(runtime: BridgeRuntime) -> type[BaseHTTPRequestHandler]:
                         if mid and mid not in seen:
                             seen.add(mid)
                             rows.append({"id": mid, "object": "model", "owned_by": f"aither-local:{p['name']}"})
-                if not rows:
+                if len(rows) <= 6:
                     for s in runtime.upstreams:
-                        rows.append({"id": s.default_model, "object": "model", "owned_by": f"aither-local:{s.name}"})
+                        if s.default_model not in seen:
+                            seen.add(s.default_model)
+                            rows.append({"id": s.default_model, "object": "model", "owned_by": f"aither-local:{s.name}"})
                 self._send_json(200, {"object": "list", "data": rows})
                 return
 
             if path in ("/v1beta/models", "/v1/models/gemini"):
                 models = []
-                for mname in ("gemini-2.5-pro", "gemini-2.5-flash", "gemini-4-neon", "bonsai2.5-27b", "bonsai-4b"):
+                for mname in (
+                    "aither-fusion",
+                    "aither-fusion-balanced",
+                    "aither-fusion-standard",
+                    "aither-fusion-sovereign",
+                    "aither-fusion-max",
+                    "aither-fusion-fast",
+                    "aitherzeal-35b",
+                    "aitherbits-4b-v2",
+                    "aither-mini",
+                    "gemini-2.5-pro",
+                    "gemini-2.5-flash",
+                    "gemini-4-neon",
+                ):
                     models.append({
                         "name": f"models/{mname}",
-                        "displayName": f"{mname} (Aither Local Bridge)",
+                        "displayName": f"{mname} (Aither Fusion Bridge)",
                         "supportedGenerationMethods": ["generateContent", "streamGenerateContent", "countTokens"],
                         "inputTokenLimit": 131072,
                         "outputTokenLimit": 8192,
@@ -1050,7 +1805,7 @@ def make_handler(runtime: BridgeRuntime) -> type[BaseHTTPRequestHandler]:
                     200,
                     {
                         "name": f"models/{mname}",
-                        "displayName": f"{mname} (Aither Local Bridge)",
+                        "displayName": f"{mname} (Aither Fusion Bridge)",
                         "supportedGenerationMethods": ["generateContent", "streamGenerateContent", "countTokens"],
                         "inputTokenLimit": 131072,
                         "outputTokenLimit": 8192,
@@ -1062,43 +1817,63 @@ def make_handler(runtime: BridgeRuntime) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urllib.parse.urlparse(self.path)
-            path = parsed.path
+            path = self._norm_path(parsed.path)
             qs = urllib.parse.parse_qs(parsed.query)
             body = self._read_json()
 
-            # 1. Gemini v1beta protocol (agy CLI / Gemini CLI)
+            if path == "/fusion/mode":
+                if body.get("clear_cooldowns"):
+                    runtime.clear_cooldowns()
+                if "fairy_gate_enabled" in body:
+                    runtime.fairy_gate_enabled = bool(body["fairy_gate_enabled"])
+                if body.get("mode"):
+                    try:
+                        runtime.set_fusion_mode(str(body["mode"]))
+                    except ValueError as exc:
+                        self._send_json(400, {"ok": False, "error": str(exc)})
+                        return
+                self._send_json(200, {"ok": True, **runtime.fusion_status()})
+                return
+
+            esc_approved_hdr = (self.headers.get("X-Aither-Escalation-Approved") or "").strip().lower() in (
+                "1", "true", "yes", "approved"
+            )
+            esc_card_hdr = (self.headers.get("X-Aither-Escalation-Card") or "").strip()
+            caller_hdr = (self.headers.get("X-Aither-Caller") or self.headers.get("User-Agent") or "").strip()[:64]
+
+            # 1. Gemini v1beta protocol (agy CLI / Gemini CLI / Antigravity genai gateway)
             gm = _GEMINI_ACTION_RE.match(path)
             if gm:
                 req_model, action = gm.group(1), gm.group(2)
                 if action == "countTokens":
                     self._send_json(200, {"totalTokens": _estimate_tokens(body)})
                     return
-                if not runtime._health_cache and runtime.transport is None:
-                    runtime.refresh_health(force=True)
-                spec, target_model = resolve_target(req_model, runtime.upstreams, runtime._health_cache)
                 want_stream = action == "streamGenerateContent"
                 alt_sse = (qs.get("alt") or [""])[0].lower() == "sse"
-                oai_req = gemini_to_openai_request(body, target_model=target_model, stream=(want_stream and alt_sse))
-                try:
-                    status, _hdrs, resp_data = runtime.call_upstream(
-                        spec, "/v1/chat/completions", oai_req, stream=(want_stream and alt_sse)
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    self._send_json(503, {"error": {"code": 503, "message": f"Local upstream '{spec.name}' unreachable: {exc}", "status": "UNAVAILABLE"}})
-                    return
+                use_stream = want_stream and alt_sse
+                status, _hdrs, resp_data, meta_hdrs = runtime.call_with_failover(
+                    req_model,
+                    lambda _spec, mdl: gemini_to_openai_request(body, target_model=mdl, stream=use_stream),
+                    stream=use_stream,
+                    has_media=_payload_has_media(body),
+                    est_tokens=_estimate_tokens(body),
+                    escalation_approved=esc_approved_hdr,
+                    escalation_card_id=esc_card_hdr,
+                    caller_id=caller_hdr,
+                )
 
                 if status != 200:
                     err_txt = resp_data.decode("utf-8", errors="replace") if isinstance(resp_data, (bytes, bytearray)) else str(resp_data)
-                    self._send_json(status, {"error": {"code": status, "message": err_txt[:600], "status": "INTERNAL"}})
+                    self._send_json(status, {"error": {"code": status, "message": err_txt[:600], "status": "UNAVAILABLE" if status == 503 else "INTERNAL"}}, extra_headers=meta_hdrs)
                     return
 
-                if want_stream and alt_sse:
-                    self._stream_bytes(iter_openai_sse_to_gemini_sse(resp_data, requested_model=req_model))
+                if use_stream:
+                    self._stream_bytes(iter_openai_sse_to_gemini_sse(resp_data, requested_model=req_model), extra_headers=meta_hdrs)
                     return
 
                 oai_doc = json.loads(resp_data.decode("utf-8", errors="replace")) if isinstance(resp_data, (bytes, bytearray)) else resp_data
                 gem_doc = openai_to_gemini_response(oai_doc, requested_model=req_model)
-                self._send_json(200, [gem_doc] if want_stream else gem_doc)
+                self._send_json(200, [gem_doc] if want_stream else gem_doc, extra_headers=meta_hdrs)
                 return
 
             # 2. Anthropic /v1/messages protocol (awsh claude harness / bonsai2 expeditions)
@@ -1107,63 +1882,101 @@ def make_handler(runtime: BridgeRuntime) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path in ("/v1/messages", "/anthropic/v1/messages"):
-                req_model = str(body.get("model") or "bonsai2-27b")
-                if not runtime._health_cache and runtime.transport is None:
-                    runtime.refresh_health(force=True)
-                spec, target_model = resolve_target(req_model, runtime.upstreams, runtime._health_cache)
+                req_model = str(body.get("model") or "aither-fusion")
                 want_stream = bool(body.get("stream", False))
-                oai_req = anthropic_to_openai_request(body, target_model=target_model)
-                try:
-                    status, _hdrs, resp_data = runtime.call_upstream(
-                        spec, "/v1/chat/completions", oai_req, stream=want_stream
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    self._send_json(503, {"type": "error", "error": {"type": "api_error", "message": f"Local upstream '{spec.name}' unreachable: {exc}"}})
-                    return
+                status, _hdrs, resp_data, meta_hdrs = runtime.call_with_failover(
+                    req_model,
+                    lambda _spec, mdl: anthropic_to_openai_request(body, target_model=mdl),
+                    stream=want_stream,
+                    has_media=_payload_has_media(body),
+                    est_tokens=_estimate_tokens(body),
+                    escalation_approved=esc_approved_hdr,
+                    escalation_card_id=esc_card_hdr,
+                    caller_id=caller_hdr,
+                )
 
                 if status != 200:
                     err_txt = resp_data.decode("utf-8", errors="replace") if isinstance(resp_data, (bytes, bytearray)) else str(resp_data)
-                    self._send_json(status, {"type": "error", "error": {"type": "api_error", "message": err_txt[:600]}})
+                    self._send_json(status, {"type": "error", "error": {"type": "api_error", "message": err_txt[:600]}}, extra_headers=meta_hdrs)
                     return
 
                 if want_stream:
-                    self._stream_bytes(iter_openai_sse_to_anthropic_sse(resp_data, requested_model=req_model))
+                    self._stream_bytes(iter_openai_sse_to_anthropic_sse(resp_data, requested_model=req_model), extra_headers=meta_hdrs)
                     return
 
                 oai_doc = json.loads(resp_data.decode("utf-8", errors="replace")) if isinstance(resp_data, (bytes, bytearray)) else resp_data
-                self._send_json(200, openai_to_anthropic_response(oai_doc, requested_model=req_model))
+                self._send_json(200, openai_to_anthropic_response(oai_doc, requested_model=req_model), extra_headers=meta_hdrs)
                 return
 
-            # 3. OpenAI /v1/chat/completions passthrough (google-antigravity LocalOpenAIAgentConfig / awdk)
+            # 3. OpenAI /v1/chat/completions passthrough (Antigravity AGY_LLM_GATEWAY / SDK / awdk)
             if path in ("/v1/chat/completions", "/chat/completions"):
-                req_model = str(body.get("model") or "bonsai2-27b")
-                if not runtime._health_cache and runtime.transport is None:
-                    runtime.refresh_health(force=True)
-                spec, target_model = resolve_target(req_model, runtime.upstreams, runtime._health_cache)
-                forwarded = dict(body)
-                forwarded["model"] = target_model
-                want_stream = bool(forwarded.get("stream", False))
-                try:
-                    status, _hdrs, resp_data = runtime.call_upstream(
-                        spec, "/v1/chat/completions", forwarded, stream=want_stream
+                req_model = str(body.get("model") or "aither-fusion")
+                want_stream = bool(body.get("stream", False))
+
+                def _build_oai(spec: UpstreamSpec, mdl: str) -> Dict[str, Any]:
+                    fwd = dict(body)
+                    fwd["model"] = mdl
+                    preset_id = _virtual_fusion_preset(req_model)
+                    raw_meta = fwd.get("metadata") if isinstance(fwd.get("metadata"), dict) else {}
+                    is_local_req = (
+                        preset_id == "sovereign"
+                        or runtime.fusion_mode == "local"
+                        or bool(raw_meta.get("local_only"))
+                        or raw_meta.get("allow_cloud") is False
                     )
-                except Exception as exc:  # noqa: BLE001
-                    self._send_json(503, {"error": {"message": f"Local upstream '{spec.name}' unreachable: {exc}", "type": "service_unavailable"}})
-                    return
+                    no_4b = _is_heavy_or_fusion_no_4b(req_model, preset_id == "fast")
+                    if spec.name == "microscheduler" or is_local_req or preset_id or no_4b:
+                        meta = dict(raw_meta)
+                        if preset_id:
+                            meta.setdefault("fusion_preset", preset_id)
+                        if is_local_req:
+                            meta["local_only"] = True
+                            meta["allow_cloud"] = False
+                        if no_4b:
+                            meta["no_4b_downgrade"] = True
+                        if meta:
+                            fwd["metadata"] = meta
+                    return fwd
+
+                status, _hdrs, resp_data, meta_hdrs = runtime.call_with_failover(
+                    req_model,
+                    _build_oai,
+                    stream=want_stream,
+                    has_media=_payload_has_media(body),
+                    est_tokens=_estimate_tokens(body),
+                    escalation_approved=esc_approved_hdr,
+                    escalation_card_id=esc_card_hdr,
+                    caller_id=caller_hdr,
+                )
 
                 if status != 200:
                     err_txt = resp_data.decode("utf-8", errors="replace") if isinstance(resp_data, (bytes, bytearray)) else str(resp_data)
-                    self._send_json(status, {"error": {"message": err_txt[:600], "type": "upstream_error"}})
+                    self._send_json(status, {"error": {"message": err_txt[:600], "type": "upstream_error"}}, extra_headers=meta_hdrs)
                     return
 
                 if want_stream:
-                    self._stream_bytes(resp_data)
+                    self._stream_bytes(resp_data, extra_headers=meta_hdrs)
                     return
 
                 raw = resp_data if isinstance(resp_data, (bytes, bytearray)) else json.dumps(resp_data).encode("utf-8")
+                try:
+                    doc = json.loads(raw.decode("utf-8"))
+                    if isinstance(doc, dict):
+                        doc["aither_route"] = {
+                            "requested": req_model,
+                            "served_by": meta_hdrs.get("X-Aither-Model", ""),
+                            "preset": meta_hdrs.get("X-Aither-Preset", "") or _virtual_fusion_preset(req_model) or runtime.fusion_mode,
+                            "is_local": meta_hdrs.get("X-Aither-Is-Local", "1") == "1",
+                        }
+                        raw = json.dumps(doc).encode("utf-8")
+                except Exception:
+                    pass
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
+                for k, v in meta_hdrs.items():
+                    if v:
+                        self.send_header(k, v)
                 self.end_headers()
                 self.wfile.write(raw)
                 return
@@ -1192,6 +2005,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     sv = sub.add_parser("serve", help="Run the local Gemini/Anthropic/OpenAI bridge")
     sv.add_argument("--host", default=DEFAULT_HOST)
     sv.add_argument("--port", type=int, default=DEFAULT_PORT)
+    sv.add_argument("--mode", default="", choices=("", *VALID_FUSION_MODES), help="Routing mode: fusion (default), local, or cloud-first")
     sv.add_argument("--upstream", default="", help="Override single OpenAI-compatible upstream URL")
     sv.add_argument("--model", default="", help="Override default upstream model id")
 
@@ -1216,12 +2030,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             os.environ["AITHER_LOCAL_BRIDGE_UPSTREAM"] = args.upstream
         if getattr(args, "model", ""):
             os.environ["AITHER_LOCAL_BRIDGE_MODEL"] = args.model
+        if getattr(args, "mode", ""):
+            os.environ["AITHER_LOCAL_BRIDGE_MODE"] = args.mode
         rt = BridgeRuntime()
+        if getattr(args, "mode", ""):
+            rt.set_fusion_mode(args.mode)
         srv = create_server(host, port, runtime=rt)
         threading.Thread(target=lambda: rt.refresh_health(force=True), daemon=True).start()
         print(
             f"[aither-local-bridge] listening on http://{host}:{port} "
-            f"(protocols: gemini-v1beta, anthropic-v1, openai-v1)",
+            f"(mode={rt.fusion_mode}, protocols: gemini-v1beta, anthropic-v1, openai-v1)",
             flush=True,
         )
         try:

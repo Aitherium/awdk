@@ -7,7 +7,7 @@ Desk is a VRM avatar bridge that lets self-hosted ADK agents drive a desktop ava
 When running an ADK agent on the **host machine** (not in a container), you can control a Desk avatar via HTTP loopback:
 
 - **Live animation** — trigger emotional states (IDLE, GREETING, TALK, HAPPY, FINGER_GUN, DANCE) or custom `.vrma` motion captures
-- **Character switching** — swap between 19+ preloaded avatars (D:\desk\characters\*)
+- **Character switching** — swap between 19+ preloaded avatars (D:\aitheros-ui\apps\desk\characters\*)
 - **State sync** — mirror speaking/listening/idle states, microphone and output mute status
 - **Audio visualization** — drive audio-level indicators from live mic input
 
@@ -29,10 +29,10 @@ If you need a containerized agent to drive Desk:
 
 ### 1. Start Desk
 
-Desk is an Electron app running at D:\desk. Start it with:
+Desk is an Electron app running at D:\aitheros-ui\apps\desk. Start it with:
 
 ```powershell
-cmd /c D:\desk\desk-start.cmd
+cmd /c D:\aitheros-ui\apps\desk\desk-start.cmd
 ```
 
 (Runs detached in a background process.)
@@ -86,7 +86,7 @@ result = await agent.tool("persona_status", {})
 **Trigger an animation.**
 
 - `animation`: One of `IDLE`, `GREETING`, `TALK`, `HAPPY`, `FINGER_GUN`, `DANCE`, or `FILE:<name>.vrma`
-  - `FILE:` prefix references a `.vrma` file in D:\desk\characters\<char>\animations\
+  - `FILE:` prefix references a `.vrma` file in D:\aitheros-ui\apps\desk\characters\<char>\animations\
 
 ```python
 result = await agent.tool("persona_animate", {"animation": "TALK"})
@@ -96,7 +96,7 @@ result = await agent.tool("persona_animate", {"animation": "TALK"})
 ### persona_set_character(name)
 **Switch to a different avatar character.**
 
-- `name`: Directory under D:\desk\characters\ (e.g., `"default"`, `"angel"`)
+- `name`: Directory under D:\aitheros-ui\apps\desk\characters\ (e.g., `"default"`, `"angel"`)
 
 ```python
 result = await agent.tool("persona_set_character", {"name": "angel"})
@@ -202,7 +202,7 @@ asyncio.run(avatar_chat())
 
 ### "127.0.0.1 connection refused"
 - Desk process crashed or didn't start
-- Restart: `cmd /c D:\desk\desk-start.cmd`
+- Restart: `cmd /c D:\aitheros-ui\apps\desk\desk-start.cmd`
 
 ## Future Work (Owner-Gated)
 
@@ -213,6 +213,6 @@ asyncio.run(avatar_chat())
 
 ## See Also
 
-- **Desk app** — D:\desk (Electron fork, MIT license)
+- **Desk app** — D:\aitheros-ui\apps\desk (Electron fork, MIT license)
 - **Voice integration** — pair with `adk.voice` tools (hear/say_to_file) for full voice-avatar loop
 - **Lyra identity** — voice + desk-native agent profile (TBD)

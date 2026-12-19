@@ -54,6 +54,10 @@ final class Commands {
         VERBS.put("update-model", none);
         VERBS.put("check-update", none);
         VERBS.put("update", none); // the adk name for the same thing: check, then prompt
+        // Install or update ONE closed-allowlist first-party family app (FamilyApps.java).
+        Map<String, List<String>> app = new HashMap<>();
+        app.put("app", FamilyApps.ALLOWED);
+        VERBS.put("install-app", app);
         // Lend RAM to the pooled model over the mesh (MeshLend, MeshLendService). gb is the
         // one open-ended argument: a decimal "1".."256" checked by MeshLend.gbOk, not a list.
         Map<String, List<String>> gb = new HashMap<>();
@@ -67,6 +71,9 @@ final class Commands {
         worker.put("model", Worker.MODELS);
         VERBS.put("worker-on", worker);
         VERBS.put("worker-off", none);
+        // Home Presence & Lost Device Finder (HomePresenceClient): closed zero-arg verbs
+        VERBS.put("find-device", none);
+        VERBS.put("locate-now", none);
     }
 
     /** Is {@code v} an allowed value of {@code verb}'s argument {@code k}? */
@@ -216,6 +223,23 @@ final class Commands {
                 Updater.Check c = new Updater(ctx).check(true);
                 out.put("current", Config.VERSION).put("latest", c.latest).put("state", c.state);
                 return c.ok;
+            case "install-app":
+                FamilyApps.Outcome fo = new FamilyApps(ctx).install(args.optString("app", ""));
+                out.put("app", args.optString("app", ""))
+                        .put("package", fo.packageName)
+                        .put("version", fo.version)
+                        .put("state", fo.state);
+                return fo.ok;
+            case "find-device":
+                HomePresenceClient.ringLostDevice(ctx);
+                HomePresenceClient.checkIn(ctx, true);
+                out.put("state", "ringing device and updated location");
+                return true;
+            case "locate-now": {
+                JSONObject locReply = HomePresenceClient.checkIn(ctx, false);
+                out.put("state", locReply == null ? "checked_in_offline" : locReply.optString("presence_state", "ok"));
+                return true;
+            }
             default:
                 return false;
         }

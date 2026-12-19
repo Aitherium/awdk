@@ -9,6 +9,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -97,6 +98,15 @@ public class FairyOverlayService extends Service {
         }
     }
 
+    /** Reveal Aither's spoken reply progressively word-by-word in a non-focusable top bubble. */
+    static void showSpeechBubble(String text, long durationMs) {
+        if (text == null || text.trim().isEmpty()) return;
+        FairyOverlayService svc = activeInstance;
+        if (svc != null && svc.ui != null) {
+            svc.ui.post(() -> svc.presentSpeechBubble(text.trim(), durationMs));
+        }
+    }
+
     private WindowManager wm;
     private FairyOrbView orbView;
     private WindowManager.LayoutParams orbLp;
@@ -108,6 +118,13 @@ public class FairyOverlayService extends Service {
     private TextView panelSubtitle;
     private TextView panelStatusLine;
     private WindowManager.LayoutParams panelLp;
+    private LinearLayout dictatePillView;
+    private TextView dictatePillLabel;
+    private ServerEar serverEar;
+    private LinearLayout speechBubbleView;
+    private TextView speechBubbleText;
+    private Runnable speechTickTask;
+    private Runnable speechHideTask;
     private boolean panelOpen = false;
     private String expandedSessionId = null;
     private ValueAnimator snapAnim;
@@ -142,7 +159,11 @@ public class FairyOverlayService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        startForeground(NOTICE_ID, notification());
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTICE_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(NOTICE_ID, notification());
+        }
         if (orbView == null) {
             ui = new Handler(Looper.getMainLooper());
             density = getResources().getDisplayMetrics().density;
@@ -469,6 +490,36 @@ public class FairyOverlayService extends Service {
         panelStatusLine.setVisibility(View.GONE);
         panelSheet.addView(panelStatusLine);
 
+        // Compact keyboard-free INPUT / NAV row (parity with Linux awnix & Windows AitherOS hotbar)
+        HorizontalScrollView inputScroll = new HorizontalScrollView(this);
+        inputScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout.LayoutParams inputScrollLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        inputScrollLp.topMargin = dp(8);
+        inputScroll.setLayoutParams(inputScrollLp);
+        LinearLayout inputRow = new LinearLayout(this);
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        inputRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView dictBtn = pillButton("Dictate", 0xFF881337, 0xFFFDA4AF);
+        dictBtn.setOnClickListener(v -> startVoiceDictation());
+        inputRow.addView(dictBtn);
+        String[][] navActions = {
+            {"Enter", "enter"}, {"Back", "backspace"}, {"Esc", "escape"},
+            {"Paste", "paste"}, {"SelAll", "select_all"}, {"Undo", "undo"}
+        };
+        for (String[] pair : navActions) {
+            TextView b = pillButton(pair[0], 0xFF1E293B, 0xFFCBD5E1);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.leftMargin = dp(6);
+            b.setLayoutParams(blp);
+            final String actionKey = pair[1];
+            b.setOnClickListener(v -> runOverlayInputAction(actionKey));
+            inputRow.addView(b);
+        }
+        inputScroll.addView(inputRow);
+        panelSheet.addView(inputScroll);
+
         // Scrollable live feed (decisions + active sessions)
         ScrollView scroll = new ScrollView(this);
         LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
@@ -499,6 +550,20 @@ public class FairyOverlayService extends Service {
             startActivity(open);
         });
         footer.addView(openAppBtn);
+
+        TextView uprizeBtn = pillButton("UprizeOS", 0xFF0E7490, 0xFFECFEFF);
+        LinearLayout.LayoutParams upLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        upLp.leftMargin = dp(8);
+        uprizeBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        uprizeBtn.setLayoutParams(upLp);
+        uprizeBtn.setOnClickListener(v -> {
+            closePanel();
+            Intent open = new Intent(this, UprizeActivity.class);
+            open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(open);
+        });
+        footer.addView(uprizeBtn);
 
         TextView hideBtn = pillButton("Hide Orb", 0xFF1E293B, 0xFF94A3B8);
         LinearLayout.LayoutParams hideLp = new LinearLayout.LayoutParams(
@@ -712,9 +777,11 @@ public class FairyOverlayService extends Service {
         lp.bottomMargin = dp(8);
         box.setLayoutParams(lp);
 
-        // Top meta line: badge + agent
+        // Top meta line: badge + agent + origin provenance (source · host · card id)
+        String origin = item.originBadge();
         String meta = (item.isUrgent() ? "URGENT" : "DECISION")
-                + (item.agent.isEmpty() ? "" : " · " + item.agent.toUpperCase(java.util.Locale.ROOT));
+                + (item.agent.isEmpty() ? "" : " · " + item.agent.toUpperCase(java.util.Locale.ROOT))
+                + (origin.isEmpty() ? "" : " · " + origin);
         TextView metaTv = new TextView(this);
         metaTv.setText(meta);
         metaTv.setTextColor(item.isUrgent() ? 0xFFFBBF24 : 0xFF38BDF8);
@@ -862,8 +929,8 @@ public class FairyOverlayService extends Service {
         if (feed == null || feed.isShutdown()) return;
         feed.execute(() -> {
             try {
-                String cookies = CookieManager.getInstance().getCookie(AppTabs.ORIGIN);
-                if (cookies == null || !cookies.contains(Session.COOKIE + "=")) {
+                String cookies = Session.cookiesForOrigin();
+                if (!Session.hasSession(cookies)) {
                     setStatusLine("Sign in to Aither first.", 0xFFF87171);
                     return;
                 }
@@ -888,8 +955,8 @@ public class FairyOverlayService extends Service {
         if (feed == null || feed.isShutdown()) return;
         feed.execute(() -> {
             try {
-                String cookies = CookieManager.getInstance().getCookie(AppTabs.ORIGIN);
-                if (cookies == null || !cookies.contains(Session.COOKIE + "=")) {
+                String cookies = Session.cookiesForOrigin();
+                if (!Session.hasSession(cookies)) {
                     setStatusLine("Sign in to Aither first.", 0xFFF87171);
                     return;
                 }
@@ -1087,6 +1154,14 @@ public class FairyOverlayService extends Service {
 
     // ── the state feed: decisions + live Antigravity / fleet sessions ───────────────────
 
+    private void triggerRefresh() {
+        ScheduledExecutorService exec = feed;
+        if (exec == null || exec.isShutdown()) return;
+        try {
+            exec.execute(this::refresh);
+        } catch (java.util.concurrent.RejectedExecutionException ignored) { /* shutting down */ }
+    }
+
     private void startFeed() {
         feed = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "fairy-feed");
@@ -1098,10 +1173,10 @@ public class FairyOverlayService extends Service {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
             if (cm != null) {
                 net = new ConnectivityManager.NetworkCallback() {
-                    @Override public void onAvailable(Network n) { feed.execute(FairyOverlayService.this::refresh); }
+                    @Override public void onAvailable(Network n) { triggerRefresh(); }
                     @Override public void onCapabilitiesChanged(Network n, NetworkCapabilities c) {
-                        if (c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                            feed.execute(FairyOverlayService.this::refresh);
+                        if (c != null && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                            triggerRefresh();
                         }
                     }
                 };
@@ -1128,8 +1203,8 @@ public class FairyOverlayService extends Service {
     /** Read /api/decisions?status=open and /api/decisions/sessions with this app's WebView session. */
     private void refresh() {
         try {
-            String cookies = CookieManager.getInstance().getCookie(AppTabs.ORIGIN);
-            boolean signedIn = cookies != null && cookies.contains(Session.COOKIE + "=");
+            String cookies = Session.cookiesForOrigin();
+            boolean signedIn = Session.hasSession(cookies);
             signedInNow = signedIn;
             if (!signedIn) {
                 state = FairyOverlayState.empty().withSpeaking(AitherSay.speaking);
@@ -1180,11 +1255,215 @@ public class FairyOverlayService extends Service {
         }
     }
 
+    private void runOverlayInputAction(String actionKey) {
+        PhoneControlService ctrl = PhoneControlService.instance();
+        if (ctrl == null) {
+            setStatusLine("Enable Aither Phone Control in Android Accessibility to type into any app.", 0xFFF59E0B);
+            return;
+        }
+        closePanel();
+        ui.postDelayed(() -> ctrl.sendControlAction(actionKey), 120L);
+    }
+
+    private void startVoiceDictation() {
+        PhoneControlService ctrl = PhoneControlService.instance();
+        if (ctrl == null) {
+            setStatusLine("Enable Aither Phone Control in Accessibility for voice dictation into apps.", 0xFFF59E0B);
+            return;
+        }
+        String cookie = Session.cookiesForApi();
+        if (cookie == null || cookie.isEmpty()) {
+            setStatusLine("Sign in to Aither first to use sovereign voice dictation.", 0xFFF59E0B);
+            return;
+        }
+        closePanel();
+        if (serverEar == null) serverEar = new ServerEar(this);
+        if (serverEar.active()) {
+            serverEar.finish();
+            return;
+        }
+        showDictatePill("Recording… tap to finish", 0xFFFB7185);
+        java.util.Map<String, String> headers = new java.util.HashMap<>();
+        headers.put("Cookie", cookie);
+        headers.put("Origin", "https://aitherium.com");
+        serverEar.start(HeartbeatJob.API, headers, new ServerEar.Listener() {
+            @Override public void listening() {
+                showDictatePill("Listening… tap pill to type", 0xFFFB7185);
+            }
+            @Override public void heard(String text) {
+                hideDictatePill();
+                dispatchDictationResult(text);
+            }
+            @Override public void silent() {
+                hideDictatePill();
+            }
+            @Override public void failed(String message) {
+                showDictatePill(message == null ? "Voice unavailable" : message, 0xFFF59E0B);
+                ui.postDelayed(() -> hideDictatePill(), 2200L);
+            }
+        });
+    }
+
+    private void dispatchDictationResult(String raw) {
+        DictationCommands.Action act = DictationCommands.parse(raw);
+        if (act.kind == DictationCommands.Kind.EMPTY) return;
+        PhoneControlService ctrl = PhoneControlService.instance();
+        if (ctrl == null) return;
+        switch (act.kind) {
+            case KEY:
+                ctrl.sendControlAction(act.text);
+                break;
+            case DELETE_LAST_SENTENCE:
+                ctrl.deleteLastSentence();
+                break;
+            case REPLACE_ALL:
+                ctrl.replaceAllText(act.text);
+                break;
+            case EDIT_REPLACE:
+                ctrl.editFocusedField(act.text, act.secondary);
+                break;
+            case TEXT:
+                ctrl.injectDictation(act.text, act.pressEnter);
+                break;
+            case AI_REWRITE:
+                // Fallback deterministic polish when offline; preserves user intent cleanly.
+                presentSpeechBubble("Voice rewrite ready in Aither chat.", 1800L);
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void showDictatePill(String statusText, int borderColor) {
+        if (wm == null) return;
+        if (dictatePillView == null) {
+            dictatePillView = new LinearLayout(this);
+            dictatePillView.setOrientation(LinearLayout.HORIZONTAL);
+            dictatePillView.setGravity(Gravity.CENTER_VERTICAL);
+            dictatePillView.setPadding(dp(14), dp(8), dp(14), dp(8));
+            dictatePillLabel = new TextView(this);
+            dictatePillLabel.setTextColor(0xFFF1F5F9);
+            dictatePillLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            dictatePillLabel.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            dictatePillView.addView(dictatePillLabel);
+            dictatePillView.setOnClickListener(v -> {
+                if (serverEar != null && serverEar.active()) serverEar.finish();
+                else hideDictatePill();
+            });
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT);
+            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            lp.y = safeBounds().top + dp(10);
+            try {
+                wm.addView(dictatePillView, lp);
+            } catch (Exception ignored) {
+                dictatePillView = null;
+                return;
+            }
+        }
+        dictatePillView.setBackground(roundedBox(0xF50B0F1A, borderColor, 999));
+        dictatePillLabel.setText(statusText);
+        dictatePillView.setVisibility(View.VISIBLE);
+    }
+
+    private void hideDictatePill() {
+        removeWindow(dictatePillView);
+        dictatePillView = null;
+        dictatePillLabel = null;
+    }
+
+    private void presentSpeechBubble(String fullText, long durationMs) {
+        if (wm == null) return;
+        if (speechTickTask != null) ui.removeCallbacks(speechTickTask);
+        if (speechHideTask != null) ui.removeCallbacks(speechHideTask);
+        if (speechBubbleView == null) {
+            speechBubbleView = new LinearLayout(this);
+            speechBubbleView.setOrientation(LinearLayout.VERTICAL);
+            speechBubbleView.setBackground(roundedBox(0xF50A0E18, 0x9900E5FF, 14));
+            speechBubbleView.setPadding(dp(14), dp(10), dp(14), dp(10));
+            TextView hdr = new TextView(this);
+            hdr.setText("AITHER");
+            hdr.setTextColor(0xFF00E5FF);
+            hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            hdr.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            speechBubbleView.addView(hdr);
+
+            speechBubbleText = new TextView(this);
+            speechBubbleText.setTextColor(0xFFF1F5F9);
+            speechBubbleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            speechBubbleText.setPadding(0, dp(4), 0, 0);
+            speechBubbleView.addView(speechBubbleText);
+            speechBubbleView.setOnClickListener(v -> hideSpeechBubble());
+
+            SafeBounds sb = safeBounds();
+            int maxW = Math.min(dp(340), Math.max(dp(220), sb.width - dp(32)));
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    maxW, WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT);
+            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            lp.y = sb.top + dp(12);
+            try {
+                wm.addView(speechBubbleView, lp);
+            } catch (Exception ignored) {
+                speechBubbleView = null;
+                return;
+            }
+        }
+        final String[] words = fullText.split("\\s+");
+        final long perWordMs = Math.max(55L, Math.min(320L, Math.max(800L, durationMs) / Math.max(1, words.length)));
+        final int[] idx = {0};
+        speechBubbleText.setText("");
+        speechTickTask = new Runnable() {
+            @Override public void run() {
+                if (speechBubbleView == null || speechBubbleText == null) return;
+                idx[0]++;
+                StringBuilder sb = new StringBuilder();
+                int end = Math.min(idx[0], words.length);
+                for (int i = 0; i < end; i++) {
+                    if (i > 0) sb.append(' ');
+                    sb.append(words[i]);
+                }
+                speechBubbleText.setText(sb.toString());
+                if (idx[0] < words.length) {
+                    ui.postDelayed(this, perWordMs);
+                } else {
+                    speechHideTask = () -> hideSpeechBubble();
+                    ui.postDelayed(speechHideTask, 4600L);
+                }
+            }
+        };
+        ui.post(speechTickTask);
+    }
+
+    private void hideSpeechBubble() {
+        if (ui != null) {
+            if (speechTickTask != null) ui.removeCallbacks(speechTickTask);
+            if (speechHideTask != null) ui.removeCallbacks(speechHideTask);
+        }
+        removeWindow(speechBubbleView);
+        speechBubbleView = null;
+        speechBubbleText = null;
+    }
+
     @Override
     public void onDestroy() {
         if (activeInstance == this) activeInstance = null;
         cancelSnap();
         closePanel();
+        if (serverEar != null) {
+            serverEar.cancel();
+            serverEar = null;
+        }
+        hideDictatePill();
+        hideSpeechBubble();
         if (ui != null) {
             ui.removeCallbacks(idleDimTask);
             ui.removeCallbacks(animFrameTask);

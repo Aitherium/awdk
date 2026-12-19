@@ -20,6 +20,11 @@ _TOOL_NAMES = (
     "antigravity_steer",
     "antigravity_doctor",
     "antigravity_setup_status",
+    "antigravity_mode_get",
+    "antigravity_mode_set",
+    "antigravity_conversations_list",
+    "antigravity_conversation_update",
+    "antigravity_triage",
 )
 
 
@@ -70,7 +75,11 @@ def antigravity_spawn(
         binary = registry.resolve_binary(spec)
         if not binary:
             return {"ok": False, "error": f"Antigravity CLI not found ({spec.install_hint})"}
-        launch = registry.LaunchSpec(prompt=text, model=model, title=title)
+        launch = registry.LaunchSpec(
+            prompt=text,
+            model=model,
+            title=registry.derive_antigravity_title(text, title),
+        )
         argv = spec.argv(launch)
         argv[0] = binary
         proc = subprocess.run(
@@ -193,5 +202,167 @@ def antigravity_setup_status(config_dir: str = "", plugin_name: str = "aitheros"
             "bundled_mod_dir": str(mod_dir),
             "bundled_mod_present": (mod_dir / "plugin.json").is_file() and (mod_dir / "assets" / "logo.svg").is_file(),
         }
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+
+
+def antigravity_mode_get() -> dict[str, Any]:
+    """Read Google Antigravity's active runtime (awnix|windows) and provider (gemini|local)
+    plus the declared ``awsettings antigravity`` intent and any drift."""
+    try:
+        from awsettings import antigravity as ag_mode
+
+        mode, src = ag_mode.load_intent()
+        chk = ag_mode.check_drift(mode)
+        return {"ok": True, "source": src, **chk}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+
+
+def antigravity_mode_set(
+    runtime: str = "",
+    provider: str = "",
+    distro: str = "",
+    ls_port: int = 0,
+    gateway_url: str = "",
+    wire_protocol: str = "",
+    models: str = "",
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Toggle Google Antigravity runtime (``awnix``|``windows``) and/or model provider
+    (``gemini``|``local`` via awrouter) through ``awsettings antigravity``.
+
+    Pass only the fields you want to change; omitted fields keep their current intent.
+    Returns before/after state and ``relaunch_required=True`` when Antigravity must be
+    quit and reopened (including the tray icon) to pick up the new mode.
+    """
+    try:
+        from awsettings import antigravity as ag_mode
+
+        mode, _ = ag_mode.load_intent()
+        if (runtime or "").strip():
+            mode.runtime = runtime.strip()
+        if (distro or "").strip():
+            mode.distro = distro.strip()
+        if ls_port:
+            mode.ls_port = int(ls_port)
+        if (provider or "").strip():
+            mode.provider = provider.strip()
+        if (gateway_url or "").strip():
+            mode.gateway_url = gateway_url.strip()
+        if (wire_protocol or "").strip():
+            mode.wire_protocol = wire_protocol.strip()
+        if models != "":
+            mode.models = models
+        mode.validate()
+        saved = str(ag_mode.mode_intent_path())
+        if not dry_run:
+            saved = str(ag_mode.save_intent(mode))
+        res = ag_mode.apply_intent(mode, dry_run=dry_run)
+        res["saved"] = saved
+        return res
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+
+
+def antigravity_conversations_list(
+    hours: float = 48.0,
+    include_archived: bool = False,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """List recent top-level Antigravity conversations via the official ConversationService API."""
+    try:
+        from adk.harnesses import antigravity_conversations as ac
+
+        cli = ac.ConversationServiceClient()
+        if not cli.configured:
+            return {
+                "ok": False,
+                "error": "ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN not set",
+                "conversations": [],
+            }
+        ids = ac.discover_recent_conversation_ids(
+            hours=hours, limit=limit, client=cli, include_archived=include_archived
+        )
+        rows: list[dict[str, Any]] = []
+        for cid in ids:
+            try:
+                conv = cli.get_conversation(cid)
+            except ac.ConversationServiceError:
+                continue
+            ann = conv.get("annotations") if isinstance(conv.get("annotations"), dict) else {}
+            if not include_archived and ann.get("archived"):
+                continue
+            st = conv.get("state") if isinstance(conv.get("state"), dict) else {}
+            md = conv.get("metadata") if isinstance(conv.get("metadata"), dict) else {}
+            rows.append(
+                {
+                    "id": cid,
+                    "title": str(ann.get("title") or st.get("summary") or ""),
+                    "archived": bool(ann.get("archived")),
+                    "pinned": bool(ann.get("pinned")),
+                    "starred": bool(ann.get("starred")),
+                    "tags": list(ann.get("tags") or md.get("tags") or []),
+                    "run_state": str(st.get("runState") or ""),
+                    "update_time": str(st.get("updateTime") or ""),
+                }
+            )
+        return {"ok": True, "count": len(rows), "conversations": rows}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc), "conversations": []}
+
+
+def antigravity_conversation_update(
+    conversation_id: str,
+    title: Optional[str] = None,
+    archived: Optional[bool] = None,
+    pinned: Optional[bool] = None,
+    starred: Optional[bool] = None,
+    tags: Optional[list[str]] = None,
+) -> dict[str, Any]:
+    """Rename, archive/unarchive, pin, star, or tag a local Antigravity conversation."""
+    cid = (conversation_id or "").strip()
+    if not cid or not _SAFE_ID_RE.match(cid):
+        return {"ok": False, "error": f"invalid conversation_id: {conversation_id!r}"}
+    try:
+        from adk.harnesses import antigravity_conversations as ac
+
+        cli = ac.ConversationServiceClient()
+        updated = cli.update_conversation(
+            cid,
+            title=title,
+            archived=archived,
+            pinned=pinned,
+            starred=starred,
+            tags=tags,
+        )
+        return {"ok": True, "conversation": updated}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+
+
+def antigravity_triage(
+    hours: float = 48.0,
+    apply: bool = False,
+    archive_clean: bool = True,
+    retitle: bool = True,
+    limit: int = 80,
+) -> dict[str, Any]:
+    """Triage unarchived automated Antigravity sessions via official ConversationService.
+
+    Classifies single-turn automated runs into idle/clean (safe to retitle & archive)
+    vs fail/action_needed (retitled with [FAIL]/[ACTION] and kept unarchived).
+    Never archives human chats, active runs, pinned/starred sessions, or owner-steered threads.
+    """
+    try:
+        from adk.harnesses import antigravity_conversations as ac
+
+        return ac.triage_conversations(
+            hours=hours,
+            limit=limit,
+            apply=apply,
+            archive_clean=archive_clean,
+            retitle=retitle,
+        )
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}

@@ -10,6 +10,7 @@ visibility, session steering, and liveness-based timeouts.
 import asyncio
 import json
 import logging
+import os
 import time
 from typing import AsyncIterator, Dict, Any, Optional, Callable, Awaitable
 from datetime import datetime
@@ -17,6 +18,24 @@ from datetime import datetime
 import httpx
 
 logger = logging.getLogger(__name__)
+
+# Events that prove inference is actively producing progress rather than sitting
+# queued behind background wakes after a `pipeline` / `heartbeat` banner.
+_PROGRESS_EVENTS = frozenset({
+    "answer", "token", "delta", "content", "thinking",
+    "tool_call", "tool_result", "complete", "done", "error",
+})
+
+
+def interactive_priority_headers(priority: str = "interactive") -> Dict[str, str]:
+    """Headers matching the MicroScheduler interactive lane so foreground awsh
+    turns preempt priority=2 background wakes."""
+    if priority in ("background", "batch"):
+        return {}
+    return {
+        "X-Priority": "critical",
+        "X-Caller-Priority": "0",
+    }
 
 
 class GenesisClient:
@@ -37,6 +56,7 @@ class GenesisClient:
         max_retries: int = 3,
         backoff_factor: float = 2.0,
         enable_logging: bool = True,
+        first_token_timeout: Optional[float] = None,
     ):
         if timeout <= 0:
             raise ValueError("timeout must be positive")
@@ -48,6 +68,13 @@ class GenesisClient:
         self.max_retries = max_retries
         self.backoff_factor = backoff_factor
         self.enable_logging = enable_logging
+        if first_token_timeout is None:
+            raw_ft = os.environ.get("AWSH_FIRST_TOKEN_TIMEOUT_S", "30")
+            try:
+                first_token_timeout = float(raw_ft)
+            except ValueError:
+                first_token_timeout = 30.0
+        self.first_token_timeout = first_token_timeout if first_token_timeout > 0 else 30.0
         self._client: Optional[httpx.AsyncClient] = None
 
     async def _get_client(self) -> httpx.AsyncClient:
@@ -117,6 +144,7 @@ class GenesisClient:
         session_id: Optional[str] = None,
         on_event: Optional[Callable[[str, dict], Awaitable[None]]] = None,
         prefer_cloud_model: Optional[str] = None,
+        priority: str = "interactive",
     ) -> AsyncIterator[str]:
         """Stream a chat request via the /chat/stream SSE endpoint.
 
@@ -137,7 +165,7 @@ class GenesisClient:
             String chunks from the ``answer`` event (the actual response text).
             Pipeline/thinking/tool events are forwarded to ``on_event`` if provided.
         """
-        payload: dict = {"message": message}
+        payload: dict = {"message": message, "priority": priority}
         if persona:
             payload["persona"] = persona
         if effort is not None:
@@ -160,7 +188,12 @@ class GenesisClient:
         if self.enable_logging:
             logger.debug(f"Chat stream request: {json.dumps(payload, default=str)}")
 
-        async for chunk in self._sse_stream("/chat/stream", payload, on_event=on_event):
+        async for chunk in self._sse_stream(
+            "/chat/stream",
+            payload,
+            on_event=on_event,
+            priority=priority,
+        ):
             yield chunk
 
     async def _sse_stream(
@@ -168,6 +201,7 @@ class GenesisClient:
         endpoint: str,
         payload: dict,
         on_event: Optional[Callable[[str, dict], Awaitable[None]]] = None,
+        priority: str = "interactive",
     ) -> AsyncIterator[str]:
         """POST to an SSE endpoint, parse events, yield answer text.
 
@@ -188,10 +222,14 @@ class GenesisClient:
                 if self.enable_logging:
                     logger.debug(f"POST {endpoint} (attempt {attempt + 1}/{self.max_retries + 1})")
 
+                req_headers = {
+                    "Accept": "text/event-stream",
+                    **interactive_priority_headers(priority),
+                }
                 async with client.stream(
                     "POST", url,
                     json=payload,
-                    headers={"Accept": "text/event-stream"},
+                    headers=req_headers,
                 ) as response:
                     if response.status_code >= 400:
                         error_text = await response.aread()
@@ -201,11 +239,43 @@ class GenesisClient:
                             status_code=response.status_code,
                         )
 
-                    # Parse SSE events from the response stream
+                    # Parse SSE events from the response stream with fail-fast
+                    # first-token deadline so queued cross-mesh calls don't hang silently.
                     _event_type = ""
                     _data_lines: list = []
+                    _started = time.monotonic()
+                    _got_progress = False
+                    _line_iter = response.aiter_lines().__aiter__()
 
-                    async for line in response.aiter_lines():
+                    while True:
+                        if not _got_progress:
+                            _remaining = self.first_token_timeout - (time.monotonic() - _started)
+                            if _remaining <= 0:
+                                elapsed = time.monotonic() - _started
+                                raise GenesisTimeoutError(
+                                    f"Gateway {self.base_url} queued for {elapsed:.1f}s with no response tokens "
+                                    f"(sent X-Priority: critical / priority={priority}; backend queue may be "
+                                    f"saturated — check {self.base_url}/health or retry).",
+                                    attempt=attempt,
+                                )
+                            try:
+                                line = await asyncio.wait_for(_line_iter.__anext__(), timeout=_remaining)
+                            except StopAsyncIteration:
+                                break
+                            except asyncio.TimeoutError:
+                                elapsed = time.monotonic() - _started
+                                raise GenesisTimeoutError(
+                                    f"Gateway {self.base_url} queued for {elapsed:.1f}s with no response tokens "
+                                    f"(sent X-Priority: critical / priority={priority}; backend queue may be "
+                                    f"saturated — check {self.base_url}/health or retry).",
+                                    attempt=attempt,
+                                )
+                        else:
+                            try:
+                                line = await _line_iter.__anext__()
+                            except StopAsyncIteration:
+                                break
+
                         if line.startswith("event:"):
                             _event_type = line[6:].strip()
                         elif line.startswith("data:"):
@@ -222,6 +292,8 @@ class GenesisClient:
 
                             evt = _event_type or data.get("type", "unknown")
                             _event_type = ""
+                            if evt in _PROGRESS_EVENTS:
+                                _got_progress = True
 
                             if evt == "answer":
                                 answer_text = data.get("answer", "")
@@ -285,6 +357,9 @@ class GenesisClient:
                 if self.enable_logging:
                     logger.warning(f"Request error on attempt {attempt + 1}: {e}")
 
+            except GenesisTimeoutError:
+                raise  # Fail-fast queued stall — don't silently retry 3x
+
             except GenesisError:
                 raise  # Don't retry application errors
 
@@ -328,6 +403,7 @@ class GenesisClient:
                     "message": message,
                     "action": action,
                 },
+                headers=interactive_priority_headers(),
                 timeout=5.0,
             )
             if response.status_code >= 400:

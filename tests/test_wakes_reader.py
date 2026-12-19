@@ -33,9 +33,11 @@ def _home(tmp_path: Path, *, jobs: str = "jobs_v2.json", ledger: bool = True) ->
 # ── absence / malformed / unsupported ────────────────────────────────────────
 
 
-def test_absent_home_is_not_installed(tmp_path):
+def test_absent_home_is_not_installed(tmp_path, monkeypatch):
+    monkeypatch.setattr(wakes, "resolve_bin", lambda: None)
     snap = wakes.snapshot(tmp_path / "nowhere", now=NOW)
     assert snap["installed"] is False
+    assert snap["jobs_initialized"] is False
     assert snap["wakes"] == []
     assert snap["schema"] is None
     assert snap["last_tick_at"] is None
@@ -43,12 +45,22 @@ def test_absent_home_is_not_installed(tmp_path):
     assert snap["error"] is None
 
 
-def test_home_without_jobs_json_is_not_installed(tmp_path):
+def test_home_without_jobs_json_is_not_installed(tmp_path, monkeypatch):
+    monkeypatch.setattr(wakes, "resolve_bin", lambda: None)
     home = tmp_path / "awrise"
     home.mkdir()
     (home / "ledger").mkdir()
     snap = wakes.snapshot(home, now=NOW)
     assert snap["installed"] is False and snap["wakes"] == []
+    assert snap["jobs_initialized"] is False
+
+
+def test_installed_binary_without_jobs_json_reports_installed(tmp_path, monkeypatch):
+    monkeypatch.setattr(wakes, "resolve_bin", lambda: "/usr/bin/awrise")
+    snap = wakes.snapshot(tmp_path / "nowhere", now=NOW)
+    assert snap["installed"] is True
+    assert snap["jobs_initialized"] is False
+    assert snap["wakes"] == []
 
 
 def test_malformed_jobs_json_is_installed_with_error(tmp_path):

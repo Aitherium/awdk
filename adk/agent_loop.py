@@ -12,6 +12,7 @@ The loop is stoppable via a signal handler and does not orphan processes.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
 import signal
@@ -21,9 +22,19 @@ import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
-import httpx
+try:
+    import httpx
+except ImportError:
+    httpx = None  # type: ignore[assignment]
+
+from adk.wm_runtime import (
+    WorldModelRuntimeConfig,
+    WorldModelRuntimeHook,
+    WorldModelVerdict,
+    stable_digest,
+)
 
 # Import from AitherOS library if available; otherwise use fallback
 try:
@@ -153,6 +164,8 @@ class AgentLoop:
         daemon_url: str = "http://127.0.0.1:8362",
         daemon_token: str = "",
         room: str = "main",
+        wm_hook: Optional[WorldModelRuntimeHook] = None,
+        wm_config: Optional[WorldModelRuntimeConfig] = None,
     ):
         """Initialize the agent loop.
 
@@ -161,6 +174,8 @@ class AgentLoop:
             daemon_url: URL of the harness daemon
             daemon_token: Bearer token for the daemon (reads from env if empty)
             room: Room name to emit into (default: "main")
+            wm_hook: Optional pre-built WorldModelRuntimeHook instance
+            wm_config: Optional WorldModelRuntimeConfig override
         """
         self.name = name
         self.daemon_url = daemon_url.rstrip("/")
@@ -169,11 +184,23 @@ class AgentLoop:
         self.actor_id = f"agent-{name}"
         self.session_id = str(uuid.uuid4())
         self.should_stop = False
-        self._client: Optional[httpx.AsyncClient] = None
+        self._client: Optional[Any] = None
+        self._wm_hook: WorldModelRuntimeHook = (
+            wm_hook
+            if wm_hook is not None
+            else WorldModelRuntimeHook.from_env(config=wm_config, session_id=self.session_id)
+        )
+        self._iteration_count: int = 0
+        self._wm_context_hints: list[dict[str, Any]] = []
+        self._macro_subgoals: list[dict[str, Any]] = []
+        self._last_state_hash: str = ""
+        self._last_macro_turn: int = -1
 
-    async def _get_client(self) -> httpx.AsyncClient:
+    async def _get_client(self) -> Any:
         """Get or create the async HTTP client."""
         if self._client is None:
+            if httpx is None:
+                raise RuntimeError("httpx is required for AgentLoop HTTP transport")
             headers = {}
             if self.daemon_token:
                 headers["Authorization"] = f"Bearer {self.daemon_token}"
@@ -248,21 +275,205 @@ class AgentLoop:
         except Exception:
             return None
 
+    async def before_tool_call(
+        self,
+        tool_name: str,
+        args: Optional[dict[str, Any]] = None,
+        *,
+        state: Any = None,
+        mutating: Optional[bool] = None,
+    ) -> WorldModelVerdict:
+        """Run the World Models v2 pre-action imagination gate off the event loop."""
+        if not self._wm_hook.enabled:
+            return self._wm_hook.before_tool_call(
+                tool_name, args, state=state, mutating=mutating
+            )
+        verdict = await asyncio.to_thread(
+            self._wm_hook.before_tool_call,
+            tool_name,
+            args,
+            state=state,
+            mutating=mutating,
+        )
+        hint = verdict.to_context_injection()
+        if hint is not None:
+            self._wm_context_hints.append(hint)
+            if len(self._wm_context_hints) > 16:
+                self._wm_context_hints = self._wm_context_hints[-16:]
+        return verdict
+
+    async def execute_tool_call(
+        self,
+        tool_name: str,
+        args: Optional[dict[str, Any]] = None,
+        executor: Optional[Callable[[str, dict[str, Any]], Any]] = None,
+        *,
+        state: Any = None,
+        mutating: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        """Execute a tool call wrapped by the WM v2 pre-action gate and async tap.
+
+        In ``"gate"`` mode, risky mutating calls are blocked and return a concise
+        ``world_model_warning`` / VoI probe hint without invoking ``executor``.
+        In ``"observe"`` mode (or when disabled/offline), execution proceeds
+        normally and any risk hint is surfaced in the returned dict and loop context.
+        """
+        call_args = dict(args or {})
+        state_before = self._last_state_hash or stable_digest(
+            state if state is not None else {"iteration": self._iteration_count}
+        )
+        verdict = await self.before_tool_call(
+            tool_name,
+            call_args,
+            state=state if state is not None else state_before,
+            mutating=mutating,
+        )
+        hint = verdict.to_context_injection()
+
+        if not verdict.allow:
+            return {
+                "ok": False,
+                "gated": True,
+                "result": None,
+                "verdict": verdict.to_dict(),
+                "world_model_warning": hint,
+            }
+
+        t0 = time.perf_counter()
+        ok = True
+        result: Any = None
+        error: Optional[str] = None
+        if executor is not None:
+            try:
+                maybe_coro = executor(tool_name, call_args)
+                result = await maybe_coro if inspect.isawaitable(maybe_coro) else maybe_coro
+            except Exception as exc:
+                ok = False
+                error = str(exc)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+        state_after = stable_digest(
+            {"tool": tool_name, "ok": ok, "result": result, "error": error}
+        )
+        self._last_state_hash = state_after
+        self._wm_hook.after_tool_call(
+            state_before=state_before,
+            tool_name=tool_name,
+            args=call_args,
+            state_after=state_after,
+            ok=ok,
+            elapsed_ms=elapsed_ms,
+        )
+
+        out: dict[str, Any] = {
+            "ok": ok,
+            "gated": False,
+            "result": result,
+            "verdict": verdict.to_dict(),
+            "world_model_warning": hint,
+        }
+        if error is not None:
+            out["error"] = error
+        return out
+
+    async def maybe_plan_macro_subgoals(
+        self,
+        goal: str = "",
+        *,
+        state: Any = None,
+        estimated_steps: Optional[int] = None,
+        force: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Plan Level-1 macro-subgoal checkpoints for long-horizon tasks."""
+        if not self._wm_hook.should_plan_macro(
+            estimated_steps=estimated_steps,
+            turn_count=self._iteration_count,
+            force=force,
+        ):
+            return []
+        subgoals = await asyncio.to_thread(
+            self._wm_hook.plan_macro_subgoals,
+            goal,
+            state=state,
+            estimated_steps=estimated_steps,
+            turn_count=self._iteration_count,
+            force=force,
+        )
+        serialized = [sg.to_dict() for sg in subgoals]
+        if serialized:
+            self._macro_subgoals = serialized
+        return serialized
+
     async def _loop_iteration(self) -> None:
         """One iteration of the agent loop."""
+        self._iteration_count += 1
+        state_before = self._last_state_hash or stable_digest(
+            {"iteration": self._iteration_count - 1}
+        )
+
         # Draw context
+        t0 = time.perf_counter()
         well = await self._draw_well()
+        draw_ms = (time.perf_counter() - t0) * 1000.0
+        state_after = stable_digest(well)
+
+        if self._wm_hook.enabled:
+            est_steps: Optional[int] = None
+            goal_text = ""
+            if isinstance(well, dict):
+                raw_steps = well.get("estimated_steps")
+                if raw_steps is None and isinstance(well.get("task"), dict):
+                    raw_steps = well["task"].get("estimated_steps")
+                    goal_text = str(well["task"].get("goal") or "")
+                else:
+                    goal_text = str(well.get("goal") or "")
+                if isinstance(raw_steps, int) and not isinstance(raw_steps, bool):
+                    est_steps = raw_steps
+
+            stride = self._wm_hook.config.macro_stride
+            due_for_macro = (
+                self._last_macro_turn < 0
+                or (self._iteration_count - self._last_macro_turn) >= stride
+            )
+            if due_for_macro and self._wm_hook.should_plan_macro(
+                estimated_steps=est_steps,
+                turn_count=self._iteration_count,
+            ):
+                planned = await self.maybe_plan_macro_subgoals(
+                    goal=goal_text or f"room:{self.room}",
+                    state=well,
+                    estimated_steps=est_steps,
+                )
+                if planned:
+                    self._last_macro_turn = self._iteration_count
+
+            self._wm_hook.after_tool_call(
+                state_before=state_before,
+                tool_name="draw_well",
+                args={"room": self.room},
+                state_after=state_after,
+                ok=well is not None,
+                elapsed_ms=draw_ms,
+            )
+
+        self._last_state_hash = state_after
+
+        tick_payload: dict[str, Any] = {
+            "agent_name": self.name,
+            "session_id": self.session_id,
+            "well_ready": well is not None,
+            "tier": "host",
+        }
+        if self._wm_context_hints:
+            tick_payload["world_model_warnings"] = list(self._wm_context_hints[-3:])
+        if self._macro_subgoals:
+            tick_payload["macro_subgoals"] = list(self._macro_subgoals)
 
         # Emit a tick event
         await self._emit_event(
             "agent_tick",
             pillar=Pillar.ORCHESTRATION,
-            payload={
-                "agent_name": self.name,
-                "session_id": self.session_id,
-                "well_ready": well is not None,
-                "tier": "host",
-            }
+            payload=tick_payload,
         )
 
         # Check if there are any new events in the room
@@ -338,6 +549,7 @@ class AgentLoop:
             )
 
             # Cleanup
+            self._wm_hook.close(timeout_s=1.0)
             if self._client:
                 await self._client.aclose()
 

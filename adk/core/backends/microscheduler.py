@@ -36,6 +36,7 @@ The choice is recorded in ``self.model`` and ``self.model_source``.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -65,9 +66,11 @@ MODEL_VAR = "ADK_SOLVE_MODEL"
 #: are locally served (no per-token spend). Measured list on the reference fleet:
 #: the 284B DeepSeek-V4 flash pool, then Bonsai-2 27B, then Gemma-4 12B.
 PREFERRED_MODELS: tuple = (
+    "aitherzeal-35b",
     "deepseek-v4-flash-pool",
     "pool-284b",
     "v4-flash-pool",
+    "bonsai2.5-27b",
     "bonsai2-27b",
     "gemma4-reasoning",
     "gemma4-12b",
@@ -114,6 +117,32 @@ class ChatReply:
     requested: str = ""
     #: True when the scheduler served a stand-in (``model != requested``).
     cross_model: bool = False
+    #: Structured reasoning channel (``reasoning_content`` / ``reasoning``) when present.
+    reasoning_content: str = ""
+    #: True when an initial empty-content reasoning-only reply was recovered via retry.
+    recovered_from_empty: bool = False
+
+
+_TOOL_ERROR_SIGNALS = (
+    "traceback",
+    "assertionerror",
+    "exception",
+    "failed",
+    "error:",
+    "syntaxerror",
+    "panic:",
+)
+
+
+def _looks_like_routine_tool_followup(messages: Sequence[Dict[str, Any]]) -> bool:
+    """True when the conversation ends with a non-failing OpenAI ``role='tool'`` result."""
+    if not messages:
+        return False
+    last = messages[-1]
+    if not isinstance(last, dict) or last.get("role") != "tool":
+        return False
+    txt = str(last.get("content") or "").lower()
+    return not any(sig in txt for sig in _TOOL_ERROR_SIGNALS)
 
 
 def _in_container() -> bool:
@@ -151,6 +180,7 @@ class MicroSchedulerBackend:
         local_only: bool = True,
         prefer: Optional[Sequence[str]] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        recover_empty_content: bool = True,
     ) -> None:
         self.base_url = (base_url or default_scheduler_url()).rstrip("/")
         self.timeout = float(timeout)
@@ -177,8 +207,20 @@ class MicroSchedulerBackend:
         #: :data:`PREFERRED_MODELS`; interactive callers pass a faster ladder).
         self.prefer: tuple = tuple(prefer) if prefer else PREFERRED_MODELS
         #: Extra scheduler hints sent on every call (e.g. ``{"priority": "user"}``).
+        #: ``ADK_SCHEDULER_METADATA`` JSON env is merged beneath explicit constructor metadata.
         #: ``source`` and ``local_only`` are set from the constructor, never dropped.
-        self.metadata: Dict[str, Any] = dict(metadata or {})
+        env_meta: Dict[str, Any] = {}
+        raw_env_meta = os.environ.get("ADK_SCHEDULER_METADATA", "").strip()
+        if raw_env_meta:
+            try:
+                parsed_meta = json.loads(raw_env_meta)
+                if isinstance(parsed_meta, dict):
+                    env_meta.update(parsed_meta)
+            except ValueError:
+                logger.warning("ADK_SCHEDULER_METADATA is not valid JSON; ignored")
+        self.metadata: Dict[str, Any] = {**env_meta, **(metadata or {})}
+        self.recover_empty_content = bool(recover_empty_content)
+        self.empty_content_recoveries = 0
         self._client: Any = None
 
     # -- transport -------------------------------------------------------------
@@ -193,22 +235,42 @@ class MicroSchedulerBackend:
             )
         return self._client
 
-    def _headers(self) -> Dict[str, str]:
+    def _headers(self, priority: Optional[str] = None) -> Dict[str, str]:
         h = {"Content-Type": "application/json"}
         if self.token:
             h["Authorization"] = "Bearer %s" % self.token
+        prio = str(priority or self.metadata.get("priority") or "").strip().lower()
+        if prio in ("user", "interactive", "critical", "high"):
+            h["X-Priority"] = "critical"
+            h["X-Caller-Priority"] = "0"
         return h
 
-    def _request(self, method: str, path: str, **kw: Any) -> Any:
+    def _request(self, method: str, path: str, *, _headers_extra: Optional[Dict[str, str]] = None, **kw: Any) -> Any:
         import httpx
+        from adk._router_probe import alternate_router_scheme_url, should_retry_alternate_scheme
 
+        hdrs = self._headers()
+        if _headers_extra:
+            hdrs.update(_headers_extra)
         try:
-            r = self._http().request(method, path, headers=self._headers(), **kw)
+            r = self._http().request(method, path, headers=hdrs, **kw)
         except httpx.HTTPError as exc:
-            raise SchedulerUnavailableError(
-                "MicroScheduler at %s unreachable: %s: %s"
-                % (self.base_url, type(exc).__name__, exc)
-            ) from exc
+            alt = alternate_router_scheme_url(self.base_url)
+            if alt and should_retry_alternate_scheme(self.base_url, exc):
+                self.base_url = alt
+                self.close()
+                try:
+                    r = self._http().request(method, path, headers=hdrs, **kw)
+                except httpx.HTTPError as alt_exc:
+                    raise SchedulerUnavailableError(
+                        "MicroScheduler at %s unreachable: %s: %s"
+                        % (self.base_url, type(alt_exc).__name__, alt_exc)
+                    ) from alt_exc
+            else:
+                raise SchedulerUnavailableError(
+                    "MicroScheduler at %s unreachable: %s: %s"
+                    % (self.base_url, type(exc).__name__, exc)
+                ) from exc
         if r.status_code >= 500:
             # the scheduler's own error sits AFTER a long route header in the body; a plain
             # 200-char prefix cut it off, so "upstream timed out" read like any other 5xx
@@ -273,74 +335,234 @@ class MicroSchedulerBackend:
         extra: Optional[Dict[str, Any]] = None,
     ) -> ChatReply:
         model = self.resolve_model()
+        msg_dicts = _as_dicts(messages)
+        meta: Dict[str, Any] = {
+            **self.metadata,
+            "source": self.metadata.get("source") or self.source,
+        }
+        if self.source == "adk.reasoning":
+            if os.environ.get("ADK_AUTO_EFFORT", "").strip().lower() in ("1", "true", "yes", "on"):
+                meta.setdefault("effort", 7)
         payload: Dict[str, Any] = {
             "model": model,
-            "messages": _as_dicts(messages),
+            "messages": msg_dicts,
             "max_tokens": int(max_tokens),
             "temperature": float(temperature),
             "stream": False,
-            "metadata": {**self.metadata, "source": self.metadata.get("source") or self.source},
+            "metadata": meta,
         }
         if self.local_only:
             payload["metadata"]["local_only"] = True
         if extra:
             extra = dict(extra)
             # Merge, never replace: an `extra` carrying its own metadata must not
-            # silently drop the local_only opt-out.
+            # silently drop the local_only opt-out or effort/intent tags.
             extra_meta = extra.pop("metadata", None)
+            extra_tool_turn = extra.pop("tool_turn", None)
+            extra_enable_thinking = extra.pop("enable_thinking", None)
             payload.update(extra)
             if isinstance(extra_meta, dict):
                 payload["metadata"].update(extra_meta)
                 if self.local_only:
                     payload["metadata"]["local_only"] = True
-        t0 = time.perf_counter()
-        try:
-            data = self._request("POST", "/v1/chat/completions", json=payload)
-        except Exception:
-            self.errors += 1
-            raise
-        dt = time.perf_counter() - t0
-        choices = data.get("choices") or []
-        if not choices:
-            self.errors += 1
-            raise SchedulerUnavailableError("MicroScheduler returned no choices: %r" % (data,))
-        route = data.get("aither_route") if isinstance(data.get("aither_route"), dict) else {}
-        served_by = str(route.get("served_by") or data.get("model") or model)
-        cross_model = bool(route.get("cross_model") or (route and served_by != model))
-        if cross_model:
-            self.cross_model_replies += 1
-            if not self.allow_cross_model:
-                self.errors += 1
-                raise CrossModelRouteError(model, served_by)
-            if served_by not in self._cross_model_logged:
-                self._cross_model_logged.add(served_by)
-                logger.info(
-                    "MicroScheduler answered '%s' with stand-in '%s'; labelled on the reply",
-                    model,
-                    served_by,
+            if extra_tool_turn is not None:
+                payload["metadata"]["tool_turn"] = bool(extra_tool_turn)
+            if extra_enable_thinking is not None:
+                payload["metadata"]["enable_thinking"] = bool(extra_enable_thinking)
+
+        # Auto-tag routine tool-result follow-up turns for ThinkGate tool_turn_no_think
+        # when caller did not explicitly override thinking.
+        md = payload["metadata"]
+        if (
+            "enable_thinking" not in md
+            and "tool_turn" not in md
+            and _looks_like_routine_tool_followup(msg_dicts)
+        ):
+            md["tool_turn"] = True
+        if md.get("tool_turn") and "enable_thinking" not in md:
+            md["enable_thinking"] = False
+        if "enable_thinking" in md:
+            ctk = dict(payload.get("chat_template_kwargs") or {})
+            ctk.setdefault("enable_thinking", bool(md["enable_thinking"]))
+            payload["chat_template_kwargs"] = ctk
+            if not bool(md["enable_thinking"]):
+                payload.setdefault("reasoning_budget", 0)
+                payload.setdefault("reasoning_budget_tokens", 0)
+
+        prio = str(payload["metadata"].get("priority") or "").strip().lower()
+        hdrs_extra: Optional[Dict[str, str]] = None
+        if prio in ("user", "interactive", "critical", "high"):
+            payload.setdefault("priority", "interactive")
+            hdrs_extra = {"X-Priority": "critical", "X-Caller-Priority": "0"}
+
+        def _post_and_parse(req_payload: Dict[str, Any]) -> tuple[
+            str, str, list, Optional[str], Dict[str, int], float, str, bool
+        ]:
+            t0 = time.perf_counter()
+            try:
+                data = self._request(
+                    "POST", "/v1/chat/completions", json=req_payload, _headers_extra=hdrs_extra
                 )
-        msg = choices[0].get("message") or {}
-        content = str(msg.get("content") or "")
-        usage = {k: int(v) for k, v in (data.get("usage") or {}).items() if isinstance(v, int)}
-        if not usage.get("prompt_tokens") and not usage.get("completion_tokens"):
-            prompt_chars = sum(len(str(m.get("content", ""))) for m in payload["messages"])
-            usage = {
-                "prompt_tokens": max(1, prompt_chars // 4),
-                "completion_tokens": max(1, len(content) // 4),
+            except Exception:
+                self.errors += 1
+                raise
+            dt_s = time.perf_counter() - t0
+            choices = data.get("choices") or []
+            if not choices:
+                self.errors += 1
+                raise SchedulerUnavailableError("MicroScheduler returned no choices: %r" % (data,))
+            route = data.get("aither_route") if isinstance(data.get("aither_route"), dict) else {}
+            served = str(route.get("served_by") or data.get("model") or model)
+            cross = bool(route.get("cross_model") or (route and served != model))
+            if cross:
+                self.cross_model_replies += 1
+                if not self.allow_cross_model:
+                    self.errors += 1
+                    raise CrossModelRouteError(model, served)
+                if served not in self._cross_model_logged:
+                    self._cross_model_logged.add(served)
+                    logger.info(
+                        "MicroScheduler answered '%s' with stand-in '%s'; labelled on the reply",
+                        model,
+                        served,
+                    )
+            m0 = choices[0].get("message") or {}
+            txt = str(m0.get("content") or "")
+            reas = str(m0.get("reasoning_content") or m0.get("reasoning") or "")
+            tcs = m0.get("tool_calls") or []
+            fr = choices[0].get("finish_reason")
+            u = {k: int(v) for k, v in (data.get("usage") or {}).items() if isinstance(v, int)}
+            if not u.get("prompt_tokens") and not u.get("completion_tokens"):
+                prompt_chars = sum(len(str(m.get("content", ""))) for m in req_payload["messages"])
+                u = {
+                    "prompt_tokens": max(1, prompt_chars // 4),
+                    "completion_tokens": max(1, len(txt or reas) // 4),
+                }
+                self.usage_estimated += 1
+            self.calls += 1
+            self.llm_s += dt_s
+            self.prompt_tokens += u.get("prompt_tokens", 0)
+            self.completion_tokens += u.get("completion_tokens", 0)
+            return txt, reas, tcs, fr, u, dt_s, served, cross
+
+        content, reasoning, tool_calls, finish_reason, usage, dt, served_by, cross_model = (
+            _post_and_parse(payload)
+        )
+        recovered = False
+
+        # Never silently return empty `content: ""` when completion tokens went into
+        # `reasoning_content` or hit `finish_reason="length"`. Log clearly and recover
+        # once via an explicit `enable_thinking=False` continuation/retry.
+        spent_in_reasoning = bool(reasoning.strip()) or finish_reason == "length" or (
+            int(usage.get("completion_tokens") or 0) > 0
+        )
+        if (
+            self.recover_empty_content
+            and not content.strip()
+            and not tool_calls
+            and spent_in_reasoning
+        ):
+            logger.warning(
+                "MicroScheduler returned empty content for model=%s "
+                "(finish_reason=%s, completion_tokens=%d, reasoning_chars=%d) "
+                "-- recovering with enable_thinking=False retry",
+                served_by,
+                finish_reason,
+                int(usage.get("completion_tokens") or 0),
+                len(reasoning),
+            )
+            retry_payload = dict(payload)
+            retry_meta = dict(payload["metadata"])
+            retry_meta["enable_thinking"] = False
+            retry_meta["empty_content_recovery"] = True
+            retry_payload["metadata"] = retry_meta
+            retry_payload["chat_template_kwargs"] = {
+                **(payload.get("chat_template_kwargs") or {}),
+                "enable_thinking": False,
             }
-            self.usage_estimated += 1
-        self.calls += 1
-        self.llm_s += dt
-        self.prompt_tokens += usage.get("prompt_tokens", 0)
-        self.completion_tokens += usage.get("completion_tokens", 0)
+            retry_payload["reasoning_budget"] = 0
+            retry_payload["reasoning_budget_tokens"] = 0
+            if finish_reason == "length":
+                retry_payload["max_tokens"] = max(int(payload.get("max_tokens") or 1000), 2048)
+            retry_msgs = [dict(m) for m in payload["messages"]]
+            if reasoning.strip():
+                retry_msgs.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "Your previous response spent its tokens inside internal reasoning "
+                            "and emitted no final answer. Using your reasoning below, output "
+                            "ONLY the complete final answer directly now (no <think> block):\n\n"
+                            + reasoning.strip()[-1800:]
+                        ),
+                    }
+                )
+            else:
+                retry_msgs.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "Your previous response returned empty content. "
+                            "Output ONLY the complete final answer directly now (no <think> block)."
+                        ),
+                    }
+                )
+            retry_payload["messages"] = retry_msgs
+            try:
+                c2, r2, _tc2, fr2, u2, dt2, served2, cross2 = _post_and_parse(retry_payload)
+                dt += dt2
+                usage = {
+                    "prompt_tokens": usage.get("prompt_tokens", 0) + u2.get("prompt_tokens", 0),
+                    "completion_tokens": (
+                        usage.get("completion_tokens", 0) + u2.get("completion_tokens", 0)
+                    ),
+                    "total_tokens": (
+                        usage.get("prompt_tokens", 0)
+                        + u2.get("prompt_tokens", 0)
+                        + usage.get("completion_tokens", 0)
+                        + u2.get("completion_tokens", 0)
+                    ),
+                }
+                if c2.strip():
+                    content = c2
+                    finish_reason = fr2
+                    served_by = served2
+                    cross_model = cross_model or cross2
+                    recovered = True
+                    self.empty_content_recoveries += 1
+                    logger.info(
+                        "MicroScheduler empty-content recovery SUCCEEDED for model=%s "
+                        "(recovered_chars=%d, finish_reason=%s)",
+                        served_by,
+                        len(content),
+                        finish_reason,
+                    )
+                else:
+                    if r2.strip() and not reasoning.strip():
+                        reasoning = r2
+                    logger.warning(
+                        "MicroScheduler empty-content recovery still returned empty content "
+                        "for model=%s (finish_reason=%s)",
+                        served2,
+                        fr2,
+                    )
+            except Exception as exc:  # noqa: BLE001 - never turn a 200 into an unhandled crash
+                logger.warning(
+                    "MicroScheduler empty-content recovery retry failed for model=%s: %s",
+                    served_by,
+                    exc,
+                )
+
         return ChatReply(
             content=content,
             usage=usage,
             latency_s=dt,
             model=served_by,
-            finish_reason=choices[0].get("finish_reason"),
+            finish_reason=finish_reason,
             requested=model,
             cross_model=cross_model,
+            reasoning_content=reasoning,
+            recovered_from_empty=recovered,
         )
 
     def stats(self) -> Dict[str, Any]:
@@ -355,6 +577,7 @@ class MicroSchedulerBackend:
             "tokens": self.prompt_tokens + self.completion_tokens,
             "usage_estimated": self.usage_estimated,
             "cross_model_replies": self.cross_model_replies,
+            "empty_content_recoveries": self.empty_content_recoveries,
             "local_only": self.local_only,
         }
 

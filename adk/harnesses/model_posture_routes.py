@@ -21,6 +21,7 @@ allowlisted before any subprocess starts.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -45,9 +46,11 @@ _NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 _use_lock = threading.Lock()
 
 
-def validate_posture_name(name: str) -> str:
+def validate_posture_name(name: Any) -> str:
     """Normalise and validate a posture name/alias; raises ValueError on invalid input."""
-    cleaned = (name or "").strip().lower()
+    if not isinstance(name, str):
+        raise ValueError(f"posture name must be a string, got {type(name).__name__}")
+    cleaned = name.strip().lower()
     if not POSTURE_NAME_RE.match(cleaned):
         raise ValueError(
             f"invalid posture name {name!r}; expected lowercase letters, digits, '-' or '_'"
@@ -55,13 +58,17 @@ def validate_posture_name(name: str) -> str:
     return cleaned
 
 
-def validate_skip(skip: Sequence[str] | None) -> List[str]:
+def validate_skip(skip: Any) -> List[str]:
     """Validate optional ``--skip`` host list against :data:`SKIP_HOSTS`."""
-    if not skip:
+    if skip is None:
         return []
+    if not isinstance(skip, (list, tuple)):
+        raise ValueError(f"skip must be a list of host names, got {type(skip).__name__}")
     out: List[str] = []
     for raw in skip:
-        host = str(raw or "").strip().lower()
+        if not isinstance(raw, str):
+            raise ValueError(f"skip host must be a string, got {type(raw).__name__}")
+        host = raw.strip().lower()
         if not host:
             continue
         if host not in SKIP_HOSTS:
@@ -75,13 +82,15 @@ def validate_deadline(deadline_s: Any) -> float:
     """Validate ``deadline_s`` bounds; raises ValueError on bad numbers or bools."""
     if deadline_s is None:
         return DEFAULT_DEADLINE_S
-    if isinstance(deadline_s, bool):
-        raise ValueError("deadline_s must be a number, not boolean")
+    if isinstance(deadline_s, bool) or not isinstance(deadline_s, (int, float, str)):
+        raise ValueError("deadline_s must be a finite number")
+    if isinstance(deadline_s, str) and not deadline_s.strip():
+        raise ValueError("deadline_s must be a finite number")
     try:
         val = float(deadline_s)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"deadline_s must be a number, got {deadline_s!r}") from exc
-    if not (MIN_DEADLINE_S <= val <= MAX_DEADLINE_S):
+    if not math.isfinite(val) or not (MIN_DEADLINE_S <= val <= MAX_DEADLINE_S):
         raise ValueError(
             f"deadline_s must be between {MIN_DEADLINE_S:.0f} and {MAX_DEADLINE_S:.0f} seconds"
         )
@@ -339,13 +348,20 @@ def mount(app: Any, auth: Any) -> None:
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail="request body must be an object")
         try:
-            name = validate_posture_name(str(body.get("posture") or ""))
-            valid_skip = validate_skip(body.get("skip") or [])
+            raw_posture = body.get("posture")
+            name = validate_posture_name(raw_posture if raw_posture is not None else "")
+            valid_skip = validate_skip(body.get("skip"))
             valid_deadline = validate_deadline(body.get("deadline_s"))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        dry_run = bool(body.get("dry_run", False))
-        wait = bool(body.get("wait", True))
+        raw_dry_run = body.get("dry_run", False)
+        if raw_dry_run is not None and not isinstance(raw_dry_run, bool):
+            raise HTTPException(status_code=400, detail="dry_run must be a boolean")
+        raw_wait = body.get("wait", True)
+        if raw_wait is not None and not isinstance(raw_wait, bool):
+            raise HTTPException(status_code=400, detail="wait must be a boolean")
+        dry_run = bool(raw_dry_run) if raw_dry_run is not None else False
+        wait = bool(raw_wait) if raw_wait is not None else True
         if dry_run:
             res = run_use(
                 name,

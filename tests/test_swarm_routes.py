@@ -450,3 +450,35 @@ def test_daemon_swarm_post_and_nudge_enforce_least_privilege(tmp_path, monkeypat
     )
     assert own_nudge.status_code == 200, own_nudge.text
     assert own_nudge.json()["status"] == "stalled"
+
+
+def test_list_swarms_survives_broken_optional_awseal_import(tmp_path, monkeypatch):
+    """Regression: GET /swarms must not 500 if awseal/cryptography raises non-ImportError."""
+    import builtins
+    from fastapi.testclient import TestClient
+    from adk.harnesses import daemon
+
+    real_import = builtins.__import__
+
+    def _broken_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "awseal" or name.startswith("awseal."):
+            raise AttributeError("module 'cryptography.utils' has no attribute 'DeprecatedIn50'")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", _broken_import)
+    monkeypatch.delitem(sys.modules, "awseal", raising=False)
+    monkeypatch.delitem(sys.modules, "awseal.seal", raising=False)
+
+    assert swarm_routes._load_awseal() is None
+
+    token = "tok_broken_awseal_regression"
+    monkeypatch.setenv("AITHER_HARNESS_TOKEN", token)
+    monkeypatch.setenv("AITHER_HARNESS_TOKENS_FILE", str(tmp_path / "tokens.json"))
+    app = daemon.create_app()
+    tc = TestClient(app)
+
+    resp = tc.get("/swarms", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert isinstance(body["swarms"], list)
+    assert body["capacity"]["awseal_available"] is False

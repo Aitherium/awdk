@@ -496,9 +496,21 @@ class A2AServer:
         mount() gate. They are only consulted by security-bearing methods
         (skills/invoke); benign methods ignore them.
         """
-        method = body.get("method", "")
-        params = body.get("params", {})
+        if not isinstance(body, dict):
+            return _jsonrpc_error(None, -32600, "Invalid Request: body must be an object")
         req_id = body.get("id")
+        if isinstance(req_id, bool) or (
+            req_id is not None and not isinstance(req_id, (str, int, float))
+        ):
+            return _jsonrpc_error(None, -32600, "Invalid Request: id must be a string or number")
+        method = body.get("method", "")
+        if not isinstance(method, str) or not method:
+            return _jsonrpc_error(req_id, -32600, "Invalid Request: method must be a string")
+        params = body.get("params", {})
+        if params is None:
+            params = {}
+        if not isinstance(params, dict):
+            return _jsonrpc_error(req_id, -32602, "Invalid params: params must be an object")
 
         if method == "message/send":
             return await self._handle_message_send(req_id, params,
@@ -516,17 +528,53 @@ class A2AServer:
     async def _handle_message_send(self, req_id, params: dict,
                                    caller_trusted: bool = False) -> dict:
         """Handle message/send — create or continue a task."""
-        message = params.get("message", {})
-        task_id = message.get("taskId", "")
-        context_id = message.get("contextId", params.get("contextId", ""))
+        message = params.get("message")
+        if not isinstance(message, dict):
+            return _jsonrpc_error(req_id, -32602, "Invalid params: message must be an object")
+        raw_task_id = message.get("taskId")
+        if raw_task_id is None:
+            task_id = ""
+        elif isinstance(raw_task_id, str):
+            task_id = raw_task_id
+        else:
+            return _jsonrpc_error(
+                req_id, -32602, "Invalid params: message.taskId must be a string"
+            )
+        raw_ctx = (
+            message.get("contextId")
+            if message.get("contextId") is not None
+            else params.get("contextId")
+        )
+        if raw_ctx is None:
+            context_id = ""
+        elif isinstance(raw_ctx, str):
+            context_id = raw_ctx
+        else:
+            return _jsonrpc_error(req_id, -32602, "Invalid params: contextId must be a string")
+
+        raw_parts = message.get("parts", [])
+        if not isinstance(raw_parts, list):
+            return _jsonrpc_error(
+                req_id, -32602, "Invalid params: message.parts must be a list"
+            )
 
         # Extract text from message parts
         text = ""
-        for part in message.get("parts", []):
+        for part in raw_parts:
             if isinstance(part, str):
                 text += part
-            elif isinstance(part, dict) and _part_kind(part) == "text":
-                text += part.get("text", "")
+            elif isinstance(part, dict):
+                if _part_kind(part) == "text":
+                    part_text = part.get("text", "")
+                    if part_text is not None and not isinstance(part_text, str):
+                        return _jsonrpc_error(
+                            req_id, -32602, "Invalid params: part.text must be a string"
+                        )
+                    text += part_text or ""
+            else:
+                return _jsonrpc_error(
+                    req_id, -32602, "Invalid params: each part must be a string or object"
+                )
 
         if not text:
             return _jsonrpc_error(req_id, -32602, "No text content in message")
@@ -570,7 +618,13 @@ class A2AServer:
             for hist_msg in task.history[:-1]:  # Exclude the message we just added
                 role = hist_msg.get("role", "user")
                 parts = hist_msg.get("parts", [])
-                content = " ".join(p.get("text", "") for p in parts if _part_kind(p) == "text")
+                content = " ".join(
+                    p if isinstance(p, str) else p.get("text", "")
+                    for p in parts
+                    if isinstance(p, str)
+                    or (isinstance(p, dict) and _part_kind(p) == "text"
+                        and isinstance(p.get("text", ""), str))
+                )
                 if content:
                     history.append({
                         "role": "user" if role == "user" else "assistant",
@@ -613,18 +667,22 @@ class A2AServer:
             return _jsonrpc_success(req_id, _send_result(task))
 
     def _handle_tasks_get(self, req_id, params: dict) -> dict:
-        task_id = params.get("id", params.get("taskId", ""))
-        task = self._tasks.get_task(task_id)
+        raw_id = params.get("id") if params.get("id") is not None else params.get("taskId", "")
+        if not isinstance(raw_id, str) or not raw_id:
+            return _jsonrpc_error(req_id, -32602, "Invalid params: task id must be a string")
+        task = self._tasks.get_task(raw_id)
         if not task:
-            return _jsonrpc_error(req_id, -32602, f"Task not found: {task_id}")
+            return _jsonrpc_error(req_id, -32602, f"Task not found: {raw_id}")
         return _jsonrpc_success(req_id, {"task": task.to_dict()})
 
     def _handle_tasks_cancel(self, req_id, params: dict) -> dict:
-        task_id = params.get("id", params.get("taskId", ""))
-        ok = self._tasks.cancel_task(task_id)
+        raw_id = params.get("id") if params.get("id") is not None else params.get("taskId", "")
+        if not isinstance(raw_id, str) or not raw_id:
+            return _jsonrpc_error(req_id, -32602, "Invalid params: task id must be a string")
+        ok = self._tasks.cancel_task(raw_id)
         if not ok:
-            return _jsonrpc_error(req_id, -32602, f"Cannot cancel task: {task_id}")
-        task = self._tasks.get_task(task_id)
+            return _jsonrpc_error(req_id, -32602, f"Cannot cancel task: {raw_id}")
+        task = self._tasks.get_task(raw_id)
         return _jsonrpc_success(req_id, {"task": task.to_dict() if task else {}})
 
     async def _handle_skills_invoke(
@@ -657,7 +715,10 @@ class A2AServer:
             logger.warning("A2A skills/invoke: rejecting untrusted caller")
             return _jsonrpc_error(req_id, -32600, "Untrusted caller — skills/invoke denied")
 
-        skill_name = params.get("skill", "").strip()
+        raw_skill = params.get("skill")
+        if not isinstance(raw_skill, str) or not raw_skill.strip():
+            return _jsonrpc_error(req_id, -32602, "skill name must be a non-empty string")
+        skill_name = raw_skill.strip()
         args = params.get("args", {})
 
         if not skill_name:

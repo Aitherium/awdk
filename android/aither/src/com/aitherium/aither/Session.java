@@ -49,9 +49,51 @@ final class Session {
         return false;
     }
 
+    /**
+     * Pure cookie selection across API / app / apex origins: prefers the first cookie string
+     * that actually carries {@link #COOKIE}, falling back to the first non-empty jar so host-only
+     * cookies on app.aitherium.com never starve api.aitherium.com notification or heartbeat calls.
+     */
+    static String selectAuthCookie(String primary, String fallback, String apex) {
+        String[] candidates = {primary, fallback, apex};
+        for (String c : candidates) {
+            if (hasSession(c)) return c.trim();
+        }
+        for (String c : candidates) {
+            if (c != null && !c.trim().isEmpty()) return c.trim();
+        }
+        return "";
+    }
+
+    /** Session cookies for api.aitherium.com calls (HeartbeatJob, Notices, FamilyNotices). */
+    static String cookiesForApi() {
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            return selectAuthCookie(
+                    cm.getCookie(HeartbeatJob.API),
+                    cm.getCookie(AppTabs.ORIGIN),
+                    cm.getCookie("https://aitherium.com"));
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /** Session cookies for app.aitherium.com calls (Session, FairyOverlayService, UprizeActivity). */
+    static String cookiesForOrigin() {
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            return selectAuthCookie(
+                    cm.getCookie(AppTabs.ORIGIN),
+                    cm.getCookie(HeartbeatJob.API),
+                    cm.getCookie("https://aitherium.com"));
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     /** Ask the server, with the WebView's cookies. Blocking: call off the main thread. */
     static State check() {
-        String cookies = CookieManager.getInstance().getCookie(AppTabs.ORIGIN);
+        String cookies = cookiesForOrigin();
         int code = -1;
         if (hasSession(cookies)) {
             try {

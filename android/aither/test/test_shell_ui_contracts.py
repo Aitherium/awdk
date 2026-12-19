@@ -55,6 +55,7 @@ def test_dark_bars_and_edge_fit_across_all_native_activities():
     for activity in (
         "SettingsActivity.java",
         "MeshActivity.java",
+        "UprizeActivity.java",
         "LinkActivity.java",
         "DescribeActivity.java",
         "NearbyDevicesActivity.java",
@@ -116,3 +117,74 @@ def test_ui_wear_shared_stays_pure_and_branding():
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
         assert not re.search(forbidden_brand, text, re.IGNORECASE), str(path)
+
+
+def test_uprize_native_mode_has_zero_webview_and_radial_touch_guard():
+    """Native Android UprizeOS mode: pure Android Views/Canvas, zero WebView to
+    uprize.aitherium.com, touch-first concentric radial menu with requestDisallowInterceptTouchEvent,
+    zero TextToSpeech/createSpeechRecognizer/RECORD_AUDIO, and zero 'aither-mini' naming."""
+    manifest = (APP / "AndroidManifest.xml").read_text(encoding="utf-8")
+    assert 'android:name=".UprizeActivity"' in manifest
+    uprize_block = manifest.split('android:name=".UprizeActivity"', 1)[1].split("</activity>", 1)[0]
+    assert 'android:scheme="aither" android:host="radial"' in uprize_block
+    assert 'android:scheme="aither" android:host="uprize"' in uprize_block
+    assert 'android:scheme="https" android:host="uprize.aitherium.com"' in uprize_block
+
+    uprize = _read("UprizeActivity.java")
+    radial = _read("UprizeRadialView.java")
+    launcher = _read("UprizeLauncher.java")
+
+    assert 'SKIN_AITHEROS = "aitheros"' in launcher
+    assert 'SKIN_UPRIZEOS = "uprizeos"' in launcher
+    assert 'SKIN_GARGBOT = "gargbot"' in launcher
+
+    for src_text in (uprize, radial, launcher):
+        assert "android.webkit" not in src_text
+        assert "WebView" not in src_text
+        assert "TextToSpeech" not in src_text
+        assert "createSpeechRecognizer" not in src_text
+        assert "RECORD_AUDIO" not in src_text
+        assert "aither-mini" not in src_text.lower()
+
+    assert "requestDisallowInterceptTouchEvent(true)" in radial
+    assert "UprizeLauncher.hitTest(" in radial
+    assert "AssistActivity.requestVoiceStart()" in uprize
+    assert "UprizeLauncher.isUprizeUri(" in _read("MainActivity.java")
+    assert "UprizeActivity.class" in _read("SettingsActivity.java")
+    assert "UprizeActivity.class" in _read("FairyOverlayService.java")
+
+
+def test_mesh_and_notification_health_hardening():
+    """Verify Android mesh reconnect & agent notification delivery fixes across HeartbeatJob,
+    DutyService, HolderService, FamilyNotices, Notices, Session, BootReceiver, and MainActivity."""
+    heartbeat = _read("HeartbeatJob.java")
+    assert "if (!DutyService.isAlive()) Notices.poll(ctx, 0);" in heartbeat
+    assert "Session.cookiesForApi()" in heartbeat
+
+    duty = _read("DutyService.java")
+    assert "static boolean isAlive()" in duty
+    assert "static void wakeNow()" in duty
+    assert "registerNetworkCallback(" in duty
+
+    holder = _read("HolderService.java")
+    assert "public void onAvailable(Network n)" in holder
+    assert 'js("kvStop(); kvStart();");' in holder
+
+    family = _read("FamilyNotices.java")
+    assert "android.os.Build.VERSION.SDK_INT < 33" in family
+    assert "Session.cookiesForApi()" in family
+
+    notices = _read("Notices.java")
+    assert "Session.cookiesForApi()" in notices
+
+    session = _read("Session.java")
+    assert "static String selectAuthCookie(" in session
+    assert "static String cookiesForApi()" in session
+    assert "static String cookiesForOrigin()" in session
+
+    boot = _read("BootReceiver.java")
+    assert "catch (RuntimeException ignored)" in boot
+
+    main = _read("MainActivity.java")
+    assert "if (cfg.approvalsOnDuty()) DutyService.sync(this);" in main
+

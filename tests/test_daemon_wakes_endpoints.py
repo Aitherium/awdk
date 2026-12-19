@@ -140,13 +140,27 @@ class TestWakesList:
         assert ns["last_reason"] == "exit 1"
 
     def test_absent_home_is_200_not_installed(self, client, tmp_path, monkeypatch):
+        from adk import wakes as wakes_mod
+        monkeypatch.setattr(wakes_mod, "resolve_bin", lambda: None)
         monkeypatch.setenv("AWRISE_HOME", str(tmp_path / "nowhere"))
         resp = client.get("/wakes")
         assert resp.status_code == 200
         data = resp.json()
         assert data["installed"] is False
+        assert data["jobs_initialized"] is False
         assert data["wakes"] == [] and data["schema"] is None
         assert data["last_tick_at"] is None and data["clock_stale"] is False
+
+    def test_installed_binary_without_jobs_is_200_installed(self, client, tmp_path, monkeypatch):
+        from adk import wakes as wakes_mod
+        monkeypatch.setattr(wakes_mod, "resolve_bin", lambda: "/usr/bin/awrise")
+        monkeypatch.setenv("AWRISE_HOME", str(tmp_path / "nowhere"))
+        resp = client.get("/wakes")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["installed"] is True
+        assert data["jobs_initialized"] is False
+        assert data["wakes"] == []
 
     def test_malformed_jobs_json_is_200_with_error(self, client, home):
         (home / "jobs.json").write_text("{oops", encoding="utf-8")
@@ -252,6 +266,8 @@ class TestWakesCount:
         assert data["count"] == 3 and data["failing"] == 1
 
     def test_count_absent(self, client, tmp_path, monkeypatch):
+        from adk import wakes as wakes_mod
+        monkeypatch.setattr(wakes_mod, "resolve_bin", lambda: None)
         monkeypatch.setenv("AWRISE_HOME", str(tmp_path / "nowhere"))
         data = client.get("/wakes/count").json()
         assert data == {"count": 0, "failing": 0, "disabled": 0, "running": 0,
@@ -304,9 +320,11 @@ class TestWakesGet:
         assert job["recent"][0]["exit_code"] == 1
 
     def test_404_vs_503(self, client, home, tmp_path, monkeypatch):
+        from adk import wakes as wakes_mod
         resp = client.get("/wakes/nope")
         assert resp.status_code == 404
         assert resp.json()["detail"] == "no such wake: nope"
+        monkeypatch.setattr(wakes_mod, "resolve_bin", lambda: None)
         monkeypatch.setenv("AWRISE_HOME", str(tmp_path / "nowhere"))
         resp = client.get("/wakes/nightly-sync")
         assert resp.status_code == 503
@@ -393,6 +411,8 @@ class TestWakesMutate:
         assert spawned(fake["capture"]) == []
 
     def test_not_installed_503_on_mutation(self, client, tmp_path, fake, monkeypatch):
+        from adk import wakes as wakes_mod
+        monkeypatch.setattr(wakes_mod, "resolve_bin", lambda: None)
         monkeypatch.setenv("AWRISE_HOME", str(tmp_path / "nowhere"))
         resp = client.post("/wakes/nightly-sync/disable")
         assert resp.status_code == 503
@@ -738,9 +758,11 @@ class TestWakeCardRecipeDoor:
 
     def test_awrise_absent_is_503_not_a_silent_answer(
             self, client, home, fake, tmp_path, monkeypatch):
+        from adk import wakes as wakes_mod
         self._store(tmp_path, monkeypatch)
         raised = self._raise(client, "nightly-sync", ts="2026-09-18T07:30:00+00:00")
         assert raised.status_code == 200, raised.text
+        monkeypatch.setattr(wakes_mod, "resolve_bin", lambda: None)
         monkeypatch.setenv("AWRISE_HOME", str(tmp_path / "nowhere"))
         resp = client.post(f"/decisions/{raised.json()['id']}/answer",
                            json={"choice": "run_now"})

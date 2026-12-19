@@ -239,9 +239,18 @@ async def _hold(harness_url: str) -> bool:
             await link.send_hello()
     log.info("autolink: enrolled as %s (%s); holding the link", node_id, instance_id)
     last: Optional[str] = None
+    last_rc_url = rc_url(instance_id)
     while not _STOP_EVENT.is_set():
         await asyncio.sleep(30)
         link = active_node_link()
+        if link is not None and getattr(link, "_tunnel_fallback", False):
+            cur_rc_url = str(getattr(link, "rc_url", "") or "").strip()
+            if cur_rc_url and cur_rc_url != last_rc_url:
+                cur_state = load_rc_state()
+                if cur_state:
+                    cur_state["rc_url"] = cur_rc_url
+                    save_rc_state(cur_state)
+                last_rc_url = cur_rc_url
         now = link.reach_kind() if link is not None else "none"
         if now != last:
             log.info("autolink: reach %s", now)

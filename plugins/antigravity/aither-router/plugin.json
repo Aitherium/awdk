@@ -1,0 +1,21 @@
+{
+  "name": "aither-router",
+  "displayName": "awrouter",
+  "version": "1.0.0",
+  "description": "First-party Antigravity plugin for awrouter (AitherMicroScheduler :8150) — auto-detects $0 self-hosted vs hosted metered mode, lists live models and Fusion presets, manages tenant/workspace routing policies, inspects usage telemetry, and runs live fleet health diagnostics.",
+  "author": {
+    "name": "Aitherium",
+    "url": "https://aitherium.com"
+  },
+  "homepage": "https://github.com/Aitherium/awdk",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Aitherium/awdk"
+  },
+  "suggestedPrompts": [
+    "Check awrouter mode ($0 self-hosted vs hosted) and run router_doctor across the GPU fleet",
+    "List available awrouter models and Fusion presets",
+    "Inspect or update the Fusion routing policy and 24h usage telemetry"
+  ],
+  "logo": "assets/logo.svg"
+}

@@ -81,7 +81,7 @@ final class MeshRemote {
         if (validNode(s)) return s;
         if ("spark".equals(s) || "dgx".equals(s)) return "dgx-spark";
         if ("5090".equals(s) || "desktop".equals(s)) return "pc";
-        if ("5070".equals(s) || "rtx5070".equals(s) || "rtx5070-awnix0".equals(s)) return "awnix0";
+        if ("5070".equals(s) || "rtx5070".equals(s) || "rtx5070-awnix0".equals(s) || "laptop".equals(s)) return "awnix0";
         return fallback;
     }
 
@@ -195,7 +195,8 @@ final class MeshRemote {
 
     private static final Pattern SPARK_RE = Pattern.compile("\\b(dgx|spark|dgx[- ]spark)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern PC_RE = Pattern.compile("\\b(my pc|the pc|5090|desktop|workstation|windows pc)\\b", Pattern.CASE_INSENSITIVE);
-    private static final Pattern AWNIX0_RE = Pattern.compile("\\b(awnix0|awnix zero|5070|rtx[- ]?5070)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern AWNIX0_RE = Pattern.compile("\\b(awnix0|awnix zero|5070|rtx[- ]?5070|laptop)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PHONE_RE = Pattern.compile("\\b(my phone|the phone|on phone|this phone)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern OPTI_RE = Pattern.compile("\\b(optiplex|opti)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern MESH_Q_RE = Pattern.compile(
             "\\b(aither ?mesh|mesh status|mesh nodes|which nodes|what'?s running on|posture|heavy[- ]?moe|fleet[- ]?multi|creator mode|quiet mode)\\b",
@@ -226,6 +227,7 @@ final class MeshRemote {
         if (SPARK_RE.matcher(t).find()) node = "dgx-spark";
         else if (PC_RE.matcher(t).find()) node = "pc";
         else if (AWNIX0_RE.matcher(t).find()) node = "awnix0";
+        else if (PHONE_RE.matcher(t).find()) node = "phone";
         else if (OPTI_RE.matcher(t).find()) node = "optiplex";
 
         String posture = "";

@@ -24,7 +24,7 @@ from typing import Optional
 
 import click
 
-from adk.shell.config import save_default_config, load_config, AitherConfig
+from adk.shell.config import save_default_config, load_config, apply_gateway_override, AitherConfig
 from adk.shell.repl import run_repl
 from adk.shell.commands import execute_command, CommandError
 from adk.shell.genesis_client import GenesisClient, GenesisError
@@ -81,6 +81,8 @@ class _QueryFallbackGroup(click.Group):
 @click.option("--max-tokens", type=int, help="Maximum tokens in response")
 @click.option("--temperature", type=click.FloatRange(0.0, 2.0), help="Sampling temperature")
 @click.option("--session", help="Session ID (resume a previous session)")
+@click.option("--gateway", default=None, help="Explicit gateway/Genesis URL (overrides shell.yaml offline/local defaults)")
+@click.option("--inference-mode", "inference_mode", type=click.Choice(["auto", "genesis", "raw"]), default=None, help="Inference routing mode")
 @click.option("--verbose", is_flag=True, help="Verbose logging")
 @click.option("--init", is_flag=True, help="Initialize shell config")
 @click.option("--config", is_flag=True, help="Show configuration")
@@ -100,6 +102,8 @@ def cli(
     max_tokens,
     temperature,
     session,
+    gateway,
+    inference_mode,
     verbose,
     init,
     config,
@@ -143,6 +147,10 @@ def cli(
     if session:
         aither_config.session_id = session
         aither_config.last_session_id = session
+    if inference_mode:
+        aither_config.inference_mode = inference_mode
+    if gateway:
+        apply_gateway_override(aither_config, gateway, inference_mode=inference_mode)
     if output_format == "json":
         aither_config.rich_output = False
         aither_config.stream = False
@@ -419,7 +427,14 @@ class _DeviceCodeExpiredError(RuntimeError):
     """The device code is no longer valid (expired or unknown to the server)."""
 
 
-def _device_flow_login(identity_url: str, client_name: str = "AitherShell") -> dict:
+def _device_flow_login(
+    identity_url: str,
+    client_name: str = "AitherShell",
+    *,
+    expected_tenant: str = "",
+    workspace: str = "",
+    scopes: str = "whoami chat packs:read",
+) -> dict:
     """Run RFC 8628 device code flow. Returns token response dict or raises.
 
     The pending device code is cached to ``~/.aither/device_pending.json`` so
@@ -480,12 +495,12 @@ def _device_flow_login(identity_url: str, client_name: str = "AitherShell") -> d
             with urllib.request.urlopen(poll_req, timeout=10) as resp:
                 return json.loads(resp.read())
         except urllib.error.HTTPError as exc:
-            if exc.code == 400:
+            if exc.code in (400, 403):
                 try:
                     detail = json.loads(exc.read()).get("detail", "")
                 except Exception:
                     detail = ""
-                if detail in ("expired_token", "invalid_device_code"):
+                if detail in ("expired_token", "invalid_device_code", "access_denied", "tenant_mismatch"):
                     raise _DeviceCodeExpiredError(detail) from exc
             return {"status": "authorization_pending"}
         except (urllib.error.URLError, OSError):
@@ -522,7 +537,15 @@ def _device_flow_login(identity_url: str, client_name: str = "AitherShell") -> d
         _clear_pending()
 
     # ── Step 1: Request a fresh device code ────────────────────────────────
-    req_data = json.dumps({"client_name": client_name, "scopes": "full"}).encode()
+    req_payload: dict = {
+        "client_name": client_name,
+        "scopes": (scopes or "whoami chat packs:read").strip(),
+    }
+    if expected_tenant:
+        req_payload["expected_tenant"] = expected_tenant.strip()
+    if workspace:
+        req_payload["workspace"] = workspace.strip()
+    req_data = json.dumps(req_payload).encode()
     req = urllib.request.Request(
         f"{base}/auth/device/code",
         data=req_data,
@@ -564,6 +587,12 @@ def _device_flow_login(identity_url: str, client_name: str = "AitherShell") -> d
     except _DeviceCodeExpiredError as exc:
         _clear_pending()
         click.echo()
+        if str(exc) == "access_denied":
+            raise RuntimeError("Device sign-in was denied in the browser.") from exc
+        if str(exc) == "tenant_mismatch":
+            raise RuntimeError(
+                f"Tenant mismatch: approved account does not match requested tenant '{expected_tenant}'."
+            ) from exc
         if str(exc) == "invalid_device_code":
             raise RuntimeError("Invalid device code.") from exc
         raise RuntimeError("Device code expired. Run `aither login --browser` again.") from exc
@@ -588,12 +617,14 @@ def _device_flow_login(identity_url: str, client_name: str = "AitherShell") -> d
               help="Tenant slug to scope this session to")
 @click.option("--workspace", "workspace", default=None,
               help="Workspace slug to scope this session to")
+@click.option("--scope", "scope", default="whoami chat packs:read",
+              help="Space/comma-separated scopes to request (default: least-privilege 'whoami chat packs:read')")
 @click.option("--token", "explicit_token", default=None,
               help="Use an existing portal token instead of logging in")
 @click.option("--print-env", is_flag=True,
               help="Print shell export statements for AITHER_* scope vars")
 @click.option("--json", "output_json", is_flag=True, help="Output result as JSON")
-def login(portal_url, browser, email, password, tenant, workspace, explicit_token,
+def login(portal_url, browser, email, password, tenant, workspace, scope, explicit_token,
           print_env, output_json):
     """Authenticate with the AitherOS portal and persist a session token.
 
@@ -632,10 +663,22 @@ def login(portal_url, browser, email, password, tenant, workspace, explicit_toke
     # ── Device flow (--browser) ──────────────────────────────────
     if not token and browser:
         try:
-            token_result = _device_flow_login(portal_url)
+            token_result = _device_flow_login(
+                portal_url,
+                expected_tenant=tenant or "",
+                workspace=workspace or "",
+                scopes=scope or "whoami chat packs:read",
+            )
             token = token_result.get("access_token", "")
             user = token_result.get("user", {})
             if isinstance(user, dict):
+                if tenant:
+                    from adk.credentials import tenant_matches
+                    if not tenant_matches(tenant, user.get("tenant_id", ""), user.get("tenant_slug", "")):
+                        raise RuntimeError(
+                            f"Tenant mismatch: requested '{tenant}' but approved account belongs to "
+                            f"'{user.get('tenant_id') or user.get('tenant_slug') or 'unknown'}'. Token NOT saved."
+                        )
                 if not tenant:
                     tenant = user.get("tenant_id") or user.get("tenant_slug")
                 if not workspace:
@@ -4158,6 +4201,24 @@ def entry():
         gate_startup(product="shell")
     except Exception as _lic_exc:  # gate must never crash the shell
         logger.debug(f"license gate skipped: {_lic_exc}")
+
+    # Zero-config awsh (:8362) session daemon + local inference auto-wiring
+    try:
+        from adk.default_stack import (
+            _AWSH_FAST_READONLY_FLAGS,
+            apply_zero_config_llm_env,
+            autostart_allowed,
+            ensure_awsh_daemon,
+            probe_inference_endpoints,
+        )
+
+        if not any(a in _AWSH_FAST_READONLY_FLAGS for a in sys.argv[1:]):
+            if autostart_allowed():
+                ensure_awsh_daemon(dry_run=False, status_only=False)
+            inf_rows = probe_inference_endpoints()
+            apply_zero_config_llm_env(next((r for r in inf_rows if r.get("live")), None))
+    except Exception as _boot_exc:  # zero-config bootstrap must never crash the shell
+        logger.debug(f"awsh zero-config bootstrap skipped: {_boot_exc}")
 
     try:
         cli()

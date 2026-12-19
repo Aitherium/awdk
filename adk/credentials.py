@@ -64,6 +64,70 @@ REFRESH_PATH = "/auth/refresh"
 Refresher = Callable[[str, str, float], Tuple[int, Dict[str, Any]]]
 
 
+class TenantMismatchError(RuntimeError):
+    """Raised when stored credentials do not belong to the requested tenant."""
+
+
+def normalize_tenant(value: Any) -> str:
+    """Lower-cased, trimmed tenant identifier or slug."""
+    return str(value or "").strip().lower()
+
+
+def tenant_matches(expected: Any, tenant_id: Any = "", tenant_slug: Any = "") -> bool:
+    """True when ``tenant_id`` or ``tenant_slug`` matches ``expected`` (fail closed)."""
+    want = normalize_tenant(expected)
+    if not want:
+        return True
+    tid = normalize_tenant(tenant_id)
+    slug = normalize_tenant(tenant_slug)
+    candidates = {c for c in (tid, slug) if c}
+    if not candidates:
+        return False
+    if tid.startswith("tnt_"):
+        candidates.add(tid[4:])
+    if slug and not slug.startswith("tnt_"):
+        candidates.add(f"tnt_{slug}")
+    if want in candidates:
+        return True
+    if want.startswith("tnt_") and want[4:] in candidates:
+        return True
+    if not want.startswith("tnt_") and f"tnt_{want}" in candidates:
+        return True
+    return False
+
+
+def profile_tenant(profile: Dict[str, Any]) -> Tuple[str, str]:
+    """Extract ``(tenant_id, tenant_slug)`` from a stored profile."""
+    if not isinstance(profile, dict):
+        return "", ""
+    user = profile.get("user") if isinstance(profile.get("user"), dict) else {}
+    tid = str(profile.get("tenant_id") or user.get("tenant_id") or "").strip()
+    slug = str(profile.get("tenant_slug") or user.get("tenant_slug") or "").strip()
+    return tid, slug
+
+
+def profile_matches_tenant(profile: Dict[str, Any], expected_tenant: str) -> bool:
+    """Fail-closed check: does ``profile`` belong to ``expected_tenant``?"""
+    want = normalize_tenant(expected_tenant)
+    if not want:
+        return True
+    tid, slug = profile_tenant(profile)
+    return tenant_matches(want, tid, slug)
+
+
+def profile_key(issuer: str, tenant: str = "") -> str:
+    """Tenant-isolated profile key for ``~/.aither/auth.json``.
+
+    When a tenant is present, keys the profile as ``<host>::<tenant>`` so
+    multiple tenants sharing one IdP host (e.g. ``tnt_aitherium`` and
+    ``tnt_garg`` on ``idp.aitherium.com``) NEVER overwrite or bleed into each
+    other. When no tenant is supplied, preserves the legacy host key.
+    """
+    host = issuer_key(issuer)
+    t = normalize_tenant(tenant)
+    return f"{host}::{t}" if t else host
+
+
 # ---------------------------------------------------------------------------
 # small helpers
 # ---------------------------------------------------------------------------
@@ -164,22 +228,26 @@ def save_login(
     kind: str = "session",
     user: Optional[Dict[str, Any]] = None,
     *,
+    tenant: str = "",
+    scopes: Optional[list] = None,
     extra: Optional[Dict[str, Any]] = None,
     auth_path: Optional[Path] = None,
     bearer_path: Optional[Path] = None,
 ) -> str:
-    """Persist one sign-in. Returns the profile name it was stored under.
+    """Persist one sign-in, isolated per ``(issuer, tenant)``. Returns the profile name.
 
-    Writes the ``auth.json`` profile keyed by the issuer host and makes it the
-    active profile. When the token identifies a person (see
-    :func:`is_user_token`) the same token is also written to the session-bearer
-    file with mode 600; an API key is stored in its profile but never becomes
-    the machine's session bearer.
+    When ``tenant`` or ``user["tenant_id"]`` / ``user["tenant_slug"]`` is set,
+    the profile is keyed as ``<host>::<tenant>`` so signing in to two tenants
+    on the same IdP host never overwrites or mixes credentials.
     """
     tok = (token or "").strip()
     if not tok:
         raise ValueError("save_login needs a token")
-    name = issuer_key(issuer)
+    user_dict = dict(user or {})
+    resolved_tid = str(user_dict.get("tenant_id") or tenant or "").strip()
+    resolved_slug = str(user_dict.get("tenant_slug") or "").strip()
+    tenant_key = resolved_tid or resolved_slug
+    name = profile_key(issuer, tenant_key)
     kind = (kind or "session").lower()
     apath = auth_path or AUTH_FILE
     bpath = bearer_path or BEARER_FILE
@@ -194,13 +262,20 @@ def save_login(
         "access_token": tok,
         "issued_at": _iso(_now()),
         "expires_at": _iso(exp) if exp else "",
-        "user": dict(user or {}),
+        "tenant_id": resolved_tid,
+        "tenant_slug": resolved_slug,
+        "user": user_dict,
     })
+    if scopes is not None:
+        profile["scopes"] = list(scopes)
+    if user_dict.get("account_tier"):
+        profile["account_tier"] = str(user_dict["account_tier"])
 
     store = _load_store(apath) or {"version": AUTH_VERSION, "profiles": {}}
     store["version"] = AUTH_VERSION
     store["profiles"][name] = profile
     store["active_profile"] = name
+    store["active_tenant_id"] = resolved_tid or resolved_slug
     _write_private(apath, json.dumps(store, indent=2, default=str))
 
     if is_user_token(tok, kind):
@@ -222,8 +297,51 @@ def clear_active_profile(*, auth_path: Optional[Path] = None) -> bool:
     if not store or not store.get("active_profile"):
         return False
     store["active_profile"] = ""
+    store["active_tenant_id"] = ""
     _write_private(apath, json.dumps(store, indent=2, default=str))
     return True
+
+
+def list_tenant_profiles(*, auth_path: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
+    """Return non-local profiles from ``~/.aither/auth.json`` keyed by profile name."""
+    store = _load_store(auth_path or AUTH_FILE)
+    profiles = store.get("profiles", {}) if store else {}
+    return {k: v for k, v in profiles.items() if k != LOCAL_PROFILE and isinstance(v, dict)}
+
+
+def select_tenant_profile(
+    tenant: str,
+    *,
+    auth_path: Optional[Path] = None,
+    bearer_path: Optional[Path] = None,
+) -> Optional[str]:
+    """Activate the stored profile matching ``tenant``, or return None (never cross-fallback)."""
+    want = normalize_tenant(tenant)
+    if not want:
+        return None
+    apath = auth_path or AUTH_FILE
+    bpath = bearer_path or BEARER_FILE
+    store = _load_store(apath)
+    if not store:
+        return None
+    profiles = store.get("profiles", {})
+    matches = [
+        name for name, prof in profiles.items()
+        if name != LOCAL_PROFILE and isinstance(prof, dict) and profile_matches_tenant(prof, want)
+    ]
+    if not matches:
+        return None
+    matches.sort(key=lambda n: _iso(_parse_time((profiles[n] or {}).get("issued_at"))), reverse=True)
+    chosen = matches[0]
+    prof = profiles[chosen]
+    tid, slug = profile_tenant(prof)
+    store["active_profile"] = chosen
+    store["active_tenant_id"] = tid or slug
+    _write_private(apath, json.dumps(store, indent=2, default=str))
+    tok = str(prof.get("access_token") or "").strip()
+    if is_user_token(tok, str(prof.get("kind") or "")):
+        _write_private(bpath, tok)
+    return chosen
 
 
 # ---------------------------------------------------------------------------
@@ -296,17 +414,20 @@ def _refresh(
             new_exp = ""
     keep = {k: v for k, v in profile.items()
             if k not in ("access_token", "expires_at", "issued_at")}
-    save_login(
+    tid, _slug = profile_tenant(profile)
+    saved_name = save_login(
         issuer,
         new_token,
         new_exp or profile.get("expires_at", ""),
         str(profile.get("kind") or "session"),
         profile.get("user") if isinstance(profile.get("user"), dict) else {},
+        tenant=tid,
+        scopes=profile.get("scopes") if isinstance(profile.get("scopes"), list) else None,
         extra=keep,
         auth_path=auth_path,
         bearer_path=bearer_path,
     )
-    return _load_store(auth_path).get("profiles", {}).get(issuer_key(issuer))
+    return _load_store(auth_path).get("profiles", {}).get(saved_name)
 
 
 def user_bearer(
@@ -316,13 +437,23 @@ def user_bearer(
     refresher: Optional[Refresher] = None,
     refresh: bool = True,
     timeout: float = 10.0,
+    tenant: str = "",
+    strict_tenant: bool = False,
 ) -> str:
-    """The person's bearer on this machine, or "" when signed out.
+    """The person's bearer on this machine, strictly tenant-isolated.
 
-    Order: the active auth.json profile, then any other issuer profile (the
-    most recently issued first), then the session-bearer file. Only user tokens
-    that have not expired qualify. A token past half-life is extended at its
-    issuer first; if that fails the still-valid token is returned.
+    Security invariants (fail closed):
+      1. When ``tenant`` (or ``AITHER_TENANT_ID`` / ``AITHER_TENANT``) is set,
+         ONLY profiles matching that exact tenant qualify — NEVER falls back to
+         a profile for another tenant or to unscoped ``session-bearer``.
+         When ``strict_tenant=True`` and no matching profile exists, raises
+         :class:`TenantMismatchError`.
+      2. When no explicit tenant is requested and an explicit non-local
+         ``active_profile`` is configured, never silently falls back to a
+         DIFFERENT tenant's profile if the active profile is expired/invalid.
+      3. When ``active_profile`` is unset or ``"local"`` and profiles span
+         MULTIPLE distinct tenants, refuses to guess which tenant you meant
+         (returns ``""``) instead of silently bleeding across tenants.
     """
     apath = auth_path or AUTH_FILE
     bpath = bearer_path or BEARER_FILE
@@ -330,13 +461,38 @@ def user_bearer(
     store = _load_store(apath)
     profiles: Dict[str, Any] = store.get("profiles", {}) if store else {}
     active = str(store.get("active_profile") or "") if store else ""
+    expected_tenant = normalize_tenant(
+        tenant or os.environ.get("AITHER_TENANT_ID") or os.environ.get("AITHER_TENANT") or ""
+    )
 
     ordered = []
-    if active in profiles:
-        ordered.append(active)
-    others = [n for n in profiles if n != active and n != LOCAL_PROFILE]
-    others.sort(key=lambda n: _iso(_parse_time((profiles[n] or {}).get("issued_at"))), reverse=True)
-    ordered.extend(others)
+    if expected_tenant:
+        # Strict tenant filter: consider active first ONLY if it matches, then
+        # other profiles matching the SAME expected_tenant. Never cross tenants.
+        if active in profiles and profile_matches_tenant(profiles[active], expected_tenant):
+            ordered.append(active)
+        same_tenant = [
+            n for n in profiles
+            if n != active and n != LOCAL_PROFILE and profile_matches_tenant(profiles[n], expected_tenant)
+        ]
+        same_tenant.sort(key=lambda n: _iso(_parse_time((profiles[n] or {}).get("issued_at"))), reverse=True)
+        ordered.extend(same_tenant)
+    else:
+        if active in profiles and active != LOCAL_PROFILE:
+            ordered.append(active)
+        else:
+            others = [n for n in profiles if n != active and n != LOCAL_PROFILE]
+            distinct_tenants = {
+                normalize_tenant(profile_tenant(profiles[n])[0] or profile_tenant(profiles[n])[1])
+                for n in others
+                if isinstance(profiles.get(n), dict)
+            }
+            distinct_tenants.discard("")
+            # Ambiguous multi-tenant store with no active tenant selected: fail closed!
+            if len(distinct_tenants) > 1:
+                return ""
+            others.sort(key=lambda n: _iso(_parse_time((profiles[n] or {}).get("issued_at"))), reverse=True)
+            ordered.extend(others)
 
     for name in ordered:
         profile = profiles.get(name) or {}
@@ -348,6 +504,20 @@ def user_bearer(
             if renewed and _usable(renewed, _now()):
                 return str(renewed["access_token"]).strip()
         return str(profile["access_token"]).strip()
+
+    # Never fall back to unscoped session-bearer when a specific tenant was requested
+    # or when an explicit active profile was already judged unusable.
+    if expected_tenant:
+        if strict_tenant:
+            active_tid = normalize_tenant(store.get("active_tenant_id") or "") if store else ""
+            raise TenantMismatchError(
+                f"No valid session for tenant '{expected_tenant}'"
+                + (f" (active tenant is '{active_tid}')" if active_tid else "")
+                + f". Run: adk login --tenant {expected_tenant}"
+            )
+        return ""
+    if active and active != LOCAL_PROFILE and active in profiles:
+        return ""
 
     try:
         tok = bpath.read_text(encoding="utf-8").strip()

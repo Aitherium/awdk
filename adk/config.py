@@ -78,21 +78,39 @@ _CONFIG_PATH_YAML = Path.home() / ".aither" / "config.yaml"
 _CONFIG_PATH = _CONFIG_PATH_YAML if _CONFIG_PATH_YAML.exists() else _CONFIG_PATH_JSON
 
 
-def _active_profile_creds() -> dict[str, Any]:
-    """Surface the active login token from ``~/.aither/auth.json``.
+def _active_profile_creds(expected_tenant: str = "") -> dict[str, Any]:
+    """Surface the active login token from ``~/.aither/auth.json``, tenant-isolated.
 
-    ``adk login`` mirrors the session into auth.json (a profiles store shared
-    with the TypeScript shell), but the legacy config.json may not carry the
-    token — so ``whoami``/``up``/``enroll`` could report "not logged in" while a
-    perfectly valid session exists. This reads the active profile so those paths
-    see the session regardless of which store holds it. Fail-soft: any problem
-    returns ``{}`` (treated as logged-out), never raises.
+    Fail closed: when ``expected_tenant`` (or ``AITHER_TENANT_ID`` /
+    ``AITHER_TENANT``) is set, refuses to return credentials from a profile
+    belonging to a different tenant.
     """
     try:
         auth = json.loads((Path.home() / ".aither" / "auth.json").read_text(encoding="utf-8"))
     except Exception:
         return {}
-    prof = (auth.get("profiles") or {}).get(auth.get("active_profile") or "") or {}
+    profiles = auth.get("profiles") or {}
+    active_name = auth.get("active_profile") or ""
+    want_tenant = (
+        expected_tenant or os.environ.get("AITHER_TENANT_ID") or os.environ.get("AITHER_TENANT") or ""
+    ).strip()
+
+    prof = profiles.get(active_name) or {}
+    if want_tenant:
+        try:
+            from adk.credentials import profile_matches_tenant
+        except Exception:
+            profile_matches_tenant = None
+        if profile_matches_tenant is not None:
+            if not (prof and profile_matches_tenant(prof, want_tenant)):
+                matched = next(
+                    (
+                        p for name, p in profiles.items()
+                        if name != "local" and isinstance(p, dict) and profile_matches_tenant(p, want_tenant)
+                    ),
+                    None,
+                )
+                prof = matched or {}
     token = prof.get("access_token") or ""
     if not token:
         return {}
@@ -101,9 +119,13 @@ def _active_profile_creds() -> dict[str, Any]:
     for src, dst in (("endpoint", "endpoint"), ("genesis_url", "genesis_url")):
         if prof.get(src):
             out[dst] = prof[src]
-    for key in ("tenant_id", "tenant_slug", "username"):
+    for key in ("tenant_id", "tenant_slug", "username", "email", "account_tier", "account_tier_label"):
         if user.get(key):
             out[key] = user[key]
+        elif prof.get(key):
+            out[key] = prof[key]
+    if prof.get("scopes"):
+        out["scopes"] = prof["scopes"]
     return out
 
 
@@ -137,10 +159,11 @@ def load_saved_config(config_path: Path | None = None) -> dict[str, Any]:
             except Exception:
                 logger.debug("Failed to read JSON config from %s", json_path)
 
-    # Backfill the login token from auth.json (default path only) so a session
-    # stored there is not invisible to whoami/up/enroll.
+    # Backfill the login token from auth.json (default path only), never across
+    # tenants when config.json or AITHER_TENANT_ID pins a specific tenant.
     if config_path is None and not (cfg.get("api_key") or cfg.get("access_token")):
-        for k, v in _active_profile_creds().items():
+        pinned_tenant = str(cfg.get("tenant_id") or cfg.get("tenant_slug") or "").strip()
+        for k, v in _active_profile_creds(expected_tenant=pinned_tenant).items():
             cfg.setdefault(k, v)
 
     # Configs written before the local model server was retired name it as a

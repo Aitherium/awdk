@@ -1,0 +1,22 @@
+{
+  "name": "aitherbench",
+  "displayName": "AitherBench — Agent & Silicon Benchmarking",
+  "version": "1.0.0",
+  "description": "Benchmark your agents and local silicon the Aitherium way: live Harbor/SWE-Atlas-QnA/Terminal-Bench job inspection, same-silicon batch=1 head-to-head comparisons, exact GGUF byte verification, and multi-vote non-refusal regrading.",
+  "author": {
+    "name": "Aitherium",
+    "url": "https://aitherium.com"
+  },
+  "homepage": "https://live.agentvs.ai",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Aitherium/awdk"
+  },
+  "suggestedPrompts": [
+    "List live AitherBench jobs and summarize pass rates and spend",
+    "Inspect trial rubrics, desk chains, and costs for the latest SWE-Atlas-QnA job",
+    "Build a same-silicon batch=1 head-to-head benchmark comparing two local endpoints",
+    "Prepare a 3-vote DeepSeek-V4-Pro regrade command to bypass OpenAI cyber_policy refusals"
+  ],
+  "logo": "assets/logo.svg"
+}

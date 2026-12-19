@@ -425,3 +425,32 @@ def test_discover_backends_via_env_and_fast_probe_and_status(tmp_path, monkeypat
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_register_parser_exposes_awrouter_and_legacy_aliases(monkeypatch):
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="awdk")
+    sub = parser.add_subparsers(dest="command")
+    router_mod.register_parser(sub)
+
+    for cmd in ("awrouter", "router", "aither-router"):
+        ns = parser.parse_args([cmd, "status", "--port", "4123", "--json"])
+        assert ns.command == cmd
+        assert ns.router_command == "status"
+        assert ns.port == 4123
+        assert ns.json is True
+
+    monkeypatch.setenv("ADK_ROUTER_BACKENDS", "legacy=http://127.0.0.1:9991/v1")
+    monkeypatch.setenv("AWROUTER_BACKENDS", "canonical=http://127.0.0.1:9992/v1")
+    entries = router_mod._parse_env_backends()
+    assert len(entries) == 1
+    assert entries[0].name == "canonical"
+    assert entries[0].base_url == "http://127.0.0.1:9992/v1"
+
+    monkeypatch.delenv("AWROUTER_BACKENDS")
+    legacy_entries = router_mod._parse_env_backends()
+    assert len(legacy_entries) == 1
+    assert legacy_entries[0].name == "legacy"
+    assert legacy_entries[0].base_url == "http://127.0.0.1:9991/v1"
+

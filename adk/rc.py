@@ -298,7 +298,16 @@ def default_harness_url() -> str:
     explicit = (os.environ.get("AITHER_HARNESS_URL") or "").strip()
     if explicit:
         return explicit.rstrip("/")
-    port = (os.environ.get("AITHER_HARNESS_PORT") or "").strip() or str(DEFAULT_HARNESS_PORT)
+    aither_port = (os.environ.get("AITHER_HARNESS_PORT") or "").strip()
+    awnix_port = (os.environ.get("AWNIX_HARNESS_PORT") or "").strip()
+    if aither_port and aither_port != str(DEFAULT_HARNESS_PORT):
+        port = aither_port
+    elif awnix_port:
+        port = awnix_port
+    elif aither_port:
+        port = aither_port
+    else:
+        port = str(DEFAULT_HARNESS_PORT)
     return f"http://127.0.0.1:{port}"
 
 
@@ -991,6 +1000,9 @@ def cmd_rc(args) -> int:
         return cmd_rc_status(args)
     if subcmd == "off":
         return cmd_rc_off(args)
+    if (os.environ.get("AITHER_OFFLINE") or "").strip().lower() in ("1", "true", "yes", "on"):
+        print("x Remote control disabled while AITHER_OFFLINE is set.")
+        return 2
 
     requested_name = getattr(args, "name", None)
     try:
@@ -1148,9 +1160,20 @@ def cmd_rc(args) -> int:
             return 0
         print("Holding the link. Ctrl-C to stop.")
         last = None
+        last_rc_url = url_rc
+        wait_s = 2
         try:
             while True:
-                await asyncio.sleep(15)
+                await asyncio.sleep(wait_s)
+                wait_s = 15
+                if link is not None and getattr(link, "_tunnel_fallback", False):
+                    cur_rc_url = str(getattr(link, "rc_url", "") or "").strip()
+                    if cur_rc_url and cur_rc_url != last_rc_url:
+                        cur_state = load_rc_state()
+                        if cur_state:
+                            cur_state["rc_url"] = cur_rc_url
+                            save_rc_state(cur_state)
+                        last_rc_url = cur_rc_url
                 now = link.reach_kind() if link is not None else "none"
                 if now != last:
                     # State CHANGES only. A line every 15s is noise nobody reads,
