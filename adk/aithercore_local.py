@@ -25,6 +25,169 @@ GHCR_IMAGE_CUDA = "ghcr.io/aitherium/aithercore:latest"
 GHCR_IMAGE_CPU = "ghcr.io/aitherium/aithercore:cpu"
 DEFAULT_PORT = 8000
 DEFAULT_VOLUME = "aithercore-models"
+DEFAULT_CARTRIDGE_DIR = Path.home() / ".local" / "share" / "awnix" / "models" / "aithercore"
+
+# Canonical mapping from adk packs/bundles -> signed FP16 LoRA cartridges
+PACK_TO_CARTRIDGE: Dict[str, str] = {
+    "dev-bundle": "coding",
+    "demiurge-pack": "coding",
+    "hydra-pack": "coding",
+    "claude-code-pack": "coding",
+    "code-tools": "coding",
+    "codegraph": "coding",
+    "prospector": "coding",
+    "headroom": "coding",
+    "athena-pack": "engineering",
+    "knights-pack": "engineering",
+    "infrastructure-tools": "engineering",
+    "creative-bundle": "multimedia",
+    "iris-pack": "multimedia",
+    "saga-pack": "multimedia",
+    "media-forge": "multimedia",
+    "edge-voice": "multimedia",
+    "creative-tools": "multimedia",
+    "roboflow": "multimedia",
+    "business-bundle": "business-ops",
+    "prospero-pack": "business-ops",
+    "analyst-pack": "business-ops",
+    "hera-pack": "business-ops",
+    "hermes-pack": "business-ops",
+    "lyra-wiki": "business-ops",
+    "commerce-tools": "business-ops",
+    "communication-tools": "business-ops",
+    "automation-tools": "business-ops",
+    "hearth-pack": "homeos",
+    "personal-bundle": "homeos",
+    "brain-pack": "homeos",
+    "home-automation": "homeos",
+    "core-bundle": "aitheros",
+    "awsh-pack": "aitheros",
+    "browser-pack": "aitheros",
+    "search-pack": "aitheros",
+    "mesh-bundle": "uprizeos",
+    "spatial-pack": "uprizeos",
+    "fleet-ops": "uprizeos",
+}
+
+CARTRIDGE_CATALOG: Dict[str, Dict[str, Any]] = {
+    "coding": {
+        "alias": "aithercore/coding",
+        "gguf_14b": "AitherCore-14B-Coding-LoRA.gguf",
+        "gguf_8b": "AitherCore-8B-Coding-LoRA.gguf",
+        "bundles": ["dev-bundle"],
+        "summary": "Coding, codegraph/prospector/headroom, concurrent-safe awgit, adversarial verification",
+    },
+    "engineering": {
+        "alias": "aithercore/engineering",
+        "gguf_14b": "AitherCore-14B-Engineering-LoRA.gguf",
+        "gguf_8b": "AitherCore-8B-Engineering-LoRA.gguf",
+        "bundles": ["athena-pack", "knights-pack"],
+        "summary": "Infra, AitherMesh, AitherZero, security (awwall/secretguard), GPU/quantization",
+    },
+    "multimedia": {
+        "alias": "aithercore/multimedia",
+        "gguf_14b": "AitherCore-14B-Multimedia-LoRA.gguf",
+        "gguf_8b": "AitherCore-8B-Multimedia-LoRA.gguf",
+        "bundles": ["creative-bundle"],
+        "summary": "Iris, Saga, Media-Forge, Blender Cycles OPTIX, Character Forge, awvision/awvoice/xy-charts",
+    },
+    "business-ops": {
+        "alias": "aithercore/business-ops",
+        "gguf_14b": "AitherCore-14B-BusinessOps-LoRA.gguf",
+        "gguf_8b": "AitherCore-8B-BusinessOps-LoRA.gguf",
+        "bundles": ["business-bundle"],
+        "summary": "Sovereign aither-mail, SalesCompel CRM, Decision Cards, awrise, awbrain, awdelphi",
+    },
+    "homeos": {
+        "alias": "aithercore/homeos",
+        "gguf_14b": "AitherCore-14B-HomeOS-LoRA.gguf",
+        "gguf_8b": "AitherCore-8B-HomeOS-LoRA.gguf",
+        "bundles": ["personal-bundle", "hearth-pack"],
+        "summary": "HomeOS / Hearth living seed (/api/grow cards), two-tier Brain privacy, family/local automations",
+    },
+    "aitheros": {
+        "alias": "aithercore/aitheros",
+        "gguf_14b": "AitherCore-14B-AitherOS-Universe-LoRA.gguf",
+        "gguf_8b": "AitherCore-8B-AitherOS-Universe-LoRA.gguf",
+        "bundles": ["core-bundle", "awsh-pack"],
+        "summary": "AitherOS Command Cockpit, awdive/SkyDive computer-use, AitherSearch/Nexus, A2A C2, aw* bricks",
+    },
+    "uprizeos": {
+        "alias": "aithercore/uprizeos",
+        "gguf_14b": "AitherCore-14B-UpRizeOS-LoRA.gguf",
+        "gguf_8b": "AitherCore-8B-UpRizeOS-LoRA.gguf",
+        "bundles": ["mesh-bundle", "spatial-pack"],
+        "summary": "UpRizeOS 3D BeadSpace & Globe spatial orchestration, a2a:workforce clustering, AitherMesh failover",
+    },
+}
+
+
+def cartridge_for_pack(pack_id: str) -> Optional[str]:
+    """Return the recommended AitherCore LoRA cartridge id for an adk pack/bundle."""
+    return PACK_TO_CARTRIDGE.get((pack_id or "").strip().lower())
+
+
+def list_cartridge_status(
+    *,
+    tier: str = "14b",
+    cartridge_dir: Optional[Path] = None,
+) -> List[Dict[str, Any]]:
+    """Return install/verification status for all registered AitherCore LoRA cartridges."""
+    root = cartridge_dir or DEFAULT_CARTRIDGE_DIR
+    key = "gguf_8b" if str(tier).startswith("8b") else "gguf_14b"
+    out: List[Dict[str, Any]] = []
+    for cid, meta in CARTRIDGE_CATALOG.items():
+        fname = meta[key]
+        fpath = root / fname
+        installed = fpath.is_file() and fpath.stat().st_size > 0
+        out.append({
+            "id": cid,
+            "alias": meta["alias"],
+            "file": fname,
+            "path": str(fpath),
+            "installed": installed,
+            "bytes": fpath.stat().st_size if installed else 0,
+            "bundles": meta["bundles"],
+            "summary": meta["summary"],
+        })
+    return out
+
+
+def register_mounted_cartridge(
+    cartridge_id: str,
+    *,
+    tier: str = "14b",
+    cartridge_dir: Optional[Path] = None,
+    aither_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Record a mounted cartridge in ~/.aither/aithercore-cartridges.json for awzeal/awsh."""
+    cid = (cartridge_id or "").strip().lower()
+    if cid not in CARTRIDGE_CATALOG:
+        raise ValueError(f"Unknown cartridge {cartridge_id!r}; expected one of {sorted(CARTRIDGE_CATALOG)}")
+    meta = CARTRIDGE_CATALOG[cid]
+    root = cartridge_dir or DEFAULT_CARTRIDGE_DIR
+    key = "gguf_8b" if str(tier).startswith("8b") else "gguf_14b"
+    fpath = root / meta[key]
+    aroot = aither_dir or (Path.home() / ".aither")
+    aroot.mkdir(parents=True, exist_ok=True)
+    reg_path = aroot / "aithercore-cartridges.json"
+    reg: Dict[str, Any] = {"mounted": {}}
+    if reg_path.is_file():
+        try:
+            loaded = json.loads(reg_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                reg = loaded
+        except Exception:
+            pass
+    mounted = reg.setdefault("mounted", {})
+    mounted[cid] = {
+        "alias": meta["alias"],
+        "tier": tier,
+        "path": str(fpath),
+        "installed": fpath.is_file() and fpath.stat().st_size > 0,
+    }
+    reg_path.write_text(json.dumps(reg, indent=2) + "\n", encoding="utf-8")
+    return {"registry": str(reg_path), "entry": mounted[cid]}
 
 TIERS: Dict[str, Dict[str, Any]] = {
     "3b": {
@@ -61,11 +224,20 @@ TIERS: Dict[str, Dict[str, Any]] = {
     },
     "14b": {
         "preset": "14b",
+        "alias": "aithercore-14b-spine-v2.1-mixed",
+        "gguf": "AitherCore-14B-Spine-v2.1-Hadamard-Mixed.gguf",
+        "router_gguf": "AitherCore-14B-Spine-v2.1-5Expert-MoLoRA-Router.gguf",
+        "min_vram_gib": 10.0,
+        "size_gib": 6.04,
+        "summary": "6.04 GiB · Spine v2.1 flagship (effort 96.7%, doctrine 100%, 0 unjudged, ~31.6 tok/s GPU)",
+    },
+    "14b-v1": {
+        "preset": "14b-v1",
         "alias": "aithercore-14b-mixed",
         "gguf": "AitherCore-14B-Hadamard-Mixed.gguf",
         "min_vram_gib": 10.0,
         "size_gib": 6.04,
-        "summary": "6.04 GiB · 0.6636 AitherBench flagship · ~31 tok/s GPU",
+        "summary": "6.04 GiB · Spine v1 fallback (0.6823 5E MoLoRA AitherBench · ~31 tok/s GPU)",
     },
     "14b-ptq2": {
         "preset": "14b-ptq2",
@@ -381,9 +553,48 @@ def register_aithercore_subparsers(sub: argparse._SubParsersAction) -> None:
     ch_p.add_argument("--port", type=int, default=DEFAULT_PORT)
     ch_p.add_argument("--cpu", action="store_true")
 
+    cart_p = ac_sub.add_parser("cartridge", help="List, resolve, or mount signed FP16 AitherCore LoRA cartridges")
+    cart_sub = cart_p.add_subparsers(dest="cartridge_cmd")
+    cl_p = cart_sub.add_parser("list", help="Show registered LoRA cartridges and local install status")
+    cl_p.add_argument("--tier", default="14b", choices=["14b", "8b"])
+    cl_p.add_argument("--json", action="store_true")
+    cm_p = cart_sub.add_parser("mount", help="Register a cartridge in ~/.aither/aithercore-cartridges.json for awzeal/awsh")
+    cm_p.add_argument("cartridge_id", choices=sorted(CARTRIDGE_CATALOG.keys()))
+    cm_p.add_argument("--tier", default="14b", choices=["14b", "8b"])
+    cm_p.add_argument("--json", action="store_true")
+    cf_p = cart_sub.add_parser("for-pack", help="Resolve the matching LoRA cartridge for an adk pack or bundle")
+    cf_p.add_argument("pack_id")
+
 
 def cmd_aithercore(args: argparse.Namespace) -> int:
     action = getattr(args, "aithercore_cmd", None) or "up"
+
+    if action == "cartridge":
+        sub_c = getattr(args, "cartridge_cmd", None) or "list"
+        if sub_c == "for-pack":
+            cid = cartridge_for_pack(args.pack_id)
+            if cid:
+                print(json.dumps({"pack_id": args.pack_id, "cartridge_id": cid, **CARTRIDGE_CATALOG[cid]}, indent=2))
+                return 0
+            print(f"No mapped LoRA cartridge for pack {args.pack_id!r}.")
+            return 1
+        if sub_c == "mount":
+            res_m = register_mounted_cartridge(args.cartridge_id, tier=getattr(args, "tier", "14b"))
+            if getattr(args, "json", False):
+                print(json.dumps(res_m, indent=2))
+            else:
+                e = res_m["entry"]
+                state = "INSTALLED" if e["installed"] else "PENDING_DOWNLOAD"
+                print(f"Mounted {args.cartridge_id} ({e['alias']}) [{state}] -> {e['path']}")
+            return 0
+        rows = list_cartridge_status(tier=getattr(args, "tier", "14b"))
+        if getattr(args, "json", False):
+            print(json.dumps(rows, indent=2))
+        else:
+            for r in rows:
+                st = f"INSTALLED ({r['bytes'] / (1024 * 1024):.1f} MiB)" if r["installed"] else "not installed"
+                print(f"{r['id']:14s}  {r['alias']:24s}  {st:22s}  bundles={','.join(r['bundles'])}")
+        return 0
 
     if action == "down":
         rt = detect_container_runtime()

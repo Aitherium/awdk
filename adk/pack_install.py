@@ -296,8 +296,21 @@ def install_pack_dir(src: Path | str, agents_root: Path | str | None = None, *,
         staging.write_text(text, encoding="utf-8")
         os.replace(staging, agent_yaml)
 
-    return {"agent": name, "installed_to": str(dest),
-            "created": created, "changed": changed}
+    rec_cartridge = None
+    try:
+        from adk.aithercore_local import cartridge_for_pack, register_mounted_cartridge
+
+        rec_cartridge = cartridge_for_pack(name) or cartridge_for_pack(f"{name}-pack")
+        if rec_cartridge:
+            register_mounted_cartridge(rec_cartridge)
+    except Exception:
+        pass
+
+    result: dict[str, Any] = {"agent": name, "installed_to": str(dest),
+                              "created": created, "changed": changed}
+    if rec_cartridge:
+        result["aithercore_cartridge"] = rec_cartridge
+    return result
 
 
 def install_from(src: Path | str, agents_root: Path | str | None = None, *,
