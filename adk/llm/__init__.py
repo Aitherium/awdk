@@ -910,29 +910,41 @@ class LLMRouter:
         """Try cloud API keys from Config (populated by provider_keys.json).
 
         Returns the first available cloud provider, preferring the order:
-        Anthropic → OpenAI → Moonshot. DeepSeek cloud is never auto-picked; it is
-        reachable only as an explicit backend.
+        Anthropic → OpenAI → Gemini → OpenRouter → Moonshot. DeepSeek cloud is
+        never auto-picked; it is reachable only as an explicit backend.
         """
         import os
         if self._config:
-            if self._config.anthropic_api_key:
+            if getattr(self._config, "anthropic_api_key", ""):
                 self._provider_name = "anthropic"
                 return self._create_provider("anthropic", api_key=self._config.anthropic_api_key)
-            if self._config.openai_api_key:
+            if getattr(self._config, "openai_api_key", ""):
                 self._provider_name = "openai"
                 return self._create_provider(
-                    "openai", base_url=self._config.openai_base_url,
+                    "openai", base_url=getattr(self._config, "openai_base_url", None),
                     api_key=self._config.openai_api_key,
                 )
+            if getattr(self._config, "gemini_api_key", ""):
+                self._provider_name = "gemini"
+                return self._create_provider("gemini", api_key=self._config.gemini_api_key)
+            if getattr(self._config, "openrouter_api_key", ""):
+                self._provider_name = "openrouter"
+                return self._create_provider("openrouter", api_key=self._config.openrouter_api_key)
             # DeepSeek cloud is never auto-picked (owner 2026-11-12: the account
             # answers 402); name it with --backend deepseek to use it.
-            if self._config.moonshot_api_key:
+            if getattr(self._config, "moonshot_api_key", ""):
                 self._provider_name = "moonshot"
                 return self._create_provider("moonshot", api_key=self._config.moonshot_api_key)
 
         # Fallback: env vars
-        for name, env in [("anthropic", "ANTHROPIC_API_KEY"), ("openai", "OPENAI_API_KEY"),
-                          ("moonshot", "MOONSHOT_API_KEY")]:
+        for name, env in [
+            ("anthropic", "ANTHROPIC_API_KEY"),
+            ("openai", "OPENAI_API_KEY"),
+            ("gemini", "GEMINI_API_KEY"),
+            ("gemini", "GOOGLE_API_KEY"),
+            ("openrouter", "OPENROUTER_API_KEY"),
+            ("moonshot", "MOONSHOT_API_KEY"),
+        ]:
             key = os.getenv(env, "")
             if key:
                 self._provider_name = name

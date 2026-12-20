@@ -4861,11 +4861,28 @@ def _deploy_agent_docker(project_dir: Path, agent_name: str, args) -> int:
             generated_dockerfile = True
             print(f"  📄 Generated {dockerfile}")
 
+    _forward_env_keys = (
+        "AITHER_LLM_BACKEND",
+        "AITHER_LLM_BASE_URL",
+        "AITHER_MODEL",
+        "AITHER_LOCAL_BRIDGE_URL",
+        "AITHER_GOOGLE_AI_PLAN_CLIENT_ID",
+        "AITHER_GOOGLE_AI_PLAN_CLIENT_SECRET",
+        "AITHER_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENROUTER_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "MOONSHOT_API_KEY",
+    )
     env_args: list[str] = []
-    for env_key in ("AITHER_LLM_BASE_URL", "AITHER_MODEL", "AITHER_API_KEY"):
-        val = os.environ.get(env_key, "").strip()
-        if val:
-            env_args += ["-e", f"{env_key}={val}"]
+    for env_key in _forward_env_keys:
+        if os.environ.get(env_key, "").strip():
+            # Pass key name only (-e KEY) so Docker inherits from host env without
+            # exposing secret values in --dry-run output or process argv.
+            env_args += ["-e", env_key]
 
     build_cmd = ["docker", "build", "-t", image_tag, str(project_dir)]
     run_cmd = [

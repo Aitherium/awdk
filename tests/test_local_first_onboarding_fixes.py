@@ -751,7 +751,9 @@ def test_keys_set_gemini_and_onboarding_google_ai_ultra_aliases(tmp_path: Path, 
     fake_home.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
     monkeypatch.setattr(cli, "_push_key_to_vault", lambda *_a, **_k: False)
+    monkeypatch.setenv("GEMINI_API_KEY", "")
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "")
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
 
     rc = cli.cmd_keys(argparse.Namespace(keys_command="set", provider="gemini", key="AIza-test-key"))
@@ -839,4 +841,143 @@ def test_create_app_scaffold_supports_local_cloud_and_google_oauth_env(
     agent_src = (out_dir / "agent.py").read_text(encoding="utf-8")
     ast.parse(agent_src)
     assert "Config.from_env()" in agent_src
+
+
+def test_try_cloud_apis_picks_up_gemini_and_openrouter_and_keeps_priority(monkeypatch):
+    import asyncio
+
+    from adk.config import Config
+    from adk.llm import LLMRouter
+
+    for var in (
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENROUTER_API_KEY",
+        "MOONSHOT_API_KEY",
+        "DEEPSEEK_API_KEY",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    # Gemini via Config.gemini_api_key
+    r_gem = LLMRouter(config=Config(gemini_api_key="AIza-cfg-key"))
+    prov = asyncio.run(r_gem._try_cloud_apis())
+    assert prov is not None and r_gem.provider_name == "gemini"
+
+    # Gemini via GOOGLE_API_KEY env fallback (when config is None)
+    monkeypatch.setenv("GOOGLE_API_KEY", "AIza-env-google")
+    r_goog = LLMRouter()
+    r_goog._config = None
+    prov = asyncio.run(r_goog._try_cloud_apis())
+    assert prov is not None and r_goog.provider_name == "gemini"
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
+    # OpenRouter via Config.openrouter_api_key
+    r_or = LLMRouter(config=Config(openrouter_api_key="sk-or-cfg-key"))
+    prov = asyncio.run(r_or._try_cloud_apis())
+    assert prov is not None and r_or.provider_name == "openrouter"
+
+    # OpenRouter via env fallback (when config is None)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-env-key")
+    r_or_env = LLMRouter()
+    r_or_env._config = None
+    prov = asyncio.run(r_or_env._try_cloud_apis())
+    assert prov is not None and r_or_env.provider_name == "openrouter"
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    # Anthropic -> OpenAI priority preserved over Gemini/OpenRouter
+    r_prio = LLMRouter(
+        config=Config(
+            anthropic_api_key="sk-ant-1",
+            openai_api_key="sk-oai-1",
+            gemini_api_key="AIza-1",
+            openrouter_api_key="sk-or-1",
+        )
+    )
+    asyncio.run(r_prio._try_cloud_apis())
+    assert r_prio.provider_name == "anthropic"
+
+    r_prio2 = LLMRouter(
+        config=Config(openai_api_key="sk-oai-1", gemini_api_key="AIza-1", openrouter_api_key="sk-or-1")
+    )
+    asyncio.run(r_prio2._try_cloud_apis())
+    assert r_prio2.provider_name == "openai"
+
+    # DeepSeek remains excluded from auto-selection
+    r_ds = LLMRouter(config=Config(deepseek_api_key="sk-ds-1"))
+    assert asyncio.run(r_ds._try_cloud_apis()) is None
+
+
+def test_deploy_agent_docker_forwards_env_by_name_without_leaking_secrets(
+    tmp_path: Path, capsys, monkeypatch
+):
+    from adk import cli
+
+    project = tmp_path / "cloud-docker-agent"
+    project.mkdir()
+    (project / "agent.py").write_text("from adk import AitherAgent\nagent = AitherAgent('x')\n", encoding="utf-8")
+
+    secrets = {
+        "AITHER_API_KEY": "aither_sk_super_secret_12345",
+        "OPENAI_API_KEY": "sk-openai-super-secret-67890",
+        "ANTHROPIC_API_KEY": "sk-ant-super-secret-abcde",
+        "GEMINI_API_KEY": "AIza-super-secret-fghij",
+        "OPENROUTER_API_KEY": "sk-or-super-secret-klmno",
+    }
+    for k, v in secrets.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("AITHER_LLM_BACKEND", "openrouter")
+    monkeypatch.setenv("AITHER_LOCAL_BRIDGE_URL", "http://127.0.0.1:8287")
+
+    args = argparse.Namespace(
+        name="cloud-bot",
+        directory=str(project),
+        api_key=None,
+        gateway=None,
+        capabilities=None,
+        description=None,
+        version=None,
+        target="docker",
+        port=8089,
+        dry_run=True,
+    )
+    assert cli.cmd_deploy(args) == 0
+    out = capsys.readouterr().out
+
+    # Every set var is forwarded via `-e KEY`, and ZERO secret values appear in output
+    for k in (
+        "AITHER_LLM_BACKEND",
+        "AITHER_LOCAL_BRIDGE_URL",
+        "AITHER_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
+    ):
+        assert f"-e {k}" in out
+        assert f"{k}=" not in out
+    for secret_val in secrets.values():
+        assert secret_val not in out
+
+    # Non-dry-run also never puts raw secret values in docker run argv
+    args_real = argparse.Namespace(**{**vars(args), "dry_run": False})
+    cmds: list[list[str]] = []
+
+    def fake_run(cmd, **_kw):
+        cmds.append(list(cmd))
+        return SimpleNamespace(returncode=0)
+
+    with patch("shutil.which", return_value="/usr/bin/docker"), \
+         patch("subprocess.run", side_effect=fake_run):
+        assert cli.cmd_deploy(args_real) == 0
+
+    run_cmds = [c for c in cmds if c[:2] == ["docker", "run"]]
+    assert len(run_cmds) == 1
+    run_argv = run_cmds[0]
+    joined = " ".join(run_argv)
+    for secret_val in secrets.values():
+        assert secret_val not in joined
+    assert "-e" in run_argv and "OPENAI_API_KEY" in run_argv and "AITHER_LLM_BACKEND" in run_argv
+
 
