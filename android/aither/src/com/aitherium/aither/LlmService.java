@@ -41,6 +41,8 @@ public class LlmService extends Service implements LocalProxy.Backend {
     static final String MODEL_URL = "https://weights.aitherium.com/" + MODEL_FILE;
     static final String MODEL_SHA256 = "3d7c6c90dd98717a203adb22d5eacd2581850e40aa5327e144b97766cae5f7e3";
     static final long MODEL_BYTES = 248302272L;
+    static final String AWZEAL_BONSAI_LIB = "libawzeal_bonsai.so";
+    static final String AWZEAL_VULKAN_LIB = "libawzeal_vulkan.so";
     // measured on a Pixel 10 Pro Fold: RSS 720 MB (245 MB of it the mmapped model), 1.4 s load,
     // 37-41 tok/s; the rest is the repacked weights, KV cache and buffers, plus room for the phone
     static final long HEADROOM = 700L << 20;
@@ -49,6 +51,29 @@ public class LlmService extends Service implements LocalProxy.Backend {
 
     static volatile String reason = "off";
     static volatile long loadMs, startedAt;
+
+    /** True when this APK ships the awzeal-core ARM64 PTQ2_A32/PTQ1_0 native library. */
+    static boolean hasAwzealEngine(android.content.Context ctx) {
+        if (ctx == null) return false;
+        String dir = ctx.getApplicationInfo() != null ? ctx.getApplicationInfo().nativeLibraryDir : null;
+        return dir != null && new File(dir, AWZEAL_BONSAI_LIB).isFile();
+    }
+
+    /** True when this APK also ships the zero-SDK Vulkan compute backend for awzeal-core. */
+    static boolean hasAwzealVulkan(android.content.Context ctx) {
+        if (ctx == null) return false;
+        String dir = ctx.getApplicationInfo() != null ? ctx.getApplicationInfo().nativeLibraryDir : null;
+        return dir != null && new File(dir, AWZEAL_VULKAN_LIB).isFile();
+    }
+
+    /** Honest on-device runtime summary (never claims AitherBits-4B-v3-Omni runs locally without awzeal). */
+    static String engineSummary(android.content.Context ctx) {
+        if (hasAwzealEngine(ctx)) {
+            return "Engine: awzeal ARM64 (" + (hasAwzealVulkan(ctx) ? "Vulkan + CPU" : "CPU")
+                    + ") · AitherBits-4B v3 Omni ready";
+        }
+        return "Engine: llama-server (Bonsai 1.7B) · AitherBits-4B v3 Omni runs on live mesh nodes";
+    }
 
     private Config cfg;
     private LocalProxy proxy;

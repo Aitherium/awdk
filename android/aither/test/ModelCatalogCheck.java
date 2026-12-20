@@ -28,6 +28,21 @@ public class ModelCatalogCheck {
                 "https://github.com/Aitherium/aitherkvcache/releases/download/aitherbits-4b-v2-ptq1/"
                 + "AitherBits-4B-v2-Qwen35-PTQ1_0.gguf.part00");
         eq("aitherbits not offered yet", ModelCatalog.offerable("aitherbits-4b-v2"), false);
+        eq("aitherbits offered with awzeal", ModelCatalog.offerable("aitherbits-4b-v2", true), true);
+
+        ModelCatalog.Entry omni = ModelCatalog.byId("aitherbits-4b-v3-omni");
+        eq("omni listed", omni != null, true);
+        eq("omni quant", omni.quant, "PTQ2_A32");
+        eq("omni zero PLE", omni.zeroPle, true);
+        eq("omni bytes", omni.bytes, 1502550848L);
+        eq("omni sha256", omni.sha256, "475215361d12bd5661977426f3c5d2839916cee3aab791e8cc64036e645d3125");
+        eq("omni engine", omni.engine, "awzeal");
+        eq("omni modalities", omni.modalities.length, 3);
+        eq("omni not offered without awzeal", ModelCatalog.offerable("aitherbits-4b-v3-omni"), false);
+        eq("omni offered with awzeal", ModelCatalog.offerable("aitherbits-4b-v3-omni", true), true);
+        eq("best offerable without awzeal", ModelCatalog.bestOfferableId(false), "bonsai-1.7b");
+        eq("best offerable with awzeal", ModelCatalog.bestOfferableId(true), "aitherbits-4b-v3-omni");
+
         eq("active model offered", ModelCatalog.offerable(ModelCatalog.ACTIVE_ID), true);
         eq("unknown id", ModelCatalog.byId("nope") == null, true);
         if (bad > 0) System.exit(1);
