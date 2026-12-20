@@ -1,0 +1,473 @@
+"""Turnkey local AitherCore bootstrapper for `adk` & `awsh`.
+
+Pulls the public zero-PyTorch `ghcr.io/aitherium/aithercore` container (`:latest`
+for NVIDIA CUDA `sm_75..sm_120`, `:cpu` for CPU-only), auto-selects the optimal
+AitherCore dense tier (`3b` / `8b` / `14b` Mixed) from local VRAM, verifies
+`/health` + a live OpenAI completion, persists `~/.aither/config.json` and
+`~/.aither/awsh-llm-resolved.env`, and optionally launches `awsh` directly
+against the running model.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+GHCR_IMAGE_CUDA = "ghcr.io/aitherium/aithercore:latest"
+GHCR_IMAGE_CPU = "ghcr.io/aitherium/aithercore:cpu"
+DEFAULT_PORT = 8000
+DEFAULT_VOLUME = "aithercore-models"
+
+TIERS: Dict[str, Dict[str, Any]] = {
+    "3b": {
+        "preset": "3b",
+        "alias": "aithercore-3b-mixed",
+        "gguf": "AitherCore-3B-Hadamard-Mixed.gguf",
+        "min_vram_gib": 0.0,
+        "size_gib": 1.77,
+        "summary": "1.77 GiB · ~103 tok/s GPU / fast CPU",
+    },
+    "3b-ptq2": {
+        "preset": "3b-ptq2",
+        "alias": "aithercore-3b-ptq2",
+        "gguf": "AitherCore-3B-Hadamard-PTQ2_A32.gguf",
+        "min_vram_gib": 0.0,
+        "size_gib": 1.20,
+        "summary": "1.20 GiB · pure H_128 PTQ2_A32",
+    },
+    "8b": {
+        "preset": "8b",
+        "alias": "aithercore-8b-mixed",
+        "gguf": "AitherCore-8B-Hadamard-Mixed.gguf",
+        "min_vram_gib": 6.0,
+        "size_gib": 3.98,
+        "summary": "3.98 GiB · 0.6397 AitherBench · ~46 tok/s GPU",
+    },
+    "8b-ptq2": {
+        "preset": "8b-ptq2",
+        "alias": "aithercore-8b-ptq2",
+        "gguf": "AitherCore-8B-Hadamard-PTQ2_A32.gguf",
+        "min_vram_gib": 4.5,
+        "size_gib": 2.99,
+        "summary": "2.99 GiB · pure H_128 PTQ2_A32",
+    },
+    "14b": {
+        "preset": "14b",
+        "alias": "aithercore-14b-mixed",
+        "gguf": "AitherCore-14B-Hadamard-Mixed.gguf",
+        "min_vram_gib": 10.0,
+        "size_gib": 6.04,
+        "summary": "6.04 GiB · 0.6636 AitherBench flagship · ~31 tok/s GPU",
+    },
+    "14b-ptq2": {
+        "preset": "14b-ptq2",
+        "alias": "aithercore-14b-ptq2",
+        "gguf": "AitherCore-14B-Hadamard-PTQ2_A32.gguf",
+        "min_vram_gib": 7.5,
+        "size_gib": 4.57,
+        "summary": "4.57 GiB · pure H_128 PTQ2_A32",
+    },
+}
+
+
+def container_name() -> str:
+    prefix = os.environ.get("AITHER_LOCAL_NAME_PREFIX", "aither").strip() or "aither"
+    return os.environ.get("AITHER_AITHERCORE_CONTAINER", f"{prefix}-aithercore-local")
+
+
+def detect_container_runtime() -> Optional[str]:
+    """Return 'docker' or 'podman' if installed and responsive, else None."""
+    for rt in ("docker", "podman"):
+        if not shutil.which(rt):
+            continue
+        try:
+            r = subprocess.run([rt, "info"], capture_output=True, text=True, timeout=6)
+            if r.returncode == 0:
+                return rt
+        except Exception:
+            continue
+    return None
+
+
+def detect_nvidia_vram_gib() -> float:
+    """Return total VRAM (GiB) of GPU 0 via nvidia-smi, or 0.0 when no NVIDIA GPU is present."""
+    if not shutil.which("nvidia-smi"):
+        return 0.0
+    try:
+        r = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if r.returncode != 0:
+            return 0.0
+        first = (r.stdout or "").strip().splitlines()[0].strip()
+        return round(float(first) / 1024.0, 2)
+    except Exception:
+        return 0.0
+
+
+def select_aithercore_tier(vram_gib: float, requested: str = "auto", *, force_cpu: bool = False) -> Dict[str, Any]:
+    """Select the best AitherCore preset for local VRAM or validate an explicit preset."""
+    req = (requested or "auto").strip().lower()
+    if req != "auto":
+        if req not in TIERS:
+            valid = ", ".join(sorted(TIERS.keys()))
+            raise ValueError(f"Unsupported AitherCore model {requested!r}. Choose auto or one of: {valid}")
+        return dict(TIERS[req])
+    if force_cpu or vram_gib < 6.0:
+        return dict(TIERS["3b"])
+    if vram_gib >= 10.0:
+        return dict(TIERS["14b"])
+    return dict(TIERS["8b"])
+
+
+def build_container_run_cmd(
+    runtime: str,
+    tier: Dict[str, Any],
+    *,
+    use_gpu: bool,
+    port: int = DEFAULT_PORT,
+    ctx: int = 4096,
+    volume: str = DEFAULT_VOLUME,
+    name: Optional[str] = None,
+) -> List[str]:
+    """Build the exact docker/podman run command for ghcr.io/aitherium/aithercore."""
+    cname = name or container_name()
+    image = GHCR_IMAGE_CUDA if use_gpu else GHCR_IMAGE_CPU
+    cmd: List[str] = [
+        runtime,
+        "run",
+        "-d",
+        "--name",
+        cname,
+        "--restart",
+        "unless-stopped",
+        "-p",
+        f"127.0.0.1:{int(port)}:8000",
+        "-v",
+        f"{volume}:/models",
+        "-e",
+        f"MODEL={tier['preset']}",
+        "-e",
+        f"CTX={int(ctx)}",
+    ]
+    if use_gpu:
+        if runtime == "podman":
+            cmd.extend(["--device", "nvidia.com/gpu=all"])
+        else:
+            cmd.extend(["--gpus", "all"])
+    else:
+        cmd.extend(["-e", "FORCE_CPU=1"])
+    cmd.append(image)
+    return cmd
+
+
+def probe_health(port: int = DEFAULT_PORT, timeout: float = 3.0) -> Optional[Dict[str, Any]]:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{int(port)}/health", timeout=timeout) as resp:
+            if resp.status == 200:
+                return json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None
+    return None
+
+
+def smoke_test_completion(port: int = DEFAULT_PORT, model_alias: str = "aithercore-8b-mixed", timeout: float = 90.0) -> bool:
+    payload = json.dumps({
+        "model": model_alias,
+        "messages": [{"role": "user", "content": "Reply with ONLY the word OK."}],
+        "max_tokens": 8,
+        "temperature": 0.0,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{int(port)}/v1/chat/completions",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return False
+            body = json.loads(resp.read().decode("utf-8"))
+            choices = body.get("choices") or []
+            return bool(choices and (choices[0].get("message") or {}).get("content"))
+    except Exception:
+        return False
+
+
+def wire_awsh_and_adk_config(
+    endpoint_v1: str,
+    model_alias: str,
+    *,
+    aither_dir: Optional[Path] = None,
+) -> Dict[str, str]:
+    """Persist local AitherCore endpoint for both `adk` (~/.aither/config.json) and `awsh`."""
+    root = aither_dir or (Path.home() / ".aither")
+    root.mkdir(parents=True, exist_ok=True)
+
+    cfg_path = root / "config.json"
+    cfg: Dict[str, Any] = {}
+    if cfg_path.is_file():
+        try:
+            loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                cfg = loaded
+        except Exception:
+            cfg = {}
+    cfg.update({
+        "setup_backend": "aithercore",
+        "default_backend": "aithercore",
+        "default_model": model_alias,
+        "inference_url": endpoint_v1,
+        "inference_model": model_alias,
+    })
+    cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+    env_path = root / "awsh-llm-resolved.env"
+    env_lines = [
+        "# Auto-generated by `adk aithercore up` — local sovereign AitherCore endpoint",
+        f"OPENAI_BASE_URL={endpoint_v1}",
+        "OPENAI_API_KEY=local",
+        f"AITHER_LOCAL_MODEL={model_alias}",
+        f"AITHER_INFERENCE_URL={endpoint_v1}",
+    ]
+    env_path.write_text("\n".join(env_lines) + "\n", encoding="utf-8")
+    return {"config_json": str(cfg_path), "awsh_env": str(env_path)}
+
+
+def start_aithercore_local(
+    *,
+    model: str = "auto",
+    port: int = DEFAULT_PORT,
+    ctx: int = 4096,
+    force_cpu: bool = False,
+    dry_run: bool = False,
+    wait_s: int = 300,
+) -> Dict[str, Any]:
+    """Pull & start `ghcr.io/aitherium/aithercore`, verify live chat, and wire `awdk` + `awsh`."""
+    rt = detect_container_runtime()
+    if rt is None and not dry_run:
+        return {
+            "ok": False,
+            "error": (
+                "Neither Docker nor Podman is running. Install Docker Desktop (https://docker.com) "
+                "or Podman, then re-run `adk aithercore up`."
+            ),
+        }
+    rt_eff = rt or "docker"
+    vram_gib = 0.0 if force_cpu else detect_nvidia_vram_gib()
+    use_gpu = (not force_cpu) and (vram_gib >= 4.0)
+    tier = select_aithercore_tier(vram_gib, model, force_cpu=not use_gpu)
+    image = GHCR_IMAGE_CUDA if use_gpu else GHCR_IMAGE_CPU
+    cname = container_name()
+    run_cmd = build_container_run_cmd(rt_eff, tier, use_gpu=use_gpu, port=port, ctx=ctx, name=cname)
+    endpoint = f"http://127.0.0.1:{int(port)}/v1"
+
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "runtime": rt_eff,
+            "image": image,
+            "vram_gib": vram_gib,
+            "use_gpu": use_gpu,
+            "tier": tier,
+            "endpoint": endpoint,
+            "pull_cmd": [rt_eff, "pull", image],
+            "run_cmd": run_cmd,
+        }
+
+    print(f"  [1/4] Hardware: VRAM={vram_gib:.1f} GiB -> model={tier['preset']} ({tier['summary']})", flush=True)
+    print(f"  [2/4] Pulling public image {image} via {rt_eff} (no login required)...", flush=True)
+    pull_r = subprocess.run([rt_eff, "pull", image], check=False)
+    if pull_r.returncode != 0:
+        return {"ok": False, "error": f"`{rt_eff} pull {image}` failed (exit {pull_r.returncode})"}
+
+    # Replace any stale container with the same managed name
+    subprocess.run([rt_eff, "rm", "-f", cname], capture_output=True, text=True, check=False)
+
+    print(f"  [3/4] Starting container `{cname}` on {endpoint} (downloading GGUF on first run)...", flush=True)
+    start_r = subprocess.run(run_cmd, capture_output=True, text=True, check=False)
+    if start_r.returncode != 0:
+        return {"ok": False, "error": (start_r.stderr or start_r.stdout or "container start failed").strip()}
+
+    print("  [4/4] Waiting for /health and live completion check...", flush=True)
+    deadline = time.monotonic() + max(30, int(wait_s))
+    health = None
+    while time.monotonic() < deadline:
+        health = probe_health(port=port)
+        if health and health.get("ok"):
+            break
+        time.sleep(2)
+    if not health or not health.get("ok"):
+        return {
+            "ok": False,
+            "error": f"Container `{cname}` did not become healthy on :{port} within {wait_s}s. Check `{rt_eff} logs {cname}`.",
+        }
+
+    if not smoke_test_completion(port=port, model_alias=tier["alias"]):
+        return {
+            "ok": False,
+            "error": f"Container `{cname}` passed /health but failed /v1/chat/completions smoke test.",
+        }
+
+    wired = wire_awsh_and_adk_config(endpoint, tier["alias"])
+    return {
+        "ok": True,
+        "runtime": rt_eff,
+        "container": cname,
+        "image": image,
+        "vram_gib": vram_gib,
+        "use_gpu": use_gpu,
+        "tier": tier,
+        "endpoint": endpoint,
+        "model": tier["alias"],
+        "health": health,
+        "wired": wired,
+    }
+
+
+def _launch_awsh(endpoint_v1: str, model_alias: str) -> int:
+    awsh_bin = shutil.which("awsh")
+    if not awsh_bin:
+        print(
+            "  `awsh` is not on PATH yet. Install with: curl -fsSL https://aitherium.com/install.sh | sh",
+            file=sys.stderr,
+        )
+        return 1
+    env = dict(os.environ)
+    env["OPENAI_BASE_URL"] = endpoint_v1
+    env["OPENAI_API_KEY"] = env.get("OPENAI_API_KEY") or "local"
+    env["AITHER_LOCAL_MODEL"] = model_alias
+    return subprocess.call([awsh_bin, "-m", model_alias], env=env)
+
+
+def register_aithercore_subparsers(sub: argparse._SubParsersAction) -> None:
+    """Register `adk aithercore` (and alias `adk local`) on the root `adk` parser."""
+    p = sub.add_parser(
+        "aithercore",
+        aliases=["local"],
+        help="Auto-setup & run AitherCore (3B/8B/14B) locally via Docker/Podman and drive it with awsh",
+    )
+    ac_sub = p.add_subparsers(dest="aithercore_cmd")
+
+    up_p = ac_sub.add_parser("up", help="Pull ghcr.io/aitherium/aithercore, auto-pick 3B/8B/14B by VRAM, verify & wire awsh")
+    up_p.add_argument("--model", default="auto", choices=["auto", *sorted(TIERS.keys())], help="AitherCore preset (default: auto by VRAM)")
+    up_p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Localhost port (default: {DEFAULT_PORT})")
+    up_p.add_argument("--ctx", type=int, default=4096, help="Context length (default: 4096)")
+    up_p.add_argument("--cpu", action="store_true", help="Force CPU-only image (ghcr.io/aitherium/aithercore:cpu)")
+    up_p.add_argument("--dry-run", action="store_true", help="Show detected hardware, image & commands without executing")
+    up_p.add_argument("--chat", action="store_true", help="Drop straight into `awsh` once the model is healthy")
+    up_p.add_argument("--json", action="store_true", help="Output JSON receipt")
+
+    st_p = ac_sub.add_parser("status", help="Show local AitherCore container & /health status")
+    st_p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    st_p.add_argument("--json", action="store_true")
+
+    ac_sub.add_parser("down", help="Stop and remove the managed local AitherCore container")
+
+    ch_p = ac_sub.add_parser("chat", help="Ensure local AitherCore is up and launch `awsh` wired to it")
+    ch_p.add_argument("--model", default="auto", choices=["auto", *sorted(TIERS.keys())])
+    ch_p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    ch_p.add_argument("--cpu", action="store_true")
+
+
+def cmd_aithercore(args: argparse.Namespace) -> int:
+    action = getattr(args, "aithercore_cmd", None) or "up"
+
+    if action == "down":
+        rt = detect_container_runtime()
+        if not rt:
+            print("No Docker/Podman runtime detected.")
+            return 0
+        cname = container_name()
+        r = subprocess.run([rt, "rm", "-f", cname], capture_output=True, text=True, check=False)
+        if r.returncode == 0:
+            print(f"Stopped & removed `{cname}` (cached weights kept in volume `{DEFAULT_VOLUME}`).")
+        else:
+            print(f"Container `{cname}` was not running.")
+        return 0
+
+    if action == "status":
+        port = getattr(args, "port", DEFAULT_PORT)
+        h = probe_health(port=port)
+        out = {
+            "running": bool(h and h.get("ok")),
+            "endpoint": f"http://127.0.0.1:{port}/v1",
+            "health": h,
+        }
+        if getattr(args, "json", False):
+            print(json.dumps(out, indent=2))
+        elif out["running"]:
+            print(f"AitherCore UP at {out['endpoint']} | model={h.get('model')} | gguf={h.get('gguf')}")
+        else:
+            print(f"AitherCore not responding on :{port}. Start with: adk aithercore up")
+        return 0 if out["running"] else 1
+
+    if action == "chat":
+        port = getattr(args, "port", DEFAULT_PORT)
+        h = probe_health(port=port)
+        if h and h.get("ok"):
+            model_alias = str(h.get("model") or "aithercore-8b-mixed")
+            endpoint = f"http://127.0.0.1:{port}/v1"
+            wire_awsh_and_adk_config(endpoint, model_alias)
+            return _launch_awsh(endpoint, model_alias)
+        res = start_aithercore_local(
+            model=getattr(args, "model", "auto"),
+            port=port,
+            force_cpu=bool(getattr(args, "cpu", False)),
+        )
+        if not res.get("ok"):
+            print(f"ERROR: {res.get('error')}", file=sys.stderr)
+            return 1
+        return _launch_awsh(res["endpoint"], res["model"])
+
+    # action == "up"
+    res = start_aithercore_local(
+        model=getattr(args, "model", "auto"),
+        port=getattr(args, "port", DEFAULT_PORT),
+        ctx=getattr(args, "ctx", 4096),
+        force_cpu=bool(getattr(args, "cpu", False)),
+        dry_run=bool(getattr(args, "dry_run", False)),
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+
+    if not res.get("ok"):
+        print(f"ERROR: {res.get('error')}", file=sys.stderr)
+        return 1
+
+    if res.get("dry_run"):
+        print(f"[DRY] Runtime:  {res['runtime']} (GPU={res['use_gpu']}, VRAM={res['vram_gib']:.1f} GiB)")
+        print(f"[DRY] Image:    {res['image']}")
+        print(f"[DRY] Model:    {res['tier']['preset']} -> {res['tier']['alias']} ({res['tier']['summary']})")
+        print(f"[DRY] Pull cmd: {' '.join(res['pull_cmd'])}")
+        print(f"[DRY] Run cmd:  {' '.join(res['run_cmd'])}")
+        return 0
+
+    print()
+    print("=" * 64)
+    print(f"  AitherCore Ready! ({res['model']} via {res['runtime']})")
+    print("=" * 64)
+    print(f"  OpenAI API:  {res['endpoint']}")
+    print(f"  Image:       {res['image']}")
+    print(f"  Wired:       {res['wired']['config_json']} & {res['wired']['awsh_env']}")
+    print()
+    print("  Drive it now with awsh:")
+    print("    adk aithercore chat")
+    print()
+
+    if getattr(args, "chat", False):
+        return _launch_awsh(res["endpoint"], res["model"])
+    return 0

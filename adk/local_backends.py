@@ -75,20 +75,22 @@ def bonsai_available() -> bool:
 
 
 def docker_available() -> bool:
-    """Check if Docker is installed and the daemon is running."""
-    if not shutil.which("docker"):
-        return False
-
-    try:
-        result = subprocess.run(
-            ["docker", "info"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        return result.returncode == 0
-    except Exception:
-        return False
+    """Check if Docker or Podman is installed and responsive."""
+    for rt in ("docker", "podman"):
+        if not shutil.which(rt):
+            continue
+        try:
+            result = subprocess.run(
+                [rt, "info"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if result.returncode == 0:
+                return True
+        except Exception:
+            continue
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -123,7 +125,7 @@ def pick_backend(
     Explicit prefer always wins.
     """
     # Explicit preference
-    if prefer in ("llamacpp", "vllm", "bonsai"):
+    if prefer in ("llamacpp", "vllm", "bonsai", "aithercore"):
         return prefer
 
     # Auto-detection
@@ -138,6 +140,10 @@ def pick_backend(
     # Bonsai already running or downloaded → use it (works on anything)
     if bonsai_available():
         return "bonsai"
+
+    # CUDA with 6–15 GiB VRAM + Docker/Podman → AitherCore zero-PyTorch container (8B/14B-Mixed)
+    if accel_kind == "cuda" and 6 <= vram_gb < 16 and docker_ok:
+        return "aithercore"
 
     # CUDA with sufficient VRAM + Docker → vLLM (best throughput)
     if accel_kind == "cuda" and vram_gb >= 16 and docker_ok:

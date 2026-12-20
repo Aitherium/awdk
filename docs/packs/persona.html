@@ -298,7 +298,7 @@ a:focus-visible, .jump a:focus-visible {
 <span class="o">installed persona -&gt; ~\.aither\packs\persona</span>
 <span class="o">verified: adk discovers &#x27;persona&#x27;</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>
-  <dl class="spec"><div><dt>Version</dt><dd>4.2.8</dd></div><div><dt>Size</dt><dd>2 KB</dd></div><div><dt>Licence</dt><dd>MIT</dd></div><div><dt>sha256</dt><dd>f8bc7a49f3d39d36…</dd></div></dl>
+  <dl class="spec"><div><dt>Version</dt><dd>4.2.8</dd></div><div><dt>Size</dt><dd>2 KB</dd></div><div><dt>Licence</dt><dd>MIT</dd></div><div><dt>sha256</dt><dd>51a9e3f07bb2e0b5…</dd></div></dl>
 
   <section>
     <h2>What the pack adds</h2>
@@ -314,12 +314,12 @@ not affiliated with or endorsed by them.</p></div></section>
 
   <section>
     <h2>Verify</h2>
-    <p class="sub">sha256 <code>f8bc7a49f3d39d36a704b11e959132f80c8f837acf9db8827cda74fd0d14bd0d</code></p>
+    <p class="sub">sha256 <code>51a9e3f07bb2e0b5818f66f1e499d040251e5ee36d1c0c3e57f45e57e7044efb</code></p>
     <div class="lanes"><div class="lane"><span class="lane-tag">macOS / Linux</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># every artifact ships a checksum; check it before you trust it</span>
 <span class="p">$</span> sha256sum -c persona-4.2.8.sha256
 <span class="o">persona-4.2.8.tar.gz: OK</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div><div class="lane"><span class="lane-tag">Windows</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># there is no sha256sum on Windows; Get-FileHash is the equivalent</span>
-<span class="p">$</span> $want = &#x27;F8BC7A49F3D39D36A704B11E959132F80C8F837ACF9DB8827CDA74FD0D14BD0D&#x27;
+<span class="p">$</span> $want = &#x27;51A9E3F07BB2E0B5818F66F1E499D040251E5EE36D1C0C3E57F45E57E7044EFB&#x27;
 <span class="p">$</span> (Get-FileHash persona-4.2.8.tar.gz -Algorithm SHA256).Hash -eq $want
 <span class="o">True</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>

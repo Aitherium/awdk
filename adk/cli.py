@@ -11859,7 +11859,9 @@ def cmd_quickstart_local(args):
         print("  (Bonsai needs its installed server or Docker; neither is here -> llama.cpp)")
         backend = "llamacpp"
     print(f"  Backend: {backend}")
-    if backend == "vllm":
+    if backend == "aithercore":
+        print("    (AitherCore on awzeal-core: zero-PyTorch GHCR container, auto-picks 3B/8B/14B-Mixed)")
+    elif backend == "vllm":
         print("    (NVIDIA CUDA + Docker: optimal throughput)")
     elif backend == "bonsai":
         print("    (Bonsai: 1-bit, runs anywhere)")
@@ -11870,7 +11872,24 @@ def cmd_quickstart_local(args):
     print()
     print("  [3/5] Installing inference backend...")
 
-    if backend == "llamacpp":
+    if backend == "aithercore":
+        from adk.aithercore_local import start_aithercore_local
+
+        ac_port = getattr(args, "port", 8000) or 8000
+        ac_res = start_aithercore_local(
+            model=getattr(args, "model", None) or "auto",
+            port=ac_port,
+            dry_run=getattr(args, "dry_run", False),
+        )
+        if not ac_res.get("ok"):
+            print(f"  ERROR: {ac_res.get('error')}", file=sys.stderr)
+            return 1
+        endpoint = ac_res["endpoint"]
+        model_name = (ac_res.get("tier") or {}).get("alias") or ac_res.get("model") or "aithercore-8b-mixed"
+        if getattr(args, "dry_run", False):
+            print(f"  [DRY] Would pull {ac_res['image']} and run: {' '.join(ac_res['run_cmd'])}")
+
+    elif backend == "llamacpp":
         result = llamacpp_setup.install(
             quant=None,  # auto-detect from hardware
             port=getattr(args, "port", llamacpp_setup.DEFAULT_PORT),
@@ -11949,7 +11968,9 @@ def cmd_quickstart_local(args):
     if getattr(args, "dry_run", False):
         print("  [DRY] Skipping smoke test")
     else:
-        if backend in ("llamacpp", "vllm"):
+        if backend == "aithercore":
+            ok = True  # already verified via /health + /v1/chat/completions in start_aithercore_local
+        elif backend in ("llamacpp", "vllm"):
             import time
 
             verify_port = getattr(args, "port", 8209) if backend == "llamacpp" else 8209
@@ -18375,7 +18396,7 @@ def _register_commands(sub):
     )
     quickstart_local_p.add_argument(
         "--backend",
-        choices=["auto", "llamacpp", "vllm", "bonsai"],
+        choices=["auto", "aithercore", "llamacpp", "vllm", "bonsai"],
         default="auto",
         help="Inference backend (auto = detect best fit)"
     )
@@ -19321,6 +19342,10 @@ def _register_commands(sub):
     # adk modelforge / aitherbench / eject — AitherTrain, AitherBench SaaS & Sovereign Off-Ramp
     from adk.forge_bench_cli import register_forge_bench_subparsers
     register_forge_bench_subparsers(sub)
+
+    # adk aithercore (alias: adk local) — turnkey ghcr.io/aitherium/aithercore + awsh auto-wiring
+    from adk.aithercore_local import register_aithercore_subparsers
+    register_aithercore_subparsers(sub)
 
     # adk router — zero-Docker local multi-model router (OpenAI + Anthropic API)
     try:
@@ -21079,6 +21104,9 @@ def main():
     elif args.command in ("modelforge", "model-forge", "aitherbench", "bench-saas", "eject"):
         from adk.forge_bench_cli import cmd_forge_bench_eject
         sys.exit(cmd_forge_bench_eject(args))
+    elif args.command in ("aithercore", "local"):
+        from adk.aithercore_local import cmd_aithercore
+        sys.exit(cmd_aithercore(args))
     elif args.command == "workflow":
         from adk.cli_workflow_mirror import cmd_workflow
         sys.exit(cmd_workflow(args))
