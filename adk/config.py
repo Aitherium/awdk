@@ -171,11 +171,18 @@ def load_saved_config(config_path: Path | None = None) -> dict[str, Any]:
     return dict(migrate_config_dict(cfg)) if isinstance(cfg, dict) else cfg
 
 
-def save_saved_config(data: dict[str, Any], config_path: Path | None = None) -> Path:
+def save_saved_config(
+    data: dict[str, Any],
+    config_path: Path | None = None,
+    *,
+    unset: list[str] | tuple[str, ...] | set[str] | None = None,
+) -> Path:
     """Merge *data* into the persisted ADK config and write it back.
 
-    Creates ``~/.aither/`` if it does not exist.  Returns the path that was
-    written for caller convenience.
+    Creates ``~/.aither/`` if it does not exist.  Keys listed in *unset* are
+    removed before *data* is merged so switching backends can clear stale
+    endpoint or model settings.  Returns the path that was written for caller
+    convenience.
     """
     path = config_path or _CONFIG_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -205,6 +212,8 @@ def save_saved_config(data: dict[str, Any], config_path: Path | None = None) -> 
             % (path, path.stat().st_size)
         )
 
+    for key in unset or ():
+        existing.pop(key, None)
     existing.update(data)
     path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
     return path
@@ -240,6 +249,11 @@ class Config:
 
     # Anthropic
     anthropic_api_key: str = field(default_factory=lambda: os.getenv("ANTHROPIC_API_KEY", ""))
+
+    # Google Gemini (AI Studio API key; accepts GEMINI_API_KEY or GOOGLE_API_KEY)
+    gemini_api_key: str = field(
+        default_factory=lambda: os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY", "")
+    )
 
     # DeepSeek
     deepseek_api_key: str = field(default_factory=lambda: os.getenv("DEEPSEEK_API_KEY", ""))
@@ -425,6 +439,12 @@ class Config:
             config.perception_base_url = saved["perception_url"]
         if not config.perception_model and saved.get("perception_model"):
             config.perception_model = saved["perception_model"]
+        if not config.openai_api_key and saved.get("openai_api_key"):
+            config.openai_api_key = saved["openai_api_key"]
+        if not config.anthropic_api_key and saved.get("anthropic_api_key"):
+            config.anthropic_api_key = saved["anthropic_api_key"]
+        if not config.gemini_api_key and (saved.get("gemini_api_key") or saved.get("google_api_key")):
+            config.gemini_api_key = saved.get("gemini_api_key") or saved["google_api_key"]
         if not config.deepseek_api_key and saved.get("deepseek_api_key"):
             config.deepseek_api_key = saved["deepseek_api_key"]
         if not config.openrouter_api_key and saved.get("openrouter_api_key"):
@@ -591,6 +611,8 @@ class Config:
         _KEY_MAP = {
             "openai": ("openai_api_key", "OPENAI_API_KEY"),
             "anthropic": ("anthropic_api_key", "ANTHROPIC_API_KEY"),
+            "gemini": ("gemini_api_key", "GEMINI_API_KEY"),
+            "google": ("gemini_api_key", "GOOGLE_API_KEY"),
             "deepseek": ("deepseek_api_key", "DEEPSEEK_API_KEY"),
             "openrouter": ("openrouter_api_key", "OPENROUTER_API_KEY"),
             "moonshot": ("moonshot_api_key", "MOONSHOT_API_KEY"),

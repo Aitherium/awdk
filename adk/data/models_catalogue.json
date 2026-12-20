@@ -178,6 +178,45 @@
       "supports_vision": false,
       "supports_thinking": true
     },
+    "aitherbits-4b-v3-omni": {
+      "id": "aitherbits-4b-v3-omni",
+      "role": "chat",
+      "file": "AitherBits-4B-v3-Hadamard-PTQ2_A32.gguf",
+      "size_mb": 1433,
+      "parts": 0,
+      "join": false,
+      "urls": [
+        "https://huggingface.co/Aitherium/AitherBits-4B-v3-Omni/resolve/main/AitherBits-4B-v3-Hadamard-PTQ2_A32.gguf"
+      ],
+      "opt_in": true,
+      "on_ladder": false,
+      "quant": "PTQ2_A32",
+      "purpose": "1.40 GiB Hadamard PTQ2_A32 local multimodal (text, vision, audio) assistant for CPU or GPU.",
+      "runtime": "awzeal-bonsai",
+      "licence_id": "aitherbits-4b-v3-omni",
+      "licence": {
+        "record": "aitherbits-4b-v3-omni",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherBits-4B-v3-Omni/blob/main/LICENSE",
+        "redistribution_ok": true,
+        "commercial_ok": true,
+        "attribution_required": true
+      },
+      "size_bytes": 1502550848,
+      "sha256": "475215361d12bd5661977426f3c5d2839916cee3aab791e8cc64036e645d3125",
+      "min_vram_mb": 2048,
+      "min_ram_mb": 2560,
+      "min_disk_mb": 1800,
+      "roles": [
+        "edge",
+        "flagship",
+        "assistant",
+        "vision"
+      ],
+      "supports_tools": true,
+      "supports_vision": true,
+      "supports_thinking": true
+    },
     "aithergale-95b-mixedv3": {
       "id": "aithergale-95b-mixedv3",
       "role": "chat",
@@ -1163,12 +1202,13 @@
   "presets": {
     "flagship": {
       "label": "Aither Flagship",
-      "blurb": "Best overall local brain for your hardware (AitherZeal-35B v2, Loyal 6GB, or AitherBits-4B v2).",
+      "blurb": "Best overall local brain for your hardware (AitherZeal-35B v2, Loyal 6GB, AitherBits-4B v3 Omni, or AitherBits-4B v2).",
       "order": [
         "aitherzeal-35b-v2",
         "aitherzeal-35b-v2-128e",
         "loyal-6gb",
         "bonsai2.5-27b",
+        "aitherbits-4b-v3-omni",
         "aitherbits-4b-v2",
         "bonsai2-4b",
         "bonsai2-2b"
@@ -1181,6 +1221,7 @@
       "order": [
         "loyal-6gb",
         "bonsai2.5-27b",
+        "aitherbits-4b-v3-omni",
         "aitherbits-4b-v2",
         "bonsai2-4b",
         "bonsai2-2b"
@@ -1196,6 +1237,7 @@
         "aitherzeal-35b-v2",
         "aitherzeal-35b-v2-128e",
         "loyal-6gb",
+        "aitherbits-4b-v3-omni",
         "aitherbits-4b-v2"
       ],
       "default_companions": []

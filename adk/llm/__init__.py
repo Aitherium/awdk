@@ -977,6 +977,8 @@ class LLMRouter:
                 "gemini": getattr(self._config, "gemini_api_key", ""),
             }
             api_key = key_for.get(explicit, "") or os.getenv(f"{explicit.upper()}_API_KEY", "")
+            if explicit == "gemini" and not api_key:
+                api_key = os.getenv("GOOGLE_API_KEY", "")
             if explicit == "freellmapi":
                 from ..freellmapi import resolve_api_key as _fl_key
                 api_key = api_key or _fl_key()
@@ -1007,6 +1009,7 @@ class LLMRouter:
                 "lmstudio": _generic_base,
                 "bonsai-local": _generic_base,
                 "bonsai": _generic_base,
+                "local-bridge": _generic_base,
                 "freellmapi": _generic_base or _freellmapi_base_url(),
             }
             explicit_base_url = base_url_for.get(explicit, "") or None

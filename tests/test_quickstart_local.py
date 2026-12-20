@@ -154,7 +154,7 @@ class TestCmdQuickstartLocal:
     """Test the quickstart-local command (with mocks)."""
 
     def test_dry_run_llamacpp(self, capsys, tmp_path):
-        """Test dry-run flow for llamacpp backend."""
+        """Test dry-run flow for llamacpp backend does NOT mutate ~/.aither/config.json."""
         args = _make_args(
             backend="llamacpp",
             dry_run=True,
@@ -177,6 +177,35 @@ class TestCmdQuickstartLocal:
                         "adk.cli.save_saved_config"
                     ) as mock_save:
                         exit_code = cmd_quickstart_local(args)
+
+        assert exit_code == 0
+        mock_install.assert_called_once()
+        mock_save.assert_not_called()
+
+    def test_non_dry_run_llamacpp_saves_config(self, capsys, tmp_path):
+        """Non-dry-run quickstart-local persists setup_backend and inference_url."""
+        args = _make_args(
+            backend="llamacpp",
+            dry_run=False,
+            port=8200,
+        )
+
+        with patch("adk.llamacpp_setup.detect_accel") as mock_detect:
+            mock_detect.return_value = MockAccelInfo(kind="cpu", ram_gb=16.0)
+
+            with patch("adk.llamacpp_setup.install") as mock_install:
+                result = MagicMock()
+                result.success = True
+                result.port = 8200
+                result.quant = "Q4_K_M"
+                result.accel = mock_detect.return_value
+                mock_install.return_value = result
+
+                with patch("adk.llamacpp_setup.status") as mock_status:
+                    mock_status.return_value = MagicMock(running=True)
+                    with patch("adk.llamacpp_setup.smoke_test", return_value=True):
+                        with patch("adk.cli.save_saved_config") as mock_save:
+                            exit_code = cmd_quickstart_local(args)
 
         assert exit_code == 0
         mock_install.assert_called_once()
