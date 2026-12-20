@@ -147,6 +147,16 @@ public final class UprizeLauncherCheck {
         check("health-no-notif-sign", noNotif.headline.contains("sign in required"));
         check("health-no-notif-perm", noNotif.headline.contains("notifications blocked"));
 
+        // 6. HomeOS preset & license-gated OS evolution cycling
+        eq("skin-homeos-id", UprizeLauncher.skinForId("hearth").id, UprizeLauncher.SKIN_HOMEOS);
+        eq("skin-homeos-alias", UprizeLauncher.skinForId("homeos").id, UprizeLauncher.SKIN_HOMEOS);
+        OsEvolution.Profile comm = OsEvolution.communityDefault();
+        eq("comm-clamped-to-homeos", UprizeLauncher.resolveSkin(UprizeLauncher.UPRIZEOS, comm).id, UprizeLauncher.SKIN_HOMEOS);
+        OsEvolution.Profile pro = OsEvolution.fromTierAndPacks(
+                "pro", java.util.Collections.emptyList(), java.util.Collections.emptyList(), "", false);
+        eq("pro-allowed-count", UprizeLauncher.allowedSkins(pro).size(), 3);
+        eq("pro-next-from-homeos", UprizeLauncher.nextAllowedSkin(UprizeLauncher.HOMEOS, pro).id, UprizeLauncher.SKIN_AITHEROS);
+
         System.out.println("UprizeLauncherCheck: PASS (" + passed + " assertions) OK");
     }
 }

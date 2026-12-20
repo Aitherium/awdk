@@ -63,3 +63,18 @@ def test_bonsai_row_matches_llmservice() -> None:
         assert f'"{value}"' in SRC, name
     size = re.search(r"MODEL_BYTES = (\d+)L;", llm).group(1)
     assert f"{size}L, BONSAI_SHA256" in SRC
+
+
+def test_aitherbits_4b_v3_omni_row_and_awzeal_builder() -> None:
+    assert 'OMNI_ID = "aitherbits-4b-v3-omni"' in SRC
+    assert 'OMNI_FILE = "AitherBits-4B-v3-Hadamard-PTQ2_A32.gguf"' in SRC
+    assert "OMNI_BYTES = 1502550848L" in SRC
+    assert "475215361d12bd5661977426f3c5d2839916cee3aab791e8cc64036e645d3125" in SRC
+    assert '"PTQ2_A32", true, false,' in SRC
+    assert "static boolean offerable(String id, boolean hasAwzealEngine)" in SRC
+
+    builder = (HERE.parent / "build_awzeal.py").read_text(encoding="utf-8")
+    assert "-Wl,-z,max-page-size=16384" in builder
+    assert "libawzeal_bonsai.so" in builder
+    assert "libawzeal_vulkan.so" in builder
+

@@ -20,6 +20,14 @@ final class ModelCatalog {
     static final String RELEASE_BASE = "https://github.com/Aitherium/aitherkvcache/releases/download/";
     static final String AITHERBITS_RELEASE = "aitherbits-4b-v2-ptq1";
 
+    static final String OMNI_ID = "aitherbits-4b-v3-omni";
+    static final String OMNI_FILE = "AitherBits-4B-v3-Hadamard-PTQ2_A32.gguf";
+    static final long OMNI_BYTES = 1502550848L;
+    static final String OMNI_SHA256 =
+            "475215361d12bd5661977426f3c5d2839916cee3aab791e8cc64036e645d3125";
+    static final String OMNI_URL =
+            "https://huggingface.co/Aitherium/AitherBits-4B-v3-Omni/resolve/main/" + OMNI_FILE;
+
     static final class Part {
         final String url;
         final long bytes;
@@ -43,9 +51,19 @@ final class ModelCatalog {
         final String sha256;
         /** In order; the file is the concatenation of the parts. */
         final Part[] parts;
+        final String engine;
+        final String[] modalities;
 
         Entry(String id, String label, String file, String quant, boolean zeroPle,
               boolean runnable, long bytes, String sha256, Part[] parts) {
+            this(id, label, file, quant, zeroPle, runnable, bytes, sha256, parts,
+                    ("PTQ1_0".equals(quant) || "PTQ2_A32".equals(quant)) ? "awzeal" : "llama-server",
+                    new String[] {"text"});
+        }
+
+        Entry(String id, String label, String file, String quant, boolean zeroPle,
+              boolean runnable, long bytes, String sha256, Part[] parts,
+              String engine, String[] modalities) {
             this.id = id;
             this.label = label;
             this.file = file;
@@ -55,6 +73,12 @@ final class ModelCatalog {
             this.bytes = bytes;
             this.sha256 = sha256;
             this.parts = parts;
+            this.engine = engine;
+            this.modalities = modalities;
+        }
+
+        boolean requiresAwzeal() {
+            return "awzeal".equals(engine);
         }
 
         /** The parts add up to the whole file. */
@@ -82,6 +106,12 @@ final class ModelCatalog {
                     new Part(RELEASE_BASE + AITHERBITS_RELEASE + "/" + AB_FILE + ".part01", 1282883667L,
                             "d31e4c983fe8c421f16f7634f24bdf7d8873872ef0516e026da1af47f37bb631"),
                 }),
+        // AitherBits-4B-v3-Omni: 1.40 GiB Hadamard PTQ2_A32 base (native voice + vision via awzeal-core).
+        // runnable=false until libawzeal_bonsai.so is packaged (build_awzeal.py); offerable(id, hasAwzealEngine) unlocks it automatically.
+        new Entry(OMNI_ID, "AitherBits-4B v3 Omni", OMNI_FILE, "PTQ2_A32", true, false,
+                OMNI_BYTES, OMNI_SHA256,
+                new Part[] { new Part(OMNI_URL, OMNI_BYTES, OMNI_SHA256) },
+                "awzeal", new String[] {"text", "vision", "audio"}),
     };
 
     private ModelCatalog() { }
@@ -92,9 +122,21 @@ final class ModelCatalog {
         return null;
     }
 
-    /** Can this phone be offered this model's download (the engine can decode it)? */
+    /** Can this phone be offered this model's download using the stock llama.cpp engine? */
     static boolean offerable(String id) {
+        return offerable(id, false);
+    }
+
+    /** Can this phone be offered this model's download given whether libawzeal_bonsai.so is packaged? */
+    static boolean offerable(String id, boolean hasAwzealEngine) {
         Entry e = byId(id);
-        return e != null && e.runnable && e.consistent();
+        if (e == null || !e.consistent()) return false;
+        return e.runnable || (hasAwzealEngine && e.requiresAwzeal());
+    }
+
+    /** Preferred on-device model id for this APK's packaged engines. */
+    static String bestOfferableId(boolean hasAwzealEngine) {
+        if (hasAwzealEngine && offerable(OMNI_ID, true)) return OMNI_ID;
+        return ACTIVE_ID;
     }
 }
