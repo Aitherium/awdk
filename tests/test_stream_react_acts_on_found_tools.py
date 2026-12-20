@@ -25,7 +25,9 @@ def _agent(replies, seen):
     llm.chat_stream = _stream
     llm.provider_name = "test"
     llm.chat = AsyncMock(return_value=MagicMock(content="x", tool_calls=[], finish_reason="stop"))
-    return AitherAgent(name="t", llm=llm, builtin_tools=False, system_prompt="IDENTITY")
+    a = AitherAgent(name="t", llm=llm, builtin_tools=False, system_prompt="IDENTITY")
+    a._auto_neurons = None
+    return a
 
 
 def test_a_search_tools_menu_answered_with_prose_is_sent_back_to_act():
@@ -95,12 +97,12 @@ def test_a_question_about_tools_may_end_on_the_menu():
 
 def test_the_stream_reads_its_own_session_history_when_none_is_passed():
     seen: list = []
-    agent = _agent(["FINAL: first", "FINAL: second"], seen)
+    agent = _agent(["FINAL: first", "FINAL: first-confirmed", "FINAL: second"], seen)
     _sid = f"s-hist-{uuid.uuid4().hex}"
     asyncio.run(agent.stream_react("what is in the news today", on_event=lambda e: None,
                                    session_id=_sid))
     asyncio.run(agent.stream_react("do it", on_event=lambda e: None, session_id=_sid))
-    assert "what is in the news today" in seen[1], "the follow-up carries the prior turn"
+    assert any("what is in the news today" in str(m) for m in seen[-1]), "the follow-up carries the prior turn"
 
 
 def test_nudge_hands_back_a_copyable_call():

@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 from adk import local_inference, setup, setup_cli
 from adk.llm import onboarding
 
@@ -31,6 +33,8 @@ def test_onboarding_and_setup_cli_prioritize_awzeal() -> None:
 
 def test_fusion_coding_v110_pack_exposes_all_seven_tools() -> None:
     pack_init = Path(__file__).resolve().parents[2] / "awpack" / "packs" / "fusion-coding" / "__init__.py"
+    if not pack_init.is_file():
+        pytest.skip("sibling awpack repository not present in standalone checkout")
     spec = importlib.util.spec_from_file_location("fusion_coding_pack_test_mod", pack_init)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)

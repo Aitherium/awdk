@@ -1709,6 +1709,8 @@ class FusionCenter:
 
         base_url, api_key = self._endpoint_for(model, prefer_local=fast_no_think)
         is_local = (not bool(self.cfg.pinned_base_url)) and _is_local_url(base_url)
+        _prev_max_loops = os.environ.get("ADK_MAX_TOOL_LOOPS")
+        _prev_max_tokens = os.environ.get("ADK_TOOL_MAX_TOKENS")
         os.environ["ADK_MAX_TOOL_LOOPS"] = str(tool_loops)
         if not is_local:
             os.environ["ADK_TOOL_MAX_TOKENS"] = "24576"
@@ -2009,6 +2011,15 @@ class FusionCenter:
                         model=fb_model,
                         error=f"{type(exc2).__name__}: {exc2}"[:200],
                     )
+        finally:
+            if _prev_max_loops is None:
+                os.environ.pop("ADK_MAX_TOOL_LOOPS", None)
+            else:
+                os.environ["ADK_MAX_TOOL_LOOPS"] = _prev_max_loops
+            if _prev_max_tokens is None:
+                os.environ.pop("ADK_TOOL_MAX_TOKENS", None)
+            else:
+                os.environ["ADK_TOOL_MAX_TOKENS"] = _prev_max_tokens
         return reply, state
 
     async def _guard_zero_diff_stage1(

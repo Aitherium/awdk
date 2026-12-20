@@ -4207,7 +4207,7 @@ def mount(
             view = client.create_swarm(payload)
         except SwarmApiError as exc:
             if genesis_factory is None and body.local_only and (
-                isinstance(exc, SwarmAuthError) or exc.status == 503
+                isinstance(exc, SwarmAuthError) or exc.status in (401, 403, 502, 503, 504)
             ):
                 try:
                     return local_coord.create_swarm(payload)
