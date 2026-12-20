@@ -193,6 +193,7 @@ class TestGatewayMCPClient:
             gateway_url="https://mcp.aitherium.com",
             api_key="aither_sk_live_test",
         )
+        client._session_id = "test-session"
 
         with patch("adk.client._gateway_mcp.httpx.AsyncClient") as mock_client_class:
             mock_client = AsyncMock()
@@ -214,6 +215,7 @@ class TestGatewayMCPClient:
             gateway_url="https://mcp.aitherium.com",
             api_key="aither_pat_free_tier",
         )
+        client._session_id = "test-session"
 
         with patch("adk.client._gateway_mcp.httpx.AsyncClient") as mock_client_class:
             mock_client = AsyncMock()
@@ -235,6 +237,7 @@ class TestGatewayMCPClient:
             gateway_url="https://mcp.aitherium.com",
             api_key="aither_pat_test123",
         )
+        client._session_id = "test-session"
 
         with patch("adk.client._gateway_mcp.httpx.AsyncClient") as mock_client_class:
             mock_client = AsyncMock()
@@ -471,6 +474,7 @@ class TestGatewayMCPIntegration:
             gateway_url="https://mcp.aitherium.com",
             api_key="aither_pat_bad",
         )
+        client._session_id = "test-session"
 
         with patch("adk.client._gateway_mcp.httpx.AsyncClient") as mock_client_class:
             mock_client = AsyncMock()

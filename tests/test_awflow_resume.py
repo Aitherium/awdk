@@ -18,7 +18,9 @@ for _p in (_AWDK, _AWFLOW):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-import awflow.__main__ as awflow_cli  # noqa: E402
+awflow_cli = pytest.importorskip(
+    "awflow.__main__", reason="awflow package not installed in standalone awdk test env"
+)
 
 
 def _cli_env(journal_dir: Path) -> dict[str, str]:

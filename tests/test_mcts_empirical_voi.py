@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
 from adk.builtin_tools import (
     _INSTRUMENT_PACKAGES,
@@ -21,11 +22,12 @@ from adk.builtin_tools import (
 from adk.cognitive_stack import list_future_receipts, run_mcts_empirical_verify
 from adk.mcts_planner import mcts_verify_branches, score_branch_voi
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+_AWDK_ROOT = Path(__file__).resolve().parents[1]
+_REPO_ROOT = _AWDK_ROOT.parent
 
 
 def _load_cognitive_stack_ops_module() -> Any:
-    ops_path = _REPO_ROOT / "awdk" / "adk" / "harnesses" / "cognitive_stack_ops.py"
+    ops_path = _AWDK_ROOT / "adk" / "harnesses" / "cognitive_stack_ops.py"
     spec = importlib.util.spec_from_file_location("_test_cognitive_stack_ops", ops_path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
@@ -135,6 +137,7 @@ def test_score_branch_voi_selects_top_k_uncertain_decision_critical(tmp_path: Pa
 
 
 def test_mcts_verify_branches_prunes_and_expands_depth2(tmp_path: Path) -> None:
+    pytest.importorskip("awmodel", reason="awmodel is an optional cognition brick")
     branches = _build_six_branch_fixture(tmp_path)
     res = mcts_verify_branches(
         "Select and verify the safest multi-step implementation",
@@ -190,6 +193,11 @@ def test_mcts_verify_futures_native_llm_tool_end_to_end(tmp_path: Path) -> None:
     assert mcts_verify_futures in _INSTRUMENTS_TOOLS
     assert _INSTRUMENT_PACKAGES.get("mcts_verify_futures") == "awmodel"
 
+    bad_json = json.loads(asyncio.run(mcts_verify_futures("bad", "{not-json")))
+    assert bad_json["ok"] is False
+    assert "invalid branches_json" in bad_json["error"]
+
+    pytest.importorskip("awmodel", reason="awmodel is an optional cognition brick")
     branches = _build_six_branch_fixture(tmp_path)
     raw = asyncio.run(
         mcts_verify_futures(
@@ -204,10 +212,6 @@ def test_mcts_verify_futures_native_llm_tool_end_to_end(tmp_path: Path) -> None:
     assert out["ok"] is True
     assert out["pruned_low_voi"] == 3
     assert out["recommended_path"] == ["branch_pass", "step2_pass"]
-
-    bad_json = json.loads(asyncio.run(mcts_verify_futures("bad", "{not-json")))
-    assert bad_json["ok"] is False
-    assert "invalid branches_json" in bad_json["error"]
 
 
 def test_list_future_receipts_and_ops_and_fusion_routes(
@@ -250,44 +254,46 @@ def test_list_future_receipts_and_ops_and_fusion_routes(
     assert body_r["ok"] is True
     assert [r["receipt_id"] for r in body_r["receipts"]] == ["r3", "r2"]
 
-    # Cognitive-stack wrapper delegates cleanly (and appends real signed receipts to ledger).
-    delegated = run_mcts_empirical_verify(
-        "Wrapper test",
-        _build_six_branch_fixture(tmp_path),
-        top_k=3,
-        max_depth=2,
-        cwd=str(tmp_path),
-        enable_neurons=False,
-    )
-    assert delegated["recommended_path"] == ["branch_pass", "step2_pass"]
+    if importlib.util.find_spec("awmodel") is not None:
+        # Cognitive-stack wrapper delegates cleanly (and appends real signed receipts to ledger).
+        delegated = run_mcts_empirical_verify(
+            "Wrapper test",
+            _build_six_branch_fixture(tmp_path),
+            top_k=3,
+            max_depth=2,
+            cwd=str(tmp_path),
+            enable_neurons=False,
+        )
+        assert delegated["recommended_path"] == ["branch_pass", "step2_pass"]
 
-    after_mcts = client.get("/ops/futures/receipts?limit=10").json()
-    assert after_mcts["ok"] is True
-    assert after_mcts["total_count"] >= 3
+        after_mcts = client.get("/ops/futures/receipts?limit=10").json()
+        assert after_mcts["ok"] is True
+        assert after_mcts["total_count"] >= 3
 
-    r_mcts = client.post(
-        "/ops/futures/mcts-verify",
-        json={
-            "goal": "Ops MCTS route test",
-            "branches": _build_six_branch_fixture(tmp_path),
-            "top_k": 3,
-            "max_depth": 2,
-            "cwd": str(tmp_path),
-            "enable_neurons": False,
-        },
-    )
-    assert r_mcts.status_code == 200
-    body_m = r_mcts.json()
-    assert body_m["ok"] is True
-    assert body_m["pruned_low_voi"] == 3
-    assert body_m["recommended_path"] == ["branch_pass", "step2_pass"]
+        r_mcts = client.post(
+            "/ops/futures/mcts-verify",
+            json={
+                "goal": "Ops MCTS route test",
+                "branches": _build_six_branch_fixture(tmp_path),
+                "top_k": 3,
+                "max_depth": 2,
+                "cwd": str(tmp_path),
+                "enable_neurons": False,
+            },
+        )
+        assert r_mcts.status_code == 200
+        body_m = r_mcts.json()
+        assert body_m["ok"] is True
+        assert body_m["pruned_low_voi"] == 3
+        assert body_m["recommended_path"] == ["branch_pass", "step2_pass"]
 
-    # Fusion router syntax + route registrations + bootc overlay parity.
+    # Fusion router syntax + route registrations + bootc overlay parity (when in monorepo).
     fusion_path = _REPO_ROOT / "AitherOS" / "lib" / "fusion_service.py"
-    fusion_src = fusion_path.read_text(encoding="utf-8")
-    ast.parse(fusion_src, filename=str(fusion_path))
-    assert '"/futures/mcts-verify"' in fusion_src
-    assert '"/futures/receipts"' in fusion_src
+    if fusion_path.is_file():
+        fusion_src = fusion_path.read_text(encoding="utf-8")
+        ast.parse(fusion_src, filename=str(fusion_path))
+        assert '"/futures/mcts-verify"' in fusion_src
+        assert '"/futures/receipts"' in fusion_src
 
     overlay_cs = (
         _REPO_ROOT
@@ -308,9 +314,10 @@ def test_list_future_receipts_and_ops_and_fusion_routes(
         / "harnesses"
         / "cognitive_stack_ops.py"
     )
-    assert overlay_cs.read_text(encoding="utf-8") == (
-        _REPO_ROOT / "awdk" / "adk" / "cognitive_stack.py"
-    ).read_text(encoding="utf-8")
-    assert overlay_ops.read_text(encoding="utf-8") == (
-        _REPO_ROOT / "awdk" / "adk" / "harnesses" / "cognitive_stack_ops.py"
-    ).read_text(encoding="utf-8")
+    if overlay_cs.is_file() and overlay_ops.is_file():
+        assert overlay_cs.read_text(encoding="utf-8") == (
+            _AWDK_ROOT / "adk" / "cognitive_stack.py"
+        ).read_text(encoding="utf-8")
+        assert overlay_ops.read_text(encoding="utf-8") == (
+            _AWDK_ROOT / "adk" / "harnesses" / "cognitive_stack_ops.py"
+        ).read_text(encoding="utf-8")

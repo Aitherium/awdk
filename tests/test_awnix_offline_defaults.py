@@ -20,8 +20,10 @@ def test_selfhost_ports_include_the_image_model_ports():
 
 
 def test_selfhost_ports_keep_the_existing_ladder_first():
-    # The new ports are appended: a desktop with a server on :8080 still finds it first.
-    assert local_inference.SELFHOST_PORTS[0] == 8080
+    # The image fallback ports are appended after the awzeal and desktop ladder.
+    assert local_inference.SELFHOST_PORTS[0] == 8126
+    assert local_inference.SELFHOST_PORTS.index(8080) < local_inference.SELFHOST_PORTS.index(8199)
+    assert local_inference.SELFHOST_PORTS.index(8080) < local_inference.SELFHOST_PORTS.index(8089)
     assert len(set(local_inference.SELFHOST_PORTS)) == len(local_inference.SELFHOST_PORTS)
 
 

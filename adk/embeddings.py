@@ -132,7 +132,7 @@ def _embed_space() -> str:
             logging.getLogger("adk.embeddings").warning(
                 "saved embed_space=%r is not a known space; using %s", saved, SPACE_NOMIC)
             saved = ""
-        raw = saved or SPACE_CODE_EMBED
+        raw = saved or SPACE_NOMIC
     if raw in ("code-embed", "ce1024", "aither-code-embed-1024"):
         raw = SPACE_CODE_EMBED
     if raw not in (SPACE_NOMIC, SPACE_CODE_EMBED):

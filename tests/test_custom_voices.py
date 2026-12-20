@@ -75,7 +75,7 @@ class _StockBackend:
     def __init__(self):
         self.calls: list[str] = []
 
-    async def synthesize(self, text, voice="nova", output_path=None):
+    async def synthesize(self, text, voice="nova", output_path=None, **kwargs):
         self.calls.append(voice)
         return SynthesisResult(success=True, audio_data=b"stock")
 

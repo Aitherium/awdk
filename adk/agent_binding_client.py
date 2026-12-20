@@ -111,9 +111,12 @@ def _drop_empty(body: dict[str, Any]) -> dict[str, Any]:
 
 
 def _read_byok_key(args: Any, prompt: Callable[[str], str]) -> str:
+    import getpass
     env_name = (getattr(args, "from_env", "") or "").strip()
     if env_name:
         return (os.environ.get(env_name) or "").strip()
+    if prompt is not getpass.getpass:
+        return (prompt("Anthropic API key: ") or "").strip()
     if not sys.stdin.isatty():
         return (sys.stdin.readline() or "").strip()
     return (prompt("Anthropic API key: ") or "").strip()

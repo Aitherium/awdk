@@ -86,7 +86,8 @@ def test_stream_react_prefix_cache_stable_across_trivial_then_code_turn(tmp_path
 def test_llm_queue_respects_no_4b_downgrade_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
     """Bug 2a: `AitherLLMQueue` ignores `metadata['no_4b_downgrade']` set by `AitherMicroScheduler`."""
     monkeypatch.setenv("AITHER_VLLM_URL", "http://127.0.0.1:8000")
-    from lib.cognitive.AitherLLMQueue import LLMQueue, LLMRequest
+    mod = pytest.importorskip("lib.cognitive.AitherLLMQueue", reason="lib.cognitive lives in the monorepo")
+    LLMQueue, LLMRequest = mod.LLMQueue, mod.LLMRequest
 
     q = LLMQueue()
     q._backend_health["llamacpp_bonsai4b"] = True

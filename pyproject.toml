@@ -379,6 +379,10 @@ adk-awconnect-host = "adk.awconnect_setup:native_host_main"
 # Aither Hearth (the product; its pack id stays `agent-home`): the desktop, awdesk
 # and awsh launchers look for this name first. The same CLI as `adk home`.
 aither-hearth = "adk.home.cli:main"
+# `@aitherium/awsh` owns the `awsh` binary; awdk exposes `awdk-shell` instead of shadowing it.
+awdk-shell = "adk.default_stack:awsh_main"
+awpack = "adk.pack_manager_cli:main"
+awzeal = "adk.awzeal_cli:main"
 
 [tool.hatch.build]
 # Distribution-time moat boundary. These files exist in the source repo (the

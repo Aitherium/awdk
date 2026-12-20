@@ -122,7 +122,7 @@ class TestPickBackend:
         accel = MockAccelInfo(kind="cuda", vram_gb=8.0)
         with patch("adk.local_backends.docker_available", return_value=True):
             result = pick_backend(accel, prefer="auto")
-        assert result == "llamacpp"
+        assert result == "aithercore"
 
     def test_cpu_llamacpp_fallback(self):
         """CPU without Docker → llamacpp (always-works fallback)."""

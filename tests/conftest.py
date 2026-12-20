@@ -43,9 +43,12 @@ from adk.config import load_saved_config as _real_load_saved_config  # noqa: E40
 # as a known ContextVar leak; asserted by a test-order-independence check.
 _ISOLATION_VARS = [
     "AITHER_API_KEY",
+    "AITHER_API_URL",
     "AITHER_MCP_KEY",
     "MCP_SERVICE_TOKEN",
     "AITHER_GATEWAY_URL",
+    "AITHER_GENESIS_URL",
+    "AITHER_SECRETS_URL",
     "AITHER_MCP_URL",
     "AITHERNET_RELAY_URL",
     "AITHER_INFERENCE_URL",
@@ -61,6 +64,8 @@ _ISOLATION_VARS = [
     "ADK_CRYSTAL_DB",
     "ADK_CRYSTAL_GRAPH_ROOT",
     "ADK_CRYSTAL_NO_EMBED",
+    "ADK_MAX_TOOL_LOOPS",
+    "ADK_TOOL_MAX_TOKENS",
 ]
 
 
@@ -93,6 +98,11 @@ def _isolate_env(monkeypatch, tmp_path):
     # NOT the per-test Memory db) so prior runs don't pollute a "fresh" agent's
     # graph — otherwise a memory-question recalls its own past asks and self-grounds.
     monkeypatch.setenv("AITHER_DATA_DIR", str(tmp_path / ".aither"))
+    # Give each test its own absent air_gap.yaml path so a test that runs
+    # `adk home serve` (which writes audit config to AITHER_AIR_GAP_CONFIG) never
+    # populates the session-wide path and poisons later tests or subprocesses.
+    monkeypatch.setenv("AITHER_AIR_GAP_CONFIG", str(tmp_path / ".aither" / "air_gap.yaml"))
+    monkeypatch.setenv("AITHER_SURPRISE_BUS_DIR", str(tmp_path / ".aither" / "surprise_bus"))
     # create_app now binds a crystal for the agents it builds even with
     # ADK_CRYSTAL_SCOPE unset; with no DB named, that opened (and could write) the
     # developer's real ~/.aither/awm/memory.db from every create_app test.
@@ -118,6 +128,16 @@ def _isolate_env(monkeypatch, tmp_path):
     # adk.choose asks the owner's node decider first when ~/.aither/node-decider.json opts
     # in; on a dev box that has it on, every decide() test would reach the live :8298 door.
     monkeypatch.setenv("AITHER_DECIDE_NODE", "0")
+
+    # Isolate auth.json and session-bearer so a test writing local credentials never leaks
+    # into later tests (e.g. aither_root_local overriding AITHER_API_KEY or triggering remote
+    # swarm calls).
+    _iso_auth = tmp_path / ".aither" / "auth.json"
+    _iso_bearer = tmp_path / ".aither" / "session-bearer"
+    monkeypatch.setattr("adk.auth.AUTH_FILE", _iso_auth, raising=False)
+    monkeypatch.setattr("adk.credentials.AUTH_FILE", _iso_auth, raising=False)
+    monkeypatch.setattr("adk.credentials.BEARER_FILE", _iso_bearer, raising=False)
+    monkeypatch.setattr("adk.client._gateway_mcp.SESSION_BEARER_FILE", str(_iso_bearer), raising=False)
 
     # Isolate the operator-blind companion vault: tests must NOT read the dev
     # machine's ~/.aither persona, which would swap every agent's identity into
@@ -221,3 +241,41 @@ def _isolated_addon_lock(monkeypatch, tmp_path):
     except Exception:  # noqa: BLE001 -- a test tree without adk.addons
         return
     _addons.clear_cache()
+
+
+def _cleanup_singletons() -> None:
+    import sys
+
+    eg = sys.modules.get("adk.compliance._egress_guard")
+    if eg is not None:
+        try:
+            if eg.egress_guard_status().get("enforced"):
+                eg.uninstall_egress_guard()
+        except Exception:  # noqa: BLE001
+            pass
+    ag = sys.modules.get("adk.compliance.air_gap")
+    if ag is not None:
+        try:
+            ag.reset_enforcer()
+        except Exception:  # noqa: BLE001
+            pass
+    ds = sys.modules.get("adk.decisions.store")
+    if ds is not None:
+        try:
+            ds._STORE = None
+        except Exception:  # noqa: BLE001
+            pass
+    wm = sys.modules.get("adk.harnesses.wm_hooks")
+    if wm is not None:
+        try:
+            wm.clear_recent_wm_cards()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+@pytest.fixture(autouse=True)
+def _reset_process_singletons():
+    """Prevent in-process egress guard and decisions store singletons from leaking across tests."""
+    _cleanup_singletons()
+    yield
+    _cleanup_singletons()

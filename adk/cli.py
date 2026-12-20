@@ -1280,6 +1280,19 @@ def _resolve_up_reach(reach_arg: str) -> tuple[str, str]:
     return "tunnel", ""
 
 
+def _resolve_up_bind_host(args: Any, *, reach: str = "tunnel", will_register: bool = False) -> str:
+    """Resolve bind host for ``adk up``: loopback by default unless mesh/registered or explicit."""
+    explicit = (getattr(args, "host", None) or "").strip()
+    if explicit:
+        return explicit
+    env_host = os.environ.get("AITHER_HOST", "").strip()
+    if env_host:
+        return env_host
+    if reach == "mesh" or will_register:
+        return "0.0.0.0"  # noqa: S104
+    return "127.0.0.1"
+
+
 def cmd_up(args):
     """One command: run a persistent agent connected to your AitherOS fleet.
 
@@ -2861,19 +2874,22 @@ def _persist_workspace_endpoints(identity_url: str) -> dict | None:
         saved = {}
     if _keeps_own_inference_url(saved):
         to_save["gateway_inference_url"] = to_save.pop("inference_url")
-    # Also preserve a local/custom api_url (e.g. http://127.0.0.1:9001) or prefer
+    # Also preserve a local/custom api_url (e.g. http://127.0.0.1:9001 or :10001) or prefer
     # a live local awdk daemon over the bare edge gateway https://mcp.aitherium.com.
+    from urllib.parse import urlparse
+    from adk import daemon_endpoint
+
+    daemon_url = daemon_endpoint.resolve_daemon_url()
     local_api = saved.get("api_url", "").strip()
     prefer_local_api = ""
     if local_api and _keeps_own_inference_url({"inference_url": local_api}):
         prefer_local_api = local_api
     else:
-        try:
-            import socket
-            with socket.create_connection(("127.0.0.1", 9001), timeout=0.15):
-                prefer_local_api = "http://127.0.0.1:9001"
-        except OSError:
-            pass
+        parsed_daemon = urlparse(daemon_url)
+        d_host = parsed_daemon.hostname or daemon_endpoint.DEFAULT_HOST
+        d_port = parsed_daemon.port or daemon_endpoint.DEFAULT_PORT
+        if daemon_endpoint._is_listening(d_host, d_port):
+            prefer_local_api = daemon_url
     if prefer_local_api:
         to_save["gateway_api_url"] = to_save["api_url"]
         to_save["api_url"] = prefer_local_api
@@ -2881,7 +2897,8 @@ def _persist_workspace_endpoints(identity_url: str) -> dict | None:
 
     # 2) shell.yaml — the TS `aither` shell reads api_url/mcp_url/identity_url.
     try:
-        cfg_dir = Path.home() / ".aither"
+        aither_home_env = os.environ.get("AITHER_HOME", "").strip()
+        cfg_dir = Path(aither_home_env) if aither_home_env else (Path.home() / ".aither")
         cfg_dir.mkdir(parents=True, exist_ok=True)
         shell_yaml = cfg_dir / "shell.yaml"
         existing: dict[str, str] = {}
@@ -2892,17 +2909,45 @@ def _persist_workspace_endpoints(identity_url: str) -> dict | None:
                     continue
                 key, _, value = line.partition(":")
                 existing[key.strip()] = value.strip()
+
+        # Check whether the immutable system layer declares offline: true.
+        awsh_root = Path(os.environ.get("AWNIX_AWSH_ROOT", "").strip() or "/")
+        system_shell_yaml = awsh_root / "usr" / "lib" / "awsh" / "shell.yaml"
+        system_offline = False
+        if system_shell_yaml.is_file():
+            try:
+                for line in system_shell_yaml.read_text(encoding="utf-8", errors="replace").splitlines():
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith("#") or ":" not in line:
+                        continue
+                    k, _, v = line.partition(":")
+                    if k.strip() == "offline" and v.strip().lower() in ("true", "1", "yes", "on"):
+                        system_offline = True
+                        break
+            except OSError:
+                pass
+
         existing_api = existing.get("api_url", "").strip()
-        shell_api = (
-            existing_api
-            if existing_api and _keeps_own_inference_url({"inference_url": existing_api})
-            else (prefer_local_api or eps["api_url"])
-        )
-        existing.update({
-            "api_url": shell_api,
-            "mcp_url": eps["mcp_url"],
-            "identity_url": eps["identity_url"],
-        })
+        if system_offline:
+            loopback_api = (
+                existing_api
+                if existing_api and _keeps_own_inference_url({"inference_url": existing_api})
+                else (prefer_local_api or daemon_url)
+            )
+            existing["api_url"] = loopback_api
+            existing.pop("mcp_url", None)
+            existing.pop("identity_url", None)
+        else:
+            shell_api = (
+                existing_api
+                if existing_api and _keeps_own_inference_url({"inference_url": existing_api})
+                else (prefer_local_api or eps["api_url"])
+            )
+            existing.update({
+                "api_url": shell_api,
+                "mcp_url": eps["mcp_url"],
+                "identity_url": eps["identity_url"],
+            })
         shell_yaml.write_text(
             "\n".join(f"{k}: {v}" for k, v in existing.items()) + "\n",
             encoding="utf-8",
@@ -9450,7 +9495,7 @@ def _mesh_join_signed_in(args) -> int:
         if not os.getenv("AITHER_SKIP_MESH_SSH_SYNC"):
             try:
                 from adk.mesh_ssh import sync_mesh_ssh
-                ssh_rep = sync_mesh_ssh(verify=False)
+                ssh_rep = sync_mesh_ssh(verify_pairs=False)
                 if ssh_rep.get("ok"):
                     print(f"  Mesh SSH synced across {ssh_rep.get('reachable_count', 1)} endpoint(s)")
             except Exception:  # noqa: BLE001
@@ -21216,6 +21261,50 @@ def main():
         if _is_awpack:
             from .pack_manager_cli import main as _awpack_main
             sys.exit(_awpack_main(_pargs, prog="adk pack"))
+
+    if len(sys.argv) >= 2 and sys.argv[1] == "up":
+        _up_args = sys.argv[2:]
+        _prog_stem = Path(sys.argv[0]).stem.lower() if sys.argv else ""
+        _stack_up_flags = {
+            "--profile", "--json", "--status", "--down",
+            "--no-tui", "--tui", "--no-daemons", "--no-agents", "--repo",
+        }
+        _legacy_up_flags = {
+            "--identity", "--no-tenant-persona", "--brain-pack", "--name",
+            "--provider", "--model", "--port", "--yes", "--non-interactive",
+            "--foreground", "--no-persist", "--force", "--offline",
+            "--no-register", "--no-room", "--require-register", "--token",
+            "--auth-token", "--passphrase", "--pin", "--email", "--approve",
+            "--portal", "--login-url", "--register-url", "--reach",
+        }
+        _has_stack_flag = any(
+            a in _stack_up_flags or a.startswith("--profile=") or a.startswith("--repo=")
+            for a in _up_args
+        )
+        _has_legacy_flag = any(
+            a in _legacy_up_flags or any(a.startswith(f"{f}=") for f in _legacy_up_flags)
+            for a in _up_args
+        )
+        if (
+            (_prog_stem == "awdk" and not _has_legacy_flag and not any(a in ("-h", "--help") for a in _up_args))
+            or (_has_stack_flag and not _has_legacy_flag)
+        ):
+            from adk import default_stack as _ds
+            _sp = argparse.ArgumentParser(
+                prog="awdk up",
+                description="Bring up the default awdk + awsh stack with zero configuration",
+            )
+            _sp.add_argument("--dry-run", action="store_true", help="Plan and probe without starting daemons")
+            _sp.add_argument("--status", action="store_true", help="Read-only health check of the default stack")
+            _sp.add_argument("--down", action="store_true", help="Stop managed daemons")
+            _sp.add_argument("--json", dest="json_output", action="store_true", help="Emit machine-readable JSON")
+            _sp.add_argument("--profile", choices=list(_ds.VALID_PROFILES), default="standard", help="Stack profile")
+            _sp.add_argument("--no-tui", action="store_true", help="Do not launch interactive awsh TUI")
+            _sp.add_argument("--tui", action="store_true", help="Force launching interactive awsh TUI")
+            _sp.add_argument("--no-daemons", action="store_true", help="Skip starting background daemons")
+            _sp.add_argument("--no-agents", action="store_true", help="Skip syncing agent plugins")
+            _sp.add_argument("--repo", default="", help="Workspace repository root")
+            sys.exit(_ds.cmd_stack_up(_sp.parse_args(_up_args)))
 
     # A pass-through verb owns its own parser, so hand it the raw argv before
     # the big one runs. argparse.REMAINDER cannot do this job: it only begins

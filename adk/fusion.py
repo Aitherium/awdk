@@ -1709,6 +1709,8 @@ class FusionCenter:
 
         base_url, api_key = self._endpoint_for(model, prefer_local=fast_no_think)
         is_local = (not bool(self.cfg.pinned_base_url)) and _is_local_url(base_url)
+        _prev_max_loops = os.environ.get("ADK_MAX_TOOL_LOOPS")
+        _prev_max_tokens = os.environ.get("ADK_TOOL_MAX_TOKENS")
         os.environ["ADK_MAX_TOOL_LOOPS"] = str(tool_loops)
         if not is_local:
             os.environ["ADK_TOOL_MAX_TOKENS"] = "24576"
@@ -2009,6 +2011,15 @@ class FusionCenter:
                         model=fb_model,
                         error=f"{type(exc2).__name__}: {exc2}"[:200],
                     )
+        finally:
+            if _prev_max_loops is None:
+                os.environ.pop("ADK_MAX_TOOL_LOOPS", None)
+            else:
+                os.environ["ADK_MAX_TOOL_LOOPS"] = _prev_max_loops
+            if _prev_max_tokens is None:
+                os.environ.pop("ADK_TOOL_MAX_TOKENS", None)
+            else:
+                os.environ["ADK_TOOL_MAX_TOKENS"] = _prev_max_tokens
         return reply, state
 
     async def _guard_zero_diff_stage1(
@@ -2311,15 +2322,15 @@ class FusionCenter:
         parsed_verdict = _parse_ignis_verdict(ignis_reply)
         details["parsed_verdict"] = parsed_verdict
 
-        if parsed_verdict is False:
-            details["bypassed_pass_gates"] = True
-            return False, ["verdict_fail"], details
-
         ia_ok: Optional[bool] = None
         if self.cfg.ignis_audit_script_path:
             ia_ok = await self._verify_ignis_audit_script(target)
             if ia_ok is not None:
                 details["ignis_audit_script"] = ia_ok
+
+        if parsed_verdict is False:
+            details["bypassed_pass_gates"] = True
+            return False, ["verdict_fail"], details
 
         if parsed_verdict is None:
             details["ignis_audit_script"] = ia_ok
@@ -3644,7 +3655,15 @@ class FusionCenter:
                             if ignis_passed
                             else format_failing_test_handoff(ignis_st, demi_st, repo_profile, max_chars=4000)
                         )
-                        mcts_out_txt = "\n".join(p for p in ((ignis_reply or "").strip(), mcts_fail_txt) if p)
+                        mcts_out_txt = "\n".join(
+                            p
+                            for p in (
+                                (ignis_reply or "").strip(),
+                                mcts_fail_txt,
+                                (self._last_audit_output or "").strip(),
+                            )
+                            if p
+                        )
                         has_verified_best = mcts_hook.planner.best_checkpoint_node is not None
                         rem_now = budget - (time.time() - t0)
                         will_closer = (not ignis_passed) and rem_now >= 90.0 and not self._is_cost_capped()
@@ -3652,6 +3671,7 @@ class FusionCenter:
                             mcts_outcome = await mcts_hook.record_verification(
                                 active_branch,
                                 output=mcts_out_txt,
+                                exit_code=self._last_audit_rc,
                                 ignis_passed=ignis_passed,
                                 timed_out=bool(ignis_st.get("timed_out")),
                                 writes=int(demi_st.get("writes") or 0),
@@ -3661,6 +3681,7 @@ class FusionCenter:
 
                             sig = parse_verifier_signal(
                                 mcts_out_txt,
+                                exit_code=self._last_audit_rc,
                                 ignis_passed=ignis_passed,
                                 timed_out=bool(ignis_st.get("timed_out")),
                             )
@@ -3815,6 +3836,14 @@ class FusionCenter:
                         self._emit("ignis_verdict", round=r_idx, passed=True, verified_by="closer_audit_rerun")
                         if mcts_hook is not None and active_branch is not None:
                             try:
+                                await mcts_hook.record_verification(
+                                    active_branch,
+                                    output=(self._last_audit_output or "VERDICT: PASS").strip(),
+                                    exit_code=0,
+                                    ignis_passed=True,
+                                    timed_out=False,
+                                    writes=int(closer_st.get("writes") or 0),
+                                )
                                 checkpoint_path, checkpoint_bytes = await mcts_hook.save_branch_checkpoint(
                                     active_branch,
                                     stage=f"closer_verified_round_{r_idx}",

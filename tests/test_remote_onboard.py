@@ -52,6 +52,7 @@ class _Fake:
 def fake(monkeypatch):
     def make(**kw):
         f = _Fake(kw.pop("box_output", _box_output()), **kw)
+        monkeypatch.setenv("AITHER_SKIP_MESH_SSH_SYNC", "1")
         monkeypatch.setattr(ro, "_run", f.run)
         monkeypatch.setattr(ro, "_http", f.http_call)
         monkeypatch.setattr(ro.time, "sleep", lambda s: None)

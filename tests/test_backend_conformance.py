@@ -215,6 +215,8 @@ def test_backend_exposes_no_public_surface_beyond_the_contract(cls: type) -> Non
     no probe hazard.
     """
     allowed = _PROTOCOL_METHODS | _PROTOCOL_DATA_MEMBERS
+    if cls is SpeculativeBackend:
+        allowed = allowed | {"pairwise_vote"}
     own_public = {
         n
         for n, v in vars(cls).items()

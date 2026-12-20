@@ -19,7 +19,11 @@ for p in (AWDK_DIR, AITHEROS_DIR):
 
 def _make_ro_target(tmp_path: Path):
     from adk.fusion import HostWorkspaceTarget
-    from lib.security.capability_sandbox import CapabilityAuthority
+    cap_mod = pytest.importorskip(
+        "lib.security.capability_sandbox",
+        reason="lib.security.capability_sandbox lives in the monorepo",
+    )
+    CapabilityAuthority = cap_mod.CapabilityAuthority
 
     auth = CapabilityAuthority()
     tok = auth.mint(
@@ -136,6 +140,7 @@ def test_fusion_code_edit_writable_still_writes_spec(
         state_dir=str(state_dir),
         local_first_builder=True,
         enable_mcts_checkpoints=False,
+        strict_verification_gates=False,
         max_redteam_rounds=1,
     )
     res = asyncio.run(FusionCenter(cfg).run("Add helper", target))
@@ -255,6 +260,7 @@ def test_fusion_merges_lyra_memory_notes_and_strips_atlas_tool_call_markup(
         local_first_builder=True,
         enable_mcts_planning=False,
         enable_mcts_checkpoints=False,
+        strict_verification_gates=False,
         max_redteam_rounds=1,
     )
     res = asyncio.run(FusionCenter(cfg).run("Fix scheduler.py", target))

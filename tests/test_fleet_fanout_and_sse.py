@@ -12,14 +12,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from awmodel.fleet_fanout import (
-    FutureEventBus,
-    MeshSpeculativeDispatcher,
-    get_future_event_bus,
-    parse_mesh_peers,
+import pytest
+
+_fleet_fanout = pytest.importorskip(
+    "awmodel.fleet_fanout", reason="awmodel package not installed in standalone awdk test env"
 )
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
+FutureEventBus = _fleet_fanout.FutureEventBus
+MeshSpeculativeDispatcher = _fleet_fanout.MeshSpeculativeDispatcher
+get_future_event_bus = _fleet_fanout.get_future_event_bus
+parse_mesh_peers = _fleet_fanout.parse_mesh_peers
+from fastapi import FastAPI  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
 
 
 def _load_cognitive_stack_ops() -> Any:

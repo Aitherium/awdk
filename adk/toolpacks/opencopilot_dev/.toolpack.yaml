@@ -1,0 +1,20 @@
+id: opencopilot_dev
+name: OpenCopilot Dev Env Pack
+version: 1.0.0
+description: >-
+  Manage, inspect, configure, preset, and escalate OpenCopilot local development
+  environments through awdk toolpack discovery.
+category: developer
+tier: free
+author: Aitherium
+icon: wrench
+tags: [opencopilot, dev, environment, bootstrap, presets]
+
+mcp_tools:
+  - "opencopilot_dev_*"
+
+tool_modules: []
+
+entitlements: []
+
+skills: []

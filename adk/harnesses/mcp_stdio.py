@@ -667,7 +667,7 @@ def _agy_accounts(args: dict) -> dict:
         if args.get("refresh"):
             qs.append("refresh=true")
         if args.get("family"):
-            qs.append("family=" + urllib.parse.quote(str(args["family"]), safe=""))
+            qs.append("family=" + quote(str(args["family"]), safe=""))
         path = "/antigravity/accounts" + ("?" + "&".join(qs) if qs else "")
         return _req("GET", path, timeout=30.0)
     body = {

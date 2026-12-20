@@ -28,7 +28,7 @@ def test_hades_is_a_caged_one_shot_turn_in_its_sandbox(up):
     assert spec.argv(LaunchSpec(prompt="fix it", resume_session_id="s1")) == [
         "wsl", "-d", "awnix", "-u", "root", "podman", "exec", "-i", "-w", "/work",
         "sbx-hades-hades", "hades", "turn", "--session", "s1", "fix it",
-        "--model", "bonsai-27b", "--root", "/work", "--policy", "guarded", "--cage", "on"]
+        "--model", "aitherzeal-35b", "--root", "/work", "--policy", "guarded", "--cage", "on"]
 
 
 def test_hades_is_not_installed_when_its_sandbox_is_down(up, monkeypatch):

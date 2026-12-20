@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from adk.sync.drive_client import DriveClient
 
+pytest.importorskip("lib.drive_sync_core", reason="drive_sync_core is only available in the AitherOS host environment")
+
 
 @pytest.fixture
 def mock_drive_client():

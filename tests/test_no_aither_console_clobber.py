@@ -65,8 +65,9 @@ LEGACY_ALIAS_SCRIPT = "aither-adk"
 #: distinct binary from `aither`, and it is pinned here rather than allowed by prefix.
 PRODUCT_SCRIPTS = {
     "aither-hearth": "adk.home.cli:main",
+    "aither-tui": "adk.packs.hermes.tui:main",
+    "awdk-shell": "adk.default_stack:awsh_main",
     "awpack": "adk.pack_manager_cli:main",
-    "awsh": "adk.default_stack:awsh_main",
     "awzeal": "adk.awzeal_cli:main",
 }
 OPTIONAL_PRODUCT_SCRIPTS: dict[str, str] = {}

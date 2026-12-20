@@ -288,7 +288,7 @@ def test_windows_autostart_is_a_named_hidden_task(home, monkeypatch, capsys):
                                      log_stem="bonsai-local")
     out = capsys.readouterr().out
     assert "schtasks /create /tn AitherBonsaiLocal" in out
-    assert "wscript.exe //B //Nologo" in out and "AitherBonsaiLocal.cmd" in out
+    assert ("conhost.exe --headless" in out or "wscript.exe //B //Nologo" in out) and "AitherBonsaiLocal.cmd" in out
 
 
 def test_auto_never_picks_bonsai_8b():
