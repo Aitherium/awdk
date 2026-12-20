@@ -145,7 +145,7 @@ def test_local_bridge_models_and_aither_route_marker() -> None:
 
 def test_fusion_service_virtual_resolution_and_usage_arg_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import adk.fusion as fusion_mod
-    from lib import fusion_service
+    fusion_service = pytest.importorskip("lib.fusion_service", reason="lib.fusion_service lives in the monorepo")
 
     sov = fusion_service.resolve_virtual_fusion_model("aither-fusion-sovereign")
     assert sov["is_virtual"] is True

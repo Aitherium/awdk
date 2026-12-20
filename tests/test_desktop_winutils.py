@@ -246,7 +246,7 @@ The remote computer refused the network connection.
 
 @pytest.fixture
 def home(tmp_path):
-    for t in ("pslist64", "PsService64", "Listdlls64", "psping64", "procdump64"):
+    for t in ("pslist64", "psservice64", "listdlls64", "psping64", "procdump64"):
         (tmp_path / f"{t}.exe").write_bytes(b"")
     return tmp_path
 

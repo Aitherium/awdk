@@ -167,8 +167,26 @@ def test_client_starts_a_fresh_worker_on_the_next_query_after_an_idle_exit(tmp_p
 
 
 def test_concurrent_queries_after_an_idle_exit_start_one_worker(tmp_path):
+    marker = tmp_path / "restarted"
+    worker_src = f"""
+import json, os, pathlib, sys
+m = pathlib.Path({str(marker)!r})
+print(json.dumps({{"ready": True, "reason": ""}}), flush=True)
+if not m.exists():
+    m.write_text("1", encoding="utf-8")
+    line = sys.stdin.readline()
+    req = json.loads(line)
+    print(json.dumps({{"id": req["id"], "hits": [{{"name": "pid%d" % os.getpid()}}]}}), flush=True)
+    print(json.dumps({{"idle_exit": True, "reason": "idle 1s"}}), flush=True)
+else:
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        req = json.loads(line)
+        print(json.dumps({{"id": req["id"], "hits": [{{"name": "pid%d" % os.getpid()}}]}}), flush=True)
+"""
     script = tmp_path / "fake_worker.py"
-    script.write_text(_FAKE_WORKER, encoding="utf-8")
+    script.write_text(worker_src, encoding="utf-8")
     client = gw.GraphWorkerClient(str(tmp_path), argv=[sys.executable, str(script)])
     starts = []
     real_start = client.start

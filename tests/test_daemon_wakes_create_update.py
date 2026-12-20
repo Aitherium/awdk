@@ -277,7 +277,10 @@ class TestWakeCreate:
         assert spawned(fake["capture"]) == []
 
     def test_not_installed_503_no_spawn(self, client, tmp_path, fake, monkeypatch):
+        from adk import wakes as wakes_mod
+
         monkeypatch.setenv("AWRISE_HOME", str(tmp_path / "nowhere"))
+        monkeypatch.setattr(wakes_mod, "resolve_bin", lambda: None)
         resp = client.post("/wakes", json={
             "name": "new-job", "command": "echo hi", "every": "5m",
         })
@@ -436,7 +439,10 @@ class TestWakeUpdate:
         assert spawned(fake["capture"]) == []
 
     def test_not_installed_503_no_spawn(self, client, tmp_path, fake, monkeypatch):
+        from adk import wakes as wakes_mod
+
         monkeypatch.setenv("AWRISE_HOME", str(tmp_path / "nowhere"))
+        monkeypatch.setattr(wakes_mod, "resolve_bin", lambda: None)
         resp = client.patch("/wakes/nightly-sync", json={"command": "echo hi"})
         assert resp.status_code == 503
         assert spawned(fake["capture"]) == []

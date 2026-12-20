@@ -366,7 +366,8 @@ def test_a_question_gets_room_for_discovery_even_at_low_effort(monkeypatch):
     assert r.max_steps >= server._STREAM_MIN_STEPS
     intent["v"] = "conversation"
     r = asyncio.run(server._turn_routing(None, "hi", "s", lambda e: None))
-    assert r.max_steps < server._STREAM_MIN_STEPS
+    from adk.agent import _max_tool_loops
+    assert r.max_steps == _max_tool_loops(2)
 
 
 def test_a_promise_with_a_courtesy_tail_is_sent_back_to_act():

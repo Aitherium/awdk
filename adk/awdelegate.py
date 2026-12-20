@@ -610,13 +610,34 @@ def _spine_tls() -> Any:
     raise DriverError("AitherNet CA bundle not found (%s); set AITHER_CA_BUNDLE" % CA_BUNDLE)
 
 
+def _load_optional_adk_attr(module_names: Tuple[str, ...], attr: str, fallback: Any) -> Any:
+    for mod_name in module_names:
+        try:
+            mod = importlib.import_module(mod_name)
+            fn = getattr(mod, attr, None)
+            if fn is not None:
+                return fn
+        except Exception:  # pragma: no cover - script mode / partial install
+            continue
+    return fallback
+
+
+def _fallback_is_loopback_host(url: str) -> bool:
+    import urllib.parse as _up
+
+    host = (_up.urlparse(url).hostname or "").strip().lower()
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def _fallback_should_retry_alt_scheme(url: str, exc: BaseException) -> bool:
+    return _fallback_is_loopback_host(url) and isinstance(exc, (OSError, http.client.HTTPException))
+
+
 def chat(cfg: Dict[str, Any], model: str, messages: List[Dict[str, Any]],
          tools: Optional[List[Dict[str, Any]]], max_tokens: int, timeout: float) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    try:
-        from adk.llm.base import normalize_system_messages
-        messages = normalize_system_messages(messages)
-    except ImportError:
-        pass
+    norm_fn = _load_optional_adk_attr(("adk.llm.base",), "normalize_system_messages", None)
+    if norm_fn is not None:
+        messages = norm_fn(messages)
     raw_spine = str(cfg["spine"])
     explicit_http = raw_spine.strip().lower().startswith("http://")
     scheme, host, port = spine_address(raw_spine)
@@ -629,7 +650,14 @@ def chat(cfg: Dict[str, Any], model: str, messages: List[Dict[str, Any]],
         body["tools"] = tools
         body["tool_choice"] = "auto"
     raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    from adk._router_probe import is_loopback_host, should_retry_alternate_scheme
+    is_loopback_host = _load_optional_adk_attr(
+        ("adk._router_probe", "_router_probe"), "is_loopback_host", _fallback_is_loopback_host
+    )
+    should_retry_alternate_scheme = _load_optional_adk_attr(
+        ("adk._router_probe", "_router_probe"),
+        "should_retry_alternate_scheme",
+        _fallback_should_retry_alt_scheme,
+    )
 
     def _send_once(use_scheme: str) -> tuple[Any, bytes]:
         if use_scheme == "https":

@@ -304,7 +304,12 @@ def has_text_tool_call(content: str) -> bool:
 
 _QWEN_FN_RE = re.compile(
     r"(?:<tool_call>\s*)?<function=([\w.\-]+)(?:\s+name=[\"']([\w.\-]+)[\"'])?\s*>"
-    r"(.*?)(?:</function>\s*(?:</tool_call>)?|</tool_call>|</parameter>)",
+    r"(.*?)(?:</function>\s*(?:</tool_call>)?|</tool_call>)",
+    re.S,
+)
+_QWEN_UNCLOSED_FN_RE = re.compile(
+    r"(?:<tool_call>\s*)?<function=([\w.\-]+)(?:\s+name=[\"']([\w.\-]+)[\"'])?\s*>"
+    r"((?:<parameter(?:=|\s+name=[\"'])[\w.\-]+[\"']?\s*>.*?</parameter>\s*)+)",
     re.S,
 )
 _QWEN_CLOSED_FN_RE = re.compile(
@@ -401,16 +406,17 @@ def _qwen_xml_tool_calls(content: str) -> tuple[list[ToolCall], str]:
             calls.append(ToolCall(id=f"call_{len(calls)}", name=name, arguments=args))
             spans.append((m.start(), m.end()))
 
-    for m in _QWEN_FN_RE.finditer(content):
-        if _overlaps(m.start(), m.end()):
-            continue
-        name = (m.group(2) or m.group(1) or "").strip()
-        if name.lower() == "think":
-            continue
-        args = _decode_qwen_args(m.group(3), tool_name=name)
-        if name:
-            calls.append(ToolCall(id=f"call_{len(calls)}", name=name, arguments=args))
-            spans.append((m.start(), m.end()))
+    for regex in (_QWEN_FN_RE, _QWEN_UNCLOSED_FN_RE):
+        for m in regex.finditer(content):
+            if _overlaps(m.start(), m.end()):
+                continue
+            name = (m.group(2) or m.group(1) or "").strip()
+            if name.lower() == "think":
+                continue
+            args = _decode_qwen_args(m.group(3), tool_name=name)
+            if name:
+                calls.append(ToolCall(id=f"call_{len(calls)}", name=name, arguments=args))
+                spans.append((m.start(), m.end()))
 
     for m in _QWEN_CLOSED_FN_RE.finditer(content):
         if _overlaps(m.start(), m.end()):

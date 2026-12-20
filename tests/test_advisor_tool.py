@@ -374,10 +374,10 @@ async def test_agent_threads_advisor_and_surfaces_usage(tmp_path):
     adv = router.chat.call_args.kwargs.get("advisor")
     assert isinstance(adv, AdvisorConfig) and adv.enabled
 
-    # Steering injected: a system turn mentions the advisor; the user turn carries
-    # the brevity line (these reach the LLM only, not memory).
+    # Steering injected: advisor guidance + brevity line reach the LLM (in system
+    # or ephemeral user block when prefix_cache_stable=True), never memory.
     sent_msgs = router.chat.call_args.args[0]
-    assert any(m.role == "system" and "advisor" in (m.content or "").lower()
+    assert any(m.role in ("system", "user") and "advisor" in (m.content or "").lower()
                for m in sent_msgs)
     assert any(m.role == "user" and "under 80 words" in (m.content or "")
                for m in sent_msgs)

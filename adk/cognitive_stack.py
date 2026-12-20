@@ -224,7 +224,7 @@ def run_microsec_triage(payload: str) -> dict[str, Any]:
     low = (payload or "").lower()
     patterns = (
         ("shell_pipe_exec", r"(?:curl|wget)[^\n|]*\|\s*(?:sudo\s+)?(?:ba)?sh\b"),
-        ("destructive_rm", r"\brm\s+(?:-[a-z-]*r[a-z-]*\s+|-[a-z-]*f[a-z-]*\s+|--no-preserve-root\s+)+(?:/|~|\*)(?:\s|$)"),
+        ("OCS-MSEC-002", r"\brm\s+(?:-[a-z-]*r[a-z-]*\s+|-[a-z-]*f[a-z-]*\s+|--no-preserve-root\s+)+(?:/|~|\*)(?:\s|$)"),
         ("world_writable", r"\bchmod\s+(?:-r\s+)?777\b"),
         ("firewall_bypass", r"\b(?:disable\s+firewall|ufw\s+disable|iptables\s+-f)\b"),
         (

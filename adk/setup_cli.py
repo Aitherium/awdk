@@ -518,6 +518,44 @@ volumes:
 """)
 
 
+def describe_model_license(model: str) -> str:
+    """Return a concise human-readable licence label for a setup model identifier."""
+    low = (model or "").lower()
+    if "nemotron" in low or "nvidia/" in low:
+        return "NVIDIA Open Model / Research (check non-commercial terms)"
+    if "llama" in low:
+        return "Meta Llama Community License"
+    if "gemma" in low:
+        return "Gemma Terms of Use"
+    if "mistral" in low and "large" in low:
+        return "Mistral Research License"
+    return "Apache-2.0"
+
+
+def format_setup_plan(
+    *,
+    tier_name: str,
+    workers: list,
+    compose_path: Path,
+    stack: str = "",
+) -> list[str]:
+    """Render a concise setup plan listing model sizes, licences, and stack targets."""
+    lines = [f"Setup Plan ({tier_name}):", f"  Compose file: {compose_path}"]
+    total_gb = 0.0
+    for w in workers:
+        dl = float(getattr(w, "download_gb", 0.0) or 0.0)
+        total_gb += dl
+        model = str(getattr(w, "model", "") or "")
+        port = getattr(w, "port", "")
+        name = str(getattr(w, "name", "") or "worker")
+        lic = describe_model_license(model)
+        lines.append(f"  - {name} (:{port}): {model} ({dl:.1f} GB) — Licence: {lic}")
+    lines.append(f"  Total download: {total_gb:.1f} GB")
+    if stack:
+        lines.append(f"  Deploy AitherOS stack: {stack}")
+    return lines
+
+
 # ---------------------------------------------------------------------------
 # Docker + Container Management
 # ---------------------------------------------------------------------------

@@ -78,8 +78,11 @@ def harness(tmp_path, monkeypatch):
 
 
 def _spawn(h, headers, **body) -> dict:
-    resp = h["client"].post("/sessions", json={"harness": "claude", "cwd": "", **body},
-                            headers=headers)
+    resp = h["client"].post(
+        "/sessions",
+        json={"harness": "claude", "cwd": "", "escalation_approved": True, **body},
+        headers=headers,
+    )
     assert resp.status_code == 200, resp.text
     return resp.json()
 
@@ -113,8 +116,8 @@ def test_the_spawner_is_the_authenticated_principal_never_a_body_field(harness):
     # tab-b claims tab-a started it, and names itself owner for good measure.
     resp = harness["client"].post(
         "/sessions", headers=tab_b,
-        json={"harness": "claude", "cwd": "", "spawned_by": "agent:tab-a",
-              "owner": "owner"})
+        json={"harness": "claude", "cwd": "", "escalation_approved": True,
+              "spawned_by": "agent:tab-a", "owner": "owner"})
     assert resp.status_code == 200, resp.text
     sid = resp.json()["id"]
     assert resp.json()["spawned_by"] == "agent:tab-b"

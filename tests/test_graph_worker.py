@@ -137,7 +137,7 @@ class _FakeGraph:
 def _serve_fake(monkeypatch, graph, queries):
     import types
 
-    async def _open_graph(root, build):
+    async def _open_graph(root, build, hydrate=True):
         return graph, True
 
     monkeypatch.setitem(sys.modules, "awgraph", types.ModuleType("awgraph"))

@@ -1,79 +1,22 @@
-# Hermes v1.0 -> AitherOS Thin Orchestrator (Neon / Frontier Brain + $0 Local Execution)
-# Install automatically via:
-#   python3.11 -m adk.packs.hermes.integrate --orchestrator
-#   python3.11 -m adk.packs.hermes.integrate --provider aitherzeal-local --model aitherzeal-35b
+# Hermes -> AitherOS gateway (Rail 1: CONNECT, zero code)
+# Merge into ~/.hermes/cli-config.yaml.
 #
-# Key Hermes config shapes (verified against Hermes v1.0):
-#   * Keep `google` enabled in `plugins.enabled` so Google AI Ultra (`gemini-4-neon`) stays
-#     available alongside local `$0` Aither silicon in `/model`.
-#   * `tools.tool_search.enabled: "off"` exposes the 5 native `aitheros` tools eagerly with
-#     zero `tool_search` / `tool_call` round-trip indirection.
+# Key shapes verified against hermes' own cli-config.yaml.example:
+#   * top level is `model:` (a MAPPING) — NOT `models:` (a list); a list is ignored.
+#   * provider "custom" == any OpenAI-compatible endpoint, set via `base_url`.
+#   * `mcp_servers:` entries take either command/args (stdio) or `url:` (HTTP).
 
 model:
-  provider: "google-ai-ultra"
-  default: "gemini-4-neon"
+  # Any OpenAI-compatible endpoint -> "custom" (aliases: vllm, llamacpp)
+  provider: "custom"
+  base_url: "{gateway_url}"
+  api_key: "{api_key}"
+  # Whichever model the AitherOS gateway should route to.
+  default: "aither-orchestrator"
 
-providers:
-  aitherzeal-local:
-    name: "AitherZeal Local ($0 RTX 5090)"
-    base_url: "{gateway_url}"
-    api_key: "{api_key}"
-    models:
-      - "aitherzeal-35b"
-    extra_body:
-      temperature: 0.2
-      presence_penalty: 1.0
-  awrouter:
-    name: "awrouter (Fusion / Multi-GPU)"
-    base_url: "http://127.0.0.1:8150/v1"
-    api_key: "{api_key}"
-  # Backward-compatible alias for legacy callers referencing aither-router.
-  aither-router:
-    name: "awrouter (Fusion / Multi-GPU)"
-    base_url: "http://127.0.0.1:8150/v1"
-    api_key: "{api_key}"
-
-plugins:
-  enabled:
-    - aitheros
-    - google
-  disabled:
-    - qqbot
-    - weixin
-
-tools:
-  tool_search:
-    enabled: "off"
-
-display:
-  skin: "aither"
-
-skills:
-  creation_nudge_interval: 0
-
-agent:
-  disabled_toolsets:
-    - web
-    - browser
-    - terminal
-    - file
-    - code_execution
-    - vision
-    - video
-    - image_gen
-    - video_gen
-    - x_search
-    - tts
-    - stt
-    - todo
-    - kanban
-    - memory
-    - context_engine
-    - session_search
-    - connections
-    - clarify
-    - delegation
-    - cronjob
-    - discord
-    - discord_admin
-    - computer_use
+mcp_servers:
+  # AitherOS platform toolset over HTTP MCP.
+  aitheros:
+    url: "{mcp_url}"
+    headers:
+      Authorization: "Bearer {api_key}"

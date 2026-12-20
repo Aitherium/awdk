@@ -159,6 +159,10 @@ def test_provision_customer_plan_excludes_headscale_and_syncs_desktop(tmp_path: 
 
 
 def test_load_tenant_manifests_garg_and_aitherium():
+    from adk.node_provision import _default_tenants_dirs
+
+    if not any((d / "garg.yaml").is_file() for d in _default_tenants_dirs()):
+        pytest.skip("tenant kit manifests live in the private monorepo")
     garg = load_tenant_manifest("garg")
     assert garg["brand"] == "GargBot"
     assert garg["role"] == "customer"

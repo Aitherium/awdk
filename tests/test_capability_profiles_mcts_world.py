@@ -209,7 +209,11 @@ def _build_calibrated_store(tmp_path: Path) -> CapabilityProfileStore:
         _SCRATCH_DIR / "bench_spicy_bonsai.json",
         _SCRATCH_DIR / "bench_spicy_deepseek.json",
     ]
-    if all(p.is_file() for p in real_files):
+    try:
+        has_real = all(p.is_file() for p in real_files)
+    except OSError:
+        has_real = False
+    if has_real:
         for p in real_files:
             store.ingest_file(p)
     else:

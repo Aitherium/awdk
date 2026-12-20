@@ -63,10 +63,16 @@ def parse_reply(payload: Any) -> str:
     return text
 
 
-async def chat(invoke_url: str, message: str, *, read_timeout: float = 600.0) -> str:
+async def chat(
+    invoke_url: str,
+    message: str,
+    *,
+    read_timeout: float = 600.0,
+    connect_timeout: float = 30.0,
+) -> str:
     """Send one message, return the reply text. Raises AitherOSChatError."""
     url = invoke_url.rstrip("/") + "/chat"
-    timeout = httpx.Timeout(connect=30.0, read=read_timeout, write=30.0, pool=30.0)
+    timeout = httpx.Timeout(connect=connect_timeout, read=read_timeout, write=30.0, pool=30.0)
     try:
         async with httpx.AsyncClient(verify=tls_verify(), timeout=timeout) as client:
             resp = await client.post(url, json=build_request(message))

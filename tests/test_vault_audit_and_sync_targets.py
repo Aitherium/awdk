@@ -9,11 +9,16 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from adk.sync.targets import (
-    format_sync_report,
-    parse_sync_config,
-    sync_targets,
-)
+try:
+    from adk.sync.targets import (
+        format_sync_report,
+        parse_sync_config,
+        sync_targets,
+    )
+    _HAS_SYNC_TARGETS = True
+except ImportError:
+    _HAS_SYNC_TARGETS = False
+    format_sync_report = parse_sync_config = sync_targets = None  # type: ignore[assignment]
 from adk.vault_audit import (
     AuditResult,
     audit_vault,
@@ -230,6 +235,7 @@ class TestAuditOrchestration:
         assert secret_write not in table
 
 
+@pytest.mark.skipif(not _HAS_SYNC_TARGETS, reason="adk.sync.targets is not shipped in standalone awdk")
 class TestSyncTargets:
     def test_parse_multiple_config_shapes(self):
         doc = {

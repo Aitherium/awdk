@@ -154,6 +154,6 @@ def test_local_auth_middleware_defers_a2a_to_ed25519_gate():
     """Verify server.py's AITHER_LOCAL_AUTH=required middleware allows signed /a2a
     (or /a2a under AITHER_A2A_REQUIRE_TRUST=true) to reach A2A's Ed25519 403 gate."""
     from pathlib import Path
-    src = Path("/var/mnt/c/AitherOS-Fresh/awdk/adk/server.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parent.parent / "adk" / "server.py").read_text(encoding="utf-8")
     assert 'request.url.path == "/a2a" and request.method == "POST"' in src
     assert "should_require_a2a_trust()" in src

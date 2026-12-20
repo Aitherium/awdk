@@ -465,6 +465,7 @@ def test_adk_fusion_presets_succeeds_against_standalone_awrouter_serve(
     monkeypatch.syspath_prepend(awrouter_pkg)
     monkeypatch.setitem(sys.modules, "lib.fusion_service", None)
 
+    pytest.importorskip("awrouter", reason="awrouter lives in the monorepo")
     from awrouter.registry import Backend, Registry
     from awrouter.resolver import ResolutionPolicy, Resolver
     from awrouter.server import build_app

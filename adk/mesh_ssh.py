@@ -1104,11 +1104,14 @@ def sync_mesh_ssh(
     ensure_peer_keys: bool = True,
     write_config: bool = True,
     verify: bool = True,
+    verify_pairs: bool | None = None,
     dry_run: bool = False,
     port: int = 22,
     mesh_core_urls: list[str] | None = None,
 ) -> dict[str, Any]:
     """Run full-mesh N×N SSH key & config synchronization across AitherMesh."""
+    if verify_pairs is not None:
+        verify = verify_pairs
     status_json = _read_tailscale_status_json()
     peer_filter = set(peers_only) if peers_only else None
     self_peer, peers = parse_tailscale_peers(

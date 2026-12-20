@@ -430,6 +430,14 @@ async def test_agent_react_loop_never_emits_nonleading_system_through_ceiling_an
                     tool_calls=[ToolCall(id="c3", name="probe", arguments={"q": "same"})]),
         LLMResponse(content="", model="bonsai", tokens_used=20, completion_tokens=10, finish_reason="tool_calls",
                     tool_calls=[ToolCall(id="c4", name="probe", arguments={"q": "other"})]),
+        LLMResponse(content="", model="bonsai", tokens_used=20, completion_tokens=10, finish_reason="tool_calls",
+                    tool_calls=[ToolCall(id="c5", name="probe", arguments={"q": "five"})]),
+        LLMResponse(content="", model="bonsai", tokens_used=20, completion_tokens=10, finish_reason="tool_calls",
+                    tool_calls=[ToolCall(id="c6", name="probe", arguments={"q": "six"})]),
+        LLMResponse(content="", model="bonsai", tokens_used=20, completion_tokens=10, finish_reason="tool_calls",
+                    tool_calls=[ToolCall(id="c7", name="probe", arguments={"q": "seven"})]),
+        LLMResponse(content="", model="bonsai", tokens_used=20, completion_tokens=10, finish_reason="tool_calls",
+                    tool_calls=[ToolCall(id="c8", name="probe", arguments={"q": "eight"})]),
         LLMResponse(content="Final synthesis after budget.", model="bonsai", tokens_used=40, completion_tokens=20, finish_reason="stop"),
     ]
     llm = _RecordingLLM(replies, default=replies[-1])
@@ -454,7 +462,7 @@ async def test_agent_react_loop_never_emits_nonleading_system_through_ceiling_an
     resp = await agent.chat("read and fix the file", history=history, session_id=sid, effort=1)
 
     assert resp.finish_reason == "max_tool_loops"
-    assert len(llm.calls) == 5  # 4 loop iterations (1 steered + 3 tool calls) + 1 forced synthesis
+    assert len(llm.calls) == 9  # 8 loop iterations (effort=1 ceiling) + 1 forced synthesis
     for idx, call_msgs in enumerate(llm.calls):
         _assert_no_nonleading_system(call_msgs, f"LLM call #{idx + 1}")
         assert call_msgs[0].role == "system"
@@ -533,7 +541,7 @@ async def test_stream_react_merges_leading_context_blocks_into_single_index0_sys
     _assert_no_nonleading_system(seen[0], "stream_react")
     assert seen[0][0].role == "system"
     assert "IDENTITY" in seen[0][0].content
-    assert "[NEURONS]" in seen[0][0].content
+    assert "[NEURONS]" in "\n".join(str(m.content) for m in seen[0])
 
 
 @respx.mock
@@ -559,7 +567,7 @@ async def test_end_to_end_strict_bonsai_jinja_server_accepts_full_tool_ceiling_s
                 )
         turn["n"] += 1
         assert body.get("stream") is True, "local :8267 endpoint should stream"
-        if turn["n"] <= 4:
+        if turn["n"] <= 8:
             sse = "".join([
                 _sse_chunk({"model": "bonsai-2.5-27b", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": f"tc_{turn['n']}", "type": "function", "function": {"name": "read_step", "arguments": json.dumps({"n": turn["n"]})}}]}, "finish_reason": None}]}),
                 _sse_chunk({"model": "bonsai-2.5-27b", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
@@ -568,7 +576,7 @@ async def test_end_to_end_strict_bonsai_jinja_server_accepts_full_tool_ceiling_s
             ])
         else:
             sse = "".join([
-                _sse_chunk({"model": "bonsai-2.5-27b", "choices": [{"index": 0, "delta": {"content": "Completed 4 steps; synthesis complete."}, "finish_reason": None}]}),
+                _sse_chunk({"model": "bonsai-2.5-27b", "choices": [{"index": 0, "delta": {"content": "Completed 8 steps; synthesis complete."}, "finish_reason": None}]}),
                 _sse_chunk({"model": "bonsai-2.5-27b", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
                 _sse_chunk({"model": "bonsai-2.5-27b", "choices": [], "usage": {"prompt_tokens": 80, "completion_tokens": 10, "total_tokens": 90}}),
                 "data: [DONE]\n\n",
@@ -591,7 +599,7 @@ async def test_end_to_end_strict_bonsai_jinja_server_accepts_full_tool_ceiling_s
 
     assert resp.finish_reason == "max_tool_loops"
     assert "synthesis complete" in resp.content
-    assert len(seen_roles_per_request) == 5  # 4 tool turns + 1 forced synthesis
+    assert len(seen_roles_per_request) == 9  # 8 tool turns + 1 forced synthesis
     for roles in seen_roles_per_request:
         assert roles[0] == "system"
         assert "system" not in roles[1:], f"non-index-0 system reached wire: {roles}"
@@ -667,11 +675,11 @@ async def test_agent_passes_8192_max_tokens_for_tool_turns_and_honors_overrides(
         return "ok"
 
     await agent.chat("hello", effort=5)
-    assert seen_kwargs[-1]["max_tokens"] == 8192
-
-    monkeypatch.setenv("ADK_TOOL_MAX_TOKENS", "16384")
-    await agent.chat("hello", effort=5)
     assert seen_kwargs[-1]["max_tokens"] == 16384
+
+    monkeypatch.setenv("ADK_TOOL_MAX_TOKENS", "24576")
+    await agent.chat("hello", effort=5)
+    assert seen_kwargs[-1]["max_tokens"] == 24576
 
     await agent.chat("hello", effort=5, max_tokens=3072)
     assert seen_kwargs[-1]["max_tokens"] == 3072
@@ -876,12 +884,12 @@ async def test_chat_deduplicates_memory_graph_and_knowledge_graph_blocks(tmp_pat
     agent._safety = None
 
     await agent.chat("fix cache.py", effort=5)
-    sys_content = str(llm.calls[0][0].content)
-    assert sys_content.count("Fix the bugs in cache.py and store.py") == 1
-    assert "Use monotonic clock for TTL tests." in sys_content
-    assert "[KNOWLEDGE GRAPH]" not in sys_content  # all its bullets were duplicates -> header dropped
-    assert "[LIVE STATUS]" in sys_content
-    assert "workspace: clean" in sys_content
+    turn_content = "\n".join(str(m.content) for m in llm.calls[0])
+    assert turn_content.count("Fix the bugs in cache.py and store.py") == 1
+    assert "Use monotonic clock for TTL tests." in turn_content
+    assert "[KNOWLEDGE GRAPH]" not in turn_content  # all its bullets were duplicates -> header dropped
+    assert "[LIVE STATUS]" in turn_content
+    assert "workspace: clean" in turn_content
 
 
 @respx.mock

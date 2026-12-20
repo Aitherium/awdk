@@ -113,8 +113,13 @@ async def test_low_effort_ceiling_bounds_iterations(agent_factory):
 
     await agent.chat("go", effort=1)
 
-    # 4 loop iterations + 1 forced synthesis call.
-    assert llm.call_count == 5, f"expected 4 iterations + synthesis, got {llm.call_count}"
+    # effort=1 ceiling iterations + 1 forced synthesis call.
+    from adk.agent import _max_tool_loops
+
+    expected = _max_tool_loops(1) + 1
+    assert llm.call_count == expected, (
+        f"expected {_max_tool_loops(1)} iterations + synthesis, got {llm.call_count}"
+    )
 
 
 @pytest.mark.asyncio

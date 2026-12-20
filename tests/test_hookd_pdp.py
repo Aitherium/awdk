@@ -23,6 +23,8 @@ for _pkg_name in ("awgov", "awbac"):
 
 from adk.harnesses import hookd  # noqa: E402
 
+pytest.importorskip("awgov", reason="awgov package not installed in standalone awdk test env")
+
 
 def _post(port: int, query: str, payload: dict, headers: dict):
     req = urllib.request.Request(

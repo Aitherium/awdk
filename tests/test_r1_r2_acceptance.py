@@ -527,6 +527,7 @@ def test_microscheduler_virtual_aither_fusion_models_and_sovereign_enforcement(
 
 
 def test_awflow_cli_list_inspect_and_resume_replays_journal(tmp_path: Path) -> None:
+    pytest.importorskip("awflow", reason="awflow lives in the monorepo")
     # 1. --help and --self-test
     help_proc = subprocess.run(
         [sys.executable, "-m", "awflow", "--help"],

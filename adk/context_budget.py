@@ -79,7 +79,7 @@ _CONTEXT_LIMITS: tuple[tuple[str, int], ...] = (
     ("lb2", 24_000),
     ("aither-orchestrator", 32_768),
     # Aither Zeal (awzeal :8098, Ternary Bonsai 2.5 27B) serves n_ctx=32,768 per slot.
-    ("aither-zeal", 24_000),
+    ("aither-zeal", 32_768),
     ("zeal-27b", 32_768),
     # Bonsai 2 27B on the fleet serves `-c 32768 -np 2` = 16,384 PER SLOT. With
     # no entry it fell to the 32k fallback, so compaction fired at twice the real

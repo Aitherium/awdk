@@ -53,7 +53,14 @@ class SkillStore:
     """
 
     def __init__(self, data_dir: Path | None = None) -> None:
-        self._dir = (data_dir or Path.home() / ".aither") / "skills"
+        import os
+
+        if data_dir is None:
+            env_dir = os.environ.get("AITHER_DATA_DIR", "").strip()
+            base = Path(env_dir) if env_dir else (Path.home() / ".aither")
+        else:
+            base = data_dir
+        self._dir = base / "skills"
         self._dir.mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------------

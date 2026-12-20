@@ -262,6 +262,7 @@ def test_cli_rc_flags_before_subcommand_and_help_end_to_end(
     from adk import rc as rc_mod
     from adk.harnesses import daemon as daemon_mod
 
+    monkeypatch.delenv("AITHER_OFFLINE", raising=False)
     monkeypatch.delenv("AITHER_RUNTIME_TIER", raising=False)
     monkeypatch.delenv("AITHER_ZERO_LIBC", raising=False)
     monkeypatch.setattr(rc_mod, "_signed_in", lambda: True)

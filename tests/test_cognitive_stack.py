@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
+
+import pytest
 
 from adk.builtin_tools import (
     _INSTRUMENT_PACKAGES,
@@ -64,6 +67,7 @@ def test_microsec_triage_blocks_dangerous_and_allows_safe() -> None:
 
 
 def test_awneuron_bridge_attaches_to_adk_neuron_pool() -> None:
+    pytest.importorskip("awneuron", reason="awneuron is an optional cognition brick")
     pool = NeuronPool()
     count = attach_awneuron_bricks(pool)
     assert count == 8
@@ -95,10 +99,17 @@ def test_builtin_instrument_registrations_and_async_tools() -> None:
             predict_rollout("[1.0, 0.0, 0.0, 0.0]", "[[-1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]")
         )
     )
-    assert rollout_out["ok"] is True
+    if (
+        importlib.util.find_spec("awpredict") is not None
+        and importlib.util.find_spec("torch") is not None
+    ):
+        assert rollout_out["ok"] is True
+    else:
+        assert rollout_out["ok"] is False and rollout_out.get("reason")
 
 
 def test_verify_imagined_futures_direct_and_llm_tool(tmp_path: object) -> None:
+    pytest.importorskip("awmodel", reason="awmodel is an optional cognition brick")
     candidates = [
         {
             "id": "safe_pass",

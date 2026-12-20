@@ -960,6 +960,63 @@ class BuiltinWorldModel:
             logger.debug("export_redacted_transitions() failed for %s: %s", self.agent_id, e)
             return []
 
+    def export_federation_stats(self, allowed_actions: Any = None) -> dict[str, dict]:
+        """Return per-action ``{count, sum_delta}`` aggregates safe to federate.
+
+        Fail closed: no whitelist exports nothing. Uses the same redaction and
+        bounded-vector rules as :meth:`export_redacted_transitions` so unclamped
+        states or unwhitelisted actions never leak into shared averages.
+        """
+        try:
+            rows = self.export_redacted_transitions(allowed_actions=allowed_actions)
+            if not rows:
+                return {}
+            out: dict[str, dict] = {}
+            for row in rows:
+                action = row["action"]
+                before = row["state_before"]
+                after = row["state_after"]
+                entry = out.get(action)
+                if entry is None:
+                    entry = {"count": 0, "sum_delta": [0.0] * len(before)}
+                    out[action] = entry
+                entry["count"] += 1
+                sd = entry["sum_delta"]
+                for i in range(len(before)):
+                    sd[i] += after[i] - before[i]
+            return out
+        except Exception as e:  # noqa: BLE001
+            logger.debug("export_federation_stats() failed for %s: %s", self.agent_id, e)
+            return {}
+
+    def apply_federated_bias(self, bias: Any) -> int:
+        """Adopt federated per-action bias priors for actions without local experience.
+
+        Never overwrites an action this agent already has first-hand bias for, and
+        silently skips malformed entries so telemetry never breaks a turn.
+        """
+        adopted = 0
+        if not isinstance(bias, dict):
+            return 0
+        try:
+            for action, vec in bias.items():
+                if not isinstance(action, str) or not action:
+                    continue
+                if action in self._bias:
+                    continue
+                if not isinstance(vec, (list, tuple)) or len(vec) != self._state_dim:
+                    continue
+                if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in vec):
+                    continue
+                vals = [float(v) for v in vec]
+                if any(math.isnan(v) or math.isinf(v) for v in vals):
+                    continue
+                self._bias[action] = vals
+                adopted += 1
+        except Exception as e:  # noqa: BLE001
+            logger.debug("apply_federated_bias() failed for %s: %s", self.agent_id, e)
+        return adopted
+
     def stats(self) -> dict:
         """Return statistics dict."""
         return {

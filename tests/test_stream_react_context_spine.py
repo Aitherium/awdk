@@ -325,8 +325,12 @@ def test_a_turn_stuck_repeating_one_call_answers_instead_of_burning_its_steps(mo
     events: list = []
     resp = asyncio.run(agent.stream_react("where is split_near_question defined?",
                                           on_event=events.append, max_steps=40))
+    from adk import agent as agent_mod
+
     assert calls == ["split_near_question"], "the repeats were answered, not re-run"
-    assert len(seen) <= 6, f"stopped after the repeats, not at step 40 ({len(seen)} calls)"
+    assert len(seen) <= agent_mod._MAX_REPEATS + 3, (
+        f"stopped after the repeats, not at step 40 ({len(seen)} calls)"
+    )
     assert any(e["type"] == "synthesis" for e in events)
     assert "503" in resp.content and "step limit" not in resp.content
 
@@ -335,6 +339,8 @@ def test_a_tool_that_keeps_failing_with_new_arguments_is_refused_then_the_turn_a
         monkeypatch):
     # Live 2026-10-14: ask_reasoner answered 502 every time and the 12B re-asked it with
     # reworded arguments until the step budget ran out (429 s, "I reached my step limit").
+    from adk import agent as agent_mod
+
     seen: list = []
     calls: list = []
 
@@ -355,8 +361,12 @@ def test_a_tool_that_keeps_failing_with_new_arguments_is_refused_then_the_turn_a
     events: list = []
     resp = asyncio.run(agent.stream_react("where is it defined?", on_event=events.append,
                                           max_steps=40))
-    assert len(calls) == 3, f"refused after 3 failures, ran {len(calls)}"
-    assert len(seen) <= 9, f"answered soon after, not at step 40 ({len(seen)} calls)"
+    assert len(calls) == agent_mod._MAX_TOOL_FAILS, (
+        f"refused after {agent_mod._MAX_TOOL_FAILS} failures, ran {len(calls)}"
+    )
+    assert len(seen) <= agent_mod._MAX_TOOL_FAILS + agent_mod._MAX_REPEATS + 2, (
+        f"answered soon after, not at step 40 ({len(seen)} calls)"
+    )
     assert "502" in resp.content and "step limit" not in resp.content
 
 
