@@ -269,17 +269,242 @@ def cmd_new(args):
     return 0
 
 
+def _scaffold_standalone_app(
+    *,
+    name: str,
+    slug: str,
+    output: str,
+    company: str = "",
+    industry: str = "general",
+    description: str = "",
+    color: str = "#6366f1",
+    llm_provider: str = "aitheros",
+    force: bool = False,
+) -> int:
+    """Built-in offline scaffold generating a runnable FastAPI + AitherAgent app."""
+    target = Path(output)
+    if target.exists() and any(target.iterdir()) and not force:
+        print(f"Error: {target} already exists and is not empty (use --force to overwrite).")
+        return 1
+
+    target.mkdir(parents=True, exist_ok=True)
+    desc = description or f"{name} — AitherADK FastAPI agent application"
+    backend = "auto" if llm_provider in ("aitheros", "portal", "") else llm_provider
+
+    agent_py = f'''"""Agent definition for {name}."""
+
+from __future__ import annotations
+
+import os
+
+from adk import AitherAgent
+from adk.config import Config
+
+APP_NAME = {json.dumps(name)}
+APP_SLUG = {json.dumps(slug)}
+APP_DESCRIPTION = {json.dumps(desc)}
+
+
+def build_agent() -> AitherAgent:
+    """Build the AitherAgent from env/config (supports local, cloud APIs, and Google AI Plan OAuth)."""
+    cfg = Config.from_env()
+    if cfg.llm_backend == "auto" and {json.dumps(backend)} != "auto":
+        cfg.llm_backend = {json.dumps(backend)}
+    return AitherAgent(
+        APP_SLUG,
+        config=cfg,
+        system_prompt=(
+            f"You are {{APP_NAME}}. {{APP_DESCRIPTION}} "
+            "Be concise, accurate, and use your tools when helpful."
+        ),
+    )
+
+
+agent = build_agent()
+
+
+@agent.tool
+def app_info() -> dict[str, str]:
+    """Return metadata about this application."""
+    return {{
+        "name": APP_NAME,
+        "slug": APP_SLUG,
+        "description": APP_DESCRIPTION,
+        "backend": os.getenv("AITHER_LLM_BACKEND", {json.dumps(backend)}),
+        "model": os.getenv("AITHER_MODEL", "auto"),
+    }}
+'''
+
+    app_py = f'''"""FastAPI entrypoint for {name}."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+
+from agent import APP_DESCRIPTION, APP_NAME, APP_SLUG, agent
+
+app = FastAPI(title=APP_NAME, description=APP_DESCRIPTION)
+
+
+class ChatRequest(BaseModel):
+    message: str = ""
+    prompt: str = ""
+
+
+@app.get("/health")
+async def health() -> dict[str, Any]:
+    return {{"status": "ok", "app": APP_SLUG, "name": APP_NAME}}
+
+
+@app.post("/chat")
+async def chat(req: ChatRequest) -> dict[str, Any]:
+    text = (req.message or req.prompt or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="message is required")
+    resp = await agent.chat(text)
+    return {{
+        "response": resp.content,
+        "model": getattr(resp, "model", None) or os.getenv("AITHER_MODEL", "auto"),
+    }}
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.getenv("PORT", "8080"))
+    uvicorn.run(app, host="0.0.0.0", port=port)
+'''
+
+    config_yaml = (
+        f"# {name} — AitherADK application configuration\n"
+        f"identity: {slug}\n"
+        f"name: {json.dumps(name)}\n"
+        f"company: {json.dumps(company)}\n"
+        f"industry: {json.dumps(industry)}\n"
+        f"description: {json.dumps(desc)}\n"
+        f"color: {json.dumps(color)}\n"
+        f"port: 8080\n"
+        f"# Backend: auto, vllm, llamacpp, bonsai-local, local-bridge, gateway,\n"
+        f"#          openai, anthropic, gemini, google-ai-plan, deepseek, openrouter, moonshot\n"
+        f"llm_backend: {backend}\n"
+        f"builtin_tools: true\n"
+    )
+
+    requirements_txt = (
+        "awdk>=4.0.0\n"
+        "fastapi>=0.110.0\n"
+        "uvicorn[standard]>=0.29.0\n"
+        "pydantic>=2.0.0\n"
+    )
+
+    dockerfile = (
+        "FROM python:3.12-slim\n"
+        "WORKDIR /app\n"
+        "COPY requirements.txt .\n"
+        "RUN pip install --no-cache-dir -r requirements.txt\n"
+        "COPY . .\n"
+        "EXPOSE 8080\n"
+        'CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8080"]\n'
+    )
+
+    compose_yml = (
+        "services:\n"
+        f"  {slug}:\n"
+        "    build: .\n"
+        "    ports:\n"
+        '      - "${PORT:-8080}:8080"\n'
+        "    environment:\n"
+        f'      - AITHER_LLM_BACKEND=${{AITHER_LLM_BACKEND:-{backend}}}\n'
+        '      - AITHER_LLM_BASE_URL=${AITHER_LLM_BASE_URL:-}\n'
+        '      - AITHER_MODEL=${AITHER_MODEL:-}\n'
+        '      - AITHER_API_KEY=${AITHER_API_KEY:-}\n'
+        '      - OPENAI_API_KEY=${OPENAI_API_KEY:-}\n'
+        '      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}\n'
+        '      - GEMINI_API_KEY=${GEMINI_API_KEY:-}\n'
+        '      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}\n'
+        '      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}\n'
+        '      - MOONSHOT_API_KEY=${MOONSHOT_API_KEY:-}\n'
+        '      - AITHER_LOCAL_BRIDGE_URL=${AITHER_LOCAL_BRIDGE_URL:-}\n'
+        '      - AITHER_GOOGLE_AI_PLAN_CLIENT_ID=${AITHER_GOOGLE_AI_PLAN_CLIENT_ID:-}\n'
+        '      - AITHER_GOOGLE_AI_PLAN_CLIENT_SECRET=${AITHER_GOOGLE_AI_PLAN_CLIENT_SECRET:-}\n'
+        "    extra_hosts:\n"
+        '      - "host.docker.internal:host-gateway"\n'
+    )
+
+    readme_md = (
+        f"# {name}\n\n"
+        f"{desc}\n\n"
+        "## Run locally\n\n"
+        "```bash\n"
+        "pip install -r requirements.txt\n"
+        "python app.py\n"
+        "```\n\n"
+        "## Backends\n\n"
+        "- **Local (`awnode` / AitherBits / llama.cpp):**\n"
+        "  `export AITHER_LLM_BACKEND=vllm AITHER_LLM_BASE_URL=http://127.0.0.1:8090/v1 AITHER_MODEL=aitherbits-4b-v3-omni`\n"
+        "- **Cloud APIs (OpenAI / Anthropic / Gemini / OpenRouter / DeepSeek / Gateway):**\n"
+        "  `export AITHER_LLM_BACKEND=anthropic ANTHROPIC_API_KEY=sk-ant-...` (or `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`)\n"
+        "- **Google AI Plan / Antigravity OAuth + `:8287` local bridge:**\n"
+        "  `adk auth google-ai-plan --set-default` or `export AITHER_LLM_BACKEND=local-bridge AITHER_LOCAL_BRIDGE_URL=http://127.0.0.1:8287/v1`\n\n"
+        "## Test\n\n"
+        "```bash\n"
+        "curl http://127.0.0.1:8080/health\n"
+        'curl -X POST http://127.0.0.1:8080/chat '
+        '-H "Content-Type: application/json" '
+        '-d \'{"message": "Hello!"}\'\n'
+        "```\n\n"
+        "## Run with Docker\n\n"
+        "```bash\n"
+        "# Example with local awnode on host :8090:\n"
+        "AITHER_LLM_BASE_URL=http://host.docker.internal:8090/v1 docker compose up --build\n"
+        "# Example with a cloud API key:\n"
+        "AITHER_LLM_BACKEND=openai OPENAI_API_KEY=sk-... docker compose up --build\n"
+        "```\n"
+    )
+
+    (target / "agent.py").write_text(agent_py, encoding="utf-8")
+    (target / "app.py").write_text(app_py, encoding="utf-8")
+    (target / "config.yaml").write_text(config_yaml, encoding="utf-8")
+    (target / "requirements.txt").write_text(requirements_txt, encoding="utf-8")
+    (target / "Dockerfile").write_text(dockerfile, encoding="utf-8")
+    (target / "docker-compose.yml").write_text(compose_yml, encoding="utf-8")
+    (target / "README.md").write_text(readme_md, encoding="utf-8")
+
+    print(f"Created standalone FastAPI + AitherAgent app '{name}' -> {target}/")
+    print("  agent.py           — AitherAgent definition & tools")
+    print("  app.py             — FastAPI server (/health, /chat)")
+    print("  config.yaml        — App & backend configuration")
+    print("  requirements.txt   — Python dependencies")
+    print("  Dockerfile         — Container build definition")
+    print("  docker-compose.yml — Local / cloud / OAuth container runner")
+    print()
+    print("Next steps:")
+    print(f"  cd {output}")
+    print("  pip install -r requirements.txt")
+    print("  python app.py")
+    print()
+    print("Or run in Docker:")
+    print(f"  cd {output}")
+    print("  docker compose up --build")
+    return 0
+
+
 def cmd_create_app(args):
-    """Scaffold a full awkit workspace app using WorkspaceRuntime template."""
+    """Scaffold a full awkit workspace app (or built-in FastAPI + AitherAgent fallback)."""
     import subprocess as _sp
 
     slug = args.subdomain or re.sub(r"[^a-z0-9-]", "-", args.name.lower().strip()).strip("-")[:30]
+    slug = slug or "my-app"
     output = args.output or f"./{slug}"
 
     # Locate scaffold.py — check several known paths
     env_scaffold = os.environ.get("AITHER_WORKSPACE_SCAFFOLD", "").strip()
     scaffold_candidates = [
-        *( [Path(env_scaffold)] if env_scaffold else [] ),
+        *([Path(env_scaffold)] if env_scaffold else []),
         # Relative to repo root on local dev
         Path(__file__).resolve().parents[2] / "AitherOS" / "apps" / "WorkspaceRuntime" / "scaffold.py",
         # Sibling directory (standalone workspace)
@@ -293,29 +518,32 @@ def cmd_create_app(args):
             break
 
     if not scaffold_path:
-        # Fallback: download scaffold.py from configured URL if provided
+        # Optional override: download scaffold.py if explicitly configured
         dl_url = os.environ.get("AITHER_WORKSPACE_SCAFFOLD_URL", "").strip()
         if dl_url:
             print("WorkspaceRuntime scaffold not found locally — downloading...")
-            import urllib.request
             import tempfile
+            import urllib.request
             try:
                 tmp = Path(tempfile.mkdtemp()) / "scaffold.py"
                 urllib.request.urlretrieve(dl_url, str(tmp))
                 scaffold_path = tmp
                 print(f"  Downloaded to {tmp}")
             except Exception as e:
-                print(f"Error: Could not download scaffold: {e}")
-                return 1
+                print(f"Note: Could not download WorkspaceRuntime scaffold ({e}); "
+                      "using built-in FastAPI + AitherAgent scaffold.")
         if not scaffold_path:
-            print("Error: WorkspaceRuntime scaffold not found locally.")
-            print()
-            print("Expected locations:")
-            for c in scaffold_candidates:
-                print(f"  {c}")
-            print()
-            print("Set AITHER_WORKSPACE_SCAFFOLD or AITHER_WORKSPACE_SCAFFOLD_URL to locate scaffold.py.")
-            return 1
+            return _scaffold_standalone_app(
+                name=args.name,
+                slug=slug,
+                output=output,
+                company=getattr(args, "company", "") or "",
+                industry=getattr(args, "industry", "general") or "general",
+                description=getattr(args, "description", "") or "",
+                color=getattr(args, "color", "#6366f1") or "#6366f1",
+                llm_provider=getattr(args, "llm_provider", "aitheros") or "aitheros",
+                force=bool(getattr(args, "force", False)),
+            )
 
     # Build scaffold.py arguments
     cmd = [
@@ -4575,25 +4803,190 @@ def cmd_aeon(args):
     return asyncio.run(_aeon())
 
 
+def _deploy_agent_docker(project_dir: Path, agent_name: str, args) -> int:
+    """Build and run a local ADK agent container without requiring cloud API keys."""
+    import shlex
+    import shutil
+    import subprocess as _sp
+
+    slug = re.sub(r"[^a-z0-9._-]", "-", agent_name.lower().strip()).strip(".-") or "adk-agent"
+    image_tag = f"{slug}:local"
+    container_name = f"adk-{slug}"
+    dry_run = bool(getattr(args, "dry_run", False))
+
+    port = getattr(args, "port", None)
+    if not port:
+        config_file = project_dir / "config.yaml"
+        if config_file.exists():
+            try:
+                import yaml
+
+                cfg = yaml.safe_load(config_file.read_text(encoding="utf-8")) or {}
+                if isinstance(cfg, dict) and cfg.get("port"):
+                    port = int(cfg["port"])
+            except Exception:
+                pass
+    port = int(port or 8080)
+
+    dockerfile = project_dir / "Dockerfile"
+    generated_dockerfile = False
+    if not dockerfile.exists():
+        if (project_dir / "app.py").exists():
+            cmd_json = json.dumps(["uvicorn", "app:app", "--host", "0.0.0.0", "--port", str(port)])
+            deps = "fastapi uvicorn[standard] pydantic"
+        elif (project_dir / "serve.py").exists():
+            cmd_json = json.dumps(["python", "serve.py"])
+            deps = ""
+        else:
+            cmd_json = json.dumps(["adk", "run", "--host", "0.0.0.0", "--port", str(port)])
+            deps = ""
+
+        req_line = (
+            "COPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt\n"
+            if (project_dir / "requirements.txt").exists()
+            else f"RUN pip install --no-cache-dir awdk {deps}\n".rstrip() + "\n"
+        )
+        dockerfile_body = (
+            "FROM python:3.12-slim\n"
+            "WORKDIR /app\n"
+            f"{req_line}"
+            "COPY . .\n"
+            f"EXPOSE {port}\n"
+            f"CMD {cmd_json}\n"
+        )
+        if dry_run:
+            print(f"  [DRY] Would generate {dockerfile}")
+        else:
+            dockerfile.write_text(dockerfile_body, encoding="utf-8")
+            generated_dockerfile = True
+            print(f"  📄 Generated {dockerfile}")
+
+    _forward_env_keys = (
+        "AITHER_LLM_BACKEND",
+        "AITHER_LLM_BASE_URL",
+        "AITHER_MODEL",
+        "AITHER_LOCAL_BRIDGE_URL",
+        "AITHER_GOOGLE_AI_PLAN_CLIENT_ID",
+        "AITHER_GOOGLE_AI_PLAN_CLIENT_SECRET",
+        "AITHER_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENROUTER_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "MOONSHOT_API_KEY",
+    )
+    env_args: list[str] = []
+    for env_key in _forward_env_keys:
+        if os.environ.get(env_key, "").strip():
+            # Pass key name only (-e KEY) so Docker inherits from host env without
+            # exposing secret values in --dry-run output or process argv.
+            env_args += ["-e", env_key]
+
+    build_cmd = ["docker", "build", "-t", image_tag, str(project_dir)]
+    run_cmd = [
+        "docker", "run", "-d",
+        "--name", container_name,
+        "--restart", "unless-stopped",
+        "--add-host=host.docker.internal:host-gateway",
+        "-p", f"{port}:{port}",
+        *env_args,
+        image_tag,
+    ]
+
+    print(f"  Target:    docker (local, no AITHER_API_KEY required)")
+    print(f"  Agent:     {agent_name}")
+    print(f"  Image:     {image_tag}")
+    print(f"  Container: {container_name} (port {port})")
+
+    if dry_run:
+        print(f"  [DRY] Would run: {shlex.join(build_cmd)}")
+        print(f"  [DRY] Would run: {shlex.join(run_cmd)}")
+        return 0
+
+    if not shutil.which("docker"):
+        print("❌ Docker not found on PATH. Install Docker to use --target docker.")
+        return 1
+
+    print("  🔨 Building Docker image...")
+    build_res = _sp.run(build_cmd)
+    if build_res.returncode != 0:
+        print(f"❌ docker build failed (exit {build_res.returncode}).")
+        return 1
+
+    _sp.run(["docker", "rm", "-f", container_name], capture_output=True)
+    print("  🚀 Starting container...")
+    run_res = _sp.run(run_cmd)
+    if run_res.returncode != 0:
+        print(f"❌ docker run failed (exit {run_res.returncode}).")
+        return 1
+
+    print(f"\n✅ Agent '{agent_name}' running in Docker!")
+    print(f"   Container: {container_name}")
+    print(f"   URL:       http://127.0.0.1:{port}")
+    if generated_dockerfile:
+        print(f"   Dockerfile: {dockerfile}")
+    return 0
+
+
 def cmd_deploy(args):
-    """Package and deploy an agent to AitherOS via the gateway."""
+    """Package and deploy an agent locally (--target docker) or to AitherOS via the gateway."""
     import asyncio
     import json as _json
-    import zipfile
     import tempfile
+    import zipfile
 
     async def _deploy():
         project_dir = Path(args.directory or ".").resolve()
+        target = (getattr(args, "target", None) or "gateway").strip().lower()
         print(f"📦 Deploying agent from {project_dir}\n")
 
         # Validate project
         agent_file = project_dir / "agent.py"
         config_file = project_dir / "config.yaml"
-        if not agent_file.exists():
-            print("❌ No agent.py found. Run 'aither init' first.")
+        has_local_entry = any(
+            (project_dir / fname).exists()
+            for fname in ("agent.py", "app.py", "serve.py", "Dockerfile")
+        )
+        if target == "docker":
+            if not has_local_entry:
+                print(
+                    "❌ No agent.py, app.py, serve.py, or Dockerfile found. "
+                    "Run 'adk init' or 'adk create-app' first."
+                )
+                return 1
+        elif not agent_file.exists():
+            print("❌ No agent.py found. Run 'adk init' first.")
             return 1
 
-        # Get API key
+        # Read agent name from config or args
+        agent_name = args.name
+        if not agent_name and config_file.exists():
+            try:
+                import yaml
+                cfg = yaml.safe_load(config_file.read_text()) or {}
+                agent_name = cfg.get("identity", "my-agent") if isinstance(cfg, dict) else project_dir.name
+            except Exception:
+                agent_name = project_dir.name
+
+        if not agent_name:
+            agent_name = project_dir.name
+
+        # Local Docker target never requires an Aitherium cloud API key.
+        if target == "docker":
+            return _deploy_agent_docker(project_dir, agent_name, args)
+
+        # Other local/self-managed targets do not require a gateway API key either.
+        if target in ("kubernetes", "systemd"):
+            print(f"  Target: {target} (local/self-hosted — no AITHER_API_KEY required)")
+            print(f"  Agent:  {agent_name}")
+            print(f"  Source: {project_dir}")
+            print(f"\nNext: run `adk deploy agent --target docker -d {project_dir}` to build a local image,")
+            print(f"or deploy {project_dir} with your {target} manifest/service unit.")
+            return 0
+
+        # Gateway / cloud targets require an Aitherium API key.
         api_key = args.api_key or os.environ.get("AITHER_API_KEY", "")
         if not api_key:
             # Try saved config
@@ -4605,21 +4998,8 @@ def cmd_deploy(args):
                 except Exception:
                     pass
         if not api_key:
-            print("❌ No API key. Run 'aither connect --api-key <key>' first.")
+            print("❌ No API key. Run 'adk login' first (or pass --api-key / set AITHER_API_KEY).")
             return 1
-
-        # Read agent name from config or args
-        agent_name = args.name
-        if not agent_name and config_file.exists():
-            try:
-                import yaml
-                cfg = yaml.safe_load(config_file.read_text())
-                agent_name = cfg.get("identity", "my-agent")
-            except Exception:
-                agent_name = project_dir.name
-
-        if not agent_name:
-            agent_name = project_dir.name
 
         print(f"  Agent: {agent_name}")
 
@@ -7409,9 +7789,10 @@ def cmd_backend(args):
             # Show available providers
             print()
             print("Available:")
-            for name in ("vllm", "llamacpp", "bonsai-local", "bonsai", "openai",
-                         "anthropic", "deepseek", "moonshot", "groq", "together",
-                         "gateway", "lmstudio", "genesis", "freellmapi", "picolm"):
+            for name in ("vllm", "llamacpp", "bonsai-local", "bonsai", "local-bridge",
+                         "gateway", "google-ai-plan", "gemini", "openai", "anthropic",
+                         "deepseek", "openrouter", "moonshot", "groq", "together",
+                         "lmstudio", "genesis", "freellmapi", "picolm"):
                 print(f"  - {name}")
             # FreeLLMAPI: the non-local route (your own free-tier keys).
             from adk import freellmapi as _fl
@@ -7432,32 +7813,98 @@ def cmd_backend(args):
         if not provider:
             print("Usage: adk backend set <provider> [--api-key KEY] [--base-url URL] [--model MODEL]")
             return 1
-        data = {"default_backend": provider}
+        _provider_aliases = {
+            "google-ai-ultra": "google-ai-plan",
+            "google-plan": "google-ai-plan",
+            "ai-plan": "google-ai-plan",
+            "antigravity": "google-ai-plan",
+            "google": "gemini",
+            "bridge": "local-bridge",
+            "antigravity-bridge": "local-bridge",
+        }
+        provider_norm = _provider_aliases.get(provider.strip().lower(), provider.strip().lower())
+        provider_saved = provider_norm if provider.strip().lower() in _provider_aliases else provider
+        try:
+            existing = load_saved_config() or {}
+        except Exception:
+            existing = {}
+        prev_provider = (
+            existing.get("default_backend") or existing.get("setup_backend") or ""
+        ).strip().lower()
+        switching = bool(prev_provider and prev_provider != provider_norm)
+
+        data = {"default_backend": provider_saved}
+        to_unset: list[str] = []
+
         api_key = getattr(args, "api_key", None)
         base_url = getattr(args, "base_url", None)
         model = getattr(args, "model", None)
         if api_key:
-            if provider == "anthropic":
-                data["anthropic_api_key"] = api_key
-            elif provider == "deepseek":
-                data["deepseek_api_key"] = api_key
-            elif provider == "moonshot":
-                data["moonshot_api_key"] = api_key
-            else:
-                data["api_key"] = api_key
+            _key_fields = {
+                "openai": "openai_api_key",
+                "anthropic": "anthropic_api_key",
+                "deepseek": "deepseek_api_key",
+                "openrouter": "openrouter_api_key",
+                "moonshot": "moonshot_api_key",
+                "gemini": "gemini_api_key",
+            }
+            data[_key_fields.get(provider_norm, "api_key")] = api_key
+
+        _cloud_or_hosted = {
+            "gateway", "openai", "anthropic", "deepseek", "openrouter",
+            "moonshot", "groq", "together", "gemini", "google-ai-plan",
+            "picolm", "acp",
+        }
+        _bridge_url = (
+            os.environ.get("AITHER_LOCAL_BRIDGE_URL", "").strip()
+            or str(existing.get("local_bridge_url") or "").strip()
+            or "http://127.0.0.1:8287/v1"
+        ).rstrip("/")
+        if not _bridge_url.endswith("/v1"):
+            _bridge_url = f"{_bridge_url}/v1"
+        _preset_urls = {
+            "bonsai-local": "http://127.0.0.1:8090/v1",
+            "bonsai": "http://127.0.0.1:8080/v1",
+            "local-bridge": _bridge_url,
+        }
+
         if base_url:
             data["inference_url"] = base_url
-        elif provider in ("bonsai-local", "bonsai"):
+        elif provider_norm == "gateway":
+            # Switching to gateway must clear any stale local inference_url
+            # (e.g. http://127.0.0.1:8209/v1 from bonsai-local) and restore the
+            # hosted gateway inference endpoint so `adk backend status` works.
+            data["inference_url"] = (
+                existing.get("gateway_inference_url") or "https://mcp.aitherium.com/v1"
+            )
+        elif provider_norm in _preset_urls:
             # Presets carry their own loopback URL; persist it so `adk status`
             # and the preflight (which read inference_url) see it too.
-            data["inference_url"] = {"bonsai-local": "http://127.0.0.1:8090/v1",
-                                     "bonsai": "http://127.0.0.1:8080/v1"}[provider]
+            data["inference_url"] = _preset_urls[provider_norm]
+        elif switching or provider_norm in _cloud_or_hosted:
+            if "inference_url" in existing:
+                to_unset.append("inference_url")
+
         if model:
             data["default_model"] = model
-        save_saved_config(data)
-        print(f"Backend set to: {provider}")
-        if base_url:
-            print(f"  URL: {base_url}")
+            if "inference_model" in existing:
+                to_unset.append("inference_model")
+        elif switching or provider_norm in _cloud_or_hosted:
+            for stale_key in ("default_model", "inference_model"):
+                if stale_key in existing:
+                    to_unset.append(stale_key)
+
+        if existing.get("setup_backend") and str(existing.get("setup_backend")).strip().lower() != provider_norm:
+            to_unset.append("setup_backend")
+
+        if to_unset:
+            save_saved_config(data, unset=to_unset)
+        else:
+            save_saved_config(data)
+        print(f"Backend set to: {provider_saved}")
+        shown_url = base_url or data.get("inference_url")
+        if shown_url:
+            print(f"  URL: {shown_url}")
         if model:
             print(f"  Model: {model}")
         return 0
@@ -7510,7 +7957,19 @@ def cmd_backend(args):
         # perfectly good `backend set vllm --base-url ...` (2026-09-12).
         current_backend = (cfg_dict.get("default_backend")
                            or cfg_dict.get("setup_backend") or "unknown")
-        inference_url = cfg_dict.get("inference_url", "not configured")
+        backend_norm = current_backend.strip().lower()
+        raw_url = (cfg_dict.get("inference_url") or "").strip()
+        if not raw_url:
+            if backend_norm == "gateway":
+                raw_url = (cfg_dict.get("gateway_inference_url")
+                           or "https://mcp.aitherium.com/v1")
+            else:
+                try:
+                    from adk.llm import LLMRouter
+                    raw_url = LLMRouter._COMPAT_URLS.get(backend_norm, "")
+                except Exception:
+                    raw_url = ""
+        inference_url = raw_url or "not configured"
         inference_model = (cfg_dict.get("default_model")
                            or cfg_dict.get("inference_model") or "not configured")
 
@@ -7523,12 +7982,15 @@ def cmd_backend(args):
 
         # Quick connectivity check
         async def _check():
+            if not raw_url or not raw_url.startswith(("http://", "https://")):
+                print("  Status:   not configured" if backend_norm == "unknown"
+                      else f"  Status:   configured ({current_backend} default endpoint)")
+                return 0
             try:
                 import httpx
                 async with httpx.AsyncClient(timeout=3.0) as client:
-                    # All three backends are OpenAI-compatible — /v1/models is
-                    # the uniform liveness probe (vLLM/llama.cpp serve it).
-                    base = inference_url.rstrip("/")
+                    # OpenAI-compatible backends expose /v1/models as the uniform probe.
+                    base = raw_url.rstrip("/")
                     probe = base + "/models" if base.endswith("/v1") else base + "/v1/models"
                     r = await client.get(probe)
                     if r.status_code == 200:
@@ -7992,6 +8454,7 @@ _KNOWN_PROVIDERS = {
     "anthropic": {"env": "ANTHROPIC_API_KEY", "test_url": "https://api.anthropic.com/v1/messages", "label": "Anthropic"},
     "deepseek": {"env": "DEEPSEEK_API_KEY", "test_url": "https://api.deepseek.com/v1/models", "label": "DeepSeek"},
     "moonshot": {"env": "MOONSHOT_API_KEY", "test_url": "https://api.moonshot.ai/v1/models", "label": "Moonshot Kimi"},
+    "gemini": {"env": "GEMINI_API_KEY", "test_url": "https://generativelanguage.googleapis.com/v1/models", "label": "Google Gemini"},
     "google": {"env": "GOOGLE_API_KEY", "test_url": "https://generativelanguage.googleapis.com/v1/models", "label": "Google AI"},
     "openrouter": {"env": "OPENROUTER_API_KEY", "test_url": "https://openrouter.ai/api/v1/models", "label": "OpenRouter"},
     "groq": {"env": "GROQ_API_KEY", "test_url": "https://api.groq.com/openai/v1/models", "label": "Groq"},
@@ -11623,9 +12086,9 @@ def cmd_quickstart(args):
     # --cloud: bring-your-own provider keys. No device flow, no enrollment —
     # this configures WHICH cloud models adk calls, not a device in your fleet.
     saved = load_saved_config()
-    if saved.get("setup_backend"):
-        print(f"  Already configured: {saved.get('setup_backend')} backend")
-        print("  Run 'adk doctor' to check health, or 'adk start' to begin.")
+    if saved.get("setup_backend") == "cloud":
+        print("  Already configured: cloud backend")
+        print("  Run 'adk doctor' to check health, 'adk backend set <provider>' to switch, or 'adk start' to begin.")
         print()
         return 0
 
@@ -11667,12 +12130,13 @@ def cmd_quickstart(args):
         print("  Step 1: Connect Cloud Providers")
         print("  " + "-" * 38)
         print("  Enter API keys for at least one cloud provider.")
-        print("  Press Enter to skip.\n")
+        print("  Press Enter to skip.")
+        print("  (Using Google AI Plan / Ultra OAuth? Run: adk auth google-ai-plan --set-default)\n")
 
         keys = _load_provider_keys()
         configured_providers = []
 
-        for pname in ("openai", "anthropic", "deepseek"):
+        for pname in ("openai", "anthropic", "gemini", "deepseek", "openrouter"):
             info = _KNOWN_PROVIDERS[pname]
             existing = keys.get(pname, "") or os.environ.get(info["env"], "")
             if existing:
@@ -11697,8 +12161,10 @@ def cmd_quickstart(args):
         _save_provider_keys(keys)
 
         if not configured_providers:
-            print("\n  No providers configured. At least one API key is required for cloud mode.")
-            print("  Run: adk keys set openai sk-...")
+            print("\n  No providers configured. At least one API key (or OAuth login) is required for cloud mode.")
+            print("  API keys:   adk keys set <openai|anthropic|gemini|deepseek|openrouter> <key>")
+            print("  Google OAuth: adk auth google-ai-plan --set-default")
+            print("  Free gateway: adk backend set gateway")
             return 1
 
         # Step 2: Auto-select routing preset
@@ -11724,12 +12190,15 @@ def cmd_quickstart(args):
             preset_name = preset
         cmd_routing(RoutingArgs())
 
-        # Set cloud mode in ADK config
-        save_saved_config({
-            "setup_backend": "cloud",
-            "cloud_mode": "cloud_first",
-            "configured_providers": configured_providers,
-        })
+        # Set cloud mode in ADK config and clear any stale local endpoint/model
+        save_saved_config(
+            {
+                "setup_backend": "cloud",
+                "cloud_mode": "cloud_first",
+                "configured_providers": configured_providers,
+            },
+            unset=("default_backend", "inference_url", "default_model", "inference_model"),
+        )
 
         # Step 2.5: Test cloud memory
         print()
@@ -11772,6 +12241,7 @@ def cmd_quickstart(args):
         print("  View costs:    adk costs")
         print()
         print("  Next steps:")
+        print("    adk backend test     Verify cloud inference works")
         print("    adk start            Start chatting with your codebase")
         print("    adk shell            Interactive terminal with agents")
         print("    adk explore          Browse 47 packs (agents, tools, skills)")
@@ -11784,8 +12254,8 @@ def cmd_quickstart(args):
             print("    adk run              Launch your packaged agent")
             print("    docker compose up -d")
             print()
-            print("  To register with fleet ($5/mo):")
-            print("    adk deploy --register-fleet")
+            print("  To deploy an agent:")
+            print("    adk deploy agent")
             print()
             print("  To add cloud MCP tools:")
             print("    adk mcp add mcp.aitherium.com --api-key <your-key>")
@@ -12005,8 +12475,11 @@ def cmd_quickstart_local(args):
         # (not just the desktop/inference_url sniff) selects it.
         _persist["default_backend"] = "bonsai-local"
         _persist["default_model"] = model_name
-    save_saved_config(_persist)
-    print("  Config saved to ~/.aither/config.json")
+    if getattr(args, "dry_run", False):
+        print("  [DRY] Skipping config save (~/.aither/config.json untouched)")
+    else:
+        save_saved_config(_persist)
+        print("  Config saved to ~/.aither/config.json")
 
     # Banner
     print()
@@ -16977,9 +17450,16 @@ def _register_commands(sub):
     ca_p.add_argument("--template", default="default",
                       choices=["default", "basic", "advanced", "custom"],
                       help="Base template (default: default)")
-    ca_p.add_argument("--llm-provider", dest="llm_provider", default="aitheros",
-                      choices=["aitheros", "portal", "deepseek", "openai", "anthropic", "gemini"],
-                      help="LLM provider (default: aitheros)")
+    ca_p.add_argument(
+        "--llm-provider",
+        dest="llm_provider",
+        default="aitheros",
+        choices=[
+            "aitheros", "portal", "gateway", "deepseek", "openai", "anthropic",
+            "gemini", "openrouter", "moonshot", "google-ai-plan", "local-bridge",
+        ],
+        help="LLM provider (default: aitheros)",
+    )
     ca_p.add_argument("--force", action="store_true", help="Overwrite existing directory")
 
     # aither deploy — component deployment OR agent deployment
@@ -17110,6 +17590,8 @@ def _register_commands(sub):
     d_agent.add_argument("--inference", choices=["local", "cloud", "hybrid"],
                           help="Inference mode for this endpoint")
     d_agent.add_argument("--from", dest="from_url", help="Direct download URL for the agent package")
+    d_agent.add_argument("--port", type=int, help="Host/container port for --target docker (default: 8080)")
+    d_agent.add_argument("--dry-run", action="store_true", help="Show what would happen without executing")
 
     # adk workspace — manage dev workspaces on AitherOS tunnel
     ssh_p = sub.add_parser(

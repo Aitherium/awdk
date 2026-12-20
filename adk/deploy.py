@@ -190,18 +190,18 @@ def _require_auth(api_key_arg: Optional[str] = None) -> Optional[str]:
         err("AitherOS deployment requires an API key")
         print()
         print("  Get one (free):")
-        print(f"    {cyan('aither register')}")
+        print(f"    {cyan('adk register')}")
         print()
         print("  Or set it:")
         print(f"    {cyan('export AITHER_API_KEY=your_key')}")
-        print(f"    {cyan('aither deploy node --api-key your_key')}")
+        print(f"    {cyan('adk deploy node --api-key your_key')}")
         print()
         return None
 
     if not _validate_api_key(key):
         err("Invalid API key")
         print()
-        print(f"  Register for a new key: {cyan('aither register')}")
+        print(f"  Register for a new key: {cyan('adk register')}")
         print()
         return None
 
@@ -717,10 +717,15 @@ def deploy_adk_node(
     print(dim("  ADK server (8080) + llama.cpp — lightweight, no Genesis"))
     print()
 
-    # Auth gate
-    api_key = _require_auth(api_key_arg)
-    if not api_key:
-        return 1
+    # Auth gate (dry-run previews without requiring a gateway API key)
+    if dry_run:
+        api_key = _get_api_key(api_key_arg) or "dry-run"
+        if api_key == "dry-run":
+            warn("No AITHER_API_KEY set — previewing dry run only (real deploy requires `adk register`)")
+    else:
+        api_key = _require_auth(api_key_arg)
+        if not api_key:
+            return 1
 
     fed_token = portal_token or os.environ.get("AITHER_PORTAL_TOKEN", "")
     if federate and not fed_token:
@@ -925,10 +930,15 @@ def deploy_node(
     print(dim("  MCP server (8080) + Genesis orchestrator (8001)"))
     print()
 
-    # Auth gate
-    api_key = _require_auth(api_key_arg)
-    if not api_key:
-        return 1
+    # Auth gate (dry-run previews without requiring a gateway API key)
+    if dry_run:
+        api_key = _get_api_key(api_key_arg) or "dry-run"
+        if api_key == "dry-run":
+            warn("No AITHER_API_KEY set — previewing dry run only (real deploy requires `adk register`)")
+    else:
+        api_key = _require_auth(api_key_arg)
+        if not api_key:
+            return 1
 
     fed_token = portal_token or os.environ.get("AITHER_PORTAL_TOKEN", "")
     if federate and not fed_token:
@@ -1101,7 +1111,7 @@ def deploy_node(
     print()
     info(f"Manage:")
     info(f"  Logs:  {cyan(f'docker compose -f {compose_file} logs -f')}")
-    info(f"  Stop:  {cyan(f'aither deploy stop node')}")
+    info(f"  Stop:  {cyan(f'adk deploy stop node')}")
     info(f"  PS:    {cyan(f'docker compose -f {compose_file} ps')}")
     print()
     if not dry_run:
@@ -1135,10 +1145,15 @@ def deploy_core(dry_run: bool = False, tag: str = "latest", api_key_arg: Optiona
     print(dim("  Genesis (8001) + Node (8080) + Pulse (8081) + Watch (8082)"))
     print()
 
-    # Auth gate
-    api_key = _require_auth(api_key_arg)
-    if not api_key:
-        return 1
+    # Auth gate (dry-run previews without requiring a gateway API key)
+    if dry_run:
+        api_key = _get_api_key(api_key_arg) or "dry-run"
+        if api_key == "dry-run":
+            warn("No AITHER_API_KEY set — previewing dry run only (real deploy requires `adk register`)")
+    else:
+        api_key = _require_auth(api_key_arg)
+        if not api_key:
+            return 1
 
     if dry_run:
         print(f"  {yellow('DRY RUN -- no changes will be made')}\n")
@@ -1228,7 +1243,7 @@ def deploy_core(dry_run: bool = False, tag: str = "latest", api_key_arg: Optiona
     print()
     info(f"Manage:")
     info(f"  Logs:  {cyan(f'docker compose -f {compose_file} logs -f')}")
-    info(f"  Stop:  {cyan('aither deploy stop core')}")
+    info(f"  Stop:  {cyan('adk deploy stop core')}")
     info(f"  PS:    {cyan(f'docker compose -f {compose_file} ps')}")
     print()
     if not dry_run:
@@ -1279,10 +1294,15 @@ def deploy_full(
     print(dim(f"  Profile: {profile} ({containers})"))
     print()
 
-    # Auth gate
-    api_key = _require_auth(api_key_arg)
-    if not api_key:
-        return 1
+    # Auth gate (dry-run previews without requiring a gateway API key)
+    if dry_run:
+        api_key = _get_api_key(api_key_arg) or "dry-run"
+        if api_key == "dry-run":
+            warn("No AITHER_API_KEY set — previewing dry run only (real deploy requires `adk register`)")
+    else:
+        api_key = _require_auth(api_key_arg)
+        if not api_key:
+            return 1
 
     print(f"  {yellow('WARNING: This is a large deployment.')}")
     print(f"  {yellow(f'Resource requirements: {ram}, {disk} (images)')}")
@@ -1404,7 +1424,7 @@ def deploy_full(
     print()
     info(f"Manage:")
     info(f"  Logs:   {cyan(f'docker compose -f {compose_file} --profile {profile} logs -f')}")
-    info(f"  Stop:   {cyan('aither deploy stop full')}")
+    info(f"  Stop:   {cyan('adk deploy stop full')}")
     info(f"  PS:     {cyan(f'docker compose -f {compose_file} --profile {profile} ps')}")
     info(f"  Update: {cyan(f'docker compose -f {compose_file} --profile {profile} pull')}")
     print()
@@ -1605,7 +1625,7 @@ def deploy_addons(
     print()
     info(f"Manage:")
     info(f"  Logs:  {cyan(f'docker compose -f {compose_file} logs -f')}")
-    info(f"  Stop:  {cyan(f'aither deploy stop addons')}")
+    info(f"  Stop:  {cyan(f'adk deploy stop addons')}")
     info(f"  PS:    {cyan(f'docker compose -f {compose_file} ps')}")
     print()
     if not dry_run:
@@ -1909,7 +1929,7 @@ def _generate_sovereign_config(
 
     lines = [
         "# AitherOS Sovereign Configuration",
-        "# Generated by: aither deploy sovereign",
+        "# Generated by: adk deploy sovereign",
         "# For full customization, run: python AitherOS/scripts/setup-sovereign.py",
         "",
         "tenant:",
@@ -2141,7 +2161,7 @@ def deploy_sovereign(
 
     env_content = (
         f"# AitherOS Sovereign Configuration\n"
-        f"# Generated by: aither deploy sovereign\n"
+        f"# Generated by: adk deploy sovereign\n"
         f"#\n"
         f"AITHER_API_KEY={api_key}\n"
         f"AITHER_TENANT={tenant_slug}\n"
@@ -2414,7 +2434,7 @@ def deploy_sovereign(
         compose_cmd += f" -f {app_overlay_file}"
     info("Manage:")
     info(f"  Logs:    {cyan(f'{compose_cmd} logs -f')}")
-    info(f"  Stop:    {cyan('aither deploy stop sovereign')}")
+    info(f"  Stop:    {cyan('adk deploy stop sovereign')}")
     info(f"  Status:  {cyan(f'{compose_cmd} ps')}")
     if sync:
         info(f"  Sync:    {cyan('curl http://localhost:8190/sync/status')}")
@@ -2587,7 +2607,7 @@ def deploy_stop(component: str) -> int:
             rc = rc if stopped else rc2
         if not stopped:
             warn("No compose file found")
-            warn("Nothing to stop (was it deployed with 'aither deploy node/core'?)")
+            warn("Nothing to stop (was it deployed with 'adk deploy node/core'?)")
             return 1
         return 0 if stopped else rc
 
@@ -2595,7 +2615,7 @@ def deploy_stop(component: str) -> int:
         compose_file = AITHER_DIR / "docker-compose.aitheros.yml"
         if not compose_file.exists():
             warn(f"Compose file not found: {compose_file}")
-            warn("Nothing to stop (was it deployed with 'aither deploy full'?)")
+            warn("Nothing to stop (was it deployed with 'adk deploy full'?)")
             return 1
         rc = _docker_compose(compose_file, [], "down", dry_run=False, timeout=120)
         if rc == 0:
@@ -2615,7 +2635,7 @@ def deploy_stop(component: str) -> int:
                     info(f"vLLM stack stopped (from {compose_file})")
                 return rc
         warn("No vLLM compose file found")
-        warn("Nothing to stop (was it deployed with 'aither setup' or 'aither deploy vllm'?)")
+        warn("Nothing to stop (was it deployed with 'aither setup' or 'adk deploy vllm'?)")
         return 1
 
     elif component == "all":
@@ -3417,7 +3437,7 @@ def cmd_deploy_component(args) -> int:
         print()
         print(bold("  AitherOS Component Deployment"))
         print()
-        print(f"  Usage: {cyan('aither deploy <component> [options]')}")
+        print(f"  Usage: {cyan('adk deploy <component> [options]')}")
         print()
         print(f"  Components:")
         print(f"    {bold('sovereign')}  Complete self-hosted stack (workspace + agents + memory + auth)")
@@ -3434,17 +3454,17 @@ def cmd_deploy_component(args) -> int:
         print(f"    {bold('stop')}       Stop a running deployment")
         print()
         print(f"  Examples:")
-        print(f"    {dim('aither deploy sovereign')}")
-        print(f"    {dim('aither deploy sovereign --app demo --gpu')}")
-        print(f"    {dim('aither deploy sovereign --app assistant --gpu')}")
-        print(f"    {dim('aither deploy grid --mac-host 192.168.1.100')}")
-        print(f"    {dim('aither deploy node')}")
-        print(f"    {dim('aither deploy node --gpu --dashboard')}")
-        print(f"    {dim('aither deploy node --genesis --gpu --dashboard')}")
-        print(f"    {dim('aither deploy node --addons qdrant,knowledge-rag')}")
-        print(f"    {dim('aither deploy addons qdrant knowledge-rag')}")
-        print(f"    {dim('aither deploy full --profile chat-full')}")
-        print(f"    {dim('aither deploy stop all')}")
+        print(f"    {dim('adk deploy sovereign')}")
+        print(f"    {dim('adk deploy sovereign --app demo --gpu')}")
+        print(f"    {dim('adk deploy sovereign --app assistant --gpu')}")
+        print(f"    {dim('adk deploy grid --mac-host 192.168.1.100')}")
+        print(f"    {dim('adk deploy node')}")
+        print(f"    {dim('adk deploy node --gpu --dashboard')}")
+        print(f"    {dim('adk deploy node --genesis --gpu --dashboard')}")
+        print(f"    {dim('adk deploy node --addons qdrant,knowledge-rag')}")
+        print(f"    {dim('adk deploy addons qdrant knowledge-rag')}")
+        print(f"    {dim('adk deploy full --profile chat-full')}")
+        print(f"    {dim('adk deploy stop all')}")
         print()
         return 1
 
@@ -3473,7 +3493,7 @@ def cmd_deploy_component(args) -> int:
             else:
                 warn("No app manifests found (run from repo root or use --app <id>)")
             print()
-            print(f"  Deploy: {cyan('aither deploy sovereign --app <slug> --tenant <name>')}")
+            print(f"  Deploy: {cyan('adk deploy sovereign --app <slug> --tenant <name>')}")
             print()
             return 0
 
@@ -3648,5 +3668,5 @@ def cmd_deploy_component(args) -> int:
 
     else:
         err(f"Unknown component: {component}")
-        print(f"  Run {cyan('aither deploy')} to see available components.")
+        print(f"  Run {cyan('adk deploy')} to see available components.")
         return 1

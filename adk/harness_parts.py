@@ -186,6 +186,123 @@ def _skills_probe(search_dirs: Optional[Iterable[Path]] = None) -> Optional[Dict
     return None
 
 
+def _uv_tools_dir() -> Path:
+    """Directory where ``uv tool install`` places per-tool virtualenvs."""
+    env_dir = (os.environ.get("UV_TOOL_DIR") or "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser()
+    if os.name == "nt":
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            return Path(local_app) / "uv" / "tools"
+        return Path.home() / "AppData" / "Local" / "uv" / "tools"
+    xdg_data = (os.environ.get("XDG_DATA_HOME") or "").strip()
+    if xdg_data:
+        return Path(xdg_data).expanduser() / "uv" / "tools"
+    return Path.home() / ".local" / "share" / "uv" / "tools"
+
+
+def _uv_tool_metadata(dist: str, bid: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Read version/editable from a ``uv tool`` virtualenv's ``.dist-info/METADATA``."""
+    tools_root = _uv_tools_dir()
+    if not tools_root.is_dir():
+        return None
+    candidates: List[str] = []
+    for name in (dist, bid or ""):
+        n = name.strip()
+        if n and n not in candidates:
+            candidates.append(n)
+        norm = re.sub(r"[-_.]+", "-", n).lower()
+        if norm and norm not in candidates:
+            candidates.append(norm)
+    for tool_name in candidates:
+        tool_dir = tools_root / tool_name
+        if not tool_dir.is_dir():
+            continue
+        site_dirs: List[Path] = []
+        lib_dir = tool_dir / "lib"
+        if lib_dir.is_dir():
+            site_dirs.extend(p / "site-packages" for p in lib_dir.glob("python*") if (p / "site-packages").is_dir())
+        win_site = tool_dir / "Lib" / "site-packages"
+        if win_site.is_dir():
+            site_dirs.append(win_site)
+        norm_targets = {re.sub(r"[-_.]+", "_", c).lower() for c in candidates}
+        for site in site_dirs:
+            try:
+                entries = list(site.glob("*.dist-info"))
+            except OSError:
+                continue
+            for dist_info in entries:
+                stem = dist_info.name[:-len(".dist-info")]
+                pkg_part = stem.rsplit("-", 1)[0] if "-" in stem else stem
+                if re.sub(r"[-_.]+", "_", pkg_part).lower() not in norm_targets:
+                    continue
+                version: Optional[str] = None
+                meta_file = dist_info / "METADATA"
+                try:
+                    for line in meta_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                        if line.startswith("Version:"):
+                            version = line.split(":", 1)[1].strip() or None
+                            break
+                        if not line.strip():
+                            break
+                except OSError:
+                    pass
+                editable = False
+                try:
+                    direct_url = dist_info / "direct_url.json"
+                    if direct_url.is_file():
+                        editable = bool(json.loads(direct_url.read_text(encoding="utf-8")).get("dir_info", {}).get("editable"))
+                except (OSError, ValueError):
+                    editable = False
+                return {"version": version, "editable": editable, "tool_dir": str(tool_dir)}
+    return None
+
+
+def _local_bin_path(command: str) -> Optional[Path]:
+    exe_name = f"{command}.exe" if os.name == "nt" else command
+    local_bin = Path.home() / ".local" / "bin" / exe_name
+    return local_bin if local_bin.is_file() else None
+
+
+def _probe_uv_tool_or_cli(
+    bid: str,
+    dist: Optional[str] = None,
+    *,
+    command_probe=_command_probe,
+) -> Optional[Dict[str, Any]]:
+    """Detect a brick installed via ``uv tool install`` or another standalone CLI on PATH."""
+    if command_probe is not _command_probe:
+        # Caller supplied a mock command_probe: stay hermetic (never read host uv tools)
+        # and require either a path or a version so catch-all npm mocks without path/version
+        # do not false-positive pip/git bricks.
+        cli_got = command_probe(bid)
+        if cli_got is not None and (cli_got.get("path") or cli_got.get("version")):
+            return cli_got
+        return None
+
+    exe = shutil.which(bid)
+    local_bin = _local_bin_path(bid)
+    uv_meta = _uv_tool_metadata(dist or bid, bid)
+
+    if uv_meta is not None:
+        path = exe or (str(local_bin) if local_bin else uv_meta["tool_dir"])
+        version = uv_meta.get("version")
+        if not version and exe:
+            probed = command_probe(bid)
+            if probed:
+                version = probed.get("version")
+        return {"version": version, "editable": bool(uv_meta.get("editable")), "path": path}
+
+    if exe:
+        return command_probe(bid)
+
+    if local_bin is not None:
+        return {"version": None, "editable": False, "path": str(local_bin)}
+
+    return None
+
+
 def probe(brick: Dict[str, Any], pip_probe=_pip_probe,
           command_probe=_command_probe, skills_probe=_skills_probe) -> Dict[str, Any]:
     """One composed brick -> {id, state, version, via, install, note}."""
@@ -202,13 +319,8 @@ def probe(brick: Dict[str, Any], pip_probe=_pip_probe,
         got = pip_probe(dist)
         row["via"] = "pip"
         if got is None:
-            # Fall back to CLI / uv-tool executables (matching _is_umbrella_brick_installed).
-            cli_got = command_probe(bid)
-            if cli_got is None and command_probe is _command_probe:
-                exe_name = f"{bid}.exe" if os.name == "nt" else bid
-                local_bin = Path.home() / ".local" / "bin" / exe_name
-                if local_bin.is_file():
-                    cli_got = {"version": None, "editable": False, "path": str(local_bin)}
+            # Fall back to uv-tool / CLI executables on PATH or ~/.local/bin.
+            cli_got = _probe_uv_tool_or_cli(bid, dist, command_probe=command_probe)
             if cli_got is not None:
                 row["via"] = "uv-tool"
                 row["state"] = "installed"
@@ -246,6 +358,25 @@ def probe(brick: Dict[str, Any], pip_probe=_pip_probe,
             row["version"] = got.get("version")
             row["note"] = f"{got.get('count', 0)} skill(s) in {got.get('path')}"
         return row
+    # Bricks with no pip/npm install line in family.json (e.g. awneuron installed via
+    # `uv tool install`) can still be detected via uv tool metadata or PATH binaries.
+    cli_got = _probe_uv_tool_or_cli(bid, bid, command_probe=command_probe)
+    if cli_got is not None:
+        row["via"] = "uv-tool"
+        row["state"] = "installed"
+        row["version"] = cli_got.get("version")
+        if cli_got.get("path"):
+            row["note"] = f"cli ({cli_got['path']})"
+        return row
+    if not install:
+        got = pip_probe(bid)
+        if got is not None:
+            row["via"] = "pip"
+            row["state"] = "installed"
+            row["version"] = got.get("version")
+            if got.get("editable"):
+                row["note"] = "editable (a source checkout)"
+            return row
     row["note"] = "not a pip or npm install; cannot be checked from here"
     return row
 
@@ -303,17 +434,12 @@ def _is_umbrella_brick_installed(
         got = pip_probe(dist_name)
         if got is not None:
             return got
-    bin_name = spec.get("bin")
-    if bin_name:
+    bin_name = spec.get("bin") or spec["id"]
+    if spec.get("bin"):
         got = command_probe(bin_name)
         if got is not None:
             return got
-        if command_probe is _command_probe:
-            exe_name = f"{bin_name}.exe" if os.name == "nt" else bin_name
-            local_bin = Path.home() / ".local" / "bin" / exe_name
-            if local_bin.is_file():
-                return {"version": None, "editable": False, "path": str(local_bin)}
-    return None
+    return _probe_uv_tool_or_cli(bin_name, spec["dist"], command_probe=command_probe)
 
 
 def plan_install(
