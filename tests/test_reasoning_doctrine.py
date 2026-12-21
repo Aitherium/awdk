@@ -41,12 +41,13 @@ def test_agent_turn_prompt_carries_it_before_the_live_block(monkeypatch):
 
     monkeypatch.setattr(
         AitherAgent, "_situation_suffix",
-        lambda self, extra=None: "\n\n[AGENT HOST]live[/AGENT HOST]",
+        lambda self, extra=None, **_kw: "\n\n[AGENT HOST]live[/AGENT HOST]",
     )
     monkeypatch.setattr(
         AitherAgent, "system_prompt", property(lambda self: "You are the test agent."),
     )
     agent = AitherAgent.__new__(AitherAgent)
+    agent._tools = {}
     prompt = agent._turn_system_prompt()
     assert prompt.startswith("You are the test agent.")
     assert prompt.index(MARK) < prompt.index("[AGENT HOST]")

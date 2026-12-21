@@ -158,8 +158,44 @@ def test_provision_customer_plan_excludes_headscale_and_syncs_desktop(tmp_path: 
     assert (home / "jmorse" / ".config" / "Desk" / "device" / "connect-shown").is_file()
 
 
-def test_load_tenant_manifests_garg_and_aitherium():
-    garg = load_tenant_manifest("garg")
+def test_load_tenant_manifests_garg_and_aitherium(tmp_path: Path):
+    try:
+        garg = load_tenant_manifest("garg")
+        fleet = load_tenant_manifest("aitherium")
+    except FileNotFoundError:
+        # Standalone awdk checkouts do not bundle host tenant manifests; verify
+        # manifest loading & typing against an explicit tenants_dir fixture.
+        (tmp_path / "garg.yaml").write_text(
+            "\n".join(
+                [
+                    "brand: GargBot",
+                    "role: customer",
+                    "customer_user: jmorse",
+                    "theme: gargbot",
+                    "default_model: bonsai2.5-27b-5070",
+                    "gpu_model: Ternary-Bonsai-2.5-27B-PTQ1_0.gguf",
+                    "gpu_mmproj: Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf",
+                    "join_headscale_mesh: false",
+                    "skip_connect_wizard: true",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "aitherium.yaml").write_text(
+            "\n".join(
+                [
+                    "role: fleet",
+                    "join_headscale_mesh: true",
+                    "default_model: aitherzeal-35b-v2",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        garg = load_tenant_manifest("garg", tenants_dir=tmp_path)
+        fleet = load_tenant_manifest("aitherium", tenants_dir=tmp_path)
+
     assert garg["brand"] == "GargBot"
     assert garg["role"] == "customer"
     assert garg["customer_user"] == "jmorse"
@@ -170,7 +206,6 @@ def test_load_tenant_manifests_garg_and_aitherium():
     assert garg["join_headscale_mesh"] is False
     assert garg["skip_connect_wizard"] is True
 
-    fleet = load_tenant_manifest("aitherium")
     assert fleet["role"] == "fleet"
     assert fleet["join_headscale_mesh"] is True
     assert fleet["default_model"] == "aitherzeal-35b-v2"

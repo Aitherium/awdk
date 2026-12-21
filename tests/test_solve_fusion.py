@@ -124,6 +124,7 @@ def test_cmd_solve_without_fusion_keeps_legacy_env(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(fusion_mod, "FusionCenter", _ExplodingCenter)
     monkeypatch.setattr(solve_mod, "_play", _fake_play)
+    monkeypatch.setitem(solve_mod.ENVIRONMENTS, "counter", lambda _a: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(solve_mod, "_config", lambda _a: SimpleNamespace(budget=SimpleNamespace(max_llm_calls=5, max_actions=5, max_wall_s=10)))
     monkeypatch.setattr(solve_mod, "build_backend", lambda _a: object())
     monkeypatch.setattr(solve_mod, "resolve_label", lambda _m: "fake-model")
@@ -195,11 +196,14 @@ def test_cai_agents_fusion_center_delegation_and_presets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _CAI_ROOT = _ROOT / "AitherOS" / "dev" / "bench"
-    if str(_CAI_ROOT) not in sys.path:
+    if _CAI_ROOT.is_dir() and str(_CAI_ROOT) not in sys.path:
         sys.path.insert(0, str(_CAI_ROOT))
 
     import adk.fusion as fusion_mod
-    from coding_agent_index.agents import AitherOSFusionAgent, AwdkAgent, AwshAgent
+    cai_agents = pytest.importorskip("coding_agent_index.agents")
+    AitherOSFusionAgent = cai_agents.AitherOSFusionAgent
+    AwdkAgent = cai_agents.AwdkAgent
+    AwshAgent = cai_agents.AwshAgent
 
     # AwdkAgent & AwshAgent support fusion=True + preset=...
     awdk_f = AwdkAgent(tmp_path / "awdk", fusion=True, preset="sovereign")
@@ -256,10 +260,10 @@ def test_cai_agents_fusion_center_delegation_and_presets(
 
 def test_fusion_endpoint_flags_balanced_local_dgx_and_closer(tmp_path: Path) -> None:
     _CAI_ROOT = _ROOT / "AitherOS" / "dev" / "bench"
-    if str(_CAI_ROOT) not in sys.path:
+    if _CAI_ROOT.is_dir() and str(_CAI_ROOT) not in sys.path:
         sys.path.insert(0, str(_CAI_ROOT))
 
-    from coding_agent_index.agents import AitherOSFusionAgent
+    AitherOSFusionAgent = pytest.importorskip("coding_agent_index.agents").AitherOSFusionAgent
 
     agent = AitherOSFusionAgent(
         tmp_path / "bal",
@@ -351,10 +355,10 @@ def test_fusion_endpoint_flags_balanced_local_dgx_and_closer(tmp_path: Path) -> 
 
 def test_cai_hermes_agent_install_and_version_command(tmp_path: Path) -> None:
     _CAI_ROOT = _ROOT / "AitherOS" / "dev" / "bench"
-    if str(_CAI_ROOT) not in sys.path:
+    if _CAI_ROOT.is_dir() and str(_CAI_ROOT) not in sys.path:
         sys.path.insert(0, str(_CAI_ROOT))
 
-    from coding_agent_index import CAIHermesAgent
+    CAIHermesAgent = pytest.importorskip("coding_agent_index").CAIHermesAgent
 
     agent = CAIHermesAgent(tmp_path / "hermes-logs")
     vcmd = agent.get_version_command()
@@ -397,10 +401,10 @@ def test_cai_hermes_agent_install_and_version_command(tmp_path: Path) -> None:
 
 def test_fusion_agent_balanced_preserves_allow_cloud_egress(tmp_path: Path) -> None:
     _CAI_ROOT = _ROOT / "AitherOS" / "dev" / "bench"
-    if str(_CAI_ROOT) not in sys.path:
+    if _CAI_ROOT.is_dir() and str(_CAI_ROOT) not in sys.path:
         sys.path.insert(0, str(_CAI_ROOT))
 
-    from coding_agent_index.agents import AitherOSFusionAgent
+    AitherOSFusionAgent = pytest.importorskip("coding_agent_index.agents").AitherOSFusionAgent
 
     agent = AitherOSFusionAgent(
         tmp_path / "bal-cloud",

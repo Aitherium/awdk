@@ -29,6 +29,7 @@ def test_fusion_reflex_gate_selects_verified_patch_and_attests(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    pytest.importorskip("awmodel")
     ledger_path = _set_isolated_ledger(monkeypatch, tmp_path)
     (tmp_path / "calc.py").write_text("def add(a: int, b: int) -> int:\n    return a - b\n")
 
@@ -137,6 +138,7 @@ def test_plutus_trade_thesis_futures_allow_and_block(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    pytest.importorskip("awmodel")
     ledger_path = _set_isolated_ledger(monkeypatch, tmp_path)
 
     allowed = verify_trade_thesis_futures(
@@ -187,7 +189,7 @@ def test_git_trailers_and_pr_attestation_round_trip_and_tamper_detection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ledger_path = _set_isolated_ledger(monkeypatch, tmp_path)
-    from awmodel.receipts import ReceiptLedger
+    ReceiptLedger = pytest.importorskip("awmodel.receipts").ReceiptLedger
 
     ledger = ReceiptLedger(ledger_path=ledger_path, use_awseal=False)
     sample_future = {
@@ -286,6 +288,7 @@ def test_fusion_reflex_gate_strictly_requires_verified_pass(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    pytest.importorskip("awmodel")
     _set_isolated_ledger(monkeypatch, tmp_path)
     orch = FusionOrchestrator(FusionConfig(enable_neurons=False))
     res = orch.verify_candidate_patches(
@@ -325,6 +328,7 @@ def test_plutus_trade_thesis_blocks_microsec_and_slippage_stress(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    pytest.importorskip("awmodel")
     _set_isolated_ledger(monkeypatch, tmp_path)
     unsafe = verify_trade_thesis_futures(
         "BTC",

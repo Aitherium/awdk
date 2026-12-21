@@ -62,7 +62,7 @@ Run `adk <command> --help` for the authoritative, always-current detail.
 | [`adk contribute`](#adk-contribute) | Volunteer redacted logs/skills/tools/packs (opt-in), or teach ARC |
 | [`adk copilot`](#adk-copilot) | OpenCopilot default runtime & multi-agent task-engineering workflow plugins |
 | [`adk costs`](#adk-costs) | Show cloud inference costs, savings, and budget |
-| [`adk create-app`](#adk-create-app) | Scaffold a awkit workspace app |
+| [`adk create-app`](#adk-create-app) | Scaffold a standalone sovereign workspace app |
 | [`adk cron`](#adk-cron) | Manage scheduled tasks |
 | [`adk crypto`](#adk-crypto) | Crypto payment settings (platform receiving wallet) |
 | [`adk decide`](#adk-decide) | Human Decision Cards — raise/list/answer structured asks (automated typed-decision ladder + Brier ledger: use `awdecide`) |
@@ -85,7 +85,7 @@ Run `adk <command> --help` for the authoritative, always-current detail.
 | [`adk fleet-host`](#adk-fleet-host) | awnix fleet host (WSL2): status, start/stop/restart, reattach data, migrate (dry-run default) |
 | [`adk forge`](#adk-forge) | Dispatch tasks to agent forge (Genesis) |
 | [`adk free-cloud`](#adk-free-cloud) | Free cloud (your own free-tier keys): run/detect FreeLLMAPI as the non-local route |
-| [`adk fusion`](#adk-fusion) | AitherOS Fusion — local-first multi-tier presets, policy, usage & task runs |
+| [`adk fusion`](#adk-fusion) | AitherOS Fusion — local-first multi-tier presets, policy, configure, usage & task runs |
 | [`adk gateway`](#adk-gateway) | Run agent across messaging platforms |
 | [`adk gobbonet`](#adk-gobbonet) | Run GobboNet with keyless web search (clones the UI if needed) |
 | [`adk gpu`](#adk-gpu) | the desktop GPU: status \| sleep (= inference dgx) \| wake (= inference on) -- fleet_verbs.py, dry-run default |
@@ -124,7 +124,7 @@ Run `adk <command> --help` for the authoritative, always-current detail.
 | [`adk mobile`](#adk-mobile) | Test Android/iOS apps end to end (Maestro) and keep screenshots as proof |
 | [`adk model-forge`](#adk-model-forge) |  |
 | [`adk modelforge`](#adk-modelforge) | AitherTrain / ModelForge: list AitherCore presets or launch BF16->PTQ2_A32/Mixed/LoRA/MoLoRA builds |
-| [`adk models`](#adk-models) | Browse the model catalogue, check hardware fit, pull verified cartridges, serve and benchmark them (list \| fit \| recommend \| pull \| use \| bench) |
+| [`adk models`](#adk-models) | Browse the model catalogue, check hardware fit, inspect metadata, pull verified cartridges, setup aitherkvcache, serve and benchmark them (list \| fit \| recommend \| info \| setup \| pull \| use \| bench) |
 | [`adk mothership`](#adk-mothership) |  |
 | [`adk new`](#adk-new) | Scaffold a full template app (e.g. deep-research, flue) |
 | [`adk notebook`](#adk-notebook) | Plan, run, and inspect Agent Notebooks (.anb) on Genesis |
@@ -174,7 +174,7 @@ Run `adk <command> --help` for the authoritative, always-current detail.
 | [`adk train`](#adk-train) | Manage model training (launch, monitor, cancel) |
 | [`adk tui`](#adk-tui) | Launch the Aither interactive TUI (awsh-tui), installing via uv on first run |
 | [`adk ui`](#adk-ui) | Manage the agent's web UI pack (ls / set / path) |
-| [`adk up`](#adk-up) | Run a persistent agent connected to your AitherOS fleet (one command) |
+| [`adk up`](#adk-up) | Boot the default aw* brick stack + awsh shell (or --fleet-agent for cloud tunnel) |
 | [`adk upgrade`](#adk-upgrade) | Open upgrade/checkout page for a pack or plan |
 | [`adk vault`](#adk-vault) | Lockbox for the live secrets vault (setup, ls, get, search, rotate, lock) |
 | [`adk voice`](#adk-voice) | Voice services (serve standalone HTTP server) |
@@ -670,7 +670,7 @@ Show cloud inference costs, savings, and budget
 
 ## `adk create-app`
 
-Scaffold a awkit workspace app
+Scaffold a standalone sovereign workspace app
 
 | option | type | required | default | description |
 |---|---|---|---|---|
@@ -681,9 +681,11 @@ Scaffold a awkit workspace app
 | `--description` | str |  |  | What this app does |
 | `--subdomain` | str |  |  | URL slug (auto-derived from name) |
 | `--color` | str |  | `#6366f1` | Primary brand color |
-| `--template` | str |  | `default` | Base template (default: default) |
+| `--port` | int |  |  | Application port (default: auto 8900-8999) |
+| `--template` | str |  | `sovereign` | Base template (default: sovereign) |
 | `--llm-provider` | str |  | `aitheros` | LLM provider (default: aitheros) |
 | `--force` | str |  | `false` | Overwrite existing directory |
+| `--dry-run` | str |  | `false` | Show planned files without writing anything |
 
 ## `adk cron`
 
@@ -733,7 +735,7 @@ Deploy AitherOS components or agents
 - `adk deploy desktop` — Install or update the Aither app (latest verified release, as the setup page)
 - `adk deploy grid` — Deploy grid distributed stack (GPU + Mac + cluster)
 - `adk deploy stop` — Stop a running deployment
-- `adk deploy agent` — Deploy a tenant agent to this machine (or upload to gateway)
+- `adk deploy agent` — Deploy a local agent container or tenant agent
 
 ## `adk desk`
 
@@ -946,12 +948,13 @@ Free cloud (your own free-tier keys): run/detect FreeLLMAPI as the non-local rou
 
 ## `adk fusion`
 
-AitherOS Fusion — local-first multi-tier presets, policy, usage & task runs
+AitherOS Fusion — local-first multi-tier presets, policy, configure, usage & task runs
 
 **Subcommands**
 
 - `adk fusion presets` — List available Fusion presets and cost baselines
 - `adk fusion policy` — Inspect or update active Fusion routing/spend policy
+- `adk fusion configure` — Configure Copilot Fusion tiers, local/cloud providers, presets, and BYOK keys
 - `adk fusion usage` — Show Fusion token/spend usage and daily budget
 - `adk fusion run` — Run a coding or QA task through AitherOS Fusion
 
@@ -1483,13 +1486,15 @@ AitherTrain / ModelForge: list AitherCore presets or launch BF16->PTQ2_A32/Mixed
 
 ## `adk models`
 
-Browse the model catalogue, check hardware fit, pull verified cartridges, serve and benchmark them (list | fit | recommend | pull | use | bench)
+Browse the model catalogue, check hardware fit, inspect metadata, pull verified cartridges, setup aitherkvcache, serve and benchmark them (list | fit | recommend | info | setup | pull | use | bench)
 
 **Subcommands**
 
-- `adk models list` — Every catalogue model, its licence and whether it fits
-- `adk models recommend` — The largest permitted model this machine can run
+- `adk models list` — Catalogue models, their licence and whether they fit
+- `adk models recommend` — Best pullable model this machine can run
+- `adk models info` — Detailed metadata, URLs, licence and hardware fit for one model
 - `adk models fit` — 3-tier hardware fit matrix (VRAM, RAM, disk) + Brain Presets
+- `adk models setup` — Auto-discover local GGUFs, select the best 5-family Aither model, and configure aitherkvcache (--kv-quant tq2)
 - `adk models bench` — Measure live single-agent batch=1 decode tok/s + TTFT
 - `adk models pull` — Download a model (resumable, size + sha256 checked)
 - `adk models use` — Serve a pulled model and point adk at it
@@ -2144,17 +2149,27 @@ Manage the agent's web UI pack (ls / set / path)
 
 ## `adk up`
 
-Run a persistent agent connected to your AitherOS fleet (one command)
+Boot the default aw* brick stack + awsh shell (or --fleet-agent for cloud tunnel)
 
 | option | type | required | default | description |
 |---|---|---|---|---|
+| `--profile` | str |  |  | Default aw* brick stack profile (default: standard) |
+| `--no-tui` | str |  | `false` | Bootstrap stack and exit 0 without opening awsh |
+| `--tui` | str |  | `false` | Open interactive awsh TUI after bootstrap |
+| `--status` | str |  | `false` | Read-only stack & daemon health probe |
+| `--down` | str |  | `false` | Stop local harness daemons started by `awdk up` |
+| `--no-daemons` | str |  | `false` | Skip starting/checking local harness daemons |
+| `--no-agents` | str |  | `false` | Skip auto-wiring coding agent plugins |
+| `--repo` | str |  |  | Also wire workspace hooks in this repository |
+| `--json` | str |  | `false` | Machine-readable JSON readiness report |
+| `--fleet-agent` | str |  | `false` | Run persistent fleet-connected aither-serve + Cloudflare/mesh tunnel |
 | `--identity` | str |  |  | Agent identity (default: your company's persona when your login has a synced company pack, else aither) |
 | `--no-tenant-persona` | str |  | `false` | Run the generic 'aither' agent even when your login's company pack is synced |
 | `--brain-pack` | str |  |  | brain_pack.yaml (or a directory holding one) the agent loads; default: ./brain_pack.yaml when present |
 | `--name` | str |  |  | Fleet label for this agent (default: <hostname>-adk) |
 | `--provider` | str |  |  | Cloud provider if no local LLM: openai/anthropic/deepseek (never auto-picked) |
 | `--model` | str |  |  | Model name (default: the provider's default) |
-| `--port` | int |  | `8080` | Local port for aither-serve (default: 8080) |
+| `--port` | int |  |  | Local port for aither-serve (default: 8080) |
 | `--yes`, `--non-interactive` | str |  | `false` | Non-interactive: zero prompts, machine-readable JSON (for AI agents/CI) |
 | `--foreground` | str |  | `false` | Block the terminal instead of detaching |
 | `--no-persist` | str |  | `false` | Do not install a reboot-autostart entry |

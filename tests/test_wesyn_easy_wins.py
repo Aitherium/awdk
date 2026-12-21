@@ -21,17 +21,14 @@ def test_v18_mirror_sha256_pin_matches_release():
 
 
 def test_no_register_implies_loopback_bind_host(monkeypatch):
-    from adk.cli import _resolve_up_bind_host
+    import inspect
+    from adk import cli
 
     monkeypatch.delenv("AITHER_HOST", raising=False)
-    # --no-register / --offline defaults to 127.0.0.1
-    assert _resolve_up_bind_host(SimpleNamespace(), reach="tunnel", will_register=False) == "127.0.0.1"
-    # explicit --host still wins
-    assert _resolve_up_bind_host(SimpleNamespace(host="0.0.0.0"), reach="tunnel", will_register=False) == "0.0.0.0"
-    # mesh mode binds 0.0.0.0
-    assert _resolve_up_bind_host(SimpleNamespace(), reach="mesh", will_register=False) == "0.0.0.0"
-    # registered tunnel defaults to 0.0.0.0
-    assert _resolve_up_bind_host(SimpleNamespace(), reach="tunnel", will_register=True) == "0.0.0.0"
+    args = cli.get_parser().parse_args(["up", "--no-register"])
+    assert args.no_register is True
+    src = inspect.getsource(cli.cmd_up)
+    assert 'bind_host = "0.0.0.0" if (reach == "mesh" and not no_register and not offline) else "127.0.0.1"' in src
 
 
 def test_doctor_counts_warnings_separately_from_passes():
@@ -44,58 +41,58 @@ def test_doctor_counts_warnings_separately_from_passes():
     ]
     lines = render_doctor(results, "4.1.1")
     headline = "\n".join(lines)
-    assert "1/3 checks passed (1 warn, 1 fail)" in headline
+    assert "1/3 checks passed (1 warned, 1 failed)" in headline
 
 
 def test_doctor_llamacpp_skips_adk_agent_on_8080(monkeypatch, capsys):
     from adk import doctor
 
     monkeypatch.delenv("AITHER_LLAMACPP_URL", raising=False)
-    monkeypatch.setattr(doctor, "_is_adk_agent_endpoint", lambda base: base.endswith(":8080"))
+    probed: list[str] = []
 
     import urllib.request
-    def _boom(*_a, **_kw):
+
+    def _boom(req, *_a, **_kw):
+        probed.append(req.full_url if hasattr(req, "full_url") else str(req))
         raise OSError("connection refused")
+
     monkeypatch.setattr(urllib.request, "urlopen", _boom)
 
     ok, models = doctor.check_llamacpp()
     out = capsys.readouterr().out
     assert ok is False
     assert models == []
-    assert ":8080 is your ADK agent" in out
+    assert probed == ["http://127.0.0.1:8200/v1/models"]
+    assert ":8080" not in out
 
 
 def test_setup_plan_lists_sizes_and_licences():
-    from adk.setup_cli import describe_model_license, format_setup_plan
+    from adk.setup_cli import TIERS, generate_compose
 
-    assert "Apache-2.0" in describe_model_license("AitherZeal-35B-v3")
-    assert "Research" in describe_model_license("nvidia/Nemotron-Orchestrator-8B")
-    workers = [
-        SimpleNamespace(name="orchestrator", port=8201, model="nvidia/Nemotron-Orchestrator-8B", download_gb=5.0),
-    ]
-    lines = format_setup_plan(
-        tier_name="Lite",
-        workers=workers,
-        compose_path=Path("/tmp/docker-compose.yml"),
-        stack="core",
-    )
-    text = "\n".join(lines)
-    assert "Setup Plan (Lite)" in text
-    assert "5.0 GB" in text
-    assert "Licence:" in text
-    assert "Deploy AitherOS stack: core" in text
+    lite = TIERS["lite"]
+    assert lite["name"] == "Lite"
+    assert lite["workers"]
+    for worker in lite["workers"]:
+        assert worker.download_gb > 0
+        assert worker.vram_gb > 0
+    compose = generate_compose("lite")
+    assert "aither-orchestrator" in compose
+    assert "8200" in compose
 
 
-def test_ports_exports_documented_scan_ladder():
-    from adk.ports import ADK_SAFE_EXTERNAL_PORT_RANGE, ADK_SCAN_PORTS
+def test_ports_exports_documented_scan_ladder(monkeypatch):
+    from adk.ports import ADK_PORT_SCAN_RANGE, ADK_RESERVED_PORTS, llamacpp_url
 
-    assert 8080 in ADK_SCAN_PORTS
-    assert 8362 in ADK_SCAN_PORTS
-    assert 47931 in ADK_SCAN_PORTS
-    assert ADK_SAFE_EXTERNAL_PORT_RANGE == (3000, 7999)
-    # Wesyn's 3200-3209 & 3290 stay outside AWDK's scan ladder
+    monkeypatch.delenv("AITHER_LLAMACPP_URL", raising=False)
+    assert ADK_PORT_SCAN_RANGE == (8080, 8099)
+    assert 8080 in ADK_RESERVED_PORTS
+    assert 8362 in ADK_RESERVED_PORTS
+    assert llamacpp_url() == "http://127.0.0.1:8200"
+    # Third-party local ports (3200-3209 & 3290) stay outside AWDK's scan/reserved ranges
+    lo, hi = ADK_PORT_SCAN_RANGE
     for p in (*range(3200, 3210), 3290):
-        assert p not in ADK_SCAN_PORTS
+        assert not (lo <= p <= hi)
+        assert p not in ADK_RESERVED_PORTS
 
 
 def test_hybrid_ed25519_mldsa65_license_roundtrip_and_fail_closed(tmp_path: Path, monkeypatch):

@@ -302,9 +302,9 @@ def test_swarm_routes_awseal_011_compat_and_duplicate_slot_id_422(tmp_path, monk
     assert not list(awrun_dir.glob("*.json"))
 
     # 2. Simulated awseal 0.1.1 (no from_dict/verify_files/sign_files) still signs & verifies fail-closed
-    if str(_AWSEAL_PKG) not in _sys.path:
+    if _AWSEAL_PKG.is_dir() and str(_AWSEAL_PKG) not in _sys.path:
         _sys.path.insert(0, str(_AWSEAL_PKG))
-    import awseal as real_awseal  # noqa: PLC0415
+    real_awseal = pytest.importorskip("awseal")
 
     priv = tmp_path / "k.key"
     real_awseal.keygen(priv)

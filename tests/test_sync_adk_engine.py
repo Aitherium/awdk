@@ -101,8 +101,8 @@ def test_scan_local_empty(temp_aither_dir, mock_drive_client):
 
 def test_scan_local_with_files(temp_aither_dir, mock_drive_client):
     """Test scanning local with files present."""
-    # Create test files
-    (temp_aither_dir / "memory" / "test.jsonl").write_text("line1\n")
+    # Create test files (write_bytes keeps size deterministic across LF and CRLF platforms)
+    (temp_aither_dir / "memory" / "test.jsonl").write_bytes(b"line1\n")
     (temp_aither_dir / "graph" / "entities.db").write_bytes(b"binary data")
 
     with patch("adk.sync.adk_sync_engine._ensure_aitheros_path"):
@@ -130,8 +130,7 @@ def test_scan_local_with_files(temp_aither_dir, mock_drive_client):
 
             assert "memory/test.jsonl" in manifest
             assert "graph/entities.db" in manifest
-            # File size is 7 with newline
-            assert manifest["memory/test.jsonl"].size == 7
+            assert manifest["memory/test.jsonl"].size == 6
             assert manifest["graph/entities.db"].size == 11
 
 
@@ -200,7 +199,20 @@ async def test_reconcile_once_network_error(temp_aither_dir, mock_drive_client):
     """Test reconcile_once with network error."""
     mock_drive_client.list_changes.side_effect = Exception("Network error")
 
-    with patch("adk.sync.adk_sync_engine._ensure_aitheros_path"):
+    class MockActionKind:
+        UPLOAD = "upload"
+        NOOP = "noop"
+
+    class MockFileState:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    with (
+        patch("adk.sync.adk_sync_engine._ensure_aitheros_path"),
+        patch("adk.sync.adk_sync_engine._get_reconcile", return_value=lambda *a, **k: []),
+        patch("adk.sync.adk_sync_engine._get_actionkind", return_value=MockActionKind),
+        patch("adk.sync.adk_sync_engine._get_filestate", return_value=MockFileState),
+    ):
         engine = ADKSyncEngine(
             drive_client=mock_drive_client,
             manifest_db=BaseManifestDB(

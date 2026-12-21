@@ -96,11 +96,15 @@ def test_a_question_about_tools_may_end_on_the_menu():
 def test_the_stream_reads_its_own_session_history_when_none_is_passed():
     seen: list = []
     agent = _agent(["FINAL: first", "FINAL: second"], seen)
+    agent._auto_neurons = None
     _sid = f"s-hist-{uuid.uuid4().hex}"
     asyncio.run(agent.stream_react("what is in the news today", on_event=lambda e: None,
                                    session_id=_sid))
     asyncio.run(agent.stream_react("do it", on_event=lambda e: None, session_id=_sid))
-    assert "what is in the news today" in seen[1], "the follow-up carries the prior turn"
+    assert len(seen) == 2 and "do it" in str(seen[1][-1])
+    assert any("what is in the news today" in str(m) for m in seen[1]), (
+        "the follow-up carries the prior turn"
+    )
 
 
 def test_nudge_hands_back_a_copyable_call():
@@ -359,6 +363,7 @@ def test_a_question_gets_room_for_discovery_even_at_low_effort(monkeypatch):
     async def classify(agent, message, session_id):
         return SimpleNamespace(effort=2, intent=intent["v"], agentic=True)
 
+    monkeypatch.setenv("ADK_MAX_TOOL_LOOPS", "4")
     monkeypatch.setattr(server, "_classify_turn", classify)
     intent = {"v": "question"}
     r = asyncio.run(server._turn_routing(None, "anything exciting about tanium?", "s",

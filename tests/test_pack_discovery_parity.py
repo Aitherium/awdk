@@ -75,6 +75,7 @@ def bricks(monkeypatch, tmp_path):
     monkeypatch.setattr(addons, "_brick", fake)
     monkeypatch.setitem(addons._LISTERS, "library",
                         _library({"aitherium": "Aitherium HQ", "deep_research": "research"}))
+    monkeypatch.setattr(addons, "_registry_list", lambda **_kw: ([], ""))
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
     addons.clear_cache()
     return fake

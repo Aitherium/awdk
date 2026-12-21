@@ -119,6 +119,7 @@ def test_bot_constructs_and_registers_commands(pack, monkeypatch):
 
 def test_bot_refuses_without_token(pack, monkeypatch):
     _, _, _, botmod = pack
+    pytest.importorskip("discord.ext.commands")
     monkeypatch.delenv("DISCORD_BOT_TOKEN", raising=False)
     with pytest.raises(SystemExit, match="[Tt]oken"):
         botmod.main()
@@ -289,7 +290,8 @@ def test_merge_holds_back_a_double_counted_bill(pack):
     ledger, _, _, _ = pack
     state = _seeded(ledger)
     rent = ledger.find_bill(state, "Rent")          # seed already paid rent
-    incoming = [{"id": "remote_rent", "date": "2026-08-09", "desc": "Rent (bill)",
+    rent_date = next(e["date"] for e in state["entries"] if e.get("bill_id") == rent["id"])
+    incoming = [{"id": "remote_rent", "date": rent_date, "desc": "Rent (bill)",
                  "amount_c": rent["amount_c"], "type": "out", "category": "Bills",
                  "bill_id": rent["id"]}]
     before = ledger.balance_cents(state)

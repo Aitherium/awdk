@@ -300,10 +300,13 @@ def test_new_verbs_are_registered_once_and_after_the_static_session_routes(harne
     seen: dict[tuple[str, str], int] = {}
     order: list[str] = []
     for route in harness["app"].routes:
+        path = getattr(route, "path", None)
+        if not path:
+            continue
         for method in getattr(route, "methods", ()) or ():
-            key = (method, route.path)
+            key = (method, path)
             seen[key] = seen.get(key, 0) + 1
-        order.append(route.path)
+        order.append(path)
     for path in ("/sessions/{session_id}/message", "/sessions/{session_id}/focus"):
         assert seen.get(("POST", path)) == 1, path
     assert order.index("/sessions/unified") < order.index("/sessions/{session_id}")

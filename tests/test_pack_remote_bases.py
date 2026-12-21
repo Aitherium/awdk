@@ -67,12 +67,32 @@ def test_the_kit_resolvers_never_answer_localhost_8001(monkeypatch):
 
 
 def test_a_misdirected_override_falls_through_to_the_bridge_with_the_bearer(monkeypatch):
+    # Known MCP gateway hosts (mcp.aitherium.com) are skipped up-front by
+    # control_plane.genesis_override(), so packs resolve directly from the bridge.
     monkeypatch.setenv("AITHER_API_URL", MCP)  # the measured machine's user env
+    mcp_seen = []
+
+    def get_mcp(base, route, headers, timeout):
+        mcp_seen.append((base, route, headers.get("Authorization")))
+        rows = {"/api/v1/catalog/packs": [{"id": "atlas-pack"}, {"id": "dup"}],
+                "/v1/packs/catalog": [{"id": "git-github"}, {"id": "dup", "x": 1}]}[route]
+        return _Resp(200, {"packs": rows})
+
+    packs, source, _tried = pack_remote.fetch_catalog(get=get_mcp)
+    assert source == BRIDGE
+    assert [p["id"] for p in packs] == ["atlas-pack", "dup", "git-github"]
+    assert "x" not in packs[1], "first id wins"
+    assert all(b == BRIDGE and auth == "Bearer tok-1" for b, _r, auth in mcp_seen)
+
+    # An unknown non-MCP misdirected override is tried first, records HTTP 404,
+    # and falls through to the bridge with the same bearer.
+    wrong = "https://wrong-override.example"
+    monkeypatch.setenv("AITHER_API_URL", wrong)
     seen = []
 
     def get(base, route, headers, timeout):
         seen.append((base, route, headers.get("Authorization")))
-        if base == MCP:
+        if base == wrong:
             return _Resp(404)
         rows = {"/api/v1/catalog/packs": [{"id": "atlas-pack"}, {"id": "dup"}],
                 "/v1/packs/catalog": [{"id": "git-github"}, {"id": "dup", "x": 1}]}[route]
@@ -83,7 +103,7 @@ def test_a_misdirected_override_falls_through_to_the_bridge_with_the_bearer(monk
     assert [p["id"] for p in packs] == ["atlas-pack", "dup", "git-github"]
     assert "x" not in packs[1], "first id wins"
     assert all(auth == "Bearer tok-1" for _b, _r, auth in seen)
-    assert any(line.startswith(MCP) and "HTTP 404" in line for line in tried)
+    assert any(line.startswith(wrong) and "HTTP 404" in line for line in tried)
 
 
 def test_a_401_is_reported_as_not_signed_in_not_swallowed(monkeypatch):
@@ -109,12 +129,25 @@ def test_a_live_answer_is_labelled_live(monkeypatch):
 
 
 def test_download_moves_past_a_404_host_and_stops_at_a_license_answer(monkeypatch):
+    # Known MCP gateway override is skipped proactively -> goes straight to BRIDGE.
     monkeypatch.setenv("AITHER_API_URL", MCP)
+    mcp_calls = []
+    resp, base, _tried = pack_remote.download(
+        "git-github",
+        get=lambda b, r, h, t: (mcp_calls.append(("GET", b)) or _Resp(200, content=b"tar")),
+        post=lambda b, r, h, t: (mcp_calls.append(("POST", b)) or _Resp(404)),
+    )
+    assert resp.status_code == 200 and base == BRIDGE
+    assert mcp_calls == [("GET", BRIDGE)]
+
+    # Non-MCP misdirected override gets GET+POST 404 and falls through to BRIDGE.
+    wrong = "https://wrong-override.example"
+    monkeypatch.setenv("AITHER_API_URL", wrong)
     calls = []
 
     def get(base, route, headers, timeout):
         calls.append(("GET", base))
-        return _Resp(404) if base == MCP else _Resp(200, content=b"tar")
+        return _Resp(404) if base == wrong else _Resp(200, content=b"tar")
 
     def post(base, route, headers, timeout):
         calls.append(("POST", base))
@@ -122,7 +155,7 @@ def test_download_moves_past_a_404_host_and_stops_at_a_license_answer(monkeypatc
 
     resp, base, _tried = pack_remote.download("git-github", get=get, post=post)
     assert resp.status_code == 200 and base == BRIDGE
-    assert calls == [("GET", MCP), ("POST", MCP), ("GET", BRIDGE)]
+    assert calls == [("GET", wrong), ("POST", wrong), ("GET", BRIDGE)]
 
     resp, base, _tried = pack_remote.download(
         "paid", "https://genesis.example",

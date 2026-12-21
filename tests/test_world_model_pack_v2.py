@@ -640,6 +640,7 @@ def test_wm_imagine_offline_awpredict_stochastic_cvar(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Explicit AITHER_OFFLINE=1 runs local awpredict 0.3.0 StochasticJEPAWorldModel."""
+    pytest.importorskip("torch")
     monkeypatch.setenv("AITHER_OFFLINE", "1")
 
     res = wm_tools.wm_imagine(
@@ -672,6 +673,7 @@ def test_wm_imagine_offline_awpredict_hierarchical_and_slot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Explicit offline mode dispatches macro_stride>1 to H-JEPA and num_slots>=2 to Slot-JEPA."""
+    pytest.importorskip("torch")
     monkeypatch.setenv("AITHER_OFFLINE", "1")
 
     res_h = wm_tools.wm_imagine(

@@ -7,6 +7,21 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from adk.sync.drive_client import DriveClient
 
 
+class _MockFileState:
+    def __init__(self, hash, size, mtime, version, deleted):
+        self.hash = hash
+        self.size = size
+        self.mtime = mtime
+        self.version = version
+        self.deleted = deleted
+
+
+@pytest.fixture(autouse=True)
+def _stub_filestate(monkeypatch):
+    """Allow DriveClient.list_changes tests to run standalone without drive_sync_core."""
+    monkeypatch.setattr("adk.sync.drive_client._get_filestate", lambda: _MockFileState)
+
+
 @pytest.fixture
 def mock_drive_client():
     """Create a DriveClient for testing."""

@@ -60,7 +60,7 @@ class TestProfileSelection:
 class TestRecommendedModels:
     def test_cpu_only_gets_the_orchestrator_and_embedder(self):
         models = _recommended_models("cpu_only")
-        assert models == ["aither-orchestrator", "nomic-embed-text"]
+        assert models == ["aither-orchestrator", "aither-code-embed"]
 
     def test_every_profile_serves_the_one_llamacpp_orchestrator(self):
         assert _recommended_models("nvidia_high") == _recommended_models("cpu_only")
@@ -167,11 +167,14 @@ class TestAgentSetup:
     @pytest.mark.asyncio
     async def test_detect_hardware(self, tmp_path):
         setup = AgentSetup(data_dir=str(tmp_path))
+        fake_llmfit = MagicMock()
+        fake_llmfit.is_available = AsyncMock(return_value=False)
         with patch("adk.setup._detect_gpu") as mock_gpu, \
              patch("adk.setup._detect_ram") as mock_ram, \
              patch("adk.setup._check_llamacpp") as mock_llamacpp, \
              patch("adk.setup._check_vllm") as mock_vllm, \
-             patch("adk.setup._check_docker") as mock_docker:
+             patch("adk.setup._check_docker") as mock_docker, \
+             patch("adk.llmfit.get_llmfit", return_value=fake_llmfit):
             mock_gpu.return_value = GPUInfo(vendor="nvidia", vram_mb=24000, name="RTX 4090")
             mock_ram.return_value = 64.0
             mock_llamacpp.return_value = (True, True, ["llama3.2:3b"])

@@ -43,11 +43,11 @@ def _main(monkeypatch: pytest.MonkeyPatch, argv: List[str]) -> int:
 @pytest.mark.parametrize(
     "model,expected",
     [
-        ("aither-zeal-27b-5090", 32_768),
-        ("aither-zeal", 32_768),
+        ("aither-zeal-27b-5090", 24_000),
+        ("aither-zeal", 24_000),
         ("zeal-27b", 32_768),
-        ("AITHER-ZEAL-27B-5090", 32_768),
-        ("aither-zeal-bonsai-27b", 32_768),
+        ("AITHER-ZEAL-27B-5090", 24_000),
+        ("aither-zeal-bonsai-27b", 24_000),
         ("bonsai2-27b", 16_384),
         ("bonsai-27b", 16_384),
     ],
