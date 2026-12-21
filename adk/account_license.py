@@ -364,4 +364,5 @@ def account_summary() -> Dict[str, Any]:
     age = license_age_seconds()
     return {"signed_in": bool(saved.get("api_key")), "username": saved.get("username", ""),
             "tier": mgr.license.tier.value, "packs": list(mgr.license.packs),
+            "os_evolution": mgr.os_evolution_profile(),
             "synced_seconds_ago": None if age is None else int(age)}

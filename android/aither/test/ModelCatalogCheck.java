@@ -81,6 +81,10 @@ public class ModelCatalogCheck {
         eq("core3b mixed offered with awzeal", ModelCatalog.offerable("aithercore-3b-mixed", true), true);
         eq("aitherbits v2 not offered yet", ModelCatalog.offerable("aitherbits-4b-v2"), false);
         eq("aitherbits v2 offered with awzeal", ModelCatalog.offerable("aitherbits-4b-v2", true), true);
+        eq("omni engine", omni.engine, "awzeal");
+        eq("omni modalities", omni.modalities.length, 3);
+        eq("best offerable without awzeal", ModelCatalog.bestOfferableId(false), "bonsai-1.7b");
+        eq("best offerable with awzeal", ModelCatalog.bestOfferableId(true), "aitherbits-4b-v3-omni");
         eq("active model offered", ModelCatalog.offerable(ModelCatalog.ACTIVE_ID), true);
         eq("unknown id", ModelCatalog.byId("nope") == null, true);
 

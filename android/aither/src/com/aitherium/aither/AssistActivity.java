@@ -102,6 +102,7 @@ public class AssistActivity extends Activity {
     /** Aither's own voice, never the phone's built-in TTS (owner: "NO FALLBACKS"). */
     private AitherSay voice;
     private MeshClient mesh;
+    private LinearLayout chipBar;
     private TextView targetBar;
     private TextView pillBar;
     private volatile String primaryThreadId = "";
@@ -136,46 +137,11 @@ public class AssistActivity extends Activity {
         col.setPadding(pad, pad / 2, pad, pad);
         mesh = new MeshClient(this);
         if (mesh.allowed()) {
-            LinearLayout chips = new LinearLayout(this);
-            chips.setOrientation(LinearLayout.HORIZONTAL);
-            chips.setPadding(0, pad / 3, 0, 0);
-            String[][] picks = {
-                {"phone", "Phone"},
-                {"auto", "Mesh"},
-                {"dgx-spark", "Spark"},
-                {"pc", "5090"},
-                {"awnix0", "5070"},
-            };
-            for (String[] pk : picks) {
-                Button chip = new Button(this);
-                chip.setText(pk[1]);
-                chip.setTextSize(12);
-                chip.setAllCaps(false);
-                chip.setTextColor(Ui.INK);
-                chip.setBackground(Ui.round(this, Ui.RAISED, Ui.RADIUS_SM, Ui.LINE));
-                chip.setMinimumHeight(0);
-                chip.setMinHeight(0);
-                chip.setPadding(Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8));
-                chip.setOnClickListener(v -> {
-                    mesh.setTarget(pk[0]);
-                    refreshTargetBar();
-                });
-                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-                cLp.rightMargin = Ui.dp(this, 6);
-                chips.addView(chip, cLp);
-            }
-            Button cfgBtn = new Button(this);
-            cfgBtn.setText("Nodes");
-            cfgBtn.setTextSize(12);
-            cfgBtn.setAllCaps(false);
-            cfgBtn.setTextColor(Ui.ACCENT);
-            cfgBtn.setBackground(Ui.round(this, Ui.RAISED, Ui.RADIUS_SM, Ui.LINE));
-            cfgBtn.setMinimumHeight(0);
-            cfgBtn.setMinHeight(0);
-            cfgBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8));
-            cfgBtn.setOnClickListener(v -> startActivity(new Intent(this, MeshActivity.class)));
-            chips.addView(cfgBtn);
-            col.addView(chips);
+            chipBar = new LinearLayout(this);
+            chipBar.setOrientation(LinearLayout.HORIZONTAL);
+            chipBar.setPadding(0, pad / 3, 0, 0);
+            rebuildTargetChips();
+            col.addView(chipBar);
             targetBar = new TextView(this);
             targetBar.setTextSize(12);
             targetBar.setTextColor(Ui.FAINT);
@@ -427,11 +393,76 @@ public class AssistActivity extends Activity {
                 Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this));
     }
 
+    private void rebuildTargetChips() {
+        if (chipBar == null || mesh == null) return;
+        chipBar.removeAllViews();
+        java.util.List<String[]> picks = new java.util.ArrayList<>();
+        picks.add(new String[] {"phone", "Phone"});
+        picks.add(new String[] {"auto", "Auto"});
+        int addedPeers = 0;
+        for (MeshClient.NodeInfo n : mesh.cachedNodes()) {
+            if (!n.online || !MeshRemote.validNode(n.id)) continue;
+            if (addedPeers >= 2) break;
+            String shortName = n.name.length() > 10 ? n.name.substring(0, 10) : n.name;
+            picks.add(new String[] {n.id, shortName});
+            addedPeers++;
+        }
+        if (addedPeers == 0) {
+            picks.add(new String[] {"cloud", "Cloud"});
+        }
+        String cur = mesh.target();
+        for (String[] pk : picks) {
+            Button chip = new Button(this);
+            chip.setText(pk[1]);
+            chip.setTextSize(12);
+            chip.setAllCaps(false);
+            boolean active = pk[0].equals(cur);
+            chip.setTextColor(active ? Ui.ACCENT : Ui.INK);
+            chip.setBackground(Ui.round(this, Ui.RAISED, Ui.RADIUS_SM, active ? Ui.ACCENT : Ui.LINE));
+            chip.setMinimumHeight(0);
+            chip.setMinHeight(0);
+            chip.setPadding(Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8));
+            chip.setOnClickListener(v -> {
+                mesh.setTarget(pk[0]);
+                rebuildTargetChips();
+                refreshTargetBar();
+            });
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            cLp.rightMargin = Ui.dp(this, 6);
+            chipBar.addView(chip, cLp);
+        }
+        Button cfgBtn = new Button(this);
+        cfgBtn.setText("Nodes");
+        cfgBtn.setTextSize(12);
+        cfgBtn.setAllCaps(false);
+        cfgBtn.setTextColor(Ui.ACCENT);
+        cfgBtn.setBackground(Ui.round(this, Ui.RAISED, Ui.RADIUS_SM, Ui.LINE));
+        cfgBtn.setMinimumHeight(0);
+        cfgBtn.setMinHeight(0);
+        cfgBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8));
+        cfgBtn.setOnClickListener(v -> startActivity(new Intent(this, MeshActivity.class)));
+        chipBar.addView(cfgBtn);
+    }
+
+    private void refreshLiveNodes() {
+        if (mesh == null || !mesh.paired()) return;
+        new Thread(() -> {
+            mesh.fetchNodes(null, false);
+            main.post(() -> {
+                if (isDestroyed()) return;
+                rebuildTargetChips();
+                refreshTargetBar();
+            });
+        }, "aither-assist-nodes").start();
+    }
+
     private void refreshTargetBar() {
         if (targetBar == null || mesh == null) return;
         String t = mesh.target();
-        String label = "Target: " + MeshRemote.nodeLabel(t);
-        if (!"phone".equals(t) && !mesh.paired()) label += " (tap Nodes to pair AitherMesh)";
+        MeshRemote.TargetResolution tr = MeshRemote.resolveTarget(t, "", mesh.cachedPeerSummaries());
+        String label = "Target: " + MeshRemote.nodeLabel(tr.target);
+        if (tr.rerouted && !tr.reason.isEmpty()) label += " (" + tr.reason + ")";
+        else if (!"phone".equals(t) && !mesh.paired()) label += " (tap Nodes to pair AitherMesh)";
         targetBar.setText(label);
     }
 
@@ -756,10 +787,27 @@ public class AssistActivity extends Activity {
             if (useMesh) {
                 String routeNode = !intent.node.isEmpty() ? intent.node
                         : ("phone".equals(target) ? "auto" : target);
+                if (!intent.posture.isEmpty()) {
+                    MeshClient.PostureResult pr = mesh.setPosture(intent.posture, routeNode);
+                    String replyText = pr.ok
+                            ? ("Switched " + MeshRemote.nodeLabel(pr.node) + " to " + MeshRemote.postureLabel(pr.posture) + ": " + pr.detail)
+                            : ("Could not switch posture (" + pr.detail + ").");
+                    main.post(() -> {
+                        lastAnswer = "Q: " + q + "\nA: " + replyText;
+                        inFlightPrompt = "";
+                        log.setText(before + "Aither: " + replyText);
+                        busy = false;
+                        send.setEnabled(true);
+                        mic.setEnabled(true);
+                        if (!isDestroyed()) say(replyText);
+                    });
+                    return;
+                }
                 MeshClient.ChatReply mr = mesh.chat(q, routeNode, wantSpeak);
                 if (mr.ok && !mr.reply.isEmpty()) {
                     String tag = "  [" + MeshRemote.nodeLabel(mr.node)
-                            + (mr.model.isEmpty() ? "" : " · " + mr.model) + "]";
+                            + (mr.model.isEmpty() ? "" : " · " + mr.model)
+                            + (mr.rerouteNote.isEmpty() ? "" : " · " + mr.rerouteNote) + "]";
                     main.post(() -> {
                         lastAnswer = "Q: " + q + "\nA: " + mr.reply;
                         inFlightPrompt = "";
@@ -901,7 +949,9 @@ public class AssistActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        rebuildTargetChips();
         refreshTargetBar();
+        refreshLiveNodes();
         startMeshThreadSync();
     }
 
