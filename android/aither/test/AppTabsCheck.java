@@ -133,6 +133,11 @@ public class AppTabsCheck {
         os(O + "/workspace/settings?tab=profile", O + "/workspace/settings?tab=profile");
         os("https://aitherium.com/shop/x", O + "/shop/x"); // the apex is a copy of the app
         os("https://docs.aitherium.com/x", "https://docs.aitherium.com/x");
+        // openaw.org is a native awmobile plugin host for adults, never for kids
+        os("https://openaw.org/s/aitherium", "https://openaw.org/s/aitherium");
+        os("https://www.openaw.org/#p=aitherium-gargbot", "https://www.openaw.org/#p=aitherium-gargbot");
+        eq("openaw adult in-app", AppTabs.link(false, "https://openaw.org/s/the-revengers"), AppTabs.Link.IN_APP);
+        eq("openaw child blocked", AppTabs.link(true, "https://openaw.org/s/aitherium"), AppTabs.Link.ASK_GROWNUP);
         // every OS page id is unique per page, and every page is a real path
         java.util.Set<String> pages = new java.util.HashSet<>();
         for (String[] r : AppTabs.ADULT_OS_PAGES) {

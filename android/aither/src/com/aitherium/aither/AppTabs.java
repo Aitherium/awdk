@@ -72,6 +72,7 @@ final class AppTabs {
         {"image-studio", "Image Studio", "Make and edit images with your credits", "/?app=image-studio", "mediaforge", "", "Make"},
         {"mediaforge", "Media Forge", "Make images, video and audio", "/?app=mediaforge", "mediaforge", "", "Make"},
         {"spaces", "Spaces", "Friends, agents and rooms", "/spaces/", "spaces", "", "Community"},
+        {"openaw", "openAW", "Worlds, projects, chats, DMs and workspace apps", "/?app=openaw-workspaces", "spaces", "", "Community"},
         {"discourse", "Discourse", "Community forum threads & live Discourse Chat", "/?app=discourse", "forums", "", "Community"},
         {"avatar", "Avatar", "Your avatars, and the one your Sprite wears", "/?app=avatar", "avatar", "", "You"},
         {"control", "Control", "Your devices, lending and models", "/?app=control", "phone", "", "Fleet"},
@@ -211,9 +212,13 @@ final class AppTabs {
             return OS_HOME;
         }
         String host = u.getHost() == null ? "" : u.getHost().toLowerCase(java.util.Locale.ROOT);
+        boolean openawHost = host.equals("openaw.org") || host.equals("www.openaw.org");
         if (!"https".equalsIgnoreCase(String.valueOf(u.getScheme()))
-                || !(host.equals("aitherium.com") || host.endsWith(".aitherium.com"))) {
+                || !(host.equals("aitherium.com") || host.endsWith(".aitherium.com") || openawHost)) {
             return OS_HOME;
+        }
+        if (openawHost) {
+            return child ? OS_HOME : url;
         }
         boolean app = host.equals("app.aitherium.com") || host.equals("aitherium.com")
                 || host.equals("www.aitherium.com");
@@ -309,7 +314,8 @@ final class AppTabs {
             scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(java.util.Locale.ROOT);
         } catch (Exception e) { /* unparseable: never ours */ }
         boolean ours = "https".equals(scheme)
-                && (host.equals("aitherium.com") || host.endsWith(".aitherium.com"));
+                && (host.equals("aitherium.com") || host.endsWith(".aitherium.com")
+                    || host.equals("openaw.org") || host.equals("www.openaw.org"));
         // A child's phone stays on the classroom's own hosts: never the shop, a customer's
         // site (<tenant>.aitherium.com) or any other page that happens to be under the domain.
         if (child) return "https".equals(scheme) && CHILD_HOSTS.contains(host) ? Link.IN_APP : Link.ASK_GROWNUP;
@@ -317,11 +323,11 @@ final class AppTabs {
     }
 
     /** The hosts that serve the AitherOS web app itself (Veil): the app origin, the apex
-     *  and www (the static export of the same pages), the manual and the journal. A page
+     *  and www (the static export of the same pages), the manual, the journal, and openAW. A page
      *  here is a phone-mode app of this shell (html[data-host="android"]). */
     static final java.util.Set<String> APP_HOSTS = new java.util.HashSet<>(java.util.Arrays.asList(
             "app.aitherium.com", "aitherium.com", "www.aitherium.com", "docs.aitherium.com",
-            "blog.aitherium.com", "forums.aitherium.com"));
+            "blog.aitherium.com", "forums.aitherium.com", "openaw.org", "www.openaw.org"));
     /** Our sign-in and API hosts: a redirect chain passes through them, so they load in
      *  place and are never re-routed. */
     static final java.util.Set<String> AUTH_HOSTS = new java.util.HashSet<>(java.util.Arrays.asList(
