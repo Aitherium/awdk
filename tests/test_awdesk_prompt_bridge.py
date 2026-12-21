@@ -116,6 +116,7 @@ def _touch_desk_alive(aither_home: Path, *, age_s: float = 0.0) -> Path:
 
 def test_ask_question_suppressed_when_awdesk_online_and_card_raised(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("AITHER_HOME", str(tmp_path))
+    monkeypatch.setenv("AITHER_DECISIONS_DIR", str(tmp_path / "decisions"))
     monkeypatch.setenv("AWSETTINGS_HOOKS_DISABLED", "1")
     monkeypatch.setenv("AWRELAY_HOOKS_DISABLED", "1")
     monkeypatch.setenv("AITHER_HOOKD_URL", "http://127.0.0.1:1")
@@ -151,6 +152,7 @@ def test_ask_question_suppressed_when_awdesk_online_and_card_raised(tmp_path: Pa
 
 def test_ask_question_allows_when_awdesk_offline_or_opt_out_or_daemon_fails(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("AITHER_HOME", str(tmp_path))
+    monkeypatch.setenv("AITHER_DECISIONS_DIR", str(tmp_path / "decisions"))
     monkeypatch.setenv("AWSETTINGS_HOOKS_DISABLED", "1")
     monkeypatch.setenv("AWRELAY_HOOKS_DISABLED", "1")
     monkeypatch.setenv("AITHER_HOOKD_URL", "http://127.0.0.1:1")
