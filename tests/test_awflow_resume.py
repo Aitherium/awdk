@@ -15,9 +15,10 @@ _ROOT = Path(__file__).resolve().parents[2]
 _AWDK = _ROOT / "awdk"
 _AWFLOW = _ROOT / "AitherOS" / "packages" / "awflow"
 for _p in (_AWDK, _AWFLOW):
-    if str(_p) not in sys.path:
+    if _p.is_dir() and str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+pytest.importorskip("awflow")
 import awflow.__main__ as awflow_cli  # noqa: E402
 
 

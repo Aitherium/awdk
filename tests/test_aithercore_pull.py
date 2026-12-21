@@ -15,9 +15,10 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AWSEAL_PKG = REPO_ROOT / "AitherOS" / "packages" / "awseal"
-if str(AWSEAL_PKG) not in sys.path:
+if AWSEAL_PKG.is_dir() and str(AWSEAL_PKG) not in sys.path:
     sys.path.insert(0, str(AWSEAL_PKG))
 
+pytest.importorskip("awseal")
 from awseal import keys as awseal_keys  # noqa: E402
 from awseal import seal as awseal_seal  # noqa: E402
 

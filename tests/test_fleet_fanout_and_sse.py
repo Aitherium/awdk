@@ -12,6 +12,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+pytest.importorskip("awmodel")
 from awmodel.fleet_fanout import (
     FutureEventBus,
     MeshSpeculativeDispatcher,
