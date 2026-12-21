@@ -40,5 +40,5 @@ skills/web-research.md
 
 ---
 
-sha256 `c2fdfcc541f00cb31c962b61766e34c09de7ea87b83c02c45684ed80a6af8fef`  
+sha256 `c795fecd71cbb7d1a599dfc337697cd0f0833131fe152b3e85015e29c6641b73`  
 Built from `v4.2.9` (adk 4.2.9). [All packs](../packs.md)
