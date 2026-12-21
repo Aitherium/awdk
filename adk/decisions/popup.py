@@ -106,8 +106,9 @@ KIND_HEADER = {
     "credential": "SECRET NEEDED",
 }
 
-UI = "Segoe UI"
-MONO = "Consolas"
+UI = "DejaVu Sans" if sys.platform.startswith("linux") else "Segoe UI"
+MONO = "DejaVu Sans Mono" if sys.platform.startswith("linux") else "Consolas"
+CLOSE_BG = "#2a141b"
 
 #: The card is wide enough for a full sentence of consequence text without
 #: wrapping every option onto four lines, and narrow enough not to cover a
@@ -116,9 +117,9 @@ MONO = "Consolas"
 #: is what made the Next control move out from under the pointer between clicks
 #: (owner, 2026-11-07: "had to manually click the arrow that kept moving").
 WIDTH = 660
-#: Tallest the frame ever gets; on a small screen it is 82% of the display.
-MAX_HEIGHT = 760
-SCREEN_FRACTION = 0.82
+#: Tallest the frame ever gets; compact enough never to dominate the workspace.
+MAX_HEIGHT = 640
+SCREEN_FRACTION = 0.72
 #: Fixed pixel heights of the chrome. Every slot is built once and only its text
 #: changes, so a control keeps its x/y for the life of the window.
 STRIPE_H = 3
@@ -128,7 +129,7 @@ ROW_H = 28
 SCROLLBAR_W = 12
 #: Widths (in characters) of the header controls. Fixed so that "List" growing
 #: or "Next" disabling cannot reflow its neighbours.
-CONTROL_WIDTH = {"list": 6, "prev": 3, "next": 3, "pin": 3, "close": 3}
+CONTROL_WIDTH = {"list": 6, "prev": 3, "next": 3, "pin": 5, "close": 8}
 #: "Not now" is a LOCAL, per-surface hide. It never writes to the store: the card
 #: stays open on every other surface and on this one after the window closes.
 NOT_NOW_SECONDS = 4 * 3600
@@ -291,6 +292,7 @@ class CardWindow:
                 self._held_reason = why or "quiet"
         root.title(f"AitherOS · {KIND_HEADER.get(self.card.kind, 'DECISION')}")
         root.configure(bg=BG)
+        root.protocol("WM_DELETE_WINDOW", self._snooze)
         self._apply_topmost(bool(self._held_reason))
         if use_native_chrome():
             _apply_dark_titlebar(root)
@@ -331,7 +333,10 @@ class CardWindow:
         self._topmost = self._pinned
         entry = self._controls.get("pin")
         if entry is not None:
-            entry["widget"].configure(text="◆" if self._pinned else "◇")
+            entry["widget"].configure(
+                text="Top" if self._pinned else "Pin",
+                fg=GOLD if self._pinned else SOFT,
+            )
         self._apply_topmost(is_quiet()[0])
         self._flash("pinned — stays above everything" if self._pinned
                     else "unpinned — other windows can cover it", MUTED)
@@ -409,6 +414,12 @@ class CardWindow:
     def _bind_keys(self) -> None:
         root = self.root
         root.bind("<Escape>", self._on_escape)
+        root.bind("<Shift-Escape>", lambda _e: (self._snooze(), "break")[1])
+        root.bind("<Control-w>", lambda _e: (self._snooze(), "break")[1])
+        root.bind("<Control-W>", lambda _e: (self._snooze(), "break")[1])
+        root.bind("<Control-q>", lambda _e: (self._snooze(), "break")[1])
+        root.bind("<Control-Q>", lambda _e: (self._snooze(), "break")[1])
+        root.bind("q", lambda _e: (self._key_close(), "break")[1])
         root.bind("<Return>", self._on_return)
         root.bind("<Control-e>", lambda _e: (self._close_explore()
                                             if self._mode == "explore"
@@ -424,6 +435,11 @@ class CardWindow:
         root.bind("l", lambda _e: (self._key_show_all(), "break")[1])
         for index in range(1, 10):
             root.bind(str(index), lambda _e, i=index: self._pick_index(i))
+
+    def _key_close(self) -> None:
+        if self._typing():
+            return
+        self._snooze()
 
     def _key_move(self, delta: int) -> None:
         if self._typing():
@@ -528,23 +544,29 @@ class CardWindow:
         self._title = tk.Label(bar, text="", bg=CHROME, fg=TEXT, anchor="w",
                                font=(UI, 11, "bold"))
         self._title.grid(row=0, column=0, sticky="ew")
-        self._count = tk.Label(bar, text="", bg=CHROME, fg=MUTED, width=18,
+        self._count = tk.Label(bar, text="", bg=CHROME, fg=MUTED, width=22,
                                font=(UI, 9), anchor="e")
         self._count.grid(row=0, column=1, sticky="e", padx=(8, 10))
 
         controls = tk.Frame(bar, bg=CHROME)
         controls.grid(row=0, column=2, sticky="e")
         self._controls: dict[str, dict] = {}
+        # Use ASCII/Latin-1 glyphs exclusively: X11/Linux fallback fonts drop
+        # higher Unicode symbols like ◇ and ✕ into blank invisible space.
         for name, glyph, command in (
             ("list", "List", self._show_list),
-            ("prev", "‹", lambda: self._move(-1)),
-            ("next", "›", lambda: self._move(1)),
-            ("pin", "◇", self._toggle_pin),
-            ("close", "✕", self._snooze),
+            ("prev", "<", lambda: self._move(-1)),
+            ("next", ">", lambda: self._move(1)),
+            ("pin", "Pin", self._toggle_pin),
+            ("close", "× Close", self._snooze),
         ):
+            base_bg = CLOSE_BG if name == "close" else CHROME
+            base_fg = RED if name == "close" else SOFT
             widget = tk.Label(controls, text=glyph, width=CONTROL_WIDTH[name],
-                              bg=CHROME, fg=MUTED, font=(UI, 9), cursor="hand2")
-            widget.pack(side="left", padx=(2, 0), fill="y")
+                              bg=base_bg, fg=base_fg,
+                              font=(UI, 9, "bold" if name == "close" else "normal"),
+                              cursor="hand2")
+            widget.pack(side="left", padx=(4 if name == "close" else 2, 0), fill="y")
             widget.bind("<Button-1>", lambda _e, n=name: self._control(n))
             widget.bind("<Enter>", lambda _e, n=name: self._hover(n, True))
             widget.bind("<Leave>", lambda _e, n=name: self._hover(n, False))
@@ -574,7 +596,7 @@ class CardWindow:
                                   anchor="w")
         self.countdown.pack(side="left")
         self._hint = tk.Label(
-            foot, text="↑↓ move · Enter open · 1–9 answer · Esc back",
+            foot, text="1-9 answer · Esc back/close · Ctrl+W / q close",
             bg=CHROME, fg=MUTED, font=(UI, 8), anchor="e")
         self._hint.pack(side="right")
 
@@ -739,10 +761,22 @@ class CardWindow:
         entry = self._controls.get(name)
         if entry is None:
             return
+        if name == "close":
+            entry["widget"].configure(
+                bg=RED if inside else CLOSE_BG,
+                fg=BG if inside else RED,
+            )
+            return
+        if name == "pin" and self._pinned:
+            entry["widget"].configure(
+                bg=EDGE if inside else CHROME,
+                fg=TEXT if inside else GOLD,
+            )
+            return
         entry["widget"].configure(
             bg=EDGE if inside else CHROME,
             fg=TEXT if inside and entry["enabled"] else
-            (MUTED if entry["enabled"] else EDGE))
+            (SOFT if entry["enabled"] else EDGE))
 
     # ── the list view ─────────────────────────────────────────────────────────
 
@@ -1514,6 +1548,15 @@ class CardWindow:
                 actions, "Send & answer recommended", self._send_and_recommend,
                 side="left", hint="send the text, then take the ★ option",
             )
+        self._plain_button(
+            actions, "Hide 4h (n)", self._not_now,
+            side="right", hint="hide on this screen for 4h without answering",
+        )
+        if (card.kind or "").strip().lower() not in ("credential",):
+            self._plain_button(
+                actions, "Dismiss", self._dismiss,
+                side="right", hint="cancel this card in the store",
+            )
 
     # ── window geometry ───────────────────────────────────────────────────────
 
@@ -1879,9 +1922,8 @@ class CardWindow:
         # never on the tick. An idle window therefore SUPPRESSED every other
         # session's card while reporting that it had them: measured 2026-08-10,
         # the owner saw cards from one session at a time and concluded the
-        # feature only worked in one tab. That is the silent-no-op pattern of
-        # `.claude/rules/security-review-patterns.md` §5 living inside the
-        # surface whose entire job is to not lose an ask.
+        # feature only worked in one tab. That is the silent-no-op pattern
+        # living inside the surface whose entire job is to not lose an ask.
         try:
             fresh = self._refresh_queue()
         except OSError:

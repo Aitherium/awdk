@@ -363,3 +363,50 @@ def test_number_keys_answer_the_cursor_row_in_the_list(store):
     assert answered.status == "answered"
     assert answered.answer == "b"
     _destroy(win)
+
+
+def test_header_controls_use_latin1_glyphs_and_visible_close_button(store):
+    """Linux X11 fallback fonts drop ◇ and ✕; controls must stay Latin-1 safe and clickable."""
+    card = _card(store, "must be closeable")
+    win = CardWindow(store, start_id=card.id, headless=True)
+    for name, entry in win._controls.items():
+        text = str(entry["widget"].cget("text"))
+        assert text.strip(), f"control {name} has empty label"
+        assert all(ord(ch) <= 255 for ch in text), (
+            f"control {name} uses non-Latin-1 glyph {text!r} that Linux Tk may drop"
+        )
+    assert "Close" in str(win._controls["close"]["widget"].cget("text"))
+    win._control("close")
+    assert not _alive(win)
+    assert store.get(card.id).status == "open"
+
+
+def test_ctrl_w_q_and_shift_esc_close_immediately_without_answering(store):
+    card = _card(store, "quick close")
+    win = CardWindow(store, start_id=card.id, headless=True)
+    # While typing in the reply box, pressing `q` must NOT close the window.
+    win._reply_focused = True
+    win._key_close()
+    assert _alive(win)
+    # Outside the reply box, `q` closes cleanly without answering the card.
+    win._reply_focused = False
+    win._key_close()
+    assert not _alive(win)
+    assert store.get(card.id).status == "open"
+
+    # Ctrl+W / Shift-Esc bindings exist directly on root.
+    win2 = CardWindow(store, start_id=card.id, headless=True)
+    assert win2.root.bind("<Control-w>")
+    assert win2.root.bind("<Control-q>")
+    assert win2.root.bind("<Shift-Escape>")
+    _destroy(win2)
+
+
+def test_card_dismiss_cancels_decision_card_in_store(store):
+    card = _card(store, "junk test card")
+    win = CardWindow(store, start_id=card.id, headless=True)
+    assert "Dismiss" in _texts(win._content_frame)
+    assert "Hide 4h (n)" in _texts(win._content_frame)
+    win._dismiss()
+    assert not _alive(win)
+    assert store.get(card.id).status == "cancelled"
