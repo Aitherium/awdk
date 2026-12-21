@@ -2031,13 +2031,13 @@ class FusionCenter:
                 gkey = self.cfg._resolve_provider_api_key("GEMINI_API_KEY")
                 if gkey:
                     t2_key = gkey
-            if (not t2_url or t2_key == self.cfg.local_api_key) and hosted_url:
+            if (not t2_url or (t2_key == self.cfg.local_api_key and not _is_local_url(t2_url))) and hosted_url:
                 return hosted_url, hosted_key
             return t2_url, t2_key
 
         c_key = self.cfg.resolved_cloud_key()
         c_url = self.cfg.cloud_base_url.rstrip("/")
-        if (not c_url or c_key == self.cfg.local_api_key) and hosted_url:
+        if (not c_url or (c_key == self.cfg.local_api_key and not _is_local_url(c_url))) and hosted_url:
             return hosted_url, hosted_key
         return c_url, c_key
 
