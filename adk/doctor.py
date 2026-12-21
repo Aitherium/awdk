@@ -511,10 +511,11 @@ def check_brain() -> bool:
     return False
 
 
-#: Checks that are each one way of getting a brain. When the Brain check
-#: passes they are alternatives, not failures, and are reported as such.
+#: Checks that are each one way of getting a brain (or optional hardware for a
+#: local GPU brain). When the Brain check passes they are alternatives, not
+#: failures, and are reported as such.
 BRAIN_ALTERNATIVES = frozenset(
-    {"Docker", "llama.cpp", "vLLM", "DGX/Remote", "API Key", "Cloud APIs"})
+    {"GPU", "Docker", "llama.cpp", "vLLM", "DGX/Remote", "API Key", "Cloud APIs"})
 
 
 DOCTOR_CHECKS: list[tuple[str, object]] = [
@@ -657,6 +658,7 @@ def mark_brain_alternatives(results: list[dict]) -> list[dict]:
     for r in results:
         if r["name"] in BRAIN_ALTERNATIVES and not r["passed"]:
             r["passed"], r["severity"] = True, 0
+            r["warned"] = False
             r["summary"] = f"{r['name']}: not needed (a brain already answers)"
     return results
 

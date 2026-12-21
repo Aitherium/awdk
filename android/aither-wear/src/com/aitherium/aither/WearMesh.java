@@ -30,23 +30,24 @@ import javax.net.ssl.X509TrustManager;
 
 /**
  * Direct AitherMesh client for the Wear OS watch app (shares MeshRemote.java via WEAR_SHARED).
- * Lets the Pixel Watch target DGX Spark, PC 5090, or OptiPlex directly over Tailscale/LAN
- * when paired, and switch model postures from the wrist. Falls back cleanly to cloud Genesis
- * (/api/agent-chat) when away from home or unpaired.
+ * Lets the watch target whichever nodes in the owner's fleet are currently online over
+ * Tailscale/LAN when paired, and switch hardware-adaptive model postures from the wrist.
+ * Unreachable hubs enter exponential cooldown and offline pinned targets auto-reroute.
  */
 final class WearMesh {
     private static final String PREFS = "wear_mesh";
     static final String CLOUD_THREAD_API = MeshThreadClient.CLOUD_THREAD_BASE;
     private static volatile SSLSocketFactory meshSsl;
+    private static volatile List<Node> lastNodes = new ArrayList<>();
     private volatile HttpURLConnection activeEventConn;
 
     static final String[][] TARGETS = {
         {"auto", "Mesh: Auto"},
         {"phone", "Phone (Local AI)"},
-        {"dgx-spark", "DGX Spark"},
-        {"pc", "PC 5090"},
-        {"awnix0", "awnix0 (5070)"},
         {"cloud", "Cloud (anywhere)"},
+        {"dgx-spark", "DGX Spark"},
+        {"awnix0", "awnix0 (5070)"},
+        {"pc", "PC 5090"},
         {"optiplex", "OptiPlex"},
     };
 
@@ -54,9 +55,6 @@ final class WearMesh {
     static final String[][] QUICK_TARGETS = {
         {"auto", "Auto"},
         {"phone", "Phone"},
-        {"dgx-spark", "Spark"},
-        {"pc", "5090"},
-        {"awnix0", "5070"},
         {"cloud", "Cloud"},
     };
 
@@ -66,13 +64,23 @@ final class WearMesh {
         final boolean online;
         final String posture;
         final String model;
+        final List<String> availablePostures;
 
         Node(String id, String name, boolean online, String posture, String model) {
+            this(id, name, online, posture, model, new ArrayList<>());
+        }
+
+        Node(String id, String name, boolean online, String posture, String model, List<String> availablePostures) {
             this.id = id;
             this.name = name;
             this.online = online;
             this.posture = posture;
             this.model = model;
+            this.availablePostures = availablePostures != null ? availablePostures : new ArrayList<>();
+        }
+
+        MeshRemote.PeerSummary toPeerSummary() {
+            return new MeshRemote.PeerSummary(id, name, online, posture, model, "", 0.0, availablePostures, "");
         }
 
         String line() {
@@ -100,13 +108,11 @@ final class WearMesh {
     }
 
     String hub() {
-        String s = MeshRemote.normalizeHubUrl(p.getString("hub", MeshRemote.DEFAULT_PRIMARY_HUB));
-        return s.isEmpty() ? MeshRemote.DEFAULT_PRIMARY_HUB : s;
+        return MeshRemote.normalizeHubUrl(p.getString("hub", MeshRemote.DEFAULT_PRIMARY_HUB));
     }
 
     String fallbackHub() {
-        String s = MeshRemote.normalizeHubUrl(p.getString("fallback_hub", MeshRemote.DEFAULT_FALLBACK_HUB));
-        return s.isEmpty() ? MeshRemote.DEFAULT_FALLBACK_HUB : s;
+        return MeshRemote.normalizeHubUrl(p.getString("fallback_hub", MeshRemote.DEFAULT_FALLBACK_HUB));
     }
 
     String token() {
@@ -133,26 +139,63 @@ final class WearMesh {
         return directPaired() || cloudSignedIn();
     }
 
-    /** "auto" | "phone" | "dgx-spark" | "pc" | "awnix0" | "cloud" | "optiplex". */
+    /** "auto" | "phone" | "cloud" | any valid discovered node id. */
     String target() {
         String t = p.getString("target", "auto");
-        for (String[] row : TARGETS) if (row[0].equals(t)) return t;
+        if ("auto".equals(t) || "phone".equals(t) || "cloud".equals(t) || MeshRemote.validNode(t)) return t;
         return "auto";
     }
 
     void setTarget(String t) {
-        for (String[] row : TARGETS) {
-            if (row[0].equals(t)) {
-                p.edit().putString("target", t).apply();
-                return;
-            }
+        if ("auto".equals(t) || "phone".equals(t) || "cloud".equals(t) || MeshRemote.validNode(t)) {
+            p.edit().putString("target", t).apply();
         }
     }
 
     String targetLabel() {
         String t = target();
         for (String[] row : TARGETS) if (row[0].equals(t)) return row[1];
-        return "Cloud (anywhere)";
+        return MeshRemote.nodeLabel(t);
+    }
+
+    List<MeshRemote.PeerSummary> cachedPeerSummaries() {
+        List<MeshRemote.PeerSummary> out = new ArrayList<>();
+        for (Node n : lastNodes) out.add(n.toPeerSummary());
+        return out;
+    }
+
+    private static String hubKey(String hub) {
+        return Integer.toHexString(hub.hashCode());
+    }
+
+    private boolean isHubCoolingDown(String hub) {
+        if (hub == null || hub.isEmpty()) return true;
+        return MeshRemote.isCoolingDown(p.getLong("hub_cool_" + hubKey(hub), 0L), System.currentTimeMillis());
+    }
+
+    private void markHubFailed(String hub) {
+        if (hub == null || hub.isEmpty()) return;
+        String k = hubKey(hub);
+        int fails = p.getInt("hub_fail_" + k, 0) + 1;
+        long until = System.currentTimeMillis() + MeshRemote.cooldownMs(fails);
+        p.edit().putInt("hub_fail_" + k, fails).putLong("hub_cool_" + k, until).apply();
+    }
+
+    private void markHubOk(String hub) {
+        if (hub == null || hub.isEmpty()) return;
+        String k = hubKey(hub);
+        if (p.getInt("hub_fail_" + k, 0) > 0 || p.getLong("hub_cool_" + k, 0L) > 0L) {
+            p.edit().remove("hub_fail_" + k).remove("hub_cool_" + k).apply();
+        }
+    }
+
+    void clearCooldowns() {
+        SharedPreferences.Editor e = p.edit();
+        for (String h : configuredHubs()) {
+            String k = hubKey(h);
+            e.remove("hub_fail_" + k).remove("hub_cool_" + k);
+        }
+        e.apply();
     }
 
     boolean save(String rawHub, String rawToken) {
@@ -160,22 +203,32 @@ final class WearMesh {
             MeshRemote.Pair pair = MeshRemote.parsePairUrl(rawToken);
             if (pair == null) return false;
             p.edit().putString("hub", pair.hub).putString("token", pair.token).apply();
+            clearCooldowns();
             if ("cloud".equals(target())) setTarget("auto");
             return true;
         }
         String h = MeshRemote.normalizeHubUrl(rawHub);
         if (h.isEmpty() || !MeshRemote.validToken(rawToken)) return false;
         p.edit().putString("hub", h).putString("token", rawToken.trim()).apply();
+        clearCooldowns();
         if ("cloud".equals(target())) setTarget("auto");
         return true;
     }
 
-    private List<String> hubs() {
+    private List<String> configuredHubs() {
         List<String> list = new ArrayList<>();
         String h1 = hub(), h2 = fallbackHub();
         if (!h1.isEmpty()) list.add(h1);
         if (!h2.isEmpty() && !h2.equals(h1)) list.add(h2);
         return list;
+    }
+
+    private List<String> activeHubs() {
+        List<String> out = new ArrayList<>();
+        for (String h : configuredHubs()) {
+            if (!isHubCoolingDown(h)) out.add(h);
+        }
+        return out;
     }
 
     private static List<Node> parseNodes(String body) throws Exception {
@@ -186,11 +239,32 @@ final class WearMesh {
         for (int i = 0; arr != null && i < arr.length(); i++) {
             JSONObject o = arr.optJSONObject(i);
             if (o == null) continue;
-            out.add(new Node(o.optString("id", ""), o.optString("name", o.optString("label", o.optString("id", ""))),
-                    o.optBoolean("online", false), o.optString("posture", ""),
-                    o.optString("llm_model", o.optString("model", ""))));
+            String id = o.optString("id", o.optString("node_id", ""));
+            if (id.isEmpty()) continue;
+            List<String> avail = new ArrayList<>();
+            JSONArray pa = o.optJSONArray("available_postures");
+            for (int k = 0; pa != null && k < pa.length(); k++) {
+                String pv = pa.optString(k, "").trim();
+                if (!pv.isEmpty()) avail.add(pv);
+            }
+            String st = o.optString("status", "").toLowerCase(java.util.Locale.ROOT);
+            boolean online = o.optBoolean("online", false) || "online".equals(st) || "ready".equals(st) || "active".equals(st);
+            out.add(new Node(id, o.optString("name", o.optString("label", o.optString("hostname", id))),
+                    online, o.optString("posture", o.optString("model_posture", "")),
+                    o.optString("llm_model", o.optString("active_model", o.optString("model", ""))), avail));
         }
         return out;
+    }
+
+    private void cacheAndHealTarget(List<Node> fresh) {
+        if (fresh == null) return;
+        lastNodes = new ArrayList<>(fresh);
+        String cur = target();
+        if (!"phone".equals(cur) && !"cloud".equals(cur) && !"auto".equals(cur)) {
+            if (MeshRemote.resolveTarget(cur, "", cachedPeerSummaries()).rerouted) {
+                setTarget("auto");
+            }
+        }
     }
 
     List<Node> nodes(String[] errOut) {
@@ -201,14 +275,21 @@ final class WearMesh {
         }
         String last = "No mesh hub answered.";
         if (directPaired()) {
-            for (String h : hubs()) {
+            for (String h : activeHubs()) {
                 try {
-                    Resp r = call("GET", h + "/api/nodes", null, 4000, 8000);
-                    if (r.code != 200) { last = "Hub answered " + r.code; continue; }
+                    Resp r = call("GET", h + "/api/nodes", null, 3000, 6000);
+                    if (r.code != 200) {
+                        last = "Hub answered " + r.code;
+                        if (r.code >= 500) markHubFailed(h);
+                        continue;
+                    }
+                    markHubOk(h);
                     out = parseNodes(r.body);
+                    cacheAndHealTarget(out);
                     if (errOut != null && errOut.length > 0) errOut[0] = "";
                     return out;
                 } catch (Exception e) {
+                    markHubFailed(h);
                     last = e.getClass().getSimpleName();
                 }
             }
@@ -218,13 +299,28 @@ final class WearMesh {
                 Resp r = cloudCall("GET", WearApi.API + "/api/ecosystem/voice-remote/nodes", null, 6000, 15000);
                 if (r.code == 200) {
                     out = parseNodes(r.body);
-                    if (errOut != null && errOut.length > 0) errOut[0] = "";
-                    return out;
+                    if (!out.isEmpty()) {
+                        cacheAndHealTarget(out);
+                        if (errOut != null && errOut.length > 0) errOut[0] = "";
+                        return out;
+                    }
+                } else {
+                    last = "Relay answered " + r.code;
                 }
-                last = "Relay answered " + r.code;
             } catch (Exception e) {
                 last = e.getClass().getSimpleName();
             }
+            try {
+                Resp r = cloudCall("GET", "https://idp.aitherium.com/v1/nodes", null, 6000, 12000);
+                if (r.code == 200 && r.body != null && !r.body.isEmpty()) {
+                    for (MeshRemote.PeerSummary ps : MeshRemote.parseIdentityNodes(r.body)) {
+                        out.add(new Node(ps.id, ps.name, ps.online, ps.posture, ps.model, ps.availablePostures));
+                    }
+                    cacheAndHealTarget(out);
+                    if (errOut != null && errOut.length > 0) errOut[0] = "";
+                    return out;
+                }
+            } catch (Exception ignored) {}
         }
         if (errOut != null && errOut.length > 0) errOut[0] = last;
         return out;
@@ -315,17 +411,23 @@ final class WearMesh {
         if ("phone".equals(node)) return chatPhone(text);
         Reply out = new Reply();
         if (!paired()) { out.error = "Sign in on watch or pair mesh."; return out; }
-        String body = MeshRemote.chatBody(text, node, speak);
+        String effectiveNode = MeshRemote.resolveTarget(target(), node, cachedPeerSummaries()).target;
+        String body = MeshRemote.chatBody(text, effectiveNode, speak);
         String last = "No mesh hub answered.";
         if (directPaired()) {
-            for (String h : hubs()) {
+            for (String h : activeHubs()) {
                 try {
-                    Resp r = call("POST", h + "/api/chat", body, 4000, 60000);
-                    if (r.code != 200) { last = "Mesh answered " + r.code; continue; }
+                    Resp r = call("POST", h + "/api/chat", body, 3500, 60000);
+                    if (r.code != 200) {
+                        last = "Mesh answered " + r.code;
+                        if (r.code >= 502) markHubFailed(h);
+                        continue;
+                    }
+                    markHubOk(h);
                     JSONObject j = new JSONObject(r.body);
                     out.ok = true;
                     out.reply = j.optString("reply", "").trim();
-                    out.node = j.optString("node", j.optString("target", node));
+                    out.node = j.optString("node", j.optString("target", effectiveNode));
                     out.model = j.optString("model", "");
                     String b64 = j.optString("audio_b64", j.optString("audio_wav_b64", ""));
                     if (!b64.isEmpty()) {
@@ -333,6 +435,7 @@ final class WearMesh {
                     }
                     return out;
                 } catch (Exception e) {
+                    markHubFailed(h);
                     last = e.getClass().getSimpleName();
                 }
             }
@@ -344,7 +447,7 @@ final class WearMesh {
                     JSONObject j = new JSONObject(r.body);
                     out.ok = true;
                     out.reply = j.optString("reply", "").trim();
-                    out.node = j.optString("target", j.optString("node", node));
+                    out.node = j.optString("target", j.optString("node", effectiveNode));
                     out.model = j.optString("model", "");
                     String b64 = j.optString("audio_wav_b64", j.optString("audio_b64", ""));
                     if (!b64.isEmpty()) {
@@ -363,19 +466,24 @@ final class WearMesh {
 
     String setPosture(String posture, String node) {
         if (!paired()) return "Sign in on watch or pair mesh first.";
-        String body = MeshRemote.postureBody(posture, node);
+        List<MeshRemote.PeerSummary> peers = cachedPeerSummaries();
+        String targetNode = MeshRemote.resolvePostureTarget(node, peers);
+        String body = MeshRemote.postureBody(posture, targetNode, peers);
         if (body.isEmpty()) return "Unknown posture.";
         String last = "No mesh hub answered.";
         if (directPaired()) {
-            for (String h : hubs()) {
+            for (String h : activeHubs()) {
                 try {
-                    Resp r = call("POST", h + "/api/posture", body, 4000, 45000);
+                    Resp r = call("POST", h + "/api/posture", body, 3500, 45000);
                     if (r.code == 200) {
+                        markHubOk(h);
                         JSONObject j = new JSONObject(r.body);
                         return j.optString("message", j.optString("detail", posture + " applied"));
                     }
+                    if (r.code >= 502) markHubFailed(h);
                     last = "Mesh answered " + r.code;
                 } catch (Exception e) {
+                    markHubFailed(h);
                     last = e.getClass().getSimpleName();
                 }
             }
@@ -499,18 +607,23 @@ final class WearMesh {
         return id;
     }
 
-    /** Fetch canonical continuous thread snapshot (`primary-<uid>`): direct mesh hub first, then off-LAN https://app.aitherium.com/api/conversation/primary. */
+    /** Fetch canonical continuous thread snapshot (`primary-<uid>`): active mesh hub first, then off-LAN cloud. */
     MeshThreadClient.Snapshot fetchPrimaryThread(int limit) {
         if (!paired()) return null;
         if (directPaired()) {
-            for (String h : hubs()) {
+            for (String h : activeHubs()) {
                 try {
                     Resp r = call("GET", h + "/api/thread/primary?limit=" + limit, null, 3000, 5000);
                     if (r.code == 200 && r.body != null && !r.body.isEmpty()) {
+                        markHubOk(h);
                         MeshThreadClient.Snapshot s = MeshThreadClient.parsePrimarySnapshot(r.body);
                         if (!s.sessionId.isEmpty()) return s;
+                    } else if (r.code >= 502) {
+                        markHubFailed(h);
                     }
-                } catch (Exception ignored) {}
+                } catch (Exception ignored) {
+                    markHubFailed(h);
+                }
             }
         }
         if (cloudSignedIn()) {
@@ -525,17 +638,22 @@ final class WearMesh {
         return null;
     }
 
-    /** Heartbeat watch presence for voice arbitration: direct mesh hub first, then off-LAN https://app.aitherium.com/api/conversation/presence. */
+    /** Heartbeat watch presence for voice arbitration: active mesh hub first, then off-LAN cloud. */
     void postPresence(String sessionId, boolean focused, boolean micLive) {
         if (!paired()) return;
         String body = MeshThreadClient.buildPresenceBody(
                 sessionId == null ? "" : sessionId, deviceId(), "watch", "Wear Watch", focused, micLive, focused || micLive);
         if (directPaired()) {
-            for (String h : hubs()) {
+            for (String h : activeHubs()) {
                 try {
                     Resp r = call("POST", h + "/api/thread/presence", body, 2500, 4000);
-                    if (r.code == 200) return;
-                } catch (Exception ignored) {}
+                    if (r.code == 200) {
+                        markHubOk(h);
+                        return;
+                    }
+                } catch (Exception ignored) {
+                    markHubFailed(h);
+                }
             }
         }
         if (cloudSignedIn()) {
@@ -544,20 +662,26 @@ final class WearMesh {
         }
     }
 
-    /** Detach an in-flight watch voice request onto 5090/DGX Spark when the user lowers their wrist: direct mesh first, then off-LAN https://app.aitherium.com/api/conversation/errand. */
+    /** Detach an in-flight watch voice request onto an online mesh node when the user lowers their wrist. */
     void detachErrand(String sessionId, String message, String targetNode, String modality) {
         if (!paired() || message == null || message.trim().isEmpty()) return;
+        String resolvedNode = MeshRemote.resolveTarget(target(), targetNode, cachedPeerSummaries()).target;
         String body = MeshThreadClient.buildErrandBody(
                 sessionId == null ? "" : sessionId,
                 message.trim(),
-                targetNode == null ? "" : targetNode,
+                resolvedNode == null ? "" : resolvedNode,
                 modality, true, deviceId(), "watch", "Wear Watch");
         if (directPaired()) {
-            for (String h : hubs()) {
+            for (String h : activeHubs()) {
                 try {
                     Resp r = call("POST", h + "/api/thread/errand", body, 3000, 7000);
-                    if (r.code == 200) return;
-                } catch (Exception ignored) {}
+                    if (r.code == 200) {
+                        markHubOk(h);
+                        return;
+                    }
+                } catch (Exception ignored) {
+                    markHubFailed(h);
+                }
             }
         }
         if (cloudSignedIn()) {
@@ -575,14 +699,14 @@ final class WearMesh {
         }
     }
 
-    /** Stream live multi-device SSE events (pills, briefings, nudges, errand_done, turns, presence): direct mesh first, then off-LAN https://app.aitherium.com/api/conversation/events. */
+    /** Stream live multi-device SSE events (pills, briefings, nudges, errand_done, turns, presence). */
     boolean streamThreadEvents(String sessionId, long afterSeq, AtomicBoolean running, ThreadEventListener listener) {
         if (!paired() || sessionId == null || sessionId.isEmpty() || listener == null) return false;
         String devId = deviceId();
         String directQs = MeshThreadClient.directEventsQuery(sessionId, devId, afterSeq);
         List<String> urls = new ArrayList<>();
         if (directPaired()) {
-            for (String h : hubs()) urls.add(h + "/api/thread/events" + directQs);
+            for (String h : activeHubs()) urls.add(h + "/api/thread/events" + directQs);
         }
         if (cloudSignedIn()) {
             urls.add(MeshThreadClient.cloudEventsUrl(sessionId, devId, afterSeq));
@@ -590,8 +714,9 @@ final class WearMesh {
         for (String urlStr : urls) {
             if (!running.get()) return false;
             HttpURLConnection c = null;
+            boolean isPrivate = urlStr.contains("/api/thread/events");
+            String hubOrigin = isPrivate ? urlStr.substring(0, urlStr.indexOf("/api/thread/events")) : "";
             try {
-                boolean isPrivate = urlStr.contains("/api/thread/events");
                 if (isPrivate && !MeshRemote.isPrivateMeshHost(new URL(urlStr).getHost())) continue;
                 c = (HttpURLConnection) new URL(urlStr).openConnection();
                 activeEventConn = c;
@@ -610,7 +735,11 @@ final class WearMesh {
                 c.setConnectTimeout(4000);
                 c.setReadTimeout(45000);
                 c.setRequestProperty("Accept", "text/event-stream");
-                if (c.getResponseCode() != 200) continue;
+                if (c.getResponseCode() != 200) {
+                    if (isPrivate) markHubFailed(hubOrigin);
+                    continue;
+                }
+                if (isPrivate) markHubOk(hubOrigin);
                 try (BufferedReader br = new BufferedReader(
                         new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
                     String evName = "";
@@ -640,6 +769,7 @@ final class WearMesh {
                 }
                 return true;
             } catch (Exception ignored) {
+                if (isPrivate) markHubFailed(hubOrigin);
             } finally {
                 if (activeEventConn == c) activeEventConn = null;
                 if (c != null) {
@@ -656,15 +786,18 @@ final class WearMesh {
             throw new IOException("Pair a direct AitherMesh hub token first for Omni-Duplex.");
         }
         Exception last = null;
-        for (String h : hubs()) {
+        for (String h : activeHubs()) {
             try {
-                return OmniDuplex.Session.open(h, token(), privateMeshSsl(), 6000, listener);
+                OmniDuplex.Session s = OmniDuplex.Session.open(h, token(), privateMeshSsl(), 5000, listener);
+                markHubOk(h);
+                return s;
             } catch (Exception e) {
+                markHubFailed(h);
                 last = e;
             }
         }
         throw new IOException("No AitherMesh Omni-Duplex hub answered"
-                + (last != null && last.getMessage() != null ? ": " + last.getMessage() : ""));
+                + (last != null && last.getMessage() != null ? ": " + last.getMessage() : " (direct hubs cooling down)"));
     }
 
     private static SSLSocketFactory privateMeshSsl() throws Exception {

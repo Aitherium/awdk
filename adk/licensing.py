@@ -154,6 +154,105 @@ _TIER_RANK = {
 # Identities every tier may always run (shipped free in the wheel).
 _FREE_AGENTS = frozenset({"aither", "assistant"})
 
+# Canonical 3-stage OS evolution ladder (mirrors aitheros-ui aither-desktop):
+#   Stage 1: hearth   -> HomeOS (Home · warm OLED seed canvas)
+#   Stage 2: aitheros -> AitherOS (Pro · expanded command cockpit & rails)
+#   Stage 3: uprizeos -> UprizeOS (Spatial · 3D BeadSpace, Globe & Activity Rings)
+OS_STAGE_HOMEOS = "hearth"
+OS_STAGE_AITHEROS = "aitheros"
+OS_STAGE_UPRIZEOS = "uprizeos"
+OS_STAGE_ORDER: tuple[str, ...] = (
+    OS_STAGE_HOMEOS,
+    OS_STAGE_AITHEROS,
+    OS_STAGE_UPRIZEOS,
+)
+
+OS_STAGE_META: dict[str, dict[str, Any]] = {
+    OS_STAGE_HOMEOS: {
+        "stage": 1,
+        "id": OS_STAGE_HOMEOS,
+        "label": "HomeOS",
+        "role": "Home",
+        "min_tier": Tier.COMMUNITY.value,
+    },
+    OS_STAGE_AITHEROS: {
+        "stage": 2,
+        "id": OS_STAGE_AITHEROS,
+        "label": "AitherOS",
+        "role": "Pro",
+        "min_tier": Tier.STARTER.value,
+    },
+    OS_STAGE_UPRIZEOS: {
+        "stage": 3,
+        "id": OS_STAGE_UPRIZEOS,
+        "label": "UprizeOS",
+        "role": "Spatial",
+        "min_tier": Tier.PROFESSIONAL.value,
+    },
+}
+
+_OS_STAGE_ALIASES: dict[str, str] = {
+    "hearth": OS_STAGE_HOMEOS,
+    "homeos": OS_STAGE_HOMEOS,
+    "home-os": OS_STAGE_HOMEOS,
+    "home_os": OS_STAGE_HOMEOS,
+    "home": OS_STAGE_HOMEOS,
+    "seed": OS_STAGE_HOMEOS,
+    "family": OS_STAGE_HOMEOS,
+    "aither-hearth": OS_STAGE_HOMEOS,
+    "1": OS_STAGE_HOMEOS,
+    "aitheros": OS_STAGE_AITHEROS,
+    "aither-os": OS_STAGE_AITHEROS,
+    "aither_os": OS_STAGE_AITHEROS,
+    "pro": OS_STAGE_AITHEROS,
+    "command": OS_STAGE_AITHEROS,
+    "expanded": OS_STAGE_AITHEROS,
+    "classic": OS_STAGE_AITHEROS,
+    "power": OS_STAGE_AITHEROS,
+    "2": OS_STAGE_AITHEROS,
+    "uprizeos": OS_STAGE_UPRIZEOS,
+    "uprize-os": OS_STAGE_UPRIZEOS,
+    "uprize_os": OS_STAGE_UPRIZEOS,
+    "uprize": OS_STAGE_UPRIZEOS,
+    "spatial": OS_STAGE_UPRIZEOS,
+    "3d": OS_STAGE_UPRIZEOS,
+    "activity": OS_STAGE_UPRIZEOS,
+    "3": OS_STAGE_UPRIZEOS,
+}
+
+# Explicit pack SKUs in a signed license that unlock an OS evolution stage.
+OS_STAGE_PACK_SKUS: dict[str, str] = {
+    "os.homeos": OS_STAGE_HOMEOS,
+    "os.hearth": OS_STAGE_HOMEOS,
+    "homeos": OS_STAGE_HOMEOS,
+    "os.aitheros": OS_STAGE_AITHEROS,
+    "aitheros": OS_STAGE_AITHEROS,
+    "os.uprizeos": OS_STAGE_UPRIZEOS,
+    "uprizeos": OS_STAGE_UPRIZEOS,
+    "uprize.os-agent": OS_STAGE_UPRIZEOS,
+}
+
+
+def normalize_os_stage(stage: str | None, fallback: str = "") -> str:
+    """Normalize any OS evolution name/alias to ``hearth``, ``aitheros``, or ``uprizeos``."""
+    raw = str(stage or "").strip().lower()
+    if not raw:
+        return fallback
+    return _OS_STAGE_ALIASES.get(raw, fallback)
+
+
+def _canonical_os_stages(raw_stages: Any) -> list[str]:
+    """Return valid canonical OS stages in ladder order (always includes HomeOS)."""
+    seen: set[str] = {OS_STAGE_HOMEOS}
+    if isinstance(raw_stages, str):
+        raw_stages = [raw_stages]
+    if isinstance(raw_stages, (list, tuple, set, frozenset)):
+        for item in raw_stages:
+            norm = normalize_os_stage(str(item))
+            if norm:
+                seen.add(norm)
+    return [s for s in OS_STAGE_ORDER if s in seen]
+
 
 @dataclass
 class Entitlements:
@@ -172,6 +271,8 @@ class Entitlements:
     can_use_formbridge: bool = False  # premium FormBridge form automation pack
     can_use_untether: bool = False  # premium UNTETHER CRM + HAR intelligence pack
     monthly_token_limit: int = 100_000  # 0 == unlimited
+    os_stages: list[str] = field(default_factory=lambda: [OS_STAGE_HOMEOS])
+    default_os_stage: str = OS_STAGE_HOMEOS
 
     @classmethod
     def for_tier(cls, tier: Tier) -> "Entitlements":
@@ -182,7 +283,18 @@ class Entitlements:
                 auto_neurons=True, cron=True, swarm=True, custom_agents=True,
                 packs=True, can_use_computer_use=True, can_use_formbridge=True,
                 can_use_untether=True, monthly_token_limit=0,
+                os_stages=list(OS_STAGE_ORDER),
+                default_os_stage=OS_STAGE_UPRIZEOS,
             )
+        if rank >= 3:
+            stages = list(OS_STAGE_ORDER)
+            default_stage = OS_STAGE_AITHEROS
+        elif rank >= 1:
+            stages = [OS_STAGE_HOMEOS, OS_STAGE_AITHEROS]
+            default_stage = OS_STAGE_AITHEROS
+        else:
+            stages = [OS_STAGE_HOMEOS]
+            default_stage = OS_STAGE_HOMEOS
         return cls(
             named_agents=list(_FREE_AGENTS),
             max_effort=3 if rank < 3 else 10,        # reasoning unlocks at PROFESSIONAL
@@ -200,6 +312,8 @@ class Entitlements:
             can_use_formbridge=rank >= 3,             # PROFESSIONAL+
             can_use_untether=rank >= 3,               # PROFESSIONAL+
             monthly_token_limit=0 if rank >= 1 else 100_000,
+            os_stages=stages,
+            default_os_stage=default_stage,
         )
 
 
@@ -438,6 +552,14 @@ def _license_from_envelope(envelope: dict[str, Any], source: str) -> License | N
     ):
         if key in raw_ent:
             setattr(ent, key, raw_ent[key])
+    if "os_stages" in raw_ent:
+        ent.os_stages = _canonical_os_stages(raw_ent["os_stages"])
+    if "default_os_stage" in raw_ent:
+        norm_def = normalize_os_stage(raw_ent["default_os_stage"])
+        if norm_def and norm_def in ent.os_stages:
+            ent.default_os_stage = norm_def
+    if ent.default_os_stage not in ent.os_stages:
+        ent.default_os_stage = ent.os_stages[-1]
 
     lic = License(
         tier=tier,
@@ -759,6 +881,82 @@ class LicenseManager:
                 f"Grid feature '{feature}' is not in {plan.name}. "
                 f"Upgrade: adk upgrade grid-pro (or grid-enterprise)"
             )
+
+    # -- OS Evolution (HomeOS <-> AitherOS <-> UprizeOS) -----------------
+    def allowed_os_stages(self) -> list[str]:
+        """Canonical OS evolution stages unlocked by the owner's active license."""
+        if not self._enforced() or self.license.tier in (Tier.INTERNAL, Tier.SOVEREIGN):
+            return list(OS_STAGE_ORDER)
+        stages = set(_canonical_os_stages(self.license.entitlements.os_stages))
+        for sku in self.license.packs:
+            mapped = OS_STAGE_PACK_SKUS.get(str(sku).strip().lower())
+            if mapped:
+                stages.add(mapped)
+        return [s for s in OS_STAGE_ORDER if s in stages]
+
+    def default_os_stage(self) -> str:
+        """Default OS evolution stage matching the owner's active license."""
+        allowed = self.allowed_os_stages()
+        pref = normalize_os_stage(self.license.entitlements.default_os_stage)
+        if pref and pref in allowed:
+            return pref
+        return allowed[-1] if allowed else OS_STAGE_HOMEOS
+
+    def can_use_os_stage(self, stage: str) -> bool:
+        """True if *stage* (or alias such as ``homeos``/``uprize``) is licensed."""
+        norm = normalize_os_stage(stage)
+        if not norm:
+            return False
+        return norm in self.allowed_os_stages()
+
+    def require_os_stage(self, stage: str) -> None:
+        """Raise :class:`LicenseError` unless *stage* is unlocked by the license."""
+        norm = normalize_os_stage(stage)
+        if not norm:
+            raise LicenseError(
+                f"Unknown OS evolution stage {stage!r}; expected one of: "
+                f"{', '.join(OS_STAGE_ORDER)}"
+            )
+        if not self.can_use_os_stage(norm):
+            meta = OS_STAGE_META[norm]
+            raise LicenseError(
+                f"'{meta['label']}' ({meta['role']}) requires {meta['min_tier']}+ "
+                f"(current: {self.license.tier.value}). Upgrade at {PORTAL_PACKS_URL}"
+            )
+
+    def resolve_os_stage(self, requested: str = "") -> str:
+        """Resolve *requested* OS stage fail-closed against the active license.
+
+        Empty/unknown requests return :meth:`default_os_stage`; requests above the
+        owner's license clamp cleanly to the highest entitled stage.
+        """
+        allowed = self.allowed_os_stages()
+        if not requested or not str(requested).strip():
+            return self.default_os_stage()
+        norm = normalize_os_stage(requested)
+        if norm and norm in allowed:
+            return norm
+        return allowed[-1] if allowed else OS_STAGE_HOMEOS
+
+    def os_evolution_profile(self) -> dict[str, Any]:
+        """Structured HomeOS/AitherOS/UprizeOS entitlement snapshot for UIs & Android."""
+        allowed = self.allowed_os_stages()
+        default_stage = self.default_os_stage()
+        stages = [
+            {
+                **OS_STAGE_META[sid],
+                "entitled": sid in allowed,
+                "default": sid == default_stage,
+            }
+            for sid in OS_STAGE_ORDER
+        ]
+        return {
+            "tier": self.license.tier.value,
+            "allowed_stages": allowed,
+            "default_stage": default_stage,
+            "stages": stages,
+            "packs": list(self.license.packs),
+        }
 
 
 # ── AitherGrid tiers ────────────────────────────────────────────────────────

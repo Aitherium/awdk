@@ -218,17 +218,21 @@ async def test_v1_nonstream_plain_chat_cancels_and_closes_upstream_on_disconnect
 
         async with _run_uvicorn(app) as base_url:
             async with httpx.AsyncClient() as client:
-                with pytest.raises((httpx.ReadTimeout, httpx.RemoteProtocolError)):
-                    await client.post(
+                post_task = asyncio.create_task(
+                    client.post(
                         f"{base_url}/v1/chat/completions",
                         json={
                             "model": "stub-model",
                             "plain": True,
                             "messages": [{"role": "user", "content": "hi"}],
                         },
-                        timeout=0.3,
+                        timeout=10.0,
                     )
+                )
+                await asyncio.wait_for(upstream.request_seen.wait(), timeout=5.0)
                 upstream.disconnect_t0 = time.monotonic()
+                post_task.cancel()
+                await asyncio.gather(post_task, return_exceptions=True)
 
             await asyncio.wait_for(llm.cancelled.wait(), timeout=1.5)
             await asyncio.wait_for(upstream.eof_seen.wait(), timeout=1.5)
@@ -251,7 +255,7 @@ async def test_v1_stream_cancels_and_closes_upstream_on_disconnect(
 
         async with _run_uvicorn(app) as base_url:
             async with httpx.AsyncClient() as client:
-                with pytest.raises((httpx.ReadTimeout, httpx.RemoteProtocolError)):
+                async def _open_and_wait() -> None:
                     async with client.stream(
                         "POST",
                         f"{base_url}/v1/chat/completions",
@@ -261,11 +265,16 @@ async def test_v1_stream_cancels_and_closes_upstream_on_disconnect(
                             "stream": True,
                             "messages": [{"role": "user", "content": "hi"}],
                         },
-                        timeout=0.3,
+                        timeout=10.0,
                     ) as resp:
                         async for _ in resp.aiter_bytes():
                             pass
+
+                stream_task = asyncio.create_task(_open_and_wait())
+                await asyncio.wait_for(upstream.request_seen.wait(), timeout=5.0)
                 upstream.disconnect_t0 = time.monotonic()
+                stream_task.cancel()
+                await asyncio.gather(stream_task, return_exceptions=True)
 
             await asyncio.wait_for(llm.cancelled.wait(), timeout=1.5)
             await asyncio.wait_for(upstream.eof_seen.wait(), timeout=1.5)

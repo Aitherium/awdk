@@ -19,6 +19,7 @@ final class Session {
 
     static final String COOKIE = "aither_auth_token";
     static final String PROBE = AppTabs.ORIGIN + "/api/profile";
+    static final String LICENSE_PROBE = AppTabs.ORIGIN + "/api/auth/license";
 
     /** What the last check found (any caller in this process). */
     static volatile State last = State.UNKNOWN;
@@ -28,6 +29,8 @@ final class Session {
     /** Did the last IN answer name the platform owner (AppTabs.platformOwner)? null = no
      *  answer yet. Gates the owner-only Home apps. */
     static volatile Boolean owner;
+    /** Resolved OS evolution license profile from /api/profile + /api/auth/license. */
+    static volatile OsEvolution.Profile licenseProfile;
 
     private Session() {}
 
@@ -103,18 +106,55 @@ final class Session {
                 c.setRequestProperty("Cookie", cookies);
                 c.setRequestProperty("Accept", "application/json");
                 code = c.getResponseCode();
-                if (code == 200) owner = owner(c);
+                if (code == 200) {
+                    String body = readBody(c);
+                    owner = parseOwner(body);
+                    boolean isOwner = Boolean.TRUE.equals(owner);
+                    OsEvolution.Profile prof = OsEvolution.parseProfileJson(body, isOwner);
+                    if (!isOwner && "community".equals(prof.tier) && prof.packs.isEmpty()) {
+                        OsEvolution.Profile lic = fetchLicenseProfile(cookies, false);
+                        if (lic != null) prof = lic;
+                    }
+                    licenseProfile = prof;
+                }
                 c.disconnect();
             } catch (Exception e) { /* no answer: UNKNOWN */ }
         }
         return note(verdict(cookies, code));
     }
 
-    /** The profile's roles and tenant_id, read as AppTabs.platformOwner; null if unreadable. */
-    private static Boolean owner(HttpURLConnection c) {
+    private static String readBody(HttpURLConnection c) {
         try (java.io.InputStream in = c.getInputStream()) {
-            org.json.JSONObject j = new org.json.JSONObject(new String(in.readAllBytes(),
-                    java.nio.charset.StandardCharsets.UTF_8));
+            return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static OsEvolution.Profile fetchLicenseProfile(String cookies, boolean isOwner) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(LICENSE_PROBE).openConnection();
+            c.setConnectTimeout(5000);
+            c.setReadTimeout(8000);
+            c.setRequestProperty("Cookie", cookies);
+            c.setRequestProperty("Accept", "application/json");
+            if (c.getResponseCode() == 200) {
+                String body = readBody(c);
+                if (!body.isEmpty()) return OsEvolution.parseProfileJson(body, isOwner);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.disconnect();
+        }
+        return null;
+    }
+
+    /** The profile's roles and tenant_id, read as AppTabs.platformOwner; null if unreadable. */
+    private static Boolean parseOwner(String body) {
+        if (body == null || body.isEmpty()) return null;
+        try {
+            org.json.JSONObject j = new org.json.JSONObject(body);
             java.util.List<String> roles = new java.util.ArrayList<>();
             org.json.JSONArray a = j.optJSONArray("roles");
             for (int i = 0; a != null && i < a.length(); i++) roles.add(a.optString(i));
