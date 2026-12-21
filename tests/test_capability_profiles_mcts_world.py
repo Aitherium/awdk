@@ -29,9 +29,8 @@ from adk.reasoning.capability_profiles import (
 )
 from adk.reasoning.mcts.models import TransitionModel
 
-# Exact empirical figures from tonight's real AitherBench + coding + spicy runs
-# (portable fixtures so CI passes identically on machines without local scratch files).
-_SCRATCH_DIR = Path("/root/.gemini/antigravity/brain/6c6cf6c3-8643-4d2c-882c-a1260dc4598c/scratch")
+# Exact empirical figures from real AitherBench + coding + spicy runs
+# (portable fixtures so CI passes identically on every machine).
 
 _BONSAI_AB_FIXTURE: Dict[str, Any] = {
     "label": "bonsai-2.5-27b",
@@ -199,27 +198,13 @@ _SPICY_DEEPSEEK_FIXTURE: Dict[str, Any] = {
 
 def _build_calibrated_store(tmp_path: Path) -> CapabilityProfileStore:
     store = CapabilityProfileStore(tmp_path / "capability_profiles.json")
-    # Use tonight's live scratch JSON files when available on this box, else portable fixtures.
-    real_files = [
-        _SCRATCH_DIR / "bench_ab_bonsai.json",
-        _SCRATCH_DIR / "bench_ab_deepseek.json",
-        _SCRATCH_DIR / "bench_behav_bonsai.json",
-        _SCRATCH_DIR / "bench_behav_deepseek.json",
-        _SCRATCH_DIR / "bench_r5_tuned.json",
-        _SCRATCH_DIR / "bench_spicy_bonsai.json",
-        _SCRATCH_DIR / "bench_spicy_deepseek.json",
-    ]
-    if all(p.is_file() for p in real_files):
-        for p in real_files:
-            store.ingest_file(p)
-    else:
-        store.ingest_aitherbench(_BONSAI_AB_FIXTURE)
-        store.ingest_aitherbench(_DEEPSEEK_AB_FIXTURE)
-        store.ingest_coding_benchmark(_CODING_BEHAV_BONSAI_FIXTURE)
-        store.ingest_coding_benchmark(_CODING_BEHAV_DEEPSEEK_FIXTURE)
-        store.ingest_coding_benchmark(_CODING_R5_FIXTURE)
-        store.ingest_spicy_benchmark(_SPICY_BONSAI_FIXTURE)
-        store.ingest_spicy_benchmark(_SPICY_DEEPSEEK_FIXTURE)
+    store.ingest_aitherbench(_BONSAI_AB_FIXTURE)
+    store.ingest_aitherbench(_DEEPSEEK_AB_FIXTURE)
+    store.ingest_coding_benchmark(_CODING_BEHAV_BONSAI_FIXTURE)
+    store.ingest_coding_benchmark(_CODING_BEHAV_DEEPSEEK_FIXTURE)
+    store.ingest_coding_benchmark(_CODING_R5_FIXTURE)
+    store.ingest_spicy_benchmark(_SPICY_BONSAI_FIXTURE)
+    store.ingest_spicy_benchmark(_SPICY_DEEPSEEK_FIXTURE)
 
     store.ingest_compute_status(
         {

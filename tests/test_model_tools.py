@@ -165,7 +165,7 @@ def test_stream_react_points_an_image_question_at_look_at():
     seen: list = []
 
     async def _stream(messages, *a, **k):
-        seen.append(messages[0].content)
+        seen.append("\n".join(str(m.content or "") for m in messages))
         yield StreamChunk(content="FINAL: ok", done=True, model="t")
 
     llm = AsyncMock()

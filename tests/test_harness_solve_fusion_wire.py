@@ -495,6 +495,7 @@ def test_harness_install_plans_and_executes_uv_and_pip():
         "awdk", "awsh-tui", "openaw-copilot", "awpredict", "awm", "awgraph",
         "awrepl", "awrecurse", "awrun", "awrise", "awgit", "awseal", "awsettings",
         "awpermit", "awrelay", "awnode", "awrouter", "awgov", "awwall", "awflow", "awtoll",
+        "awneuron",
     }
     assert {b["id"] for b in harness_parts.UMBRELLA_BRICKS} == expected_ids
 
@@ -531,7 +532,7 @@ def test_harness_install_plans_and_executes_uv_and_pip():
     )
     assert res["ok"] is True and res["installer"] == "pip"
     assert [r["id"] for r in res["installed"]] == ["awpermit", "awtoll"]
-    assert ran[0] == ["/usr/bin/python3.11", "-m", "pip", "install", "git+https://github.com/Aitherium/awpermit"]
+    assert ran[0] == ["/usr/bin/python3.11", "-m", "pip", "install", "awpermit"]
     assert ran[1] == ["/usr/bin/python3.11", "-m", "pip", "install", "awtoll"]
 
 

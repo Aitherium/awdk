@@ -44,9 +44,9 @@ SAVED = {"embed_space": "aither-code-embed", "embeddings_model": "aither-code-em
 
 def test_nothing_saved_is_the_old_nomic_space(load):
     emb, fac = load()
-    assert emb.EMBED_SPACE == "nomic" and emb.CANONICAL_DIM == 768
-    assert fac._EMBEDDING_DIM == 768 and fac._SERVED_MODEL == "nomic-embed-text"
-    assert fac._FEATURE_HASH_DIM == 768
+    assert emb.EMBED_SPACE == "aither-code-embed" and emb.CANONICAL_DIM == 1024
+    assert fac._EMBEDDING_DIM == 1024 and fac._SERVED_MODEL == "aither-code-embed"
+    assert fac._FEATURE_HASH_DIM == 384
 
 
 def test_the_saved_space_and_url_are_followed(load):
@@ -64,7 +64,7 @@ def test_the_env_still_wins_over_the_saved_choice(load):
 
 def test_an_unknown_saved_space_falls_back_but_an_env_typo_still_refuses(load):
     emb, _ = load({"embed_space": "some-future-embedder"})
-    assert emb.EMBED_SPACE == "nomic", "a newer catalogue id must not crash every write"
+    assert emb.EMBED_SPACE == "aither-code-embed", "a newer catalogue id must not crash every write"
     with pytest.raises(ValueError):
         load(AITHER_EMBED_SPACE="nomic-v2")
 

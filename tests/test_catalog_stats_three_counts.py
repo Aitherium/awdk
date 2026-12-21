@@ -29,11 +29,13 @@ def _gateway(url, bearer=""):
 
 
 def test_stats_reports_catalogue_installed_and_gateway_as_three_different_counts():
+    listed = catalog.load_catalog()
+    if not listed:
+        pytest.skip("monorepo catalog files absent in standalone awdk")
     cards = [{"domain": "tools", "name": "a"}, {"domain": "tools", "name": "b"},
              {"domain": "skills", "name": "c"}]
     stats = catalog.catalog_stats(gateway_fetch=_gateway, index_state=_state(cards, 12.0))
 
-    listed = catalog.load_catalog()
     assert stats["catalogue"]["entries"] == len(listed) > 0
     # One catalogue source: the totals are the catalogue's, never the index's.
     assert stats["packs_total"] == stats["catalogue"]["packs"] == sum(

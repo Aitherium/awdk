@@ -40,6 +40,10 @@ def _fake_encode(model_name, texts):  # noqa: ARG001 - mirrors _st_encode_in_chi
 
 @pytest.fixture
 def cpu_provider(monkeypatch):
+    import importlib
+
+    monkeypatch.setenv("AITHER_EMBED_SPACE", "nomic")
+    importlib.reload(emb)
     _FakeProcessPool.instances = []
     monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", _FakeProcessPool)
     monkeypatch.setattr(emb, "_st_encode_in_child", _fake_encode)
@@ -52,6 +56,8 @@ def cpu_provider(monkeypatch):
     yield p
     for pool in _FakeProcessPool.instances:
         ThreadPoolExecutor.shutdown(pool, wait=True)
+    monkeypatch.undo()
+    importlib.reload(emb)
 
 
 def _wait_for(pred, timeout=3.0):

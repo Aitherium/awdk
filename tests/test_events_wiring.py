@@ -78,7 +78,9 @@ class TestAgentEvents:
         agent._events = emitter
         await agent.chat("Hi")
         assert events[0] == "chat_request"
-        assert events[-1] == "chat_response"
+        assert "chat_response" in events
+        assert events.index("chat_request") < events.index("chat_response")
+        assert events[-1] in ("chat_response", "turn_outcome")
 
     @pytest.mark.asyncio
     async def test_tool_call_events(self):

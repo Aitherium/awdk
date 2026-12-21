@@ -417,7 +417,7 @@ class TestLLMFitClientRecommendConfig:
         # tier is answered by the SDK's canonical embedder, not by a chat model
         # wearing an "embedding" label.
         assert config["embedding"]["provider"] == "aither-embeddings"
-        assert config["embedding"]["model"] == "nomic-embed-text"
+        assert config["embedding"]["model"] == "aither-code-embed"
 
 
 class TestLLMFitClientLocalModels:
@@ -503,7 +503,7 @@ class TestSetupIntegration:
         assert "llama3.2:3b" in models
         assert "deepseek-r1:14b" in models
         assert "qwen2.5-coder:14b" in models
-        assert "nomic-embed-text" in models  # always appended
+        assert "aither-code-embed" in models  # always appended
 
     @pytest.mark.asyncio
     async def test_recommended_models_still_work_when_llmfit_unavailable(self):
@@ -536,7 +536,7 @@ class TestSetupIntegration:
         # POSITIVE assertion: real model names come back with llmfit absent.
         assert result, "llmfit absent must still yield ODS-resolved models"
         assert all(isinstance(m, str) and m for m in result)
-        assert "nomic-embed-text" in result  # always appended
+        assert "aither-code-embed" in result  # always appended
 
     @pytest.mark.asyncio
     async def test_recommended_models_none_on_genuine_failure(self):
@@ -583,7 +583,7 @@ class TestSetupIntegration:
         from adk.setup import _recommended_models
 
         models = _recommended_models("nvidia_high")
-        assert models == ["aither-orchestrator", "nomic-embed-text"]
+        assert models == ["aither-orchestrator", "aither-code-embed"]
 
         models = _recommended_models("unknown_profile")
         assert models == _recommended_models("cpu_only")

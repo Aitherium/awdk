@@ -53,6 +53,10 @@ def _slow_encode_in_worker(model_name, texts):
 @pytest.fixture
 def cpu_rung(monkeypatch):
     """An AdkEmbeddings provider that can only resolve to the (slow) CPU rung."""
+    import importlib
+
+    monkeypatch.setenv("AITHER_EMBED_SPACE", "nomic")
+    importlib.reload(emb)
     fake = types.ModuleType("sentence_transformers")
     fake.SentenceTransformer = _SlowModel
     monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
@@ -76,6 +80,8 @@ def cpu_rung(monkeypatch):
     monkeypatch.setattr(emb, "_provider", None)
     yield emb.AdkEmbeddings()
     pool.shutdown(wait=True)
+    monkeypatch.undo()
+    importlib.reload(emb)
 
 
 async def _max_loop_lag(coro) -> tuple[float, object]:

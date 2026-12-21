@@ -277,6 +277,7 @@ def awrun_client(tmp_path, monkeypatch):
 
 
 def test_awrun_submit_queue_status_bump_cancel_roundtrip(awrun_client):
+    pytest.importorskip("awrun.store")
     submitted = awrun_client.post(
         "/awrun/submit",
         json={"kind": "ci", "workflow": "deploy.yml", "ref": "develop", "priority": 8},
@@ -340,8 +341,8 @@ def test_awrun_submit_comet_deploy_refused_even_with_a_genuinely_valid_stray_bea
     that WITHOUT the route-level guard, this exact request would actually
     succeed and authorize as a session the real caller of this HTTP request
     never presented. The guard is what stands between that and this."""
-    from awbac import Decision
-    from awrun import authz
+    Decision = pytest.importorskip("awbac").Decision
+    authz = pytest.importorskip("awrun.authz")
 
     monkeypatch.setattr(authz, "resolve_session", lambda token: "some-other-identity")
     monkeypatch.setattr(

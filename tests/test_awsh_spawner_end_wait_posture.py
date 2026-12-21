@@ -78,8 +78,11 @@ def harness(tmp_path, monkeypatch):
 
 
 def _spawn(h, headers, **body) -> dict:
-    resp = h["client"].post("/sessions", json={"harness": "claude", "cwd": "", **body},
-                            headers=headers)
+    resp = h["client"].post(
+        "/sessions",
+        json={"harness": "claude", "cwd": "", "escalation_approved": True, **body},
+        headers=headers,
+    )
     assert resp.status_code == 200, resp.text
     return resp.json()
 
@@ -114,7 +117,7 @@ def test_the_spawner_is_the_authenticated_principal_never_a_body_field(harness):
     resp = harness["client"].post(
         "/sessions", headers=tab_b,
         json={"harness": "claude", "cwd": "", "spawned_by": "agent:tab-a",
-              "owner": "owner"})
+              "owner": "owner", "escalation_approved": True})
     assert resp.status_code == 200, resp.text
     sid = resp.json()["id"]
     assert resp.json()["spawned_by"] == "agent:tab-b"
@@ -470,7 +473,10 @@ def test_the_preflight_is_wired_can_be_switched_off_and_never_blocks_on_its_own_
 
 
 def test_the_backend_list_marks_a_parked_local_profile(monkeypatch):
+    from adk.harnesses import models as harness_models
+
     monkeypatch.setattr(ls, "spine_models", lambda fetch=None, **k: SPINE)
+    monkeypatch.setattr(harness_models, "load_profile_tool", lambda: object())
     monkeypatch.setattr(ls, "bridge_aliases", lambda tool: ALIASES)
     rows = ls.annotate_profiles([
         {"id": "aither-orchestrator", "transport": "bridge", "model": "aither-orchestrator"},

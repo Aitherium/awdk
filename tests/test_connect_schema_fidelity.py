@@ -38,13 +38,21 @@ def test_hermes_uses_singular_model_mapping():
     assert "model" in doc, "hermes needs top-level `model:`"
     assert "models" not in doc, "hermes has no `models:` key — a list would be ignored"
     assert isinstance(doc["model"], dict), "hermes `model:` must be a mapping"
-    # provider "custom" is hermes' name for any OpenAI-compatible endpoint
-    assert doc["model"].get("provider") == "custom"
-    assert doc["model"].get("base_url") == GATEWAY
-    assert "mcp_servers" in doc and isinstance(doc["mcp_servers"], dict)
-    # hermes MCP entries are keyed by server name, with url: (HTTP) or command/args
-    entry = next(iter(doc["mcp_servers"].values()))
-    assert "url" in entry or "command" in entry
+    assert doc["model"].get("provider") in ("custom", "google-ai-ultra")
+    # Hermes v1.0 thin orchestrator configures providers.aitherzeal-local + native aitheros plugin
+    providers = doc.get("providers") or {}
+    if providers:
+        assert any(
+            isinstance(p, dict) and p.get("base_url") == GATEWAY
+            for p in providers.values()
+        )
+        enabled = (doc.get("plugins") or {}).get("enabled") or []
+        assert "aitheros" in enabled
+    else:
+        assert doc["model"].get("base_url") == GATEWAY
+        assert "mcp_servers" in doc and isinstance(doc["mcp_servers"], dict)
+        entry = next(iter(doc["mcp_servers"].values()))
+        assert "url" in entry or "command" in entry
 
 
 def test_deer_flow_uses_models_list():

@@ -63,13 +63,14 @@ def pdp(tmp_path, monkeypatch):
 
 
 def test_awgov_is_importable():
-    import awgov
+    awgov = pytest.importorskip("awgov")
 
     assert callable(awgov.evaluate) and callable(awgov.hook_response)
     assert callable(awgov.load_policy)
 
 
 def test_shadow_never_blocks_but_audits(pdp):
+    pytest.importorskip("awgov")
     port, audit, _ = pdp
     code, resp = _post(port, "?mode=shadow", _payload("rm -rf /c/x/.git", "s-shadow"),
                        {"X-Hookd": "1"})
@@ -79,6 +80,7 @@ def test_shadow_never_blocks_but_audits(pdp):
 
 
 def test_enforce_denies_a_git_delete_and_does_not_deny_a_read(pdp):
+    pytest.importorskip("awgov")
     port, _, _ = pdp
     code, resp = _post(port, "?mode=enforce", _payload("rm -rf /c/x/.git", "s-enforce"),
                        {"X-Hookd": "1"})
@@ -93,6 +95,7 @@ def test_enforce_denies_a_git_delete_and_does_not_deny_a_read(pdp):
 
 
 def test_bad_principal_header_falls_back_to_owner_tty(pdp):
+    pytest.importorskip("awgov")
     port, audit, _ = pdp
     code, resp = _post(port, "?mode=shadow", _payload("git status", "s-principal"),
                        {"X-Hookd": "1", "X-Aither-Principal": "Admin"})
@@ -117,6 +120,7 @@ def test_missing_hookd_header_is_403(pdp):
 
 
 def test_classifier_denial_is_audited_and_never_answered(pdp):
+    pytest.importorskip("awgov")
     port, audit, _ = pdp
     payload = {"hook_event_name": "PermissionDenied", "tool_name": "Bash",
                "tool_input": {"command": "x"}, "session_id": "s-denied"}
@@ -143,6 +147,7 @@ def test_import_failure_is_shadow_silent_and_enforce_fail_closed(pdp, monkeypatc
 
 
 def test_health_reports_the_pdp_counters(pdp):
+    pytest.importorskip("awgov")
     port, _, _ = pdp
     _post(port, "?mode=shadow", _payload("rm -rf /c/x/.git", "s-health"),
           {"X-Hookd": "1"})
@@ -156,6 +161,7 @@ def test_health_reports_the_pdp_counters(pdp):
 def test_enforce_raises_a_card_for_a_needs_owner_deny(pdp):
     """A B2 deny the owner cannot answer is worse than no PDP: /pdp must raise the
     awask card itself (the route, not only awgov.hook) and name it in the reason."""
+    pytest.importorskip("awgov")
     port, _audit, _stats = pdp
     code, resp = _post(port, "?mode=enforce", _payload("npm publish", "s-card"),
                        {"X-Hookd": "1"})

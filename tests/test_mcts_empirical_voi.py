@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -21,11 +22,11 @@ from adk.builtin_tools import (
 from adk.cognitive_stack import list_future_receipts, run_mcts_empirical_verify
 from adk.mcts_planner import mcts_verify_branches, score_branch_voi
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+_AWDK_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _load_cognitive_stack_ops_module() -> Any:
-    ops_path = _REPO_ROOT / "awdk" / "adk" / "harnesses" / "cognitive_stack_ops.py"
+    ops_path = _AWDK_ROOT / "adk" / "harnesses" / "cognitive_stack_ops.py"
     spec = importlib.util.spec_from_file_location("_test_cognitive_stack_ops", ops_path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
@@ -135,6 +136,7 @@ def test_score_branch_voi_selects_top_k_uncertain_decision_critical(tmp_path: Pa
 
 
 def test_mcts_verify_branches_prunes_and_expands_depth2(tmp_path: Path) -> None:
+    pytest.importorskip("awmodel")
     branches = _build_six_branch_fixture(tmp_path)
     res = mcts_verify_branches(
         "Select and verify the safest multi-step implementation",
@@ -189,6 +191,7 @@ def test_mcts_verify_branches_prunes_and_expands_depth2(tmp_path: Path) -> None:
 def test_mcts_verify_futures_native_llm_tool_end_to_end(tmp_path: Path) -> None:
     assert mcts_verify_futures in _INSTRUMENTS_TOOLS
     assert _INSTRUMENT_PACKAGES.get("mcts_verify_futures") == "awmodel"
+    pytest.importorskip("awmodel")
 
     branches = _build_six_branch_fixture(tmp_path)
     raw = asyncio.run(
@@ -251,6 +254,7 @@ def test_list_future_receipts_and_ops_and_fusion_routes(
     assert [r["receipt_id"] for r in body_r["receipts"]] == ["r3", "r2"]
 
     # Cognitive-stack wrapper delegates cleanly (and appends real signed receipts to ledger).
+    pytest.importorskip("awmodel")
     delegated = run_mcts_empirical_verify(
         "Wrapper test",
         _build_six_branch_fixture(tmp_path),

@@ -186,7 +186,7 @@ def test_login_points_at_the_connect_step(monkeypatch, capsys, tmp_path):
     from adk import cli as adk_cli
 
     monkeypatch.setattr(adk_cli, "_device_flow_login",
-                        lambda url: {"access_token": "tok", "user": {"username": "u"}})
+                        lambda url, **_kw: {"access_token": "tok", "user": {"username": "u"}})
     monkeypatch.setattr(adk_cli, "save_saved_config", lambda update: None)
     monkeypatch.setattr(adk_cli, "_save_account_license", lambda result: "")
     monkeypatch.setattr(adk_cli, "_persist_workspace_endpoints", lambda url: None)

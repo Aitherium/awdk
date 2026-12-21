@@ -411,9 +411,10 @@ class _RecordingLLM:
 
 
 @pytest.mark.asyncio
-async def test_agent_react_loop_never_emits_nonleading_system_through_ceiling_and_nudges(tmp_path):
+async def test_agent_react_loop_never_emits_nonleading_system_through_ceiling_and_nudges(tmp_path, monkeypatch):
     """Exercise turn-1 steering, diminishing returns, steering hints, LoopGuard
     nudges, FINAL TOOL ITERATION, and TOOL BUDGET EXHAUSTED forced synthesis."""
+    monkeypatch.setenv("ADK_MAX_TOOL_LOOPS", "4")
     sid = f"local-coding-{uuid.uuid4().hex}"
     call_n = {"n": 0}
 
@@ -533,15 +534,16 @@ async def test_stream_react_merges_leading_context_blocks_into_single_index0_sys
     _assert_no_nonleading_system(seen[0], "stream_react")
     assert seen[0][0].role == "system"
     assert "IDENTITY" in seen[0][0].content
-    assert "[NEURONS]" in seen[0][0].content
+    assert "[NEURONS]" in "\n".join(str(m.content or "") for m in seen[0])
 
 
 @respx.mock
 @pytest.mark.asyncio
-async def test_end_to_end_strict_bonsai_jinja_server_accepts_full_tool_ceiling_synthesis(tmp_path):
+async def test_end_to_end_strict_bonsai_jinja_server_accepts_full_tool_ceiling_synthesis(tmp_path, monkeypatch):
     """End-to-end proof: real AitherAgent + real OpenAIProvider(:8267) against
     a strict Bonsai/Qwen Jinja server that returns HTTP 500 on ANY non-index-0
     system message, driven past its tool ceiling into forced synthesis."""
+    monkeypatch.setenv("ADK_MAX_TOOL_LOOPS", "4")
     turn = {"n": 0}
     seen_roles_per_request: list[list[str]] = []
 
@@ -667,11 +669,11 @@ async def test_agent_passes_8192_max_tokens_for_tool_turns_and_honors_overrides(
         return "ok"
 
     await agent.chat("hello", effort=5)
-    assert seen_kwargs[-1]["max_tokens"] == 8192
-
-    monkeypatch.setenv("ADK_TOOL_MAX_TOKENS", "16384")
-    await agent.chat("hello", effort=5)
     assert seen_kwargs[-1]["max_tokens"] == 16384
+
+    monkeypatch.setenv("ADK_TOOL_MAX_TOKENS", "24576")
+    await agent.chat("hello", effort=5)
+    assert seen_kwargs[-1]["max_tokens"] == 24576
 
     await agent.chat("hello", effort=5, max_tokens=3072)
     assert seen_kwargs[-1]["max_tokens"] == 3072
@@ -876,12 +878,12 @@ async def test_chat_deduplicates_memory_graph_and_knowledge_graph_blocks(tmp_pat
     agent._safety = None
 
     await agent.chat("fix cache.py", effort=5)
-    sys_content = str(llm.calls[0][0].content)
-    assert sys_content.count("Fix the bugs in cache.py and store.py") == 1
-    assert "Use monotonic clock for TTL tests." in sys_content
-    assert "[KNOWLEDGE GRAPH]" not in sys_content  # all its bullets were duplicates -> header dropped
-    assert "[LIVE STATUS]" in sys_content
-    assert "workspace: clean" in sys_content
+    all_content = "\n".join(str(m.content or "") for m in llm.calls[0])
+    assert all_content.count("Fix the bugs in cache.py and store.py") == 1
+    assert "Use monotonic clock for TTL tests." in all_content
+    assert "[KNOWLEDGE GRAPH]" not in all_content  # all its bullets were duplicates -> header dropped
+    assert "[LIVE STATUS]" in all_content
+    assert "workspace: clean" in all_content
 
 
 @respx.mock

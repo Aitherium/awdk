@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
+
 from adk.builtin_tools import (
     _INSTRUMENT_PACKAGES,
     microsec_triage,
@@ -64,6 +66,7 @@ def test_microsec_triage_blocks_dangerous_and_allows_safe() -> None:
 
 
 def test_awneuron_bridge_attaches_to_adk_neuron_pool() -> None:
+    pytest.importorskip("awneuron")
     pool = NeuronPool()
     count = attach_awneuron_bricks(pool)
     assert count == 8
@@ -90,6 +93,7 @@ def test_builtin_instrument_registrations_and_async_tools() -> None:
     swarm_out = json.loads(asyncio.run(neuron_swarm_fire("check world model")))
     assert swarm_out["ok"] is True
 
+    pytest.importorskip("awmodel")
     rollout_out = json.loads(
         asyncio.run(
             predict_rollout("[1.0, 0.0, 0.0, 0.0]", "[[-1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]")
@@ -99,6 +103,7 @@ def test_builtin_instrument_registrations_and_async_tools() -> None:
 
 
 def test_verify_imagined_futures_direct_and_llm_tool(tmp_path: object) -> None:
+    pytest.importorskip("awmodel")
     candidates = [
         {
             "id": "safe_pass",

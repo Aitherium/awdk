@@ -462,12 +462,16 @@ def test_adk_fusion_presets_succeeds_against_standalone_awrouter_serve(
     from adk import cli
 
     awrouter_pkg = str(REPO_ROOT / "AitherOS" / "packages" / "awrouter")
-    monkeypatch.syspath_prepend(awrouter_pkg)
+    if Path(awrouter_pkg).is_dir():
+        monkeypatch.syspath_prepend(awrouter_pkg)
     monkeypatch.setitem(sys.modules, "lib.fusion_service", None)
 
-    from awrouter.registry import Backend, Registry
-    from awrouter.resolver import ResolutionPolicy, Resolver
-    from awrouter.server import build_app
+    awrouter_reg = pytest.importorskip("awrouter.registry")
+    awrouter_res = pytest.importorskip("awrouter.resolver")
+    awrouter_srv = pytest.importorskip("awrouter.server")
+    Backend, Registry = awrouter_reg.Backend, awrouter_reg.Registry
+    ResolutionPolicy, Resolver = awrouter_res.ResolutionPolicy, awrouter_res.Resolver
+    build_app = awrouter_srv.build_app
 
     reg = Registry()
     reg.register(Backend(id="local", base_url="http://127.0.0.1:9000", aliases=["quick-model"]))

@@ -80,7 +80,7 @@ def _crystal_embed(texts):
 
 
 def test_crystal_nomic_space_is_unchanged(space, monkeypatch):
-    space()
+    space("nomic")
     seen: list = []
     _fake_httpx(monkeypatch, 768, seen)
     out = _crystal_embed(["a fact"])
@@ -125,7 +125,7 @@ def _probed_doctor_ports(monkeypatch):
 
 
 def test_doctor_nomic_space_probes_exactly_the_old_ports(space, monkeypatch):
-    space()
+    space("nomic")
     seen = _probed_doctor_ports(monkeypatch)
     assert [u for u in seen if isinstance(u, str)] == [
         f"http://localhost:{p}/v1/models" for p in (8000, 8201, 8202, 8203, 8209)]
@@ -140,8 +140,9 @@ def test_doctor_code_embed_space_also_probes_the_code_embed_lane(space, monkeypa
 
 
 def test_embed_lane_port_per_space(space):
-    assert space().embed_lane_port() == 8209
+    assert space("nomic").embed_lane_port() == 8209
     assert space("aither-code-embed").embed_lane_port() == 8229
+    assert space().embed_lane_port() == 8229
 
 
 def _run_status(monkeypatch, capsys, up_port):
@@ -196,7 +197,7 @@ def test_status_code_embed_space_probes_and_labels_the_code_embed_lane(
 
 
 def test_status_nomic_space_scans_exactly_the_old_ports(space, monkeypatch, capsys):
-    space()
+    space("nomic")
     seen, out = _run_status(monkeypatch, capsys, 8209)
     assert seen[-4:] == _SCAN and "http://localhost:8229/health" not in seen
     assert "Embeddings" not in out
@@ -206,7 +207,7 @@ def test_status_nomic_space_scans_exactly_the_old_ports(space, monkeypatch, caps
 
 
 def test_setup_nomic_space_lists_are_unchanged(space):
-    space()
+    space("nomic")
     from adk import setup
 
     assert setup._recommended_models("cpu_only") == ["aither-orchestrator", "nomic-embed-text"]
@@ -243,7 +244,7 @@ def test_setup_pull_routes_code_embed_to_the_catalogue(space, monkeypatch):
 def test_deploy_model_list_follows_the_space(space):
     from adk import deploy
 
-    space()
+    space("nomic")
     assert deploy._space_models(["gemma4:4b", "nomic-embed-text"]) == [
         "gemma4:4b", "nomic-embed-text"]
     space("aither-code-embed")
@@ -254,7 +255,7 @@ def test_deploy_model_list_follows_the_space(space):
 def test_deploy_overlay_embedding_env_follows_the_space(space):
     from adk import deploy
 
-    space()
+    space("nomic")
     nomic = deploy._generate_app_overlay("app", {"slug": "app"})
     assert 'EMBEDDING_MODEL: "nomic-embed-text"' in nomic
     assert "extra_hosts" not in nomic
@@ -299,7 +300,7 @@ def test_deploy_overlay_code_embed_is_a_stack_service_not_the_host_lane(space):
 def test_unknown_space_keeps_the_nomic_install_paths(space, monkeypatch):
     import adk.embeddings
 
-    space()
+    space("nomic")
     monkeypatch.setenv("AITHER_EMBED_SPACE", "aither-code-embd")  # a typo
     with pytest.raises(ValueError):
         importlib.reload(adk.embeddings)  # memory writes still refuse to guess
@@ -344,7 +345,7 @@ _GPUS = [("none", 0), ("amd", 1024)]
 @pytest.mark.parametrize("vendor,vram", _GPUS, ids=["cpu", "low-vram"])
 def test_setup_cli_llamacpp_nomic_space_installs_only_the_orchestrator(
         space, monkeypatch, vendor, vram):
-    space()
+    space("nomic")
     ran = _run_setup_llamacpp(monkeypatch, _gpu(vendor, vram))
     assert [r[0] for r in ran] == ["install"]
 
@@ -362,7 +363,7 @@ def test_setup_cli_vllm_compose_follows_the_space(space, monkeypatch):
     from adk import setup_cli
 
     monkeypatch.setattr(setup_cli, "_port_in_use", lambda port: False)
-    space()
+    space("nomic")
     assert "nomic-ai/nomic-embed-text-v1.5" in setup_cli.generate_compose("full")
     space("aither-code-embed")
     ce = setup_cli.generate_compose("full", code_embed=setup_cli._code_embed_model())
@@ -392,7 +393,7 @@ def _run_cmd_setup(monkeypatch, tmp_path):
 
 def test_adk_setup_full_tier_follows_the_space(space, monkeypatch, tmp_path, capsys):
     """cmd_setup is what `adk setup` / `adk deploy vllm` run (cli.py, deploy.deploy_vllm)."""
-    space()
+    space("nomic")
     assert _run_cmd_setup(monkeypatch, tmp_path) == []
     assert "nomic-embed-text" in capsys.readouterr().out
     space("aither-code-embed")

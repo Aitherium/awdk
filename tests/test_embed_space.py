@@ -84,16 +84,16 @@ def test_describe_names_the_endpoint_only_after_a_real_embed(emb, monkeypatch):
     first on purpose; measured 2026-10-27)."""
     mod = emb()
     seen = []
-    _fake_httpx(monkeypatch, 768, seen)
-    monkeypatch.setenv("AITHER_EMBEDDINGS_URL", "https://embed.test:8209")
+    _fake_httpx(monkeypatch, 1024, seen)
+    monkeypatch.setenv("AITHER_EMBEDDINGS_URL", "https://embed.test:8229")
     prov = mod.AdkEmbeddings()
     assert prov.describe()["url"] == ""
     asyncio.run(prov.embed_texts(["x"]))
-    assert prov.describe()["url"] == "https://embed.test:8209"
+    assert prov.describe()["url"] == "https://embed.test:8229"
 
 
 def test_nomic_space_is_unchanged(emb, monkeypatch):
-    mod = emb()
+    mod = emb("nomic")
     assert mod.EMBED_SPACE == "nomic"
     assert (mod.CANONICAL_MODEL, mod.CANONICAL_DIM, mod.CANONICAL_MAX_CHARS) == (
         "nomic-embed-text", 768, 0)
@@ -156,7 +156,7 @@ def test_code_embed_space_never_pins_or_returns_a_768d_answer(emb, monkeypatch):
 
 def test_nomic_space_still_pins_a_degraded_answer(emb, monkeypatch):
     """Pre-switch behaviour, kept: another width is pinned and returned as degraded."""
-    mod = emb()
+    mod = emb("nomic")
     seen = []
     _fake_httpx(monkeypatch, 384, seen)
     monkeypatch.setenv("AITHER_EMBEDDINGS_URL", "https://embed.test:8209")
@@ -181,7 +181,7 @@ def test_code_embed_space_replaces_a_retired_explicit_url(emb, monkeypatch, stal
     assert dim == 1024 and not prov.degraded
     assert [u for u, _ in seen] == ["http://aither-vllm-code-embed:8229/v1/embeddings"] * 2
 
-    emb.leave()
+    mod = emb("nomic")
     monkeypatch.setenv("AITHER_EMBEDDINGS_URL", stale)
     assert not mod._is_retired_url(stale) and mod._explicit_url() == stale  # nomic: live
 
@@ -241,7 +241,7 @@ def test_unknown_space_raises_like_the_platform_module(emb, monkeypatch):
     with pytest.raises(ValueError, match="refusing to guess an embedding space"):
         importlib.reload(mod)
     emb.leave()
-    assert (mod.EMBED_SPACE, mod.CANONICAL_DIM) == ("nomic", 768)
+    assert (mod.EMBED_SPACE, mod.CANONICAL_DIM) == ("aither-code-embed", 1024)
 
 
 def test_code_embed_space_never_autodeploys_the_nomic_container(emb, monkeypatch):
@@ -278,7 +278,8 @@ def _embedded(db):
             "SELECT length(embedding) FROM nodes WHERE embedding IS NOT NULL")]
 
 
-def test_768d_graph_refuses_1024d_vectors(tmp_path, caplog):
+def test_768d_graph_refuses_1024d_vectors(emb, tmp_path, caplog):
+    emb("nomic")
     db = str(tmp_path / "g.db")
     g = _graph(tmp_path, 768)
     asyncio.run(g.add_node("a", content="first fact about alpha"))
@@ -309,7 +310,7 @@ def _pinned(db):
 
 def test_unpinned_legacy_graph_pins_to_the_newcomer_in_the_nomic_space(emb, tmp_path):
     """Pre-switch behaviour, kept: with no pin row the first writer sets it."""
-    emb()
+    emb("nomic")
     db = _unpinned_768d_graph(tmp_path)
     g2 = _graph(tmp_path, 1024)
     asyncio.run(g2.add_node("b", content="second fact about beta"))
@@ -319,7 +320,7 @@ def test_unpinned_legacy_graph_pins_to_the_newcomer_in_the_nomic_space(emb, tmp_
 
 def test_unpinned_legacy_graph_pins_to_the_stored_dim_in_the_code_embed_space(emb, tmp_path):
     """A graph whose vectors predate the meta pin must not be re-pinned by a newcomer."""
-    emb()
+    emb("nomic")
     db = _unpinned_768d_graph(tmp_path)
     emb("aither-code-embed")
     g2 = _graph(tmp_path, 1024)
@@ -356,7 +357,7 @@ def test_code_embed_space_legacy_graph_path_never_uses_a_nomic_model_or_the_hash
     assert asyncio.run(g._embed("some text")) == []
     assert seen == []
 
-    emb.leave()  # nomic space: the legacy path is the offline feature hash
+    emb("nomic")  # nomic space: the legacy path is the offline feature hash
     monkeypatch.setenv("AITHER_GRAPH_EMBEDDER", "legacy")
     g = GraphMemory(agent_name="t", db_path=str(tmp_path / "n.db"))
     assert len(asyncio.run(g._embed("some text"))) == 384
@@ -367,6 +368,8 @@ def test_unknown_space_is_not_swallowed_by_the_graph(emb, tmp_path, monkeypatch)
     import adk.embeddings as mod
     from adk.graph_memory import _strict_space_dim
 
+    assert _strict_space_dim() == 1024
+    emb("nomic")
     assert _strict_space_dim() is None
     emb("aither-code-embed")
     assert _strict_space_dim() == 1024

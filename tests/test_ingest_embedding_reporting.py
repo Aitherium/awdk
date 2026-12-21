@@ -20,7 +20,7 @@ class _FakeProvider:
 
     async def embed_one(self, text: str):
         self.calls += 1
-        return [0.1] * 8
+        return [0.1] * emb.CANONICAL_DIM
 
 
 @pytest.fixture

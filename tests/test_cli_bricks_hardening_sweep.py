@@ -12,6 +12,7 @@ import pytest
 
 def test_t5_backlog_4_run_microsec_triage_delegates_to_opencopilot() -> None:
     """#4: run_microsec_triage delegates to opencopilot.bricks.microsec_triage(upper_verdict=True)."""
+    pytest.importorskip("opencopilot.bricks")
     from adk.cognitive_stack import run_microsec_triage
 
     # Legacy regex in cognitive_stack.py missed `sudo rm -rf --no-preserve-root /`

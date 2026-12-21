@@ -107,14 +107,14 @@ def agent_factory(tmp_path):
 @pytest.mark.asyncio
 async def test_low_effort_ceiling_bounds_iterations(agent_factory):
     """A model that never stops asking for tools must be cut off at the TRIAGE
-    ceiling (4), not at the old flat 10."""
+    ceiling (8), not at the old flat 10."""
     llm = ScriptedLLM([], default=_tool_reply())
     agent = agent_factory(llm)
 
     await agent.chat("go", effort=1)
 
-    # 4 loop iterations + 1 forced synthesis call.
-    assert llm.call_count == 5, f"expected 4 iterations + synthesis, got {llm.call_count}"
+    # 8 loop iterations + 1 forced synthesis call.
+    assert llm.call_count == 9, f"expected 8 iterations + synthesis, got {llm.call_count}"
 
 
 @pytest.mark.asyncio
