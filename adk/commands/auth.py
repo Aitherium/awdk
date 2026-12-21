@@ -353,7 +353,10 @@ def cmd_auth(
         if getattr(args, "set_default", False):
             try:
                 from adk.config import save_saved_config
-                save_saved_config({"default_backend": "google-ai-plan"})
+                save_saved_config(
+                    {"default_backend": "google-ai-plan"},
+                    unset=("inference_url", "default_model", "inference_model", "setup_backend"),
+                )
             except Exception as exc:
                 if not as_json:
                     out(f"  [!] Could not set default backend: {exc}")
