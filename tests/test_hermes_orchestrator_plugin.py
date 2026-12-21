@@ -1,4 +1,4 @@
-"""Unit tests for the native Hermes v1.0 AitherOS thin-orchestrator plugin & integrator."""
+"""Unit tests for the native awsh / Aither TUI AitherOS thin-orchestrator plugin & integrator."""
 
 from __future__ import annotations
 
@@ -9,13 +9,13 @@ from unittest.mock import patch
 
 import yaml
 
-from adk.packs.hermes.integrate import ORCHESTRATOR_DISABLED_TOOLSETS, install_hermes_orchestrator
+from adk.packs.awsh.integrate import ORCHESTRATOR_DISABLED_TOOLSETS, install_awsh_orchestrator
 
-PLUGIN_DIR = Path(__file__).resolve().parents[1] / "adk" / "packs" / "hermes" / "plugin"
+PLUGIN_DIR = Path(__file__).resolve().parents[1] / "adk" / "packs" / "awsh" / "plugin"
 
 
 def _load_plugin_module():
-    spec = importlib.util.spec_from_file_location("aitheros_hermes_plugin", PLUGIN_DIR / "__init__.py")
+    spec = importlib.util.spec_from_file_location("aitheros_awsh_plugin", PLUGIN_DIR / "__init__.py")
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -36,9 +36,12 @@ class _FakeCtx:
 
 
 def test_plugin_manifest_and_registration():
-    manifest = yaml.safe_load((PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8"))
+    raw_manifest = (PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8")
+    assert "hermes" not in raw_manifest.lower()
+    manifest = yaml.safe_load(raw_manifest)
     assert manifest["name"] == "aitheros"
     assert manifest["version"] == "1.0.0"
+    assert manifest["requires_aither"] == ">=0.23.6"
 
     mod = _load_plugin_module()
     ctx = _FakeCtx()
@@ -83,17 +86,23 @@ def test_plugin_handlers_delegate_cleanly():
 
 
 def test_integrate_dry_run_and_install(tmp_path: Path):
-    dry = install_hermes_orchestrator(hermes_home=tmp_path, dry_run=True)
+    dry = install_awsh_orchestrator(tui_home=tmp_path, dry_run=True)
     assert dry["ok"] is True
+    assert dry["tui_home"] == str(tmp_path)
     assert not (tmp_path / "config.yaml").exists()
     assert not (tmp_path / "plugins" / "aitheros").exists()
 
-    res = install_hermes_orchestrator(hermes_home=tmp_path, orchestrator=True, dry_run=False)
+    res = install_awsh_orchestrator(tui_home=tmp_path, orchestrator=True, dry_run=False)
     assert res["ok"] is True
+    assert "awsh" in res["gateway_note"]
+    assert "hermes" not in res["gateway_note"].lower()
     assert (tmp_path / "plugins" / "aitheros" / "plugin.yaml").is_file()
     assert (tmp_path / "plugins" / "aitheros" / "__init__.py").is_file()
     assert (tmp_path / "skins" / "aither.yaml").is_file()
-    assert (tmp_path / "SOUL.md").is_file()
+    soul_text = (tmp_path / "SOUL.md").read_text(encoding="utf-8")
+    assert soul_text.startswith("# Aither")
+    assert "hermes" not in soul_text.lower()
+
     cfg = yaml.safe_load((tmp_path / "config.yaml").read_text(encoding="utf-8"))
     assert cfg["display"]["skin"] == "aither"
     assert cfg["model"]["provider"] == "google-ai-ultra"
@@ -107,7 +116,6 @@ def test_integrate_dry_run_and_install(tmp_path: Path):
     assert "google" not in cfg["plugins"]["disabled"]
     assert cfg["tools"]["tool_search"]["enabled"] == "off"
     assert cfg["agent"]["disabled_toolsets"] == ORCHESTRATOR_DISABLED_TOOLSETS
-    assert cfg["display"]["skin"] == "aither"
     assert "skills" not in cfg["agent"]["disabled_toolsets"]
     assert cfg["skills"]["creation_nudge_interval"] == 0
     assert "platform_toolsets" not in cfg
@@ -115,9 +123,20 @@ def test_integrate_dry_run_and_install(tmp_path: Path):
 
 
 def test_tui_bootstrap_is_idempotent(tmp_path: Path):
-    from adk.packs.hermes.tui import ensure_aither_tui_configured
+    from adk.packs.awsh.tui import ensure_aither_tui_configured
 
     home = ensure_aither_tui_configured(tmp_path)
     assert home == tmp_path
     assert (tmp_path / "plugins" / "aitheros" / "plugin.yaml").is_file()
     assert (tmp_path / "skins" / "aither.yaml").is_file()
+
+
+def test_legacy_hermes_pack_shims_delegate_to_awsh(tmp_path: Path):
+    from adk.packs.hermes import integrate as legacy_integrate
+    from adk.packs.hermes import tui as legacy_tui
+
+    res = legacy_integrate.install_hermes_orchestrator(hermes_home=tmp_path, dry_run=False)
+    assert res["ok"] is True
+    assert (tmp_path / "plugins" / "aitheros" / "plugin.yaml").is_file()
+    assert legacy_tui.ensure_aither_tui_configured(tmp_path) == tmp_path
+    assert legacy_tui.find_awsh_binary is not None

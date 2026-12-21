@@ -1,18 +1,20 @@
-"""aither deploy — Component deployment for the AitherOS ecosystem.
+"""adk deploy — Component and agent deployment for the AitherOS ecosystem.
 
 Deploy individual components (vLLM, awnode, core stack, full stack)
-or companion apps (Awconnect, Desk) from public GitHub releases.
+or companion apps (Awconnect, Desk) from public GitHub releases, or deploy
+local agents via Docker/Podman or the Aitherium gateway.
 
 Usage (via CLI):
-    aither deploy vllm                     # Set up vLLM inference (delegates to setup)
-    aither deploy node                     # awnode + Genesis via Docker
-    aither deploy node --gpu --dashboard   # Node with GPU + Veil dashboard
-    aither deploy core                     # Core services (Node, Pulse, Watch, Genesis)
-    aither deploy full                     # Full AitherOS stack (~55 containers)
-    aither deploy full --profile chat-full # Specific chat profile
-    aither deploy connect                  # Awconnect browser extension
-    aither deploy desktop                  # Desk (same install as the setup page)
-    aither deploy stop node                # Stop a running deployment
+    adk deploy vllm                     # Set up vLLM inference (delegates to setup)
+    adk deploy node                     # ADK-native node via Docker/Podman
+    adk deploy node --gpu --dashboard   # Node with GPU + Veil dashboard
+    adk deploy core                     # Core services (Node, Pulse, Watch, Genesis)
+    adk deploy full                     # Full AitherOS stack (~31 containers)
+    adk deploy full --profile chat-full # Specific chat profile
+    adk deploy connect                  # Awconnect browser extension
+    adk deploy desktop                  # Desk (same install as the setup page)
+    adk deploy agent --target docker    # Build and run local agent container
+    adk deploy stop node                # Stop a running deployment
 
 Pure stdlib -- no pip dependencies required.
 """
@@ -22,9 +24,11 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Optional
@@ -55,7 +59,8 @@ from adk.setup_cli import (
 _COMPOSE_PIN = os.environ.get("AITHER_COMPOSE_PIN", "main")  # override for dev
 
 GITHUB_RAW = f"https://raw.githubusercontent.com/Aitherium/AitherOS/{_COMPOSE_PIN}"
-AITHER_DIR = Path.home() / ".aither"
+_DEFAULT_IMPORT_AITHER_DIR = Path.home() / ".aither"
+AITHER_DIR = _DEFAULT_IMPORT_AITHER_DIR
 REGISTRY = "ghcr.io/aitherium"
 
 # Compose file URLs — used only as an opt-in override (AITHER_COMPOSE_SOURCE=github)
@@ -71,10 +76,17 @@ COMPOSE_FULL_URL = f"{GITHUB_RAW}/.DEPLOYMENT/compose/docker-compose.aitheros.ym
 
 def _bundled_compose_path(name: str) -> Path:
     """Path to a compose file bundled inside this package (adk/deploy/compose/*.yml —
-    force-included into the wheel, see pyproject.toml). This is the default source for
-    `adk deploy node`'s config (including its optional --federate profile) — no
-    network fetch needed."""
-    return Path(__file__).parent / "deploy" / "compose" / name
+    force-included into the wheel, see pyproject.toml) or editable checkout
+    (awdk/deploy/compose/*.yml). This is the default source for `adk deploy node`'s
+    config (including its optional --federate profile) — no network fetch needed."""
+    here = Path(__file__).resolve()
+    wheel_path = here.parent / "deploy" / "compose" / name
+    if wheel_path.exists():
+        return wheel_path
+    checkout_path = here.parent.parent / "deploy" / "compose" / name
+    if checkout_path.exists():
+        return checkout_path
+    return wheel_path
 
 
 def _resolve_compose_file(name: str, url: str, dest: Path, dry_run: bool) -> bool:
@@ -127,29 +139,59 @@ def _space_models(models: list[str]) -> list[str]:
 # ---------------------------------------------------------------------------
 
 def _get_api_key(api_key_arg: Optional[str] = None) -> Optional[str]:
-    """Resolve API key from arg > env > saved config. Returns None if not found."""
+    """Resolve API key from arg > env > load_saved_config (config.yaml/config.json/auth.json).
+
+    Falls back to monkeypatched ``AITHER_DIR`` files only when ``AITHER_DIR`` has been
+    overridden from its import-time default (so isolated tests never read host ``~/.aither``).
+    Returns None if not found.
+    """
     key = api_key_arg or os.environ.get("AITHER_API_KEY", "")
     if key:
         return key
-    config_path = AITHER_DIR / "config.json"
-    if config_path.exists():
-        try:
-            data = json.loads(config_path.read_text(encoding="utf-8"))
-            return data.get("api_key", "") or None
-        except Exception:
-            pass
-    # Also check YAML config
-    yaml_path = AITHER_DIR / "config.yaml"
-    if yaml_path.exists():
-        try:
-            text = yaml_path.read_text(encoding="utf-8")
-            for line in text.splitlines():
-                if line.strip().startswith("api_key:"):
-                    val = line.split(":", 1)[1].strip().strip("'\"")
-                    if val:
-                        return val
-        except Exception:
-            pass
+
+    try:
+        from adk.config import load_saved_config
+
+        saved = load_saved_config()
+        if isinstance(saved, dict):
+            saved_key = saved.get("api_key") or saved.get("access_token") or ""
+            if saved_key:
+                return str(saved_key)
+    except Exception:
+        pass
+
+    if AITHER_DIR != _DEFAULT_IMPORT_AITHER_DIR:
+        config_path = AITHER_DIR / "config.json"
+        if config_path.exists():
+            try:
+                data = json.loads(config_path.read_text(encoding="utf-8"))
+                val = data.get("api_key") or data.get("access_token") or ""
+                if val:
+                    return str(val)
+            except Exception:
+                pass
+        yaml_path = AITHER_DIR / "config.yaml"
+        if yaml_path.exists():
+            try:
+                text = yaml_path.read_text(encoding="utf-8")
+                for line in text.splitlines():
+                    if line.strip().startswith("api_key:"):
+                        val = line.split(":", 1)[1].strip().strip("'\"")
+                        if val:
+                            return val
+            except Exception:
+                pass
+        auth_path = AITHER_DIR / "auth.json"
+        if auth_path.exists():
+            try:
+                auth_data = json.loads(auth_path.read_text(encoding="utf-8"))
+                profiles = auth_data.get("profiles") or {}
+                active = profiles.get(auth_data.get("active_profile") or "") or {}
+                tok = active.get("access_token") or ""
+                if tok:
+                    return str(tok)
+            except Exception:
+                pass
     return None
 
 
@@ -189,7 +231,8 @@ def _require_auth(api_key_arg: Optional[str] = None) -> Optional[str]:
     if not key:
         err("AitherOS deployment requires an API key")
         print()
-        print("  Get one (free):")
+        print("  Sign in or get one (free):")
+        print(f"    {cyan('adk login')}")
         print(f"    {cyan('adk register')}")
         print()
         print("  Or set it:")
@@ -201,7 +244,7 @@ def _require_auth(api_key_arg: Optional[str] = None) -> Optional[str]:
     if not _validate_api_key(key):
         err("Invalid API key")
         print()
-        print(f"  Register for a new key: {cyan('adk register')}")
+        print(f"  Sign in again or register: {cyan('adk login')} / {cyan('adk register')}")
         print()
         return None
 
@@ -494,17 +537,24 @@ def _health_check(url: str, timeout: int = 120, compose_file: Optional[Path] = N
 # ---------------------------------------------------------------------------
 
 def _check_docker() -> tuple[bool, str]:
-    """Check if Docker is installed and daemon is running.
+    """Check if Docker (or podman-docker shim) is installed and runtime is healthy.
 
     Returns (ok, message).
     """
     docker = shutil.which("docker")
     if not docker:
         return False, "No docker CLI found (install podman + podman-docker; see below)"
-    out = _run(["docker", "info", "--format", "{{.ServerVersion}}"])
-    if not out:
+    info_out = _run(["docker", "info"], timeout=10)
+    if info_out is None:
         return False, "Docker daemon is not running"
-    return True, f"Docker {out}"
+    # Docker prints "Server Version: <ver>"; podman-docker prints YAML "Version: <ver>".
+    m_docker = re.search(r"^\s*Server Version:\s*(\S+)", info_out, re.MULTILINE)
+    if m_docker:
+        return True, f"Docker {m_docker.group(1)}"
+    m_podman = re.search(r"^\s*Version:\s*(\S+)", info_out, re.MULTILINE)
+    if m_podman:
+        return True, f"Podman {m_podman.group(1)} (docker shim)"
+    return True, "Container engine ready"
 
 
 def container_engine_install_hint(system: Optional[str] = None,
@@ -629,6 +679,10 @@ def _deploy_adk_node_native(dry_run: bool = False, api_key: str = "") -> int:
     """
     adk_serve = shutil.which("adk-serve")
     if not adk_serve:
+        if dry_run:
+            warn("Neither Docker nor adk-serve is available on PATH (advisory in --dry-run)")
+            info("Would start: adk-serve (install awdk or a container engine before deploying)")
+            return 0
         err("Neither Docker nor adk-serve is available")
         print()
         print("  Option 1: Install a container engine (podman):")
@@ -717,24 +771,27 @@ def deploy_adk_node(
     print(dim("  ADK server (8080) + llama.cpp — lightweight, no Genesis"))
     print()
 
-    # Auth gate (dry-run previews without requiring a gateway API key)
     if dry_run:
-        api_key = _get_api_key(api_key_arg) or "dry-run"
-        if api_key == "dry-run":
-            warn("No AITHER_API_KEY set — previewing dry run only (real deploy requires `adk register`)")
+        print(f"  {yellow('DRY RUN -- no changes will be made')}\n")
+
+    fed_token = portal_token or os.environ.get("AITHER_PORTAL_TOKEN", "")
+    if dry_run:
+        api_key = _get_api_key(api_key_arg) or ""
+        if api_key:
+            info("Auth: API key/session configured")
+        else:
+            warn("Auth: not configured (advisory in --dry-run; run 'adk login' before deploying)")
+        if federate and not fed_token:
+            warn("--federate requires AITHER_PORTAL_TOKEN (advisory in --dry-run)")
     else:
+        # Auth gate
         api_key = _require_auth(api_key_arg)
         if not api_key:
             return 1
-
-    fed_token = portal_token or os.environ.get("AITHER_PORTAL_TOKEN", "")
-    if federate and not fed_token:
-        err("--federate requires AITHER_PORTAL_TOKEN — get one from your Aitherium portal account")
-        print(f"  {dim('Set it via --portal-token, or export AITHER_PORTAL_TOKEN=...')}")
-        return 1
-
-    if dry_run:
-        print(f"  {yellow('DRY RUN -- no changes will be made')}\n")
+        if federate and not fed_token:
+            err("--federate requires AITHER_PORTAL_TOKEN — get one from your Aitherium portal account")
+            print(f"  {dim('Set it via --portal-token, or export AITHER_PORTAL_TOKEN=...')}")
+            return 1
 
     total_steps = 5 if sovereign else 4
 
@@ -744,6 +801,14 @@ def deploy_adk_node(
     docker_ok, docker_msg = _check_docker()
     if docker_ok:
         info(f"{docker_msg}")
+    elif dry_run:
+        warn(f"{docker_msg} (advisory in --dry-run)")
+        _print_engine_hint("    ")
+        adk_serve = shutil.which("adk-serve")
+        if adk_serve:
+            info(f"Native fallback available: {adk_serve}")
+        else:
+            warn("Native fallback 'adk-serve' not on PATH (advisory in --dry-run)")
     else:
         # Docker not available — fall back to running adk-serve natively
         warn(f"{docker_msg} — falling back to native adk-serve")
@@ -930,24 +995,27 @@ def deploy_node(
     print(dim("  MCP server (8080) + Genesis orchestrator (8001)"))
     print()
 
-    # Auth gate (dry-run previews without requiring a gateway API key)
     if dry_run:
-        api_key = _get_api_key(api_key_arg) or "dry-run"
-        if api_key == "dry-run":
-            warn("No AITHER_API_KEY set — previewing dry run only (real deploy requires `adk register`)")
+        print(f"  {yellow('DRY RUN -- no changes will be made')}\n")
+
+    fed_token = portal_token or os.environ.get("AITHER_PORTAL_TOKEN", "")
+    if dry_run:
+        api_key = _get_api_key(api_key_arg) or ""
+        if api_key:
+            info("Auth: API key/session configured")
+        else:
+            warn("Auth: not configured (advisory in --dry-run; run 'adk login' before deploying)")
+        if federate and not fed_token:
+            warn("--federate requires AITHER_PORTAL_TOKEN (advisory in --dry-run)")
     else:
+        # Auth gate
         api_key = _require_auth(api_key_arg)
         if not api_key:
             return 1
-
-    fed_token = portal_token or os.environ.get("AITHER_PORTAL_TOKEN", "")
-    if federate and not fed_token:
-        err("--federate requires AITHER_PORTAL_TOKEN — get one from your Aitherium portal account")
-        print(f"  {dim('Set it via --portal-token, or export AITHER_PORTAL_TOKEN=...')}")
-        return 1
-
-    if dry_run:
-        print(f"  {yellow('DRY RUN -- no changes will be made')}\n")
+        if federate and not fed_token:
+            err("--federate requires AITHER_PORTAL_TOKEN — get one from your Aitherium portal account")
+            print(f"  {dim('Set it via --portal-token, or export AITHER_PORTAL_TOKEN=...')}")
+            return 1
 
     total_steps = 5 if sovereign else 4
 
@@ -957,6 +1025,9 @@ def deploy_node(
     docker_ok, docker_msg = _check_docker()
     if docker_ok:
         info(f"{docker_msg}")
+    elif dry_run:
+        warn(f"{docker_msg} (advisory in --dry-run)")
+        _print_engine_hint("    ")
     else:
         err(docker_msg)
         print()
@@ -1111,7 +1182,7 @@ def deploy_node(
     print()
     info(f"Manage:")
     info(f"  Logs:  {cyan(f'docker compose -f {compose_file} logs -f')}")
-    info(f"  Stop:  {cyan(f'adk deploy stop node')}")
+    info(f"  Stop:  {cyan('adk deploy stop node')}")
     info(f"  PS:    {cyan(f'docker compose -f {compose_file} ps')}")
     print()
     if not dry_run:
@@ -1145,18 +1216,18 @@ def deploy_core(dry_run: bool = False, tag: str = "latest", api_key_arg: Optiona
     print(dim("  Genesis (8001) + Node (8080) + Pulse (8081) + Watch (8082)"))
     print()
 
-    # Auth gate (dry-run previews without requiring a gateway API key)
     if dry_run:
-        api_key = _get_api_key(api_key_arg) or "dry-run"
-        if api_key == "dry-run":
-            warn("No AITHER_API_KEY set — previewing dry run only (real deploy requires `adk register`)")
+        print(f"  {yellow('DRY RUN -- no changes will be made')}\n")
+        api_key = _get_api_key(api_key_arg) or ""
+        if api_key:
+            info("Auth: API key/session configured")
+        else:
+            warn("Auth: not configured (advisory in --dry-run; run 'adk login' before deploying)")
     else:
+        # Auth gate
         api_key = _require_auth(api_key_arg)
         if not api_key:
             return 1
-
-    if dry_run:
-        print(f"  {yellow('DRY RUN -- no changes will be made')}\n")
 
     total_steps = 4
 
@@ -1166,6 +1237,9 @@ def deploy_core(dry_run: bool = False, tag: str = "latest", api_key_arg: Optiona
     docker_ok, docker_msg = _check_docker()
     if docker_ok:
         info(docker_msg)
+    elif dry_run:
+        warn(f"{docker_msg} (advisory in --dry-run)")
+        _print_engine_hint("    ")
     else:
         err(docker_msg)
         print()
@@ -1199,9 +1273,9 @@ def deploy_core(dry_run: bool = False, tag: str = "latest", api_key_arg: Optiona
     profiles = ["gpu", "dashboard"]
     info("Profiles: gpu, dashboard (full core stack)")
 
-    env = os.environ.copy()
-    env["AITHEROS_IMAGE_TAG"] = tag
-    env["AITHEROS_REGISTRY"] = REGISTRY
+    if not dry_run:
+        os.environ["AITHEROS_IMAGE_TAG"] = tag
+        os.environ["AITHEROS_REGISTRY"] = REGISTRY
 
     rc = _docker_compose(compose_file, profiles, "pull", dry_run, timeout=600)
     if rc != 0:
@@ -1294,22 +1368,22 @@ def deploy_full(
     print(dim(f"  Profile: {profile} ({containers})"))
     print()
 
-    # Auth gate (dry-run previews without requiring a gateway API key)
-    if dry_run:
-        api_key = _get_api_key(api_key_arg) or "dry-run"
-        if api_key == "dry-run":
-            warn("No AITHER_API_KEY set — previewing dry run only (real deploy requires `adk register`)")
-    else:
-        api_key = _require_auth(api_key_arg)
-        if not api_key:
-            return 1
-
     print(f"  {yellow('WARNING: This is a large deployment.')}")
     print(f"  {yellow(f'Resource requirements: {ram}, {disk} (images)')}")
     print()
 
     if dry_run:
         print(f"  {yellow('DRY RUN -- no changes will be made')}\n")
+        api_key = _get_api_key(api_key_arg) or ""
+        if api_key:
+            info("Auth: API key/session configured")
+        else:
+            warn("Auth: not configured (advisory in --dry-run; run 'adk login' before deploying)")
+    else:
+        # Auth gate
+        api_key = _require_auth(api_key_arg)
+        if not api_key:
+            return 1
 
     total_steps = 4
 
@@ -1319,6 +1393,9 @@ def deploy_full(
     docker_ok, docker_msg = _check_docker()
     if docker_ok:
         info(docker_msg)
+    elif dry_run:
+        warn(f"{docker_msg} (advisory in --dry-run)")
+        _print_engine_hint("    ")
     else:
         err(docker_msg)
         print()
@@ -1363,9 +1440,9 @@ def deploy_full(
     profiles = [profile]
     info(f"Profile: {bold(profile)}")
 
-    env = os.environ.copy()
-    env["AITHEROS_IMAGE_TAG"] = tag
-    env["AITHEROS_REGISTRY"] = REGISTRY
+    if not dry_run:
+        os.environ["AITHEROS_IMAGE_TAG"] = tag
+        os.environ["AITHEROS_REGISTRY"] = REGISTRY
 
     # Pull images (longer timeout for many images)
     info("Pulling images (this may take several minutes on first run)...")
@@ -1491,6 +1568,9 @@ def deploy_addons(
     docker_ok, docker_msg = _check_docker()
     if docker_ok:
         info(docker_msg)
+    elif dry_run:
+        warn(f"{docker_msg} (advisory in --dry-run)")
+        _print_engine_hint("    ")
     else:
         err(docker_msg)
         print()
@@ -1540,19 +1620,24 @@ def deploy_addons(
     step(2, total_steps, "Generating compose configuration")
 
     compose_file = AITHER_DIR / "docker-compose.addons.yml"
-    try:
-        generate_addon_compose(addon_ids, compose_file, tag=tag)
-        info(f"Compose file: {dim(str(compose_file))}")
-    except ValueError as e:
-        err(str(e))
-        return 1
-
     if dry_run:
-        info("Compose contents:")
         try:
-            print(compose_file.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                preview_file = Path(tmp_dir) / "docker-compose.addons.yml"
+                generate_addon_compose(addon_ids, preview_file, tag=tag)
+                info(f"Would write compose file: {dim(str(compose_file))}")
+                info("Compose contents:")
+                print(preview_file.read_text(encoding="utf-8"))
+        except ValueError as e:
+            err(str(e))
+            return 1
+    else:
+        try:
+            generate_addon_compose(addon_ids, compose_file, tag=tag)
+            info(f"Compose file: {dim(str(compose_file))}")
+        except ValueError as e:
+            err(str(e))
+            return 1
 
     # -- Step 3: Pull and start -----------------------------------------------
     step(3, total_steps, "Pulling images and starting containers")
@@ -1625,7 +1710,7 @@ def deploy_addons(
     print()
     info(f"Manage:")
     info(f"  Logs:  {cyan(f'docker compose -f {compose_file} logs -f')}")
-    info(f"  Stop:  {cyan(f'adk deploy stop addons')}")
+    info(f"  Stop:  {cyan('adk deploy stop addons')}")
     info(f"  PS:    {cyan(f'docker compose -f {compose_file} ps')}")
     print()
     if not dry_run:
@@ -2032,13 +2117,18 @@ def deploy_sovereign(
     print(dim("  Complete self-hosted stack: workspace + agents + memory + identity"))
     print()
 
-    # Auth gate
-    api_key = _require_auth(api_key_arg)
-    if not api_key:
-        return 1
-
     if dry_run:
         print(f"  {yellow('DRY RUN -- no changes will be made')}\n")
+        api_key = _get_api_key(api_key_arg) or ""
+        if api_key:
+            info("Auth: API key/session configured")
+        else:
+            warn("Auth: not configured (advisory in --dry-run; run 'adk login' before deploying)")
+    else:
+        # Auth gate
+        api_key = _require_auth(api_key_arg)
+        if not api_key:
+            return 1
 
     total_steps = 6
 
@@ -2048,6 +2138,9 @@ def deploy_sovereign(
     docker_ok, docker_msg = _check_docker()
     if docker_ok:
         info(docker_msg)
+    elif dry_run:
+        warn(f"{docker_msg} (advisory in --dry-run)")
+        _print_engine_hint("    ")
     else:
         err(docker_msg)
         print()
@@ -2062,26 +2155,37 @@ def deploy_sovereign(
             warn("GHCR login failed -- image pulls may fail if images are private")
 
     # Entitlement check — verify API key is authorized for this tenant + app
-    ent = _check_entitlements(api_key, app_id=app_template, tenant=tenant)
-    if not ent["valid"]:
-        err(f"Authorization failed: {ent['error']}")
-        return 1
-    if ent["offline"]:
-        warn("Gateway unreachable -- deploying in offline mode")
-        warn("License will be validated at service startup")
+    if dry_run:
+        ent = {
+            "valid": True,
+            "tier": "dry-run",
+            "tenant_id": tenant or "default",
+            "error": "",
+            "entitlements": {},
+            "offline": True,
+        }
+        info("Entitlements: skipped in --dry-run")
     else:
-        info(f"License: {bold(ent['tier'])} (tenant: {ent['tenant_id']})")
+        ent = _check_entitlements(api_key, app_id=app_template, tenant=tenant)
+        if not ent["valid"]:
+            err(f"Authorization failed: {ent['error']}")
+            return 1
+        if ent["offline"]:
+            warn("Gateway unreachable -- deploying in offline mode")
+            warn("License will be validated at service startup")
+        else:
+            info(f"License: {bold(ent['tier'])} (tenant: {ent['tenant_id']})")
 
-    # Sovereign requires self_host tier or above
-    _SOVEREIGN_TIERS = {"self_host", "managed", "founding", "internal", "enterprise"}
-    current_tier = ent.get("tier", "unknown")
-    if not ent["offline"] and current_tier not in _SOVEREIGN_TIERS:
-        err(f"Sovereign deployment requires a Self-Host or Enterprise plan (current: '{current_tier}')")
-        print()
-        print(f"  Upgrade at: {cyan('https://api.aitherium.com/billing')}")
-        print(f"  Or contact: {cyan('sales@aitherium.com')} for enterprise pricing")
-        print()
-        return 1
+        # Sovereign requires self_host tier or above
+        _SOVEREIGN_TIERS = {"self_host", "managed", "founding", "internal", "enterprise"}
+        current_tier = ent.get("tier", "unknown")
+        if not ent["offline"] and current_tier not in _SOVEREIGN_TIERS:
+            err(f"Sovereign deployment requires a Self-Host or Enterprise plan (current: '{current_tier}')")
+            print()
+            print(f"  Upgrade at: {cyan('https://api.aitherium.com/billing')}")
+            print(f"  Or contact: {cyan('sales@aitherium.com')} for enterprise pricing")
+            print()
+            return 1
 
     # Resource estimate
     profiles = []
@@ -2477,12 +2581,12 @@ def deploy_connect(dry_run: bool = False, api_key_arg: Optional[str] = None) -> 
     print(dim("  The steps below stage the developer (Load unpacked) build instead."))
     print()
 
-    # Auth gate
-    if not _require_auth(api_key_arg):
-        return 1
-
     if dry_run:
         print(f"  {yellow('DRY RUN -- no changes will be made')}\n")
+        if _get_api_key(api_key_arg):
+            info("Auth: API key/session configured")
+        else:
+            warn("Auth: not configured (advisory in --dry-run; run 'adk login' before deploying)")
         step(1, 1, "Resolving the Awconnect source")
         api = os.environ.get("AITHER_AWCONNECT_RELEASES_API", aw.DEFAULT_RELEASES_API)
         rel = aw.latest_release(aw._default_fetch, api)
@@ -2496,6 +2600,10 @@ def deploy_connect(dry_run: bool = False, api_key_arg: Optional[str] = None) -> 
         info(f"Would stage: {cand.kind} {cand.version} ({cand.location})")
         info(f"Would install to: {aw.current_dir()}  (versioned copy beside it)")
         return 0
+
+    # Auth gate
+    if not _require_auth(api_key_arg):
+        return 1
 
     step(1, 1, "Staging Awconnect (adk awconnect install)")
     try:
@@ -2635,7 +2743,7 @@ def deploy_stop(component: str) -> int:
                     info(f"vLLM stack stopped (from {compose_file})")
                 return rc
         warn("No vLLM compose file found")
-        warn("Nothing to stop (was it deployed with 'aither setup' or 'adk deploy vllm'?)")
+        warn("Nothing to stop (was it deployed with 'adk setup' or 'adk deploy vllm'?)")
         return 1
 
     elif component == "all":
@@ -3122,6 +3230,9 @@ def deploy_grid(
     docker_ok, docker_msg = _check_docker()
     if docker_ok:
         info(docker_msg)
+    elif dry_run:
+        warn(f"{docker_msg} (advisory in --dry-run)")
+        _print_engine_hint("    ")
     else:
         err(docker_msg)
         print("\n  Install a container engine (podman):")
@@ -3130,16 +3241,23 @@ def deploy_grid(
 
     gpu = detect_gpu()
     if gpu.vendor != "nvidia":
-        err(f"NVIDIA GPU required for vLLM orchestrator (detected: {gpu.vendor or 'none'})")
-        print(f"\n  For non-NVIDIA setups, use: {cyan('adk setup --tier llamacpp')}")
-        return 1
+        if dry_run:
+            warn(f"NVIDIA GPU required for vLLM orchestrator (detected: {gpu.vendor or 'none'}) (advisory in --dry-run)")
+        else:
+            err(f"NVIDIA GPU required for vLLM orchestrator (detected: {gpu.vendor or 'none'})")
+            print(f"\n  For non-NVIDIA setups, use: {cyan('adk setup --tier llamacpp')}")
+            return 1
 
     vram_gb = gpu.vram_mb / 1024 if gpu.vram_mb else 0
     if vram_gb < 6:
-        err(f"Need at least 6GB VRAM for TQ4 orchestrator (detected: {vram_gb:.0f}GB)")
-        return 1
+        if dry_run:
+            warn(f"Need at least 6GB VRAM for TQ4 orchestrator (detected: {vram_gb:.0f}GB) (advisory in --dry-run)")
+        else:
+            err(f"Need at least 6GB VRAM for TQ4 orchestrator (detected: {vram_gb:.0f}GB)")
+            return 1
 
-    info(f"GPU: {gpu.name} ({vram_gb:.0f}GB VRAM)")
+    if gpu.vendor == "nvidia" and vram_gb >= 6:
+        info(f"GPU: {gpu.name} ({vram_gb:.0f}GB VRAM)")
 
     # Auto-discover llama.cpp nodes on LAN if --mac-host not set
     if not mac_host and not dry_run:
@@ -3246,9 +3364,13 @@ def deploy_grid(
             break
 
     if not compose_file:
-        err("docker-compose.grid.yml not found")
-        print(f"    Expected at: {compose_candidates[0]}")
-        return 1
+        if dry_run:
+            warn(f"docker-compose.grid.yml not found at {compose_candidates[0]} (advisory in --dry-run)")
+            compose_file = compose_candidates[0]
+        else:
+            err("docker-compose.grid.yml not found")
+            print(f"    Expected at: {compose_candidates[0]}")
+            return 1
 
     info(f"Using {compose_file}")
 
@@ -3365,8 +3487,11 @@ def deploy_grid(
     if grid_nodes:
         grid_config["grid_nodes"] = grid_nodes
 
-    cfg_path = save_saved_config(grid_config)
-    info(f"Config saved to {cfg_path}")
+    if dry_run:
+        info(f"Would save config to {AITHER_DIR / 'config.json'}")
+    else:
+        cfg_path = save_saved_config(grid_config)
+        info(f"Config saved to {cfg_path}")
 
     print()
     print(bold("  Start Chatting"))
@@ -3425,7 +3550,7 @@ def deploy_fleet_refresh(args) -> int:
 
 
 def cmd_deploy_component(args) -> int:
-    """Main entry point for `aither deploy <component>`.
+    """Main entry point for `adk deploy <component>`.
 
     Called from cli.py when the deploy-stack or component deploy command
     is invoked. This dispatches to the appropriate deploy_* function.
@@ -3451,6 +3576,7 @@ def cmd_deploy_component(args) -> int:
         print(f"    {bold('grid')}    Grid distributed (GPU + Mac + cluster)")
         print(f"    {bold('connect')}    Awconnect browser extension")
         print(f"    {bold('desktop')}    Aither desktop app (install or update)")
+        print(f"    {bold('agent')}      Deploy local agent container (--target docker) or upload (--target gateway)")
         print(f"    {bold('stop')}       Stop a running deployment")
         print()
         print(f"  Examples:")
@@ -3464,6 +3590,7 @@ def cmd_deploy_component(args) -> int:
         print(f"    {dim('adk deploy node --addons qdrant,knowledge-rag')}")
         print(f"    {dim('adk deploy addons qdrant knowledge-rag')}")
         print(f"    {dim('adk deploy full --profile chat-full')}")
+        print(f"    {dim('adk deploy agent --target docker')}")
         print(f"    {dim('adk deploy stop all')}")
         print()
         return 1
@@ -3670,3 +3797,229 @@ def cmd_deploy_component(args) -> int:
         err(f"Unknown component: {component}")
         print(f"  Run {cyan('adk deploy')} to see available components.")
         return 1
+
+
+# ===========================================================================
+# Agent Local Container Deployment (`adk deploy agent --target docker`)
+# ===========================================================================
+
+_DOCKER_ENV_PASSTHROUGH = (
+    "AITHER_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "GEMINI_API_KEY",
+    "AITHER_LLM_BACKEND",
+    "AITHER_LLM_BASE_URL",
+    "AITHER_MODEL",
+)
+
+
+def _detect_container_engine() -> Optional[str]:
+    """Return 'docker' or 'podman' if installed and daemon/runtime is healthy."""
+    for candidate in ("docker", "podman"):
+        exe = shutil.which(candidate)
+        if not exe:
+            continue
+        try:
+            res = subprocess.run(
+                [candidate, "info"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+            )
+            if res.returncode == 0:
+                return candidate
+        except Exception:
+            continue
+    return None
+
+
+def _read_agent_metadata(
+    project_dir: Path,
+    name_arg: Optional[str],
+    port_arg: Optional[int],
+) -> tuple[str, str, int]:
+    """Resolve (agent_name, slug, port) from CLI overrides or config.yaml/agent.yaml."""
+    agent_name = (name_arg or "").strip()
+    port = int(port_arg) if port_arg is not None else None
+
+    for cfg_name in ("config.yaml", "agent.yaml"):
+        cfg_path = project_dir / cfg_name
+        if not cfg_path.is_file():
+            continue
+        try:
+            import yaml
+
+            parsed = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+            if isinstance(parsed, dict):
+                if not agent_name:
+                    agent_name = str(parsed.get("identity") or parsed.get("name") or "").strip()
+                if port is None and parsed.get("port"):
+                    port = int(parsed["port"])
+        except Exception:
+            pass
+
+    if not agent_name:
+        agent_name = project_dir.name or "adk-agent"
+    if port is None:
+        env_path = project_dir / ".env"
+        if env_path.is_file():
+            try:
+                for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+                    line = raw_line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, _, v = line.partition("=")
+                    if k.strip().endswith("_PORT"):
+                        cand = int(v.strip().strip('"').strip("'"))
+                        if 1 <= cand <= 65535:
+                            port = cand
+                            break
+            except Exception:
+                pass
+    if port is None:
+        port = 8080
+
+    slug = re.sub(r"[^a-z0-9-]+", "-", agent_name.lower()).strip("-")[:48].strip("-") or "adk-agent"
+    return agent_name, slug, port
+
+
+def deploy_agent_docker(
+    directory: str | Path = ".",
+    *,
+    name: Optional[str] = None,
+    port: Optional[int] = None,
+    strategy: str = "rolling",
+    dry_run: bool = False,
+) -> int:
+    """Build and run a local ADK agent container using docker or podman.
+
+    Does NOT require ``AITHER_API_KEY``. Fails closed (returns ``1``) whenever
+    no valid project files are present, no healthy container runtime is found,
+    or container build/run fails.
+    """
+    project_dir = Path(directory or ".").resolve()
+    print(f"\n  Deploying agent locally (docker) from {project_dir}\n")
+
+    markers = (
+        project_dir / "agent.py",
+        project_dir / "agent.yaml",
+        project_dir / "Dockerfile",
+        project_dir / "docker-compose.yml",
+        project_dir / "docker-compose.yaml",
+    )
+    if not any(m.is_file() for m in markers):
+        err("No agent.py, agent.yaml, Dockerfile, or docker-compose.yml found. Run 'adk init' first.")
+        return 1
+
+    agent_name, slug, container_port = _read_agent_metadata(project_dir, name, port)
+    info(f"Agent: {agent_name} (slug={slug}, port={container_port}, strategy={strategy})")
+
+    engine = _detect_container_engine()
+    if not engine:
+        if dry_run:
+            warn("No running container runtime (docker/podman) detected (advisory in --dry-run)")
+            _print_engine_hint("  ")
+            engine = "docker"
+        else:
+            err("No running container runtime (docker or podman) found.")
+            _print_engine_hint("  ")
+            return 1
+    else:
+        info(f"Container engine: {engine}")
+
+    compose_file = next(
+        (p for p in (project_dir / "docker-compose.yml", project_dir / "docker-compose.yaml") if p.is_file()),
+        None,
+    )
+    dockerfile = project_dir / "Dockerfile"
+
+    if compose_file and not dockerfile.is_file():
+        cmd = [engine, "compose", "-f", str(compose_file), "up", "-d", "--build"]
+        if dry_run:
+            info(f"[DRY RUN] Would run: {' '.join(cmd)}")
+            return 0
+        compose_text = compose_file.read_text(encoding="utf-8", errors="replace")
+        if "aitheros_default" in compose_text:
+            net_probe = subprocess.run(
+                [engine, "network", "inspect", "aitheros_default"],
+                capture_output=True,
+                text=True,
+            )
+            if net_probe.returncode != 0:
+                subprocess.run(
+                    [engine, "network", "create", "aitheros_default"],
+                    capture_output=True,
+                    text=True,
+                )
+        info(f"Running: {' '.join(cmd)}")
+        res = subprocess.run(cmd, cwd=str(project_dir))
+        if res.returncode != 0:
+            err(f"Container compose deployment failed (exit {res.returncode})")
+            return 1
+        info(f"Agent '{agent_name}' started via {compose_file.name}")
+        return 0
+
+    dockerfile_content = (
+        "FROM python:3.12-slim\n"
+        "WORKDIR /app\n"
+        "COPY . .\n"
+        "RUN if [ -f requirements.txt ]; then pip install --no-cache-dir -r requirements.txt; fi && \\\n"
+        "    python -c \"import adk\" 2>/dev/null || pip install --no-cache-dir awdk\n"
+        f"EXPOSE {container_port}\n"
+        f"CMD [\"adk\", \"run\", \"--host\", \"0.0.0.0\", \"--port\", \"{container_port}\"]\n"
+    )
+    image_tag = f"adk-agent-{slug}:latest"
+    container_name = f"adk-agent-{slug}"
+
+    env_args: list[str] = []
+    for var in _DOCKER_ENV_PASSTHROUGH:
+        val = os.environ.get(var)
+        if val:
+            env_args.extend(["-e", f"{var}={val}"])
+
+    build_cmd = [engine, "build", "-t", image_tag, str(project_dir)]
+    run_cmd = [
+        engine,
+        "run",
+        "-d",
+        "--name",
+        container_name,
+        "-p",
+        f"{container_port}:{container_port}",
+        *env_args,
+        image_tag,
+    ]
+
+    if dry_run:
+        if dockerfile.is_file():
+            info(f"[DRY RUN] Would use existing {dockerfile}")
+        else:
+            info(f"[DRY RUN] Would generate {dockerfile}:\n{dockerfile_content}")
+        info(f"[DRY RUN] Would run: {' '.join(build_cmd)}")
+        info(f"[DRY RUN] Would run: {' '.join(run_cmd)}")
+        return 0
+
+    if not dockerfile.is_file():
+        dockerfile.write_text(dockerfile_content, encoding="utf-8")
+        info(f"Generated {dockerfile}")
+
+    info(f"Building image {image_tag}...")
+    build_res = subprocess.run(build_cmd, cwd=str(project_dir))
+    if build_res.returncode != 0:
+        err(f"Container build failed (exit {build_res.returncode})")
+        return 1
+
+    subprocess.run([engine, "rm", "-f", container_name], capture_output=True)
+    info(f"Starting container {container_name} on :{container_port}...")
+    run_res = subprocess.run(run_cmd)
+    if run_res.returncode != 0:
+        err(f"Container start failed (exit {run_res.returncode})")
+        return 1
+
+    info(f"Container: {container_name} ({image_tag})")
+    info(f"Endpoint:  http://localhost:{container_port}")
+    return 0

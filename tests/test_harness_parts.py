@@ -49,7 +49,9 @@ def test_the_name_is_read_from_the_index_not_from_this_package(tmp_path):
     assert harness_parts.harness()["name"] not in src
 
 
-def test_installed_missing_and_unknown_are_three_different_answers(tmp_path):
+def test_installed_missing_and_unknown_are_three_different_answers(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("AITHER_HOME_OVERRIDE", raising=False)
     p = _index(tmp_path, HARNESS)
     seen = []
 
@@ -59,7 +61,7 @@ def test_installed_missing_and_unknown_are_three_different_answers(tmp_path):
 
     rep = harness_parts.report(
         p, pip_probe=pip_probe,
-        command_probe=lambda c: {"version": None, "editable": False})
+        command_probe=lambda c: {"version": None, "editable": False} if c == "awb" else None)
     rows = {r["id"]: r for r in rep["parts"]}
     assert rows["awa"]["state"] == "installed" and rows["awa"]["version"] == "1.2.3"
     assert "editable" in rows["awa"]["note"]
@@ -128,3 +130,70 @@ def test_exit_code_is_1_when_a_part_is_missing(monkeypatch, capsys):
     assert "pip install awa" in capsys.readouterr().out
     assert harness_parts.main(["--json"]) == 1
     assert json.loads(capsys.readouterr().out)["counts"]["missing"] == 1
+
+
+def test_awneuron_awpatch_awskills_and_uv_tool_dist_info(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AITHER_HOME_OVERRIDE", str(tmp_path))
+    monkeypatch.delenv("AITHER_AWSKILLS_DIR", raising=False)
+
+    # Umbrella spec checks: awneuron included, awpermit uses PyPI spec.
+    by_spec = {s["id"]: s for s in harness_parts.UMBRELLA_BRICKS}
+    assert by_spec["awneuron"]["spec"] == "awneuron"
+    assert by_spec["awneuron"]["pypi_published"] is True
+    assert by_spec["awpermit"]["spec"] == "awpermit"
+
+    # uv tool dist-info detection for awneuron without spawning subprocesses.
+    di = tmp_path / ".local" / "share" / "uv" / "tools" / "awneuron" / "lib" / "python3.14" / "site-packages" / "awneuron-0.3.0.dist-info"
+    di.mkdir(parents=True)
+    (di / "METADATA").write_text("Metadata-Version: 2.1\nName: awneuron\nVersion: 0.3.0\n", encoding="utf-8")
+
+    # awskills isolated under AITHER_HOME_OVERRIDE.
+    skill_md = tmp_path / ".aither" / "skills" / "demo" / "SKILL.md"
+    skill_md.parent.mkdir(parents=True)
+    skill_md.write_text("---\nname: demo\ndescription: demo skill\n---\n", encoding="utf-8")
+
+    idx = _index(
+        tmp_path,
+        {"name": "awtest", "tagline": "t", "status": "partial", "today": "a", "planned": "b",
+         "composes": ["awneuron", "awpatch", "awskills"]},
+        bricks=[
+            {"id": "awneuron", "install": "pip install awneuron"},
+            {"id": "awpatch", "status": "unpublished",
+             "install": "not on PyPI yet (pending publish); install from source (`pip install git+https://github.com/Aitherium/awpatch.git`)"},
+            {"id": "awskills", "install": "git clone https://github.com/Aitherium/awskills"},
+        ],
+    )
+    # 1) awpatch absent -> unknown with actionable note and counts["missing"] == 0.
+    monkeypatch.setattr(harness_parts, "_pip_probe", lambda _d: None)
+    monkeypatch.setattr(harness_parts, "_command_probe", lambda _c: None)
+    rep = harness_parts.report(idx, pip_probe=harness_parts._pip_probe, command_probe=harness_parts._command_probe)
+    rows = {r["id"]: r for r in rep["parts"]}
+    assert rows["awneuron"]["state"] == "installed"
+    assert rows["awneuron"]["version"] == "0.3.0"
+    assert rows["awneuron"]["via"] == "uv-tool"
+    assert rows["awskills"]["state"] == "installed"
+    assert rows["awpatch"]["state"] == "unknown"
+    assert "not on PyPI yet" in rows["awpatch"]["note"]
+    assert rep["counts"] == {"installed": 2, "missing": 0, "unknown": 1}
+
+    with monkeypatch.context() as m:
+        m.setattr(harness_parts, "report", lambda: rep)
+        assert harness_parts.main([]) == 0
+
+    # 2) awpatch present via microsec CLI -> installed.
+    rep2 = harness_parts.report(
+        idx,
+        pip_probe=lambda _d: None,
+        command_probe=lambda c: {"version": "0.1.0", "editable": False, "path": "/bin/awzeal-microsec"} if c == "awzeal-microsec" else None,
+    )
+    rows2 = {r["id"]: r for r in rep2["parts"]}
+    assert rows2["awpatch"]["state"] == "installed"
+    assert rows2["awpatch"]["version"] == "0.1.0"
+
+    # 3) awneuron missing when uv tool absent.
+    (di / "METADATA").unlink()
+    rep3 = harness_parts.report(idx, pip_probe=lambda _d: None, command_probe=lambda _c: None)
+    rows3 = {r["id"]: r for r in rep3["parts"]}
+    assert rows3["awneuron"]["state"] == "missing"
+    assert rows3["awneuron"]["install"] == "pip install awneuron"

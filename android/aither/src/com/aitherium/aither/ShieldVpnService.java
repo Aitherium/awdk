@@ -79,10 +79,12 @@ public class ShieldVpnService extends VpnService implements Runnable {
 
     // ---- when to run --------------------------------------------------------
 
-    /** Should the filter be up? The household says a mode other than off for this phone. */
+    /** Should the filter be up? The household (cloud or local sovereign) says a mode other than off. */
     static boolean wanted(Context c) {
-        String mode = new Config(c).shieldMode();
-        return !mode.isEmpty() && !"off".equals(mode) && !new Config(c).familyDevice().isEmpty();
+        Config cfg = new Config(c);
+        String mode = cfg.shieldMode();
+        boolean enrolled = !cfg.familyDevice().isEmpty() || cfg.sovereignJoined();
+        return !mode.isEmpty() && !"off".equals(mode) && enrolled;
     }
 
     static boolean isRunning() {
@@ -269,13 +271,17 @@ public class ShieldVpnService extends VpnService implements Runnable {
         }
     }
 
-    /** The household resolver's answer, from a 60-second cache when it has one. */
+    /** The household resolver's answer (local sovereign DoH first, else cloud), from a 60-second cache. */
     private byte[] resolve(byte[] query) {
         String key = ShieldPackets.key(query);
         long now = System.currentTimeMillis();
         synchronized (cache) {
             Object[] hit = cache.get(key);
             if (hit != null && (long) hit[1] > now) return ShieldPackets.withId((byte[]) hit[0], query);
+        }
+        Config cfg = new Config(this);
+        if (cfg.sovereignJoined()) {
+            return resolveSovereign(cfg, key, now, query);
         }
         String token = token(this);
         if (token.isEmpty()) return ShieldPackets.servfail(query);
@@ -300,9 +306,63 @@ public class ShieldVpnService extends VpnService implements Runnable {
         }
     }
 
-    /** Every few minutes: the household's policy (ETag'd); stop when it says off. */
+    /** Zero-account local sovereign Family Shield DoH: POST http://<host>:8350/family/me/dns-query. */
+    private byte[] resolveSovereign(Config cfg, String cacheKey, long now, byte[] query) {
+        String base = FamilyJoin.normalizeLocalUrl(cfg.sovereignMeshUrl());
+        String tok = cfg.sovereignDeviceToken();
+        if (base.isEmpty() || tok.isEmpty()) return ShieldPackets.servfail(query);
+        try {
+            java.net.URI u = new java.net.URI(base);
+            byte[] ans;
+            int code;
+            if ("http".equals(u.getScheme())) {
+                int port = u.getPort() > 0 ? u.getPort() : FamilyJoin.DEFAULT_PORT;
+                FamilyJoin.RawHttpReply r = FamilyJoin.httpExchangeDirect(
+                        "POST", u.getHost(), port, "/family/me/dns-query",
+                        "application/dns-message", "application/dns-message",
+                        tok, tok, query, 3000, 5000);
+                code = r.status;
+                ans = r.body;
+            } else {
+                HttpURLConnection c = (HttpURLConnection) new URL(base + "/family/me/dns-query").openConnection();
+                c.setConnectTimeout(3000);
+                c.setReadTimeout(5000);
+                c.setUseCaches(false);
+                c.setRequestMethod("POST");
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "application/dns-message");
+                c.setRequestProperty("Accept", "application/dns-message");
+                c.setRequestProperty("Authorization", "Bearer " + tok);
+                c.setRequestProperty("X-Aither-Device-Token", tok);
+                try {
+                    try (java.io.OutputStream o = c.getOutputStream()) { o.write(query); }
+                    code = c.getResponseCode();
+                    ans = code == 200 ? read(c.getInputStream(), 8192) : new byte[0];
+                } finally {
+                    c.disconnect();
+                }
+            }
+            if (code != 200 || ans.length < 12) {
+                last = "local shield answered " + code;
+                return ShieldPackets.servfail(query);
+            }
+            synchronized (cache) {
+                cache.put(cacheKey, new Object[] {ans, now + CACHE_MS});
+            }
+            return ShieldPackets.withId(ans, query);
+        } catch (Exception e) {
+            last = "local shield unreachable: " + e.getClass().getSimpleName();
+            return ShieldPackets.servfail(query);
+        }
+    }
+
+    /** Every few minutes: the household's policy (sovereign local or cloud ETag'd); stop when off. */
     private void refreshPolicy() {
         Config cfg = new Config(this);
+        if (cfg.sovereignJoined()) {
+            refreshSovereignPolicy(cfg);
+            return;
+        }
         String token = token(this);
         if (token.isEmpty()) return;
         try {
@@ -328,6 +388,67 @@ public class ShieldVpnService extends VpnService implements Runnable {
             sync(this);
         } catch (Exception e) {
             last = "policy check failed: " + e.getClass().getSimpleName();
+        }
+    }
+
+    /** Zero-account local sovereign policy check: GET http://<host>:8350/family/me/shield. */
+    private void refreshSovereignPolicy(Config cfg) {
+        String base = FamilyJoin.normalizeLocalUrl(cfg.sovereignMeshUrl());
+        String tok = cfg.sovereignDeviceToken();
+        if (base.isEmpty() || tok.isEmpty()) return;
+        try {
+            java.net.URI u = new java.net.URI(base);
+            int code;
+            String body;
+            if ("http".equals(u.getScheme())) {
+                int port = u.getPort() > 0 ? u.getPort() : FamilyJoin.DEFAULT_PORT;
+                FamilyJoin.RawHttpReply r = FamilyJoin.httpExchangeDirect(
+                        "GET", u.getHost(), port, "/family/me/shield",
+                        "", "application/json", tok, tok, null, 3000, 5000);
+                code = r.status;
+                body = r.text();
+            } else {
+                HttpURLConnection c = (HttpURLConnection) new URL(base + "/family/me/shield").openConnection();
+                c.setConnectTimeout(3000);
+                c.setReadTimeout(5000);
+                c.setUseCaches(false);
+                c.setRequestProperty("Accept", "application/json");
+                c.setRequestProperty("Authorization", "Bearer " + tok);
+                c.setRequestProperty("X-Aither-Device-Token", tok);
+                try {
+                    code = c.getResponseCode();
+                    body = code == 200
+                            ? new String(read(c.getInputStream(), 65536), java.nio.charset.StandardCharsets.UTF_8)
+                            : "";
+                } finally {
+                    c.disconnect();
+                }
+            }
+            if (code == 304) return;
+            if (code == 410) {
+                cfg.set("shield_mode", "off");
+                sync(this);
+                return;
+            }
+            if (code != 200 || body.isEmpty()) return;
+            JSONObject j = new JSONObject(body);
+            JSONObject pol = j.optJSONObject("policy");
+            if (pol == null) {
+                JSONObject env = j.optJSONObject("signed_envelope");
+                if (env != null && env.optJSONObject("payload") != null) {
+                    pol = env.optJSONObject("payload").optJSONObject("policy");
+                }
+            }
+            String mode = pol != null ? pol.optString("mode", "off") : j.optString("mode", "off");
+            cfg.set("shield_mode", mode);
+            String etag = j.optString("etag", "");
+            if (!etag.isEmpty()) cfg.set("shield_etag", etag);
+            synchronized (cache) {
+                cache.clear();
+            }
+            sync(this);
+        } catch (Exception e) {
+            last = "local policy check failed: " + e.getClass().getSimpleName();
         }
     }
 

@@ -25,9 +25,11 @@ egress does not flake.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from typing import Sequence
+
 import httpx
 import pytest
-import respx
 from adk.auth import (
     DEFAULT_PORTAL_URL,
     AuthError,
@@ -45,16 +47,88 @@ _CHALLENGE = {
 }
 
 
-@respx.mock
-async def test_begin_posts_json_to_auth_device_code():
+@dataclass
+class _MockRoute:
+    responses: list[httpx.Response]
+    calls: list[httpx.Request] = field(default_factory=list)
+
+    @property
+    def called(self) -> bool:
+        return bool(self.calls)
+
+
+class _DeviceHttpMock:
+    """Zero-extra-dependency httpx.MockTransport router for device-flow tests.
+
+    Avoids requiring optional ``respx`` just to collect and run wire-contract tests
+    while still driving real ``httpx.AsyncClient`` requests/headers/JSON encoding.
+    """
+
+    def __init__(self) -> None:
+        self._routes: dict[tuple[str, str], _MockRoute] = {}
+
+    def post(
+        self,
+        url: str,
+        *,
+        return_value: httpx.Response | None = None,
+        side_effect: Sequence[httpx.Response] | None = None,
+    ) -> _MockRoute:
+        if side_effect is not None:
+            resps = list(side_effect)
+        elif return_value is not None:
+            resps = [return_value]
+        else:
+            raise ValueError("specify return_value or side_effect")
+        route = _MockRoute(responses=resps)
+        self._routes[("POST", url)] = route
+        return route
+
+    def get(
+        self,
+        url: str,
+        *,
+        return_value: httpx.Response,
+    ) -> _MockRoute:
+        route = _MockRoute(responses=[return_value])
+        self._routes[("GET", url)] = route
+        return route
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        key = (request.method.upper(), str(request.url))
+        route = self._routes.get(key)
+        if route is None:
+            return httpx.Response(404, json={"detail": f"unmocked route: {key[0]} {key[1]}"})
+        route.calls.append(request)
+        if len(route.responses) > 1:
+            return route.responses.pop(0)
+        return route.responses[0]
+
+
+@pytest.fixture
+def http_mock(monkeypatch: pytest.MonkeyPatch) -> _DeviceHttpMock:
+    router = _DeviceHttpMock()
+    transport = httpx.MockTransport(router.handler)
+    real_async_client = httpx.AsyncClient
+
+    def _patched_async_client(*args, **kwargs):
+        kwargs.setdefault("transport", transport)
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _patched_async_client)
+    return router
+
+
+async def test_begin_posts_json_to_auth_device_code(http_mock: _DeviceHttpMock):
     """Path AND encoding. `/oauth/device/code` 404s; a form body 422s."""
-    route = respx.post(f"{BASE}/auth/device/code").mock(
-        return_value=httpx.Response(200, json=_CHALLENGE)
+    route = http_mock.post(
+        f"{BASE}/auth/device/code",
+        return_value=httpx.Response(200, json=_CHALLENGE),
     )
     ch = await begin_device_login(identity_url=BASE)
 
     assert route.called, "wrong path — the real endpoint is /auth/device/code"
-    req = route.calls[0].request
+    req = route.calls[0]
     assert req.headers.get("content-type", "").startswith("application/json"), (
         "form-encoded body -> 422 model_attributes_type from the FastAPI endpoint"
     )
@@ -62,51 +136,54 @@ async def test_begin_posts_json_to_auth_device_code():
     assert ch.verification_uri_complete.endswith("code=ABCD-1234")
 
 
-@respx.mock
-async def test_pending_poll_is_http_200_with_a_status_field():
+async def test_pending_poll_is_http_200_with_a_status_field(http_mock: _DeviceHttpMock):
     """The bug that made every login fail on its FIRST poll."""
-    respx.post(f"{BASE}/auth/device/code").mock(
-        return_value=httpx.Response(200, json=_CHALLENGE)
+    http_mock.post(
+        f"{BASE}/auth/device/code",
+        return_value=httpx.Response(200, json=_CHALLENGE),
     )
-    respx.post(f"{BASE}/auth/device/token").mock(
+    http_mock.post(
+        f"{BASE}/auth/device/token",
         side_effect=[
             # AitherIdentity's pending shape: 200, no `error` key at all.
             httpx.Response(200, json={"status": "authorization_pending", "interval": 1}),
             httpx.Response(200, json={"status": "authorization_pending", "interval": 1}),
             httpx.Response(200, json={"access_token": "tok", "token_type": "bearer",
                                       "expires_in": 3600}),
-        ]
+        ],
     )
     ch = await begin_device_login(identity_url=BASE)
     creds = await finish_device_login(ch, identity_url=BASE, store=_MemStore())
     assert creds.access_token == "tok"
 
 
-@respx.mock
-async def test_rfc8628_pending_shape_still_works():
+async def test_rfc8628_pending_shape_still_works(http_mock: _DeviceHttpMock):
     """Accepting AitherIdentity's shape must not drop the standard one."""
-    respx.post(f"{BASE}/auth/device/code").mock(
-        return_value=httpx.Response(200, json=_CHALLENGE)
+    http_mock.post(
+        f"{BASE}/auth/device/code",
+        return_value=httpx.Response(200, json=_CHALLENGE),
     )
-    respx.post(f"{BASE}/auth/device/token").mock(
+    http_mock.post(
+        f"{BASE}/auth/device/token",
         side_effect=[
             httpx.Response(400, json={"error": "authorization_pending"}),
             httpx.Response(200, json={"access_token": "tok2", "token_type": "bearer"}),
-        ]
+        ],
     )
     ch = await begin_device_login(identity_url=BASE)
     creds = await finish_device_login(ch, identity_url=BASE, store=_MemStore())
     assert creds.access_token == "tok2"
 
 
-@respx.mock
-async def test_a_real_failure_names_the_endpoint_and_the_reason():
+async def test_a_real_failure_names_the_endpoint_and_the_reason(http_mock: _DeviceHttpMock):
     """"device login failed: 400" named neither, which is what made this slow."""
-    respx.post(f"{BASE}/auth/device/code").mock(
-        return_value=httpx.Response(200, json=_CHALLENGE)
+    http_mock.post(
+        f"{BASE}/auth/device/code",
+        return_value=httpx.Response(200, json=_CHALLENGE),
     )
-    respx.post(f"{BASE}/auth/device/token").mock(
-        return_value=httpx.Response(400, json={"detail": "device code expired"})
+    http_mock.post(
+        f"{BASE}/auth/device/token",
+        return_value=httpx.Response(400, json={"detail": "device code expired"}),
     )
     ch = await begin_device_login(identity_url=BASE)
     with pytest.raises(AuthError) as exc:

@@ -21,11 +21,7 @@ for p in (str(AWDK_ROOT), str(AITHEROS_ROOT)):
 
 from adk.decisions import card_recipes  # noqa: E402
 from adk.decisions.store import DecisionStore  # noqa: E402
-from adk.harnesses import awdesk_sync_ops, daemon  # noqa: E402
-try:
-    from adk.harnesses import fleet_ops  # noqa: E402
-except ImportError:
-    fleet_ops = None  # type: ignore[assignment]
+from adk.harnesses import awdesk_sync_ops, daemon, fleet_ops  # noqa: E402
 
 
 def _seed_minimal_ui(ui_root: Path) -> None:
@@ -137,7 +133,6 @@ def test_r3_ring_promote_tamper_expiry_freetext_and_no_token_persisted(
         store.answer(open_card.id, "approve", via="terminal", note="looks fine maybe", deliver=False)
 
 
-@pytest.mark.skipif(fleet_ops is None, reason="adk.harnesses.fleet_ops is not shipped in standalone awdk")
 def test_r3_promote_apply_bypass_attempts_fail_closed_403_and_entitlement_gated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -301,7 +296,6 @@ def test_r4_awdesk_sync_refuses_target_symlink_traversal_outside_target_dir(tmp_
     assert res["http_status"] == 503
 
 
-@pytest.mark.skipif(fleet_ops is None, reason="adk.harnesses.fleet_ops is not shipped in standalone awdk")
 def test_r4_rebuild_baked_does_not_leak_lock_when_async_early_return_with_running_job(
     tmp_path: Path,
 ) -> None:
@@ -349,7 +343,6 @@ def test_r4_rebuild_baked_does_not_leak_lock_when_async_early_return_with_runnin
         fleet_ops._LAST_ASYNC_REBUILD_ERROR = saved_err
 
 
-@pytest.mark.skipif(fleet_ops is None, reason="adk.harnesses.fleet_ops is not shipped in standalone awdk")
 def test_r4_rebuild_baked_concurrent_lock_and_drift_notify_state_change(tmp_path: Path) -> None:
     ui = tmp_path / "ui"
     _seed_minimal_ui(ui)

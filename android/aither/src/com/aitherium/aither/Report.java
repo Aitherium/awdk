@@ -39,7 +39,8 @@ final class Report {
         if (f.length() > MAX) f = f.substring(0, MAX) + "…";
         return "Reported content:\n" + f
                 + "\n\nWhere: " + (where == null ? "" : where)
-                + "\nApp: Aither for Android " + Config.VERSION + (Flavor.STORE ? " (Google Play)" : "")
+                + "\nApp: Aither for Android " + Config.VERSION
+                + (Flavor.STORE ? " (Google Play)" : Flavor.FAMILY_SHIELD ? " (Family Shield)" : "")
                 + (note == null || note.trim().isEmpty() ? "" : "\n\nWhat is wrong:\n" + note.trim());
     }
 

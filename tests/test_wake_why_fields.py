@@ -71,7 +71,7 @@ def test_an_older_store_without_why_reads_as_none(tmp_path):
 
 def test_wake_failed_offers_fix_with_a_real_consumer():
     recipe = card_recipes.get_recipe("wake-failed")
-    assert [o["key"] for o in recipe["options"]] == ["fix", "run_now", "keep", "disable"]
+    assert [o["key"] for o in recipe["options"]] == ["disable", "keep", "run_now", "fix"]
     assert recipe["steerback"]["fix"] == ("awrise", "investigate", "--name", "{job}", "--dispatch")
     assert card_recipes.spawns_on("wake-failed", "fix")
     assert recipe["default_key"] == "keep" and recipe["steerback"]["keep"] is None

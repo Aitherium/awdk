@@ -53,6 +53,26 @@ logger = logging.getLogger("adk.llm.google_ai_plan.auth")
 GOOGLE_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
+ENV_OAUTH_BASE_URL = "AITHER_GOOGLE_OAUTH_BASE_URL"
+
+
+def _oauth_base_url() -> str:
+    return os.environ.get(ENV_OAUTH_BASE_URL, "").strip().rstrip("/")
+
+
+def _authorize_url() -> str:
+    base = _oauth_base_url()
+    return f"{base}/o/oauth2/v2/auth" if base else GOOGLE_AUTHORIZE_URL
+
+
+def _token_url() -> str:
+    base = _oauth_base_url()
+    return f"{base}/token" if base else GOOGLE_TOKEN_URL
+
+
+def _revoke_url() -> str:
+    base = _oauth_base_url()
+    return f"{base}/revoke" if base else GOOGLE_REVOKE_URL
 
 GOOGLE_AI_PLAN_REQUIRED_SCOPE = (
     "https://www.googleapis.com/auth/generative-language.peruserquota"
@@ -217,7 +237,7 @@ def create_dpop_proof(
     *,
     jti: str,
     htm: str = "POST",
-    htu: str = GOOGLE_TOKEN_URL,
+    htu: str | None = None,
     iat: int | None = None,
     nonce: str | None = None,
 ) -> str:
@@ -230,7 +250,7 @@ def create_dpop_proof(
     payload: dict[str, Any] = {
         "jti": jti,
         "htm": htm,
-        "htu": htu,
+        "htu": _token_url() if htu is None else htu,
         "iat": int(time.time()) if iat is None else int(iat),
     }
     if nonce:
@@ -277,7 +297,7 @@ def build_authorize_url(
         "state": state,
         "nonce": nonce,
     }
-    return f"{GOOGLE_AUTHORIZE_URL}?{urllib.parse.urlencode(params)}"
+    return f"{_authorize_url()}?{urllib.parse.urlencode(params)}"
 
 
 def validate_granted_scope(scope_str: str) -> None:
@@ -957,11 +977,12 @@ async def exchange_authorization_code(
 ) -> GoogleAIPlanCredential:
     """Exchange an authorization code for DPoP-bound Google AI Plan tokens."""
     jwk = validate_dpop_jwk(dpop_jwk) if dpop_jwk is not None else generate_dpop_jwk()
+    token_url = _token_url()
     proof = create_dpop_proof(
         jwk,
         jti=code_exchange_jti(code),
         htm="POST",
-        htu=GOOGLE_TOKEN_URL,
+        htu=token_url,
         nonce=None,
     )
     form = {
@@ -979,7 +1000,7 @@ async def exchange_authorization_code(
     }
 
     async with httpx.AsyncClient(timeout=timeout_s, transport=transport) as client:
-        resp = await client.post(GOOGLE_TOKEN_URL, data=form, headers=headers)
+        resp = await client.post(token_url, data=form, headers=headers)
 
     if resp.status_code != 200:
         err_code, err_desc = _parse_token_error(resp)
@@ -1047,13 +1068,14 @@ async def refresh_credential(
         "client_secret": client_secret,
     }
 
+    token_url = _token_url()
     async with httpx.AsyncClient(timeout=timeout_s, transport=transport) as client:
         for attempt in range(3):  # initial attempt + up to 2 retries
             proof = create_dpop_proof(
                 cred.dpop_jwk,
                 jti=refresh_jti(),
                 htm="POST",
-                htu=GOOGLE_TOKEN_URL,
+                htu=token_url,
                 iat=iat_override,
                 nonce=nonce,
             )
@@ -1062,7 +1084,7 @@ async def refresh_credential(
                 "Accept": "application/json",
                 "DPoP": proof,
             }
-            resp = await client.post(GOOGLE_TOKEN_URL, data=form, headers=headers)
+            resp = await client.post(token_url, data=form, headers=headers)
 
             if resp.status_code == 200:
                 payload = resp.json()
@@ -1183,7 +1205,7 @@ async def revoke_token(
     try:
         async with httpx.AsyncClient(timeout=timeout_s, transport=transport) as client:
             resp = await client.post(
-                GOOGLE_REVOKE_URL,
+                _revoke_url(),
                 data={"token": token},
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
             )

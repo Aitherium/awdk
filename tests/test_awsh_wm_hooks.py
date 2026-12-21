@@ -217,18 +217,12 @@ def test_clean_lazy_imports_no_heavy_deps():
         "assert not heavy, f'heavy modules imported at module load: {heavy}'\n"
         "print('CLEAN_IMPORT_OK')\n"
     )
-    clean_env = {
-        k: v
-        for k, v in os.environ.items()
-        if k not in ("AITHER_AIR_GAP", "AITHER_AIR_GAP_CONFIG")
-    }
     proc = subprocess.run(
         [sys.executable, "-c", probe],
         capture_output=True,
         text=True,
         check=True,
         timeout=15,
-        env=clean_env,
     )
     assert "CLEAN_IMPORT_OK" in proc.stdout
 

@@ -174,14 +174,14 @@ def detect_grokbot_environment(
         or "xfce" in e.get("XDG_CURRENT_DESKTOP", "").lower()
     )
 
-    # Resolve active awsh/hermes config.yaml path
+    # Resolve active awsh config.yaml path (prefer AITHER_TUI_HOME / ~/.aither/tui, silent legacy fallback)
     config_candidates = []
+    if e.get("AITHER_TUI_HOME"):
+        config_candidates.append(Path(e["AITHER_TUI_HOME"]).expanduser() / "config.yaml")
+    config_candidates.append(h / ".aither" / "tui" / "config.yaml")
     if e.get("HERMES_HOME"):
-        config_candidates.append(Path(e["HERMES_HOME"]) / "config.yaml")
-    config_candidates.extend([
-        h / ".aither" / "tui" / "config.yaml",
-        h / ".hermes" / "config.yaml",
-    ])
+        config_candidates.append(Path(e["HERMES_HOME"]).expanduser() / "config.yaml")
+    config_candidates.append(h / ".hermes" / "config.yaml")
     config_path = next((p for p in config_candidates if p.exists()), config_candidates[0])
 
     default_workspace = (
@@ -341,7 +341,7 @@ def configure_awsh_profile(
     bearer_token: str = "",
     dry_run: bool = False,
 ) -> Tuple[str, Dict[str, Any]]:
-    """Configure awsh/hermes config.yaml for GrokBot: local tools ON, safe provider, MCP wired."""
+    """Configure awsh config.yaml for GrokBot: local tools ON, safe provider, MCP wired."""
     cfg = _load_yaml_safe(config_path)
     backup_path = ""
 
@@ -600,7 +600,8 @@ def integrate_grokbot(
 
 def cmd_integrate_grokbot(args: Any) -> int:
     """CLI handler for ``adk integrate grokbot``."""
-    cfg_path = Path(args.hermes_dir) / "config.yaml" if getattr(args, "hermes_dir", None) else None
+    tui_dir = getattr(args, "tui_dir", None) or getattr(args, "hermes_dir", None)
+    cfg_path = Path(tui_dir) / "config.yaml" if tui_dir else None
     ws_dir = Path(args.workspace) if getattr(args, "workspace", None) else None
     res = integrate_grokbot(
         config_path=cfg_path,

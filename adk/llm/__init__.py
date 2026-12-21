@@ -120,7 +120,7 @@ _EFFORT_MODELS = {
         "large": "",
     },
     "dual": {
-        "small": "bonsai-selfhost",         # local llama-server (install-bonsai.sh)
+        "small": "aitherbits-4b-v3-omni",    # local awzeal / llama-server
         "medium": "aither-orchestrator",     # remote desktop
         "large": "aither-reasoning",         # remote desktop
     },
@@ -131,9 +131,9 @@ _EFFORT_MODELS = {
         "max": "gemini-4-carbon",
     },
     "local-bridge": {
-        "small": "bonsai-4b",
-        "medium": "bonsai2-27b",
-        "large": "bonsai2-27b",
+        "small": "aitherbits-4b-v3-omni",
+        "medium": "aithercore-14b-mixed",
+        "large": "aitherzeal-35b-v2",
     },
 }
 
@@ -327,7 +327,7 @@ class LLMRouter:
         "bonsai-local": "bonsai-27b",
         "bonsai": "bonsai-selfhost",  # the --alias install-bonsai.sh gives llama-server
         "freellmapi": "auto",  # FreeLLMAPI's own router picks among the user's free tiers
-        "local-bridge": "bonsai2-27b",
+        "local-bridge": "aitherzeal-35b-v2",
         "llamacpp": "default",  # llama-server answers for the one GGUF it serves
         "vllm": "default",  # self-hosted vLLM/awzeal/llama-server serves its loaded model, never gpt-4o-mini
         "lmstudio": "default",  # local LM Studio serves its active model
@@ -403,7 +403,7 @@ class LLMRouter:
             return OpenAIProvider(
                 base_url=bridge_url,
                 api_key=api_key or "local-aither",
-                default_model=self._model or "bonsai2-27b",
+                default_model=self._model or "aitherzeal-35b-v2",
                 ctk_by_model=_DEFAULT_CTK_BY_MODEL,
             )
         elif name == "picolm":
@@ -910,41 +910,29 @@ class LLMRouter:
         """Try cloud API keys from Config (populated by provider_keys.json).
 
         Returns the first available cloud provider, preferring the order:
-        Anthropic → OpenAI → Gemini → OpenRouter → Moonshot. DeepSeek cloud is
-        never auto-picked; it is reachable only as an explicit backend.
+        Anthropic → OpenAI → Moonshot. DeepSeek cloud is never auto-picked; it is
+        reachable only as an explicit backend.
         """
         import os
         if self._config:
-            if getattr(self._config, "anthropic_api_key", ""):
+            if self._config.anthropic_api_key:
                 self._provider_name = "anthropic"
                 return self._create_provider("anthropic", api_key=self._config.anthropic_api_key)
-            if getattr(self._config, "openai_api_key", ""):
+            if self._config.openai_api_key:
                 self._provider_name = "openai"
                 return self._create_provider(
-                    "openai", base_url=getattr(self._config, "openai_base_url", None),
+                    "openai", base_url=self._config.openai_base_url,
                     api_key=self._config.openai_api_key,
                 )
-            if getattr(self._config, "gemini_api_key", ""):
-                self._provider_name = "gemini"
-                return self._create_provider("gemini", api_key=self._config.gemini_api_key)
-            if getattr(self._config, "openrouter_api_key", ""):
-                self._provider_name = "openrouter"
-                return self._create_provider("openrouter", api_key=self._config.openrouter_api_key)
             # DeepSeek cloud is never auto-picked (owner 2026-11-12: the account
             # answers 402); name it with --backend deepseek to use it.
-            if getattr(self._config, "moonshot_api_key", ""):
+            if self._config.moonshot_api_key:
                 self._provider_name = "moonshot"
                 return self._create_provider("moonshot", api_key=self._config.moonshot_api_key)
 
         # Fallback: env vars
-        for name, env in [
-            ("anthropic", "ANTHROPIC_API_KEY"),
-            ("openai", "OPENAI_API_KEY"),
-            ("gemini", "GEMINI_API_KEY"),
-            ("gemini", "GOOGLE_API_KEY"),
-            ("openrouter", "OPENROUTER_API_KEY"),
-            ("moonshot", "MOONSHOT_API_KEY"),
-        ]:
+        for name, env in [("anthropic", "ANTHROPIC_API_KEY"), ("openai", "OPENAI_API_KEY"),
+                          ("moonshot", "MOONSHOT_API_KEY")]:
             key = os.getenv(env, "")
             if key:
                 self._provider_name = name
@@ -989,8 +977,6 @@ class LLMRouter:
                 "gemini": getattr(self._config, "gemini_api_key", ""),
             }
             api_key = key_for.get(explicit, "") or os.getenv(f"{explicit.upper()}_API_KEY", "")
-            if explicit == "gemini" and not api_key:
-                api_key = os.getenv("GOOGLE_API_KEY", "")
             if explicit == "freellmapi":
                 from ..freellmapi import resolve_api_key as _fl_key
                 api_key = api_key or _fl_key()
@@ -1021,7 +1007,6 @@ class LLMRouter:
                 "lmstudio": _generic_base,
                 "bonsai-local": _generic_base,
                 "bonsai": _generic_base,
-                "local-bridge": _generic_base,
                 "freellmapi": _generic_base or _freellmapi_base_url(),
             }
             explicit_base_url = base_url_for.get(explicit, "") or None

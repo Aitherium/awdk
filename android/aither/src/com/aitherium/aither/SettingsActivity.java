@@ -68,18 +68,19 @@ public class SettingsActivity extends Activity {
         if (!lite) {
             pFleet.addView(Ui.section(this, "Fleet command & nodes"));
             LinearLayout meshCard = Ui.card(this);
-            row(meshCard, Ui.action(this, "Native Radial & Voice OS (HomeOS / AitherOS / UprizeOS)", v ->
+            row(meshCard, Ui.action(this, "Native Radial & Voice OS (AitherOS / UprizeOS)", v ->
                     startActivity(new Intent(this, UprizeActivity.class))),
-                    "Shared native radial quick menu & voice OS matched to your license evolution ("
-                            + cfg.licenseProfile().summary() + ").");
+                    "Shared native radial quick menu, 1-tap Voice, ShadowBroker, BeadSpace & ZeroAuthy with AitherOS / UprizeOS / GargBot skins.");
             row(meshCard, Ui.action(this, "AitherMesh nodes & voice", v ->
                     startActivity(new Intent(this, MeshActivity.class))),
-                    "Route voice/inference across online mesh nodes and switch hardware-adaptive postures.");
+                    "Route voice/inference to DGX Spark, 5090 PC or OptiPlex and switch postures.");
             meshStatus = dim();
             meshCard.addView(meshStatus);
-            row(meshCard, Ui.action(this, "PC Link (awdesk & Desktop Fairies)", v ->
-                    startActivity(new Intent(this, DeskPairActivity.class))),
-                    "Pair with awdesk over Wi-Fi, Mesh, or Tunnel — mirror phone & sync Fairies.");
+            if (Flavor.allowsPcLink()) {
+                row(meshCard, Ui.action(this, "PC Link (awdesk & Desktop Fairies)", v ->
+                        startActivity(new Intent(this, DeskPairActivity.class))),
+                        "Pair with awdesk over Wi-Fi, Mesh, or Tunnel — mirror phone & sync Fairies.");
+            }
             pFleet.addView(meshCard);
 
             pFleet.addView(Ui.section(this, "Pair & enroll devices"));
@@ -135,7 +136,7 @@ public class SettingsActivity extends Activity {
         if (!lite) {
             pFairies.addView(Ui.section(this, "Fairy presence & sync"));
             LinearLayout fCard = Ui.card(this);
-            if (!Flavor.STORE) { // the Play build drops SYSTEM_ALERT_WINDOW (build.py STORE_DROPS)
+            if (Flavor.allowsOverlay()) { // Play and --family-shield drop SYSTEM_ALERT_WINDOW / FairyOverlayService
                 Switch fairy = Ui.style(new Switch(this));
                 fairy.setText("Floating fairy over other apps");
                 fairy.setChecked(getSharedPreferences("fairy", MODE_PRIVATE).getBoolean("on", false)
@@ -145,9 +146,11 @@ public class SettingsActivity extends Activity {
             }
             row(fCard, Ui.action(this, "Make Aither this phone's assistant", v -> askAssistantRole()),
                     "Hold the home button or swipe corner to summon Aither anywhere.");
-            row(fCard, Ui.action(this, "Open PC Link & Desktop Fairies", v ->
-                    startActivity(new Intent(this, DeskPairActivity.class))),
-                    "Sync fairy state, notifications, and handoffs with your desktop.");
+            if (Flavor.allowsPcLink()) {
+                row(fCard, Ui.action(this, "Open PC Link & Desktop Fairies", v ->
+                        startActivity(new Intent(this, DeskPairActivity.class))),
+                        "Sync fairy state, notifications, and handoffs with your desktop.");
+            }
             pFairies.addView(fCard);
 
             if (!"child".equals(cfg.profileKind())) {
@@ -198,25 +201,6 @@ public class SettingsActivity extends Activity {
             row(acct, Ui.action(this, "My account", v -> startActivity(new Intent(Intent.ACTION_VIEW,
                     Uri.parse(AppTabs.ORIGIN + AppTabs.ACCOUNT_PATH)).setClass(this, MainActivity.class))),
                     "Profile, passkeys, and security in Aither.");
-            OsEvolution.Profile lic = cfg.licenseProfile();
-            TextView osBtn = Ui.action(this, osStageButtonLabel(lic), null);
-            osBtn.setOnClickListener(v -> {
-                OsEvolution.Profile curLic = cfg.licenseProfile();
-                String next = OsEvolution.nextAllowedStage(cfg.osStage(), curLic);
-                if (next.equals(cfg.osStage())) {
-                    android.widget.Toast.makeText(this,
-                            OsEvolution.metaFor(next).displayName + " active (" + curLic.tierLabel()
-                                    + " license — upgrade tier to unlock additional OS evolutions)",
-                            android.widget.Toast.LENGTH_LONG).show();
-                } else {
-                    cfg.setOsStage(next);
-                    osBtn.setText(osStageButtonLabel(curLic));
-                    android.widget.Toast.makeText(this,
-                            "OS evolution switched to " + OsEvolution.metaFor(next).displayName,
-                            android.widget.Toast.LENGTH_SHORT).show();
-                }
-            });
-            row(acct, osBtn, "License: " + lic.summary() + ". Tap to switch among your licensed OS evolutions.");
         }
         row(acct, Ui.action(this, "Allow running with the screen off", v -> askBattery()),
                 "Prevents Android doze from pausing fleet check-ins and instant alerts.");
@@ -255,7 +239,7 @@ public class SettingsActivity extends Activity {
 
         sysTarget.addView(Ui.section(this, "Updates"));
         LinearLayout upd = Ui.card(this);
-        if (!Flavor.STORE) {
+        if (Flavor.allowsSelfUpdate()) {
             TextView updState = dim();
             updState.setText("Version " + Config.VERSION);
             row(upd, Ui.action(this, "Check for an update", v -> {
@@ -269,7 +253,10 @@ public class SettingsActivity extends Activity {
             }), "Aither also checks automatically and alerts you when an OTA is ready.");
             upd.addView(updState);
         } else {
-            row(upd, Ui.text(this, "Google Play keeps Aither up to date", 16, Ui.INK), "Nothing to do here.");
+            row(upd, Ui.text(this, Flavor.STORE
+                    ? "Google Play keeps Aither up to date"
+                    : "Family Shield build: in-app APK installs are disabled", 16, Ui.INK),
+                    "Nothing to do here.");
         }
         sysTarget.addView(upd);
 
@@ -739,7 +726,6 @@ public class SettingsActivity extends Activity {
             storageStatus.setText("Family storage: " + StorageShare.state + " · " + StorageWorker.last);
             String blocked = cfg.localAiBlocked();
             localStatus.setText((blocked.isEmpty() ? LlmService.reason : "Off: " + blocked)
-                    + "\n" + LlmService.engineSummary(SettingsActivity.this)
                     + "\nFamily sharing: " + FamilyShare.state
                     + "\nHousehold check-in: " + HeartbeatJob.last
                     + (cfg.profileKind().isEmpty() ? "" : " (" + cfg.profileKind() + ")")
@@ -761,26 +747,18 @@ public class SettingsActivity extends Activity {
                             && Settings.canDrawOverlays(SettingsActivity.this);
                     String aiShort = cfg.llmEnabled() ? "On" : "Off";
                     String wrkShort = cfg.workerOn() ? "On (" + cfg.workerParallel() + ")" : "Off";
-                    String osName = OsEvolution.metaFor(cfg.osStage()).displayName;
-                    mdmStrip.setText("MDM · OS: " + osName + " · Mesh: " + ms + " · AI: " + aiShort
+                    mdmStrip.setText("MDM · Mesh: " + ms + " · AI: " + aiShort
                             + " · Fairy: " + (fairyOn ? "Live" : "Off")
                             + " · Worker: " + wrkShort + " · v" + Config.VERSION);
                 }
             }
             NodeLink n = new NodeLink(SettingsActivity.this);
             nodeStatus.setText("Version " + Config.VERSION
-                    + "\nOS evolution: " + OsEvolution.metaFor(cfg.osStage()).displayName
-                    + " (" + cfg.licenseProfile().summary() + ")"
                     + "\nWorkspace node: " + (n.linked() ? n.nodeId() : "-") + " · " + NodeLink.last
                     + "\nUpdates: " + Updater.last);
             h.postDelayed(this, 1000);
         }
     };
-
-    private String osStageButtonLabel(OsEvolution.Profile lic) {
-        OsEvolution.StageMeta meta = OsEvolution.metaFor(cfg.osStage());
-        return "OS evolution: " + meta.displayName + " (" + lic.tierLabel() + ")";
-    }
 
     /** The calendar switch moved: push this phone's calendar to Hearth now, or forget it. */
     private void syncHearth(boolean on) {

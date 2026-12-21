@@ -11,6 +11,7 @@ Exposes:
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import errno
 import http.client
 import ipaddress
@@ -30,6 +31,9 @@ SERVER_VERSION = "1.0.0"
 PROTOCOL_VERSION = "2024-11-05"
 
 DEFAULT_ROUTER_URL = "https://127.0.0.1:8150"
+DEFAULT_HARNESS_URL = "http://127.0.0.1:8362"
+DEFAULT_CLOUD_GATEWAY_URL = "https://mcp.aitherium.com"
+LOCAL_CPU_PORTS: tuple[int, ...] = (8080, 8090, 8200, 8209, 11434)
 _TAILNET_NET = ipaddress.ip_network("100.64.0.0/10")
 
 _REPO_ROOT_CANDIDATES = [
@@ -38,17 +42,73 @@ _REPO_ROOT_CANDIDATES = [
 ]
 
 
+def _looks_like_repo_root(p: Path) -> bool:
+    return (
+        (p / "AitherOS" / "lib").is_dir()
+        or (p / "awdk" / "adk").is_dir()
+        or (p / "adk").is_dir()
+    )
+
+
+def _discover_repo_roots() -> list[Path]:
+    roots: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(p: Path | None) -> None:
+        if p is None:
+            return
+        try:
+            resolved = p.expanduser().resolve()
+        except OSError:
+            resolved = p
+        key = str(resolved)
+        if key not in seen and resolved.is_dir():
+            seen.add(key)
+            roots.append(resolved)
+
+    for var in ("AITHEROS_ROOT", "AITHER_ROOT"):
+        val = os.environ.get(var, "").strip()
+        if val:
+            _add(Path(val))
+
+    for ancestor in Path(__file__).resolve().parents:
+        if _looks_like_repo_root(ancestor):
+            _add(ancestor)
+
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        cwd = Path.cwd()
+    for ancestor in (cwd, *cwd.parents):
+        if _looks_like_repo_root(ancestor):
+            _add(ancestor)
+
+    for cand in _REPO_ROOT_CANDIDATES:
+        if cand.is_dir() and _looks_like_repo_root(cand):
+            _add(cand)
+
+    return roots
+
+
 def _ensure_aither_paths() -> None:
-    env_root = os.environ.get("AITHER_ROOT", "").strip()
-    roots = [Path(env_root)] if env_root else []
-    roots.extend(_REPO_ROOT_CANDIDATES)
-    for root in roots:
-        for sub in ("AitherOS", "awdk"):
-            candidate = root / sub
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for root in _discover_repo_roots():
+        for candidate in (root / "AitherOS", root / "awdk", root):
+            if candidate == root and not (candidate / "adk").is_dir():
+                continue
+            if candidate == root / "AitherOS" and not (candidate / "lib").is_dir():
+                continue
+            if candidate == root / "awdk" and not (candidate / "adk").is_dir():
+                continue
             if candidate.is_dir():
                 s = str(candidate)
-                if s not in sys.path:
-                    sys.path.insert(0, s)
+                if s not in seen:
+                    seen.add(s)
+                    ordered.append(s)
+    for s in reversed(ordered):
+        if s not in sys.path:
+            sys.path.insert(0, s)
 
 
 def _router_base_url() -> str:
@@ -209,6 +269,128 @@ def _alternate_scheme_url(url: str) -> str | None:
     return None
 
 
+def _aither_dir() -> Path:
+    raw = os.environ.get("AITHER_HOME", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home() / ".aither"
+
+
+def _read_json_dict(path: Path) -> dict[str, Any]:
+    try:
+        if not path.is_file():
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _is_token_expired(expires_at: Any) -> bool:
+    if expires_at is None or expires_at == "":
+        return False
+    try:
+        if isinstance(expires_at, (int, float)):
+            return float(expires_at) <= time.time()
+        raw = str(expires_at).strip()
+        if not raw:
+            return False
+        if raw.replace(".", "", 1).isdigit():
+            return float(raw) <= time.time()
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp() <= time.time()
+    except (ValueError, TypeError, OSError, OverflowError):
+        return False
+
+
+def _load_aither_config() -> dict[str, Any]:
+    return _read_json_dict(_aither_dir() / "config.json")
+
+
+def _profile_token(prof: dict[str, Any]) -> str | None:
+    if _is_token_expired(prof.get("expires_at")):
+        return None
+    for key in ("access_token", "token", "api_key"):
+        val = prof.get(key)
+        if isinstance(val, str) and val.strip() and val.strip() != "aither_root_local":
+            return val.strip()
+    return None
+
+
+def _load_aither_auth_profile() -> dict[str, Any]:
+    data = _read_json_dict(_aither_dir() / "auth.json")
+    if not data:
+        return {}
+    profiles = data.get("profiles")
+    if isinstance(profiles, dict):
+        active = str(data.get("active_profile") or "").strip()
+        ordered: list[str] = []
+        if active and active != "local" and active in profiles:
+            ordered.append(active)
+        for key in profiles:
+            if key != "local" and key not in ordered:
+                ordered.append(key)
+        if "local" in profiles and "local" not in ordered:
+            ordered.append("local")
+
+        chosen_key = ""
+        chosen: dict[str, Any] | None = None
+        for key in ordered:
+            prof = profiles.get(key)
+            if not isinstance(prof, dict):
+                continue
+            if chosen is None and key != "local":
+                chosen_key, chosen = key, prof
+            if _profile_token(prof):
+                chosen_key, chosen = key, prof
+                break
+        if chosen is None and active and isinstance(profiles.get(active), dict):
+            chosen_key, chosen = active, profiles[active]
+        if chosen is None:
+            return {}
+        merged = dict(chosen)
+        merged.setdefault("active_profile", chosen_key or active)
+        if not merged.get("tenant_id") and data.get("active_tenant_id"):
+            merged["tenant_id"] = data["active_tenant_id"]
+        if _is_token_expired(merged.get("expires_at")):
+            for k in ("access_token", "token", "api_key"):
+                merged.pop(k, None)
+        return merged
+
+    out = dict(data)
+    if _is_token_expired(out.get("expires_at")):
+        for k in ("access_token", "token", "api_key"):
+            out.pop(k, None)
+    return out
+
+
+def _resolve_bearer_token() -> str | None:
+    for var in ("AITHER_API_KEY", "AITHER_ROUTER_KEY", "AITHERIUM_API_KEY", "AITHER_GATEWAY_KEY"):
+        val = os.environ.get(var, "").strip()
+        if val and val != "aither_root_local":
+            return val
+    auth = _load_aither_auth_profile()
+    tok = _profile_token(auth)
+    if tok:
+        return tok
+    sb_path = _aither_dir() / "session-bearer"
+    try:
+        if sb_path.is_file():
+            val = sb_path.read_text(encoding="utf-8", errors="replace").strip()
+            if val and val != "aither_root_local":
+                return val
+    except OSError:
+        pass
+    cfg = _load_aither_config()
+    for key in ("api_key", "token"):
+        val = cfg.get(key)
+        if isinstance(val, str) and val.strip() and val.strip() != "aither_root_local":
+            return val.strip()
+    return None
+
+
 def _http_json(
     method: str,
     url: str,
@@ -218,14 +400,17 @@ def _http_json(
     workspace_id: str | None = None,
     timeout: float = 15.0,
 ) -> dict[str, Any]:
-    headers = {"Accept": "application/json"}
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": f"{SERVER_NAME}/{SERVER_VERSION}",
+    }
     if payload is not None:
         headers["Content-Type"] = "application/json"
     if tenant_id:
         headers["X-Aither-Tenant"] = tenant_id
     if workspace_id:
         headers["X-Aither-Workspace"] = workspace_id
-    api_key = os.environ.get("AITHER_API_KEY", "").strip()
+    api_key = _resolve_bearer_token()
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
@@ -283,18 +468,408 @@ def _http_json(
 
 
 def _default_tenant(args: dict[str, Any]) -> str:
-    return str(args.get("tenant_id") or os.environ.get("AITHER_TENANT_ID") or "tnt_default").strip()
+    raw = str(args.get("tenant_id") or "").strip()
+    if raw and raw != "tnt_default":
+        return raw
+    env_tid = os.environ.get("AITHER_TENANT_ID", "").strip()
+    if env_tid:
+        return env_tid
+    auth = _load_aither_auth_profile()
+    cfg = _load_aither_config()
+    return str(auth.get("tenant_id") or cfg.get("tenant_id") or raw or "tnt_default").strip()
 
 
 def _default_workspace(args: dict[str, Any]) -> str:
-    return str(args.get("workspace_id") or os.environ.get("AITHER_WORKSPACE_ID") or "ws_default").strip()
+    raw = str(args.get("workspace_id") or "").strip()
+    if raw and raw != "ws_default":
+        return raw
+    env_wid = os.environ.get("AITHER_WORKSPACE_ID", "").strip()
+    if env_wid:
+        return env_wid
+    auth = _load_aither_auth_profile()
+    cfg = _load_aither_config()
+    return str(auth.get("workspace_id") or cfg.get("workspace_id") or raw or "ws_default").strip()
+
+
+def _normalize_router_root(url: str) -> str:
+    u = (url or "").strip().rstrip("/")
+    for suffix in ("/v1", "/mcp"):
+        if u.endswith(suffix):
+            u = u[: -len(suffix)].rstrip("/")
+    return u
+
+
+def _is_offline() -> bool:
+    raw = os.environ.get("AITHER_OFFLINE", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    shell_yaml = _aither_dir() / "shell.yaml"
+    if not os.environ.get("AITHER_MCP_URL", "").strip() and shell_yaml.is_file():
+        try:
+            for line in shell_yaml.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.strip().lower() in ("offline: true", "offline: 'true'", 'offline: "true"'):
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def _load_tui_env_keys() -> dict[str, str]:
+    path = _aither_dir() / "tui" / ".env"
+    out: dict[str, str] = {}
+    try:
+        if not path.is_file():
+            return out
+        for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if len(val) >= 2 and ((val[0] == val[-1] == '"') or (val[0] == val[-1] == "'")):
+                val = val[1:-1]
+            if key and val:
+                out[key] = val
+    except OSError:
+        return {}
+    return out
+
+
+_BYOK_ENV_KEYS: tuple[str, ...] = (
+    "DEEPSEEK_API_KEY",
+    "OPENROUTER_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+)
+
+
+def _has_byok_or_oauth_creds() -> bool:
+    for var in _BYOK_ENV_KEYS:
+        if os.environ.get(var, "").strip():
+            return True
+
+    cfg = _load_aither_config()
+    for key in (
+        "deepseek_api_key",
+        "openrouter_api_key",
+        "gemini_api_key",
+        "google_api_key",
+        "anthropic_api_key",
+        "openai_api_key",
+        *_BYOK_ENV_KEYS,
+    ):
+        val = cfg.get(key)
+        if isinstance(val, str) and val.strip():
+            return True
+
+    pkeys = _read_json_dict(_aither_dir() / "provider_keys.json")
+    for key in (
+        "deepseek",
+        "openrouter",
+        "gemini",
+        "google",
+        "anthropic",
+        "openai",
+        *_BYOK_ENV_KEYS,
+    ):
+        val = pkeys.get(key)
+        if isinstance(val, str) and val.strip():
+            return True
+
+    tui_env = _load_tui_env_keys()
+    for var in _BYOK_ENV_KEYS:
+        if tui_env.get(var, "").strip():
+            return True
+
+    _ensure_aither_paths()
+    try:
+        from adk.builtin_tools import _load_secrets
+
+        secrets = _load_secrets()
+        if isinstance(secrets, dict):
+            for var in _BYOK_ENV_KEYS:
+                val = secrets.get(var)
+                if isinstance(val, str) and val.strip():
+                    return True
+    except Exception:
+        pass
+
+    try:
+        from adk.llm.google_ai_plan_auth import GoogleAIPlanCredentialStore
+
+        cred = GoogleAIPlanCredentialStore().load(verify_binding=True)
+        if cred is not None and bool(getattr(cred, "access_token", "") or getattr(cred, "refresh_token", "")):
+            return True
+    except Exception:
+        pass
+
+    return False
+
+
+def _cloud_gateway_base_url() -> str:
+    for var in ("AITHER_MCP_URL", "AITHER_CLOUD_ROUTER_URL"):
+        val = os.environ.get(var, "").strip()
+        if val:
+            return _normalize_router_root(val)
+    auth = _load_aither_auth_profile()
+    cfg = _load_aither_config()
+    for src in (auth, cfg):
+        for key in ("gateway_inference_url", "mcp_url", "api_url"):
+            val = str(src.get(key) or "").strip()
+            if val and "api.aitherium.com" not in val.lower():
+                return _normalize_router_root(val)
+    return DEFAULT_CLOUD_GATEWAY_URL
+
+
+def _fusion_candidate_urls() -> list[str]:
+    candidates: list[str] = [
+        _router_base_url(),
+        os.environ.get("AITHER_HARNESS_URL", DEFAULT_HARNESS_URL).strip().rstrip("/"),
+    ]
+    if not _is_offline():
+        auth = _load_aither_auth_profile()
+        cfg = _load_aither_config()
+        for src in (auth, cfg):
+            for key in ("gateway_inference_url", "api_url"):
+                val = str(src.get(key) or "").strip()
+                if val and "api.aitherium.com" not in val.lower():
+                    candidates.append(_normalize_router_root(val))
+        candidates.append(_cloud_gateway_base_url())
+
+    out: list[str] = []
+    for url in candidates:
+        clean = (url or "").strip().rstrip("/")
+        if clean and clean not in out:
+            out.append(clean)
+    return out
+
+
+def _discover_local_cpu_endpoint(timeout: float = 0.4) -> tuple[str, str] | None:
+    cfg = _load_aither_config()
+    inf_url = str(cfg.get("inference_url") or "").strip()
+    inf_model = str(cfg.get("inference_model") or "").strip()
+    bases: list[str] = []
+    if inf_url and _is_self_hosted(inf_url):
+        norm = _normalize_router_root(inf_url) + "/v1"
+        bases.append(norm)
+    for port in LOCAL_CPU_PORTS:
+        cand = f"http://127.0.0.1:{port}/v1"
+        if cand not in bases:
+            bases.append(cand)
+
+    for base in bases:
+        res = _http_json("GET", f"{base}/models", timeout=timeout)
+        if not res.get("ok"):
+            continue
+        data = res.get("data")
+        model_id = inf_model
+        if isinstance(data, dict):
+            models = data.get("data")
+            if isinstance(models, list) and models:
+                first = models[0]
+                if isinstance(first, dict) and first.get("id"):
+                    model_id = str(first["id"]).strip()
+                elif isinstance(first, str) and first.strip():
+                    model_id = first.strip()
+        if model_id:
+            return base, model_id
+    return None
+
+
+def _http_json_candidates(
+    method: str,
+    path: str,
+    *,
+    payload: dict[str, Any] | None = None,
+    tenant_id: str | None = None,
+    workspace_id: str | None = None,
+    timeout: float = 15.0,
+) -> tuple[str, dict[str, Any]]:
+    last_base = _router_base_url()
+    last_res: dict[str, Any] = {"ok": False, "http_status": 0, "latency_ms": 0.0, "url": last_base, "error": "unreachable"}
+    for base in _fusion_candidate_urls():
+        res = _http_json(
+            method,
+            f"{base}{path}",
+            payload=payload,
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            timeout=timeout,
+        )
+        last_base, last_res = base, res
+        if res.get("ok"):
+            return base, res
+        if res.get("http_status") not in (0, 404, 502, 503):
+            return base, res
+    return last_base, last_res
+
+
+def _inprocess_fusion_policy(
+    tid: str,
+    wid: str,
+    preset: str,
+    allow_cloud_egress: bool | None,
+) -> dict[str, Any] | None:
+    _ensure_aither_paths()
+    try:
+        from lib.fusion_service import FUSION_PRESETS, FusionPolicyStore, TenantFusionPolicy
+    except Exception:
+        return None
+
+    store = FusionPolicyStore()
+    if preset or allow_cloud_egress is not None:
+        if preset:
+            pol = TenantFusionPolicy.from_preset(preset, tenant_id=tid, workspace_id=wid)
+            if preset not in FUSION_PRESETS:
+                pol.preset = preset
+        else:
+            pol = store.get_policy(tid, wid)
+        if allow_cloud_egress is not None:
+            pol.allow_cloud_egress = bool(allow_cloud_egress)
+        saved = store.save_policy(pol)
+        return {"ok": True, "action": "updated", "via": "in-process", "policy": saved.to_dict()}
+
+    pol = store.get_policy(tid, wid)
+    return {"ok": True, "action": "read", "via": "in-process", "policy": pol.to_dict()}
+
+
+def _inprocess_fusion_usage(tid: str, wid: str) -> dict[str, Any] | None:
+    _ensure_aither_paths()
+    try:
+        from lib.fusion_service import FusionPolicyStore
+    except Exception:
+        return None
+
+    store = FusionPolicyStore()
+    summary = store.usage_summary(tid, wid)
+    return {"ok": True, "via": "in-process", **summary}
+
+
+def _inprocess_fusion_run(
+    *,
+    task: str,
+    workspace_dir: str,
+    preset: str,
+    mode: str,
+    budget_seconds: float,
+    enable_neurons: bool,
+    enable_mcts_checkpoints: bool,
+    tid: str,
+    wid: str,
+) -> dict[str, Any] | None:
+    local_cpu = _discover_local_cpu_endpoint(timeout=0.4)
+    eff_preset = (preset or "balanced").strip().lower()
+    if local_cpu is None:
+        if eff_preset in ("sovereign", "local-cpu", "local_cpu") or _is_offline():
+            return None
+        if not (_resolve_bearer_token() or _has_byok_or_oauth_creds()):
+            return None
+
+    _ensure_aither_paths()
+    try:
+        from adk.fusion import FusionCenter, FusionTeamConfig, HostWorkspaceTarget
+    except Exception:
+        return None
+
+    try:
+        cfg = FusionTeamConfig.from_preset(
+            eff_preset,
+            mode=mode,
+            budget_seconds=budget_seconds,
+            enable_neurons=enable_neurons,
+            enable_mcts_checkpoints=enable_mcts_checkpoints,
+        )
+    except ValueError:
+        fallback_preset = "sovereign" if eff_preset in ("local-cpu", "local_cpu", "fast") else "balanced"
+        cfg = FusionTeamConfig.from_preset(
+            fallback_preset,
+            mode=mode,
+            budget_seconds=budget_seconds,
+            enable_neurons=enable_neurons,
+            enable_mcts_checkpoints=enable_mcts_checkpoints,
+        )
+
+    if local_cpu is not None:
+        cpu_base, cpu_model = local_cpu
+        cfg.fast_base_url = cpu_base
+        cfg.fast_model = cpu_model
+        cfg.local_base_url = cpu_base
+        if eff_preset in ("sovereign", "local-cpu", "local_cpu"):
+            cfg.scout_model = cpu_model
+            cfg.builder_model = cpu_model
+            cfg.verifier_model = cpu_model
+            cfg.architect_model = cpu_model
+            cfg.closer_model = cpu_model
+            cfg.architect_base_url = cpu_base
+
+    result = asyncio.run(FusionCenter(cfg).run(task, target=HostWorkspaceTarget(workspace_dir)))
+    return {
+        "ok": True,
+        "via": "in-process",
+        "tenant_id": tid,
+        "workspace_id": wid,
+        "preset": eff_preset,
+        "final_reply": result.final_reply,
+        "spec": result.spec,
+        "ignis_passed": result.ignis_passed,
+        "rounds": result.rounds,
+        "tool_calls": result.tool_calls,
+        "writes": result.writes,
+        "wall_seconds": result.wall_seconds,
+    }
+
+
+_CF_BLOCK_MARKERS: tuple[str, ...] = (
+    "browser_signature_banned",
+    "error code: 1010",
+    "error 1010",
+)
+
+
+def _require_remote_fusion() -> bool:
+    return os.environ.get("AITHER_FUSION_REQUIRE_REMOTE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _is_cf_block_error(res: dict[str, Any]) -> bool:
+    if int(res.get("http_status") or 0) != 403:
+        return False
+    err = res.get("error")
+    err_text = (json.dumps(err) if isinstance(err, dict) else str(err or "")).lower()
+    return any(marker in err_text for marker in _CF_BLOCK_MARKERS)
+
+
+def _should_fallback_inprocess(res: dict[str, Any]) -> bool:
+    if _require_remote_fusion():
+        return False
+    status = int(res.get("http_status") or 0)
+    if status in (0, 404, 502, 503):
+        return True
+    if status in (401, 403):
+        if not _resolve_bearer_token():
+            return True
+        if _is_cf_block_error(res):
+            return True
+    return False
 
 
 def tool_fusion_run(args: dict[str, Any]) -> dict[str, Any]:
     task = str(args.get("task") or "").strip()
     if not task:
         return {"ok": False, "error": "task is required"}
-    base_url = _router_base_url()
     tid = _default_tenant(args)
     wid = _default_workspace(args)
     workspace_dir = str(args.get("workspace_dir") or os.getcwd()).strip()
@@ -318,15 +893,29 @@ def tool_fusion_run(args: dict[str, Any]) -> dict[str, Any]:
     if preset:
         payload["preset"] = preset
 
-    res = _http_json(
+    base_url, res = _http_json_candidates(
         "POST",
-        f"{base_url}/v1/fusion/run",
+        "/v1/fusion/run",
         payload=payload,
         tenant_id=tid,
         workspace_id=wid,
         timeout=max(budget_seconds + 30.0, 120.0),
     )
     if not res.get("ok"):
+        if _should_fallback_inprocess(res):
+            inproc = _inprocess_fusion_run(
+                task=task,
+                workspace_dir=workspace_dir,
+                preset=preset,
+                mode=mode,
+                budget_seconds=budget_seconds,
+                enable_neurons=enable_neurons,
+                enable_mcts_checkpoints=enable_mcts_checkpoints,
+                tid=tid,
+                wid=wid,
+            )
+            if inproc is not None:
+                return inproc
         return res
     data = res.get("data") or {}
     return {
@@ -339,11 +928,11 @@ def tool_fusion_run(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_fusion_policy(args: dict[str, Any]) -> dict[str, Any]:
-    base_url = _router_base_url()
     tid = _default_tenant(args)
     wid = _default_workspace(args)
     preset = str(args.get("preset") or "").strip().lower()
     has_egress = "allow_cloud_egress" in args and args["allow_cloud_egress"] is not None
+    egress_val = bool(args["allow_cloud_egress"]) if has_egress else None
 
     if preset or has_egress:
         body: dict[str, Any] = {"tenant_id": tid, "workspace_id": wid}
@@ -352,9 +941,9 @@ def tool_fusion_policy(args: dict[str, Any]) -> dict[str, Any]:
             body["apply_preset_defaults"] = True
         if has_egress:
             body["allow_cloud_egress"] = bool(args["allow_cloud_egress"])
-        res = _http_json(
+        base_url, res = _http_json_candidates(
             "PUT",
-            f"{base_url}/v1/fusion/policy",
+            "/v1/fusion/policy",
             payload=body,
             tenant_id=tid,
             workspace_id=wid,
@@ -363,9 +952,9 @@ def tool_fusion_policy(args: dict[str, Any]) -> dict[str, Any]:
         action = "updated"
     else:
         qs = urllib.parse.urlencode({"tenant_id": tid, "workspace_id": wid})
-        res = _http_json(
+        base_url, res = _http_json_candidates(
             "GET",
-            f"{base_url}/v1/fusion/policy?{qs}",
+            f"/v1/fusion/policy?{qs}",
             tenant_id=tid,
             workspace_id=wid,
             timeout=10.0,
@@ -373,6 +962,10 @@ def tool_fusion_policy(args: dict[str, Any]) -> dict[str, Any]:
         action = "read"
 
     if not res.get("ok"):
+        if _should_fallback_inprocess(res):
+            inproc = _inprocess_fusion_policy(tid, wid, preset, egress_val)
+            if inproc is not None:
+                return inproc
         return res
     data = res.get("data") or {}
     return {
@@ -386,18 +979,21 @@ def tool_fusion_policy(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_fusion_usage(args: dict[str, Any]) -> dict[str, Any]:
-    base_url = _router_base_url()
     tid = _default_tenant(args)
     wid = _default_workspace(args)
     qs = urllib.parse.urlencode({"tenant_id": tid, "workspace_id": wid})
-    res = _http_json(
+    base_url, res = _http_json_candidates(
         "GET",
-        f"{base_url}/v1/fusion/usage?{qs}",
+        f"/v1/fusion/usage?{qs}",
         tenant_id=tid,
         workspace_id=wid,
         timeout=10.0,
     )
     if not res.get("ok"):
+        if _should_fallback_inprocess(res):
+            inproc = _inprocess_fusion_usage(tid, wid)
+            if inproc is not None:
+                return inproc
         return res
     data = res.get("data") or {}
     return {
@@ -424,8 +1020,8 @@ def tool_fusion_deliver_deal(args: dict[str, Any]) -> dict[str, Any]:
     task = str(args.get("task") or "").strip()
     workspace_dir = str(args.get("workspace_dir") or os.getcwd()).strip()
     preset = str(args.get("preset") or "").strip().lower()
-    tenant_id = str(args.get("tenant_id") or "").strip()
-    workspace_id = str(args.get("workspace_id") or "").strip()
+    tenant_id = _default_tenant(args)
+    workspace_id = _default_workspace(args)
     expedition_id = str(args.get("expedition_id") or "").strip()
     zeroauthy_token = str(args.get("zeroauthy_token") or "").strip()
 
@@ -499,6 +1095,18 @@ def tool_fusion_deep_research(args: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
+_FUSION_PRESET_ENUM = [
+    "sovereign",
+    "balanced",
+    "max",
+    "fast",
+    "local-cpu",
+    "hybrid-deepseek",
+    "hybrid-neon",
+    "hybrid-deepseek-neon",
+    "cloud-byok",
+]
+
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "fusion_run",
@@ -510,7 +1118,7 @@ TOOLS: list[dict[str, Any]] = [
                 "workspace_dir": {"type": "string", "description": "Local workspace directory path (defaults to cwd)."},
                 "preset": {
                     "type": "string",
-                    "enum": ["sovereign", "balanced", "max"],
+                    "enum": _FUSION_PRESET_ENUM,
                     "description": "Optional Fusion preset override.",
                 },
                 "tenant_id": {"type": "string", "description": "Tenant ID (default: tnt_default).", "default": "tnt_default"},
@@ -533,7 +1141,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "preset": {
                     "type": "string",
-                    "enum": ["sovereign", "balanced", "max"],
+                    "enum": _FUSION_PRESET_ENUM,
                     "description": "When provided, updates the policy to this preset via PUT /v1/fusion/policy; omit to read via GET.",
                 },
                 "tenant_id": {"type": "string", "description": "Tenant ID (default: tnt_default).", "default": "tnt_default"},
@@ -572,7 +1180,7 @@ TOOLS: list[dict[str, Any]] = [
                 "workspace_dir": {"type": "string", "description": "Local workspace directory for Fusion execution."},
                 "preset": {
                     "type": "string",
-                    "enum": ["sovereign", "balanced", "max"],
+                    "enum": _FUSION_PRESET_ENUM,
                     "description": "Optional Fusion preset.",
                 },
                 "tenant_id": {"type": "string", "description": "Fallback tenant ID if no zeroauthy OIDC token is configured."},
@@ -594,7 +1202,7 @@ TOOLS: list[dict[str, Any]] = [
                 "query": {"type": "string", "description": "Research topic or question to investigate."},
                 "fusion_preset": {
                     "type": "string",
-                    "enum": ["sovereign", "balanced", "max"],
+                    "enum": _FUSION_PRESET_ENUM,
                     "description": "Fusion preset for QA synthesis (default: balanced).",
                     "default": "balanced",
                 },

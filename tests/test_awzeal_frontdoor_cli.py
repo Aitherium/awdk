@@ -93,11 +93,11 @@ def test_hardware_tier_cpu_or_low_vram_edge() -> None:
     cpu_hw = hw_probe.Hardware(kind="ram", budget_mb=16384, detail="system RAM", ram_mb=16384)
     tier = awzeal_cli.detect_hardware_tier(hardware=cpu_hw)
     assert tier.tier == "cpu_edge"
-    assert tier.recommended_model_id == "aitherbits-4b-v3-omni"
-    assert "AitherBits-4B-v3-Omni" in tier.recommended_display
-    assert tier.expect_vision is True
+    assert tier.recommended_model_id == "aitherbits-4b-v2"
+    assert tier.recommended_display == "AitherBits-4B-v2"
+    assert tier.expect_vision is False
     assert tier.expect_mtp is False
-    assert tier.default_max_context == 8192
+    assert tier.default_max_context == 16384
 
 
 # ---------------------------------------------------------------------------
@@ -111,13 +111,9 @@ def test_discover_model_dir_pairs_mmproj_and_mtp_and_skips_non_chat(tmp_path: Pa
     (tmp_path / "AitherZeal-35B-v2-MTP-v1-PTQ1_0.mtp.gguf").write_bytes(b"GGUF" + b"\x00" * 256)
     (tmp_path / "Ternary-Bonsai-2.5-27B-PTQ1_0.gguf").write_bytes(b"GGUF" + b"\x00" * 2048)
     (tmp_path / "Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf").write_bytes(b"GGUF" + b"\x00" * 512)
-    (tmp_path / "AitherBits-4B-v3-Hadamard-PTQ2_A32.gguf").write_bytes(b"GGUF" + b"\x00" * 1024)
-    (tmp_path / "mmproj-Bonsai-2-4B-Q8_0.gguf").write_bytes(b"GGUF" + b"\x00" * 256)
     (tmp_path / "AitherBits-4B-v2-Qwen35-PTQ1_0.gguf").write_bytes(b"GGUF" + b"\x00" * 1024)
-    # Non-chat / companion / partial files must never be selected as chat LLMs:
+    # Non-chat / partial files must never be selected as chat LLMs:
     (tmp_path / "aither-code-embed.q8_0.gguf").write_bytes(b"GGUF" + b"\x00" * 512)
-    (tmp_path / "AitherBits-4B-v3-WhisperBase.audioproj.gguf").write_bytes(b"GGUF" + b"\x00" * 512)
-    (tmp_path / "AitherBits-4B-v3-AudioVision-lora.gguf").write_bytes(b"GGUF" + b"\x00" * 512)
     (tmp_path / "incomplete.gguf.part").write_bytes(b"GGUF" + b"\x00" * 8192)
 
     discovered = awzeal_cli.discover_model_dir(tmp_path)
@@ -125,7 +121,6 @@ def test_discover_model_dir_pairs_mmproj_and_mtp_and_skips_non_chat(tmp_path: Pa
     assert set(by_id) == {
         "aitherzeal-35b-v2-ptq1_0-mote",
         "bonsai-2.5-27b",
-        "aitherbits-4b-v3-omni",
         "aitherbits-4b-v2",
     }
 
@@ -140,22 +135,17 @@ def test_discover_model_dir_pairs_mmproj_and_mtp_and_skips_non_chat(tmp_path: Pa
     assert m27.mmproj_path is not None and m27.mmproj_path.name == "Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf"
     assert m27.mtp_ready is False
 
-    m4_omni = by_id["aitherbits-4b-v3-omni"]
-    assert m4_omni.vision_ready is True
-    assert m4_omni.mmproj_path is not None and m4_omni.mmproj_path.name == "mmproj-Bonsai-2-4B-Q8_0.gguf"
-    assert m4_omni.mtp_ready is False
-
     m4 = by_id["aitherbits-4b-v2"]
     assert m4.vision_ready is False
     assert m4.mtp_ready is False
 
-    # Tier selection picks right size per hardware tier (4B v3 Omni preferred on cpu_edge):
+    # Tier selection picks right size per hardware tier:
     t_ws = awzeal_cli.detect_hardware_tier(vram_gb=32.0, accelerator="nvidia")
     t_lap = awzeal_cli.detect_hardware_tier(vram_gb=12.0, accelerator="nvidia")
     t_cpu = awzeal_cli.detect_hardware_tier(vram_gb=0.0, accelerator="cpu")
     assert awzeal_cli.select_model_for_tier(discovered, t_ws) == m35
     assert awzeal_cli.select_model_for_tier(discovered, t_lap) == m27
-    assert awzeal_cli.select_model_for_tier(discovered, t_cpu) == m4_omni
+    assert awzeal_cli.select_model_for_tier(discovered, t_cpu) == m4
 
 
 def test_pull_awzeal_model_fetches_verified_hf_and_companions(tmp_path: Path) -> None:
@@ -475,5 +465,4 @@ def test_cli_start_dry_run_and_models_json(
     assert rc_m == 0
     mdoc = json.loads(capsys.readouterr().out)
     assert len(mdoc["local"]) == 1
-    assert len(mdoc["catalog"]) == len(awzeal_cli.AWZEAL_CATALOG)
-    assert any(c["id"] == "aitherbits-4b-v3-omni" for c in mdoc["catalog"])
+    assert len(mdoc["catalog"]) == 3

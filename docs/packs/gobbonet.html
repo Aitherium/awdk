@@ -282,23 +282,23 @@ a:focus-visible, .jump a:focus-visible {
     <p class="eyebrow">An agent pack for <b>GobboNet</b></p>
     <h1>GobboNet</h1>
     <p class="lede">A local-first AI chat client. No account, no sign-up, no email.</p>
-    <nav class="jump"><a href="https://goblincorps.com/gobbonet">Project site</a><a href="https://github.com/ElodineOfficial/GobboNet">Source</a><a href="https://github.com/Aitherium/aither-adk/releases/download/v4.2.8/gobbonet-4.2.8.tar.gz">Download</a></nav>
+    <nav class="jump"><a href="https://goblincorps.com/gobbonet">Project site</a><a href="https://github.com/ElodineOfficial/GobboNet">Source</a><a href="https://github.com/Aitherium/aither-adk/releases/download/v4.2.9/gobbonet-4.2.9.tar.gz">Download</a></nav>
   </header>
 
   <div class="lanes"><div class="lane"><span class="lane-tag">macOS / Linux</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">gobbonet — install</span></div><pre class="term-body"><span class="c"># one command each; nothing else to configure</span>
-<span class="p">$</span> curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.8/gobbonet-4.2.8.tar.gz
-<span class="p">$</span> tar xzf gobbonet-4.2.8.tar.gz
+<span class="p">$</span> curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.9/gobbonet-4.2.9.tar.gz
+<span class="p">$</span> tar xzf gobbonet-4.2.9.tar.gz
 <span class="p">$</span> python gobbonet/install.py
 <span class="o">installed gobbonet -&gt; ~/.aither/packs/gobbonet</span>
 <span class="o">verified: adk discovers &#x27;gobbonet&#x27;</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div><div class="lane"><span class="lane-tag">Windows</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">gobbonet — install</span></div><pre class="term-body"><span class="c"># PowerShell. curl.exe and tar ship with Windows 10 1803+</span>
-<span class="p">$</span> curl.exe -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.8/gobbonet-4.2.8.tar.gz
-<span class="p">$</span> tar -xzf gobbonet-4.2.8.tar.gz
+<span class="p">$</span> curl.exe -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.9/gobbonet-4.2.9.tar.gz
+<span class="p">$</span> tar -xzf gobbonet-4.2.9.tar.gz
 <span class="p">$</span> python gobbonet\install.py
 <span class="o">installed gobbonet -&gt; ~\.aither\packs\gobbonet</span>
 <span class="o">verified: adk discovers &#x27;gobbonet&#x27;</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>
-  <dl class="spec"><div><dt>Version</dt><dd>4.2.8</dd></div><div><dt>Size</dt><dd>66 KB</dd></div><div><dt>Licence</dt><dd>MIT through 1.5.3; AGPL-3.0 from 1.7 (adk gobbonet clones the MIT fork, wizzense/GobboNet)</dd></div><div><dt>sha256</dt><dd>7bd77e1892bac440…</dd></div></dl>
+  <dl class="spec"><div><dt>Version</dt><dd>4.2.9</dd></div><div><dt>Size</dt><dd>66 KB</dd></div><div><dt>Licence</dt><dd>MIT through 1.5.3; AGPL-3.0 from 1.7 (adk gobbonet clones the MIT fork, wizzense/GobboNet)</dd></div><div><dt>sha256</dt><dd>87db86ed380b1c44…</dd></div></dl>
 
   <section>
     <h2>What the pack adds</h2>
@@ -326,13 +326,13 @@ than a broken feature.</p></div></section>
 
   <section>
     <h2>Verify</h2>
-    <p class="sub">sha256 <code>7bd77e1892bac4402b9e4a43c371afc1e9236797fadaca1ee5450ec4f11f89e0</code></p>
+    <p class="sub">sha256 <code>87db86ed380b1c44dd3a8c32cb6323d45146aa5d1a331638ee018e81f14eadb1</code></p>
     <div class="lanes"><div class="lane"><span class="lane-tag">macOS / Linux</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># every artifact ships a checksum; check it before you trust it</span>
-<span class="p">$</span> sha256sum -c gobbonet-4.2.8.sha256
-<span class="o">gobbonet-4.2.8.tar.gz: OK</span>
+<span class="p">$</span> sha256sum -c gobbonet-4.2.9.sha256
+<span class="o">gobbonet-4.2.9.tar.gz: OK</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div><div class="lane"><span class="lane-tag">Windows</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># there is no sha256sum on Windows; Get-FileHash is the equivalent</span>
-<span class="p">$</span> $want = &#x27;7BD77E1892BAC4402B9E4A43C371AFC1E9236797FADACA1EE5450EC4F11F89E0&#x27;
-<span class="p">$</span> (Get-FileHash gobbonet-4.2.8.tar.gz -Algorithm SHA256).Hash -eq $want
+<span class="p">$</span> $want = &#x27;87DB86ED380B1C44DD3A8C32CB6323D45146AA5D1A331638EE018E81F14EADB1&#x27;
+<span class="p">$</span> (Get-FileHash gobbonet-4.2.9.tar.gz -Algorithm SHA256).Hash -eq $want
 <span class="o">True</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>
   </section>
@@ -340,7 +340,7 @@ than a broken feature.</p></div></section>
   <div class="colophon"><p><a href="https://github.com/ElodineOfficial/GobboNet">GobboNet</a> is created by <strong>Elodine / GoblinCorps</strong>. Licensed MIT through 1.5.3; AGPL-3.0 from 1.7 (adk gobbonet clones the MIT fork, wizzense/GobboNet). This pack is an engine that runs behind it — their application is not modified, not redistributed here, and not affiliated with us. If you like what you see, the credit belongs upstream.</p></div>
 
   <footer>
-    Built from <code>v4.2.8</code> · adk 4.2.8 ·
+    Built from <code>v4.2.9</code> · adk 4.2.9 ·
     <a href="../packs.html">All packs</a> ·
     <a href="https://github.com/Aitherium/aither-adk">aither-adk</a><br>GobboNet is an independent project. This page links to it; it does not speak for it.
   <!-- aither-about:start GENERATED from the ecosystem registry built_on -->

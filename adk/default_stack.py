@@ -109,13 +109,6 @@ DEFAULT_INFERENCE_ENDPOINTS: tuple[InferenceEndpointSpec, ...] = (
         kind="openai",
     ),
     InferenceEndpointSpec(
-        id="awzeal-awnix",
-        label="awzeal awnix posture lane (:10000)",
-        base_url="http://127.0.0.1:10000",
-        port=10000,
-        kind="openai",
-    ),
-    InferenceEndpointSpec(
         id="local-openai",
         label="awzeal / vLLM OpenAI (:8000)",
         base_url="http://127.0.0.1:8000",
@@ -427,7 +420,7 @@ def detect_hardware_summary(
     elif hw["vram_gb"] >= 8.0:
         hw["recommended_tier"] = "workstation-gpu (Bonsai-2.5-27B / 128E)"
     else:
-        hw["recommended_tier"] = "cpu-edge (AitherBits-4B-v2)"
+        hw["recommended_tier"] = "cpu-edge (Bonsai-2-4B / AitherCore-8B-Mixed tools; AitherBits-4B-v3-Omni CPU chat)"
     return hw
 
 
@@ -878,10 +871,29 @@ def bootstrap_default_stack(
     ]
     ok = not failed_daemons and not agent_violations
 
+    from adk.copilot_workflows import CopilotWorkflowRuntime
+
+    copilot_rt = CopilotWorkflowRuntime()
+    copilot_resolved = copilot_rt.resolve(persist=False)
+    copilot_summary = {
+        "stack": copilot_resolved.stack,
+        "fusion_engine": copilot_resolved.fusion_engine,
+        "default_model": copilot_resolved.workflow.default_model,
+        "active_workflow_id": copilot_resolved.workflow.id,
+        "workflow_name": copilot_resolved.workflow.name,
+        "tier": copilot_resolved.workflow.tier,
+        "is_default": copilot_resolved.workflow.is_default,
+        "lora_cartridge": copilot_resolved.workflow.lora_cartridge,
+        "fusion_preset": copilot_resolved.workflow.fusion_preset,
+        "fusion_mode": copilot_resolved.workflow.fusion_mode,
+        "agents": list(copilot_resolved.workflow.agents),
+    }
+
     next_steps: list[str] = []
     if active_inference is None:
         next_steps.append("awzeal start                    # boot local GGUF inference (zero YAML)")
-    next_steps.append("awsh                            # open bash + AI interactive shell")
+    next_steps.append("awsh                            # open Aither + OpenCopilot (Coding free default)")
+    next_steps.append("adk copilot workflows           # browse task-engineering workflow plugins")
     next_steps.append("awzeal launch claude            # wire Claude Code / Codex to local awzeal")
 
     return {
@@ -889,6 +901,7 @@ def bootstrap_default_stack(
         "mode": "status" if status_only else ("dry-run" if dry_run else "up"),
         "profile": norm_profile,
         "pillars": {name: eq for name, eq, _desc in FOUR_PILLARS},
+        "copilot_runtime": copilot_summary,
         "hardware": hardware,
         "inference": inference_rows,
         "active_inference": active_inference,
@@ -1137,12 +1150,43 @@ def awsh_main(
         return cmd_stack_up(ns, launch_tui_fn=launch_tui_fn)
 
     no_autostart = "--no-auto-start" in raw_args
-    forward_args = [a for a in raw_args if a != "--no-auto-start"]
+    workflow_override: Optional[str] = None
+    forward_args: list[str] = []
+    idx = 0
+    while idx < len(raw_args):
+        tok = raw_args[idx]
+        if tok == "--no-auto-start":
+            idx += 1
+            continue
+        if tok == "--workflow" and idx + 1 < len(raw_args):
+            workflow_override = raw_args[idx + 1]
+            idx += 2
+            continue
+        if tok.startswith("--workflow="):
+            workflow_override = tok.split("=", 1)[1]
+            idx += 1
+            continue
+        forward_args.append(tok)
+        idx += 1
 
     if any(a in _AWSH_FAST_READONLY_FLAGS for a in forward_args):
         if any(a in ("-h", "--help") for a in forward_args):
-            print("awsh — bash + AI (persistent multi-harness session daemon :8362 + interactive shell)\n")
+            print("awsh — Aither + OpenCopilot (Coding free default, --workflow <id>, aither-fusion)\n")
         return launch_tui_fn(forward_args, active_inference=None)
+
+    from adk.copilot_workflows import (
+        CopilotWorkflowRuntime,
+        WorkflowEntitlementError,
+        WorkflowNotFoundError,
+    )
+
+    try:
+        wf_rt = CopilotWorkflowRuntime().resolve(workflow_override, persist=False)
+    except (WorkflowNotFoundError, WorkflowEntitlementError) as exc:
+        print(f"[awsh] {exc}", file=sys.stderr)
+        return 2
+    for env_k, env_v in wf_rt.to_env().items():
+        os.environ[env_k] = env_v
 
     # Zero-config auto-bootstrap of :8362 if not running yet
     if autostart_allowed(explicit_disable=no_autostart):

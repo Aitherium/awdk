@@ -294,8 +294,7 @@ async def test_bg_tools_refuse_unknown_recursive_and_malformed_requests():
     stopped = json.loads(await tools.execute("bg_stop", {"task_id": "nope"}))
     assert stopped == {"task_id": "nope", "stopped": False, "status": None,
                        "error": "unknown_task"}
-    missing_res = await tools.execute("bg_stop", {})
-    assert "SCHEMA_ERROR" in missing_res or json.loads(missing_res).get("error")
+    assert json.loads(await tools.execute("bg_stop", {}))["error"]
 
 
 @pytest.mark.asyncio

@@ -322,7 +322,7 @@ class TestCmdConnect:
         return _make_args(api_key=api_key, save=save)
 
     def test_connect_no_key_shows_register_hint(self, capsys, monkeypatch):
-        """When no API key is available, connect suggests 'aither register'."""
+        """When no API key is available, connect suggests 'adk login' / 'adk register'."""
         monkeypatch.delenv("AITHER_API_KEY", raising=False)
         args = self._make_connect_args(api_key="")
 
@@ -336,7 +336,7 @@ class TestCmdConnect:
 
         assert rc == 0
         out = capsys.readouterr().out
-        assert "aither register" in out
+        assert "adk login" in out or "adk register" in out
 
     def test_connect_saves_tenant_id(self, capsys, monkeypatch):
         """When gateway returns tenant info, it is saved to config."""

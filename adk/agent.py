@@ -1793,7 +1793,7 @@ class AitherAgent:
             self._elysium_connected = True
             logger.info(
                 "Agent '%s' using Elysium cloud inference (AITHER_API_KEY set). "
-                "Run 'aither connect' for details.",
+                "Run 'adk connect' for details.",
                 self.name,
             )
         except Exception as exc:
@@ -2008,15 +2008,12 @@ class AitherAgent:
         cache[key] = value
 
     def _static_reach_suffix(self) -> str:
-        tools = getattr(self, "_tools", None)
-        if tools is None:
-            return ""
         parts: list[str] = []
-        if tools.get("search_tools") is not None:
+        if self._tools.get("search_tools") is not None:
             parts.append(_PLATFORM_REACH_LINE.strip())
-            if tools.get("web_search") is not None:
+            if self._tools.get("web_search") is not None:
                 parts.append(_WEB_REACH_LINE.strip())
-        if tools.get("repl_run") is not None:
+        if self._tools.get("repl_run") is not None:
             parts.append(
                 "Installed instruments, callable by name: repl_run (persistent Python), "
                 "recurse_file (huge files), predict_engines / predict_conforms "
@@ -3024,8 +3021,8 @@ class AitherAgent:
                         "(100k tokens/month on Aitherium's cloud). "
                         "Options:\n"
                         "1. Upgrade to a paid tier: https://aitherium.com/buy\n"
-                        "2. Use local llama.cpp/vLLM (free): aither config llm\n"
-                        "3. Use your own API key (Anthropic/OpenAI/DeepSeek): aither config llm"
+                        "2. Use local llama.cpp/vLLM (free): adk backend set llamacpp\n"
+                        "3. Use your own API key (Anthropic/OpenAI/DeepSeek): adk keys set <provider>"
                     )
                 else:
                     msg = (

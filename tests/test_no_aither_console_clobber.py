@@ -21,18 +21,18 @@ PYPROJECT = REPO_ROOT / "pyproject.toml"
 
 
 def test_aither_console_script_not_registered() -> None:
-    """Reserve the `aither` binary for the npm shell-cli REPL.
+    """Reserve `aither`, `aithershell`, `aither-tui`, and `awsh` for awsh-tui / shell-cli.
 
     See awdk/pyproject.toml [project.scripts] for the rule.
     """
     data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
     scripts = data.get("project", {}).get("scripts", {})
-    forbidden = {"aither", "aithershell"}
+    forbidden = {"aither", "aithershell", "aither-tui", "awsh"}
     collisions = forbidden & set(scripts.keys())
     assert not collisions, (
         f"awdk MUST NOT register {sorted(collisions)} as console_scripts. "
-        f"The `aither` command belongs to the npm @aitheros/shell-cli REPL. "
-        f"Use `adk`, `adk-bug`, `adk-serve` for SDK CLIs. "
+        f"The `aither`, `aither-tui`, and `awsh` commands belong to awsh-tui / @aitheros/shell-cli. "
+        f"Use `adk`, `adk-bug`, `adk-serve`, `awdk-shell` for SDK CLIs. "
         f"Found in [project.scripts]: {dict(scripts)}"
     )
 
@@ -65,7 +65,7 @@ LEGACY_ALIAS_SCRIPT = "aither-adk"
 #: distinct binary from `aither`, and it is pinned here rather than allowed by prefix.
 PRODUCT_SCRIPTS = {
     "aither-hearth": "adk.home.cli:main",
-    "aither-tui": "adk.packs.hermes.tui:main",
+    "aither-fusion": "adk.fusion:main",
     "awdk-shell": "adk.default_stack:awsh_main",
     "awpack": "adk.pack_manager_cli:main",
     "awzeal": "adk.awzeal_cli:main",

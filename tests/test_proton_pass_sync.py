@@ -25,17 +25,12 @@ from adk.sync.proton_pass import (
     pull_secrets_from_proton_pass,
     sync_secret_to_proton_pass,
 )
-try:
-    from adk.sync.targets import (
-        format_sync_report,
-        load_sync_config,
-        parse_sync_config,
-        sync_targets,
-    )
-    _HAS_SYNC_TARGETS = True
-except ImportError:
-    _HAS_SYNC_TARGETS = False
-    format_sync_report = load_sync_config = parse_sync_config = sync_targets = None  # type: ignore[assignment]
+from adk.sync.targets import (
+    format_sync_report,
+    load_sync_config,
+    parse_sync_config,
+    sync_targets,
+)
 
 
 def _cp(
@@ -657,7 +652,6 @@ class TestBreakGlassPullAndCli:
         assert secret_val not in out
 
 
-@pytest.mark.skipif(not _HAS_SYNC_TARGETS, reason="adk.sync.targets is not shipped in standalone awdk")
 class TestSyncTargetsProtonPassIntegration:
     def test_parse_top_level_and_per_secret_proton_pass_config(self):
         doc = {

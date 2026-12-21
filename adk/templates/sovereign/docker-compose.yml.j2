@@ -7,7 +7,7 @@ services:
     ports:
       - "{{ port }}:{{ port }}"
     environment:
-      - {{ env_prefix }}LLM_PROVIDER=portal
+      - {{ env_prefix }}LLM_PROVIDER={{ llm_provider | default('portal') }}
       - {{ env_prefix }}QDRANT_URL=http://qdrant:6333
       - {{ env_prefix }}PORT={{ port }}
     volumes:
@@ -96,5 +96,4 @@ volumes:
 
 networks:
   aitheros:
-    name: aitheros_default
-    external: true
+    driver: bridge

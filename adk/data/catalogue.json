@@ -3,7 +3,7 @@
   "app": 2,
   "brick": 91,
   "integration": 5,
-  "product": 25,
+  "product": 44,
   "skill": 106,
   "stack": 32
  },
@@ -9880,6 +9880,39 @@
    "what": "Twelve reaction stickers and emoji of Aither and the Collective fairies (Aither, Hera, Iris, Saga, Vera, Lyra, Atlas, Demiurge, Chaos..."
   },
   {
+   "add": "aither add aither-fusion-pro",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/aither-fusion-pro"
+    ]
+   ],
+   "aliases": [
+    "fusion"
+   ],
+   "detect": [],
+   "gap": "",
+   "id": "aither-fusion-pro",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [],
+   "price": "$29.00/month",
+   "public": true,
+   "remove": "aither remove aither-fusion-pro",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/aither-fusion-pro",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/aither-fusion-pro",
+   "status": "paid",
+   "title": "Aither Pass & Copilot Fusion Pro",
+   "verified": "",
+   "what": "Managed hybrid Copilot Fusion coding router (local awzeal + cloud burst), encrypted cross-device Strata sync, Deep Research..."
+  },
+  {
    "add": "aither add aither-holiday-mini-pack",
    "add_steps": [
     [
@@ -9979,6 +10012,103 @@
    "title": "Aither & the Fairies: Social Media Pack",
    "verified": "",
    "what": "Profile emblems, X and LinkedIn header banners, and 9:16 Instagram story backdrops in the Eusyra cyan and ember studio palette, cut and..."
+  },
+  {
+   "add": "aither add aithercore-custom-routed-expert-lora",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/aithercore-custom-routed-expert-lora"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "aithercore-custom-routed-expert-lora",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [
+    "aithercore-custom-lora"
+   ],
+   "price": "$249.00 once",
+   "public": true,
+   "remove": "aither remove aithercore-custom-routed-expert-lora",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/aithercore-custom-routed-expert-lora",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/aithercore-custom-routed-expert-lora",
+   "status": "paid",
+   "title": "AitherCore - Custom Routed Expert LoRA",
+   "verified": "",
+   "what": "Bespoke routed expert LoRA cartridge forged on AitherCore Spine v2.1 from your repository or domain docs."
+  },
+  {
+   "add": "aither add aithercore-expert-factory",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/aithercore-expert-factory"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "aithercore-expert-factory",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [
+    "aithercore-expert-factory"
+   ],
+   "price": "$99.00/month",
+   "public": true,
+   "remove": "aither remove aithercore-expert-factory",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/aithercore-expert-factory",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/aithercore-expert-factory",
+   "status": "paid",
+   "title": "AitherCore Expert Factory \u2014 Team Cloud",
+   "verified": "",
+   "what": "Self-serve AitherCore Expert Factory cloud tier for building, certifying, and hot-swapping routed domain LoRA cartridges."
+  },
+  {
+   "add": "aither add aithercore-expert-factory-enterprise",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/aithercore-expert-factory-enterprise"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "aithercore-expert-factory-enterprise",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [],
+   "price": "$2499.00/month",
+   "public": true,
+   "remove": "aither remove aithercore-expert-factory-enterprise",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/aithercore-expert-factory-enterprise",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/aithercore-expert-factory-enterprise",
+   "status": "paid",
+   "title": "AitherCore Expert Factory \u2014 Enterprise Fleet",
+   "verified": "",
+   "what": "Dedicated enterprise AitherCore Expert Factory fleet with isolated KMS-encrypted cartridge pipelines, custom Spine v2.1 base builds..."
   },
   {
    "add": "aither add aithershell-free",
@@ -10171,6 +10301,282 @@
    "what": "AitherRelay is the channel your agents and ours post findings to, and a human can read and answer every line."
   },
   {
+   "add": "aither add company-subworld-smb",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/company-subworld-smb"
+    ]
+   ],
+   "aliases": [
+    "company",
+    "sub-world"
+   ],
+   "detect": [],
+   "gap": "",
+   "id": "company-subworld-smb",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [],
+   "price": "$199.00/month",
+   "public": true,
+   "remove": "aither remove company-subworld-smb",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/company-subworld-smb",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/company-subworld-smb",
+   "status": "paid",
+   "title": "Company Sub-World & SMB Suite",
+   "verified": "",
+   "what": "Isolated multi-tenant Sub-World with AitherNexus Company Brain, zeroauthy SSO/OIDC, AitherOne & Strata team sync, and all 5 SMB business..."
+  },
+  {
+   "add": "aither add copilot-all-access-pass",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/copilot-all-access-pass"
+    ],
+    [
+     "adk",
+     "copilot",
+     "workflows"
+    ],
+    [
+     "adk",
+     "copilot",
+     "use",
+     "deep-research"
+    ]
+   ],
+   "aliases": [
+    "all-access"
+   ],
+   "detect": [],
+   "gap": "",
+   "id": "copilot-all-access-pass",
+   "kind": "product",
+   "next_steps": [
+    "awsh --workflow deep-research"
+   ],
+   "packs": [
+    "copilot_all_access_pass",
+    "copilot.workflow.*"
+   ],
+   "price": "$79.00/month",
+   "public": true,
+   "remove": "aither remove copilot-all-access-pass",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/copilot-all-access-pass",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/copilot-all-access-pass",
+   "status": "paid",
+   "title": "Copilot All-Access Task-Engineering Pass",
+   "verified": "",
+   "what": "All Task-Engineering Workflow Plugins in one $79/mo pass (or included with UpRizeOS Enterprise): unlocks Deep Research, Business Ops..."
+  },
+  {
+   "add": "aither add copilot-plugin-business-ops",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/copilot-plugin-business-ops"
+    ],
+    [
+     "adk",
+     "copilot",
+     "install",
+     "business-ops"
+    ],
+    [
+     "adk",
+     "copilot",
+     "use",
+     "business-ops"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "copilot-plugin-business-ops",
+   "kind": "product",
+   "next_steps": [
+    "awsh --workflow business-ops"
+   ],
+   "packs": [
+    "copilot.workflow.business-ops",
+    "copilot_plugin_business_ops"
+   ],
+   "price": "$39.00/month",
+   "public": true,
+   "remove": "aither remove copilot-plugin-business-ops",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/copilot-plugin-business-ops",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/copilot-plugin-business-ops",
+   "status": "paid",
+   "title": "Copilot Plugin \u2014 Business Ops",
+   "verified": "",
+   "what": "Pro Task-Engineering Workflow Plugin for OpenCopilot: deploys Prospero + Hera + Hermes + Aither on aithercore/business-ops with..."
+  },
+  {
+   "add": "aither add copilot-plugin-creative-studio",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/copilot-plugin-creative-studio"
+    ],
+    [
+     "adk",
+     "copilot",
+     "install",
+     "creative-studio"
+    ],
+    [
+     "adk",
+     "copilot",
+     "use",
+     "creative-studio"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "copilot-plugin-creative-studio",
+   "kind": "product",
+   "next_steps": [
+    "awsh --workflow creative-studio"
+   ],
+   "packs": [
+    "copilot.workflow.creative-studio",
+    "copilot_plugin_creative_studio"
+   ],
+   "price": "$29.00/month",
+   "public": true,
+   "remove": "aither remove copilot-plugin-creative-studio",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/copilot-plugin-creative-studio",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/copilot-plugin-creative-studio",
+   "status": "paid",
+   "title": "Copilot Plugin \u2014 Creative Studio",
+   "verified": "",
+   "what": "Pro Task-Engineering Workflow Plugin for OpenCopilot: puts Iris + Saga + Aither on aithercore/multimedia to drive Eusyra Studio, Media..."
+  },
+  {
+   "add": "aither add copilot-plugin-deep-research",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/copilot-plugin-deep-research"
+    ],
+    [
+     "adk",
+     "copilot",
+     "install",
+     "deep-research"
+    ],
+    [
+     "adk",
+     "copilot",
+     "use",
+     "deep-research"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "copilot-plugin-deep-research",
+   "kind": "product",
+   "next_steps": [
+    "awsh --workflow deep-research"
+   ],
+   "packs": [
+    "copilot.workflow.deep-research",
+    "copilot_plugin_deep_research",
+    "deep-research"
+   ],
+   "price": "$29.00/month",
+   "public": true,
+   "remove": "aither remove copilot-plugin-deep-research",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/copilot-plugin-deep-research",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/copilot-plugin-deep-research",
+   "status": "paid",
+   "title": "Copilot Plugin \u2014 Deep Research",
+   "verified": "",
+   "what": "Pro Task-Engineering Workflow Plugin for OpenCopilot: turns your free coding copilot into a multi-agent research desk led by Lyra + Vera..."
+  },
+  {
+   "add": "aither add copilot-plugin-security-soc",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/copilot-plugin-security-soc"
+    ],
+    [
+     "adk",
+     "copilot",
+     "install",
+     "security-soc"
+    ],
+    [
+     "adk",
+     "copilot",
+     "use",
+     "security-soc"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "copilot-plugin-security-soc",
+   "kind": "product",
+   "next_steps": [
+    "awsh --workflow security-soc"
+   ],
+   "packs": [
+    "copilot.workflow.security-soc",
+    "copilot_plugin_security_soc"
+   ],
+   "price": "$199.00/month",
+   "public": true,
+   "remove": "aither remove copilot-plugin-security-soc",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/copilot-plugin-security-soc",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/copilot-plugin-security-soc",
+   "status": "paid",
+   "title": "Copilot Plugin \u2014 Security SOC",
+   "verified": "",
+   "what": "Enterprise Task-Engineering Workflow Plugin for OpenCopilot: equips Athena + Ignis + Aither on aithercore/engineering with AitherMicroSec..."
+  },
+  {
    "add": "aither add credits-10",
    "add_steps": [
     [
@@ -10262,6 +10668,77 @@
    "title": "Hosted Credits \u2014 $50",
    "verified": "",
    "what": "$50 of hosted credits for Iris and Media Forge jobs on Aitherium's GPUs."
+  },
+  {
+   "add": "aither add custom-discord-sticker-pack",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/custom-discord-sticker-pack"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "custom-discord-sticker-pack",
+   "kind": "product",
+   "next_steps": [
+    "Open your Aitherium workspace (welcome link above) to submit your Discord server theme, mascot references, and sticker brief",
+    "Eusyra Studio (Iris) delivers your custom die-cut Discord PNG sticker pack and sprite sheet preview to your workspace"
+   ],
+   "packs": [
+    "custom-discord-sticker-pack"
+   ],
+   "price": "$5.99 once",
+   "public": true,
+   "remove": "aither remove custom-discord-sticker-pack",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/custom-discord-sticker-pack",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/custom-discord-sticker-pack",
+   "status": "paid",
+   "title": "Custom Discord Sticker Pack",
+   "verified": "",
+   "what": "Custom-crafted Discord sticker and reaction pack tailored to your server characters, mascots, or community inside jokes."
+  },
+  {
+   "add": "aither add daydream",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/daydream"
+    ]
+   ],
+   "aliases": [
+    "daydream"
+   ],
+   "detect": [],
+   "gap": "",
+   "id": "daydream",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [
+    "daydream"
+   ],
+   "price": "$14.99 once",
+   "public": true,
+   "remove": "aither remove daydream",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/daydream",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/daydream",
+   "status": "paid",
+   "title": "Daydream",
+   "verified": "",
+   "what": "Daydream interactive creative companion and ambient world-building pass from Aitherium."
   },
   {
    "add": "aither add deepresearch-lifetime",
@@ -10403,6 +10880,42 @@
    "what": "Install the full AitherOS agent workstation inside your GrokBot VM in 90 seconds with one pasted prompt."
   },
   {
+   "add": "aither add homeos",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/homeos"
+    ]
+   ],
+   "aliases": [
+    "homeos",
+    "personal"
+   ],
+   "detect": [],
+   "gap": "",
+   "id": "homeos",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [
+    "agent-home"
+   ],
+   "price": "$19.00 once",
+   "public": true,
+   "remove": "aither remove homeos",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/homeos",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/homeos",
+   "status": "paid",
+   "title": "HomeOS \u2014 Personal Living OS",
+   "verified": "",
+   "what": "Warm local-first personal living OS powered by Hearth and two-tier Brain memory privacy."
+  },
+  {
    "add": "aither add iris-pro-monthly",
    "add_steps": [
     [
@@ -10438,6 +10951,68 @@
    "what": "Eusyra Studio Creator Pro (Iris Pro), hosted: consistent art for your comic, mascot or brand, priority studio GPU queue, and 15,000..."
   },
   {
+   "add": "aither add model-forge-pro",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/model-forge-pro"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "model-forge-pro",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [
+    "model-forge"
+   ],
+   "price": "$49.00/month",
+   "public": true,
+   "remove": "aither remove model-forge-pro",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/model-forge-pro",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/model-forge-pro",
+   "status": "paid",
+   "title": "Aither Model Forge Pro",
+   "verified": "",
+   "what": "Managed Aither Model Forge cloud tier: 20 cloud forge builds per month, multi-LoRA adapter hosting on Aitherium GPUs, and AgentVS..."
+  },
+  {
+   "add": "aither add model-forge-sovereign",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/model-forge-sovereign"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "model-forge-sovereign",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [],
+   "price": "free",
+   "public": true,
+   "remove": "",
+   "remove_note": "",
+   "remove_steps": [],
+   "requires": [],
+   "see": "https://shop.aitherium.com/shop/model-forge-sovereign",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/model-forge-sovereign",
+   "status": "available",
+   "title": "Aither Model Forge \u2014 Sovereign Local",
+   "verified": "",
+   "what": "Free self-hosted Model Forge tier: zero-download Hugging Face X-Ray, local PTQ1_0 and MixedV3-Hadamard compression, LoRA tuning..."
+  },
+  {
    "add": "aither add nixmas-content-pack-1",
    "add_steps": [
     [
@@ -10470,6 +11045,104 @@
    "title": "25 Days of Nixmas \u2014 Content Pack #1",
    "verified": "",
    "what": "25 Days of Nixmas Content Pack #1 (Post-Quantum Sovereign Edition) from Eusyra Studio: awnix PQC/CNSA 2.0 security-by-design stickers..."
+  },
+  {
+   "add": "aither add opencopilot",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/opencopilot"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "opencopilot",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [
+    "opencopilot-dev"
+   ],
+   "price": "$20.00/month",
+   "public": true,
+   "remove": "aither remove opencopilot",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/opencopilot",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/opencopilot",
+   "status": "paid",
+   "title": "OpenCopilot Pro",
+   "verified": "",
+   "what": "Managed OpenCopilot Pro workspace with hybrid local and cloud model routing via AitherMicroScheduler."
+  },
+  {
+   "add": "aither add opencopilot-coding-free",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/opencopilot-coding-free"
+    ]
+   ],
+   "aliases": [
+    "coding"
+   ],
+   "detect": [],
+   "gap": "",
+   "id": "opencopilot-coding-free",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [],
+   "price": "free",
+   "public": true,
+   "remove": "",
+   "remove_note": "",
+   "remove_steps": [],
+   "requires": [],
+   "see": "https://shop.aitherium.com/shop/opencopilot-coding-free",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/opencopilot-coding-free",
+   "status": "available",
+   "title": "OpenCopilot Coding Runtime \u2014 Free Default",
+   "verified": "",
+   "what": "Universal free Coding Copilot default powered by Aither + OpenCopilot + awsh + awdk + aither-fusion on AitherCore-14B-Spine-v2.1 and the..."
+  },
+  {
+   "add": "aither add premier-field-engineering",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/premier-field-engineering"
+    ]
+   ],
+   "aliases": [
+    "premier",
+    "field"
+   ],
+   "detect": [],
+   "gap": "",
+   "id": "premier-field-engineering",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [],
+   "price": "$500.00 once",
+   "public": true,
+   "remove": "aither remove premier-field-engineering",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/premier-field-engineering",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/premier-field-engineering",
+   "status": "paid",
+   "title": "Aitherium Premier Field Engineering",
+   "verified": "",
+   "what": "Dedicated Aitherium Premier Field Engineering kickoff and production architecture engagement."
   },
   {
    "add": "aither add revengineers-shinobi-pack",
@@ -10642,6 +11315,40 @@
    "title": "Silly Discord Dev Reactions + Soundboard",
    "verified": "",
    "what": "Twelve silly engineering-culture Discord stickers (Who Merged This, It Was DNS, Works on My Container, I Touched Prod, 5090 Is Busy, Take..."
+  },
+  {
+   "add": "aither add uprizeos-enterprise",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/uprizeos-enterprise"
+    ]
+   ],
+   "aliases": [
+    "uprizeos",
+    "enterprise"
+   ],
+   "detect": [],
+   "gap": "",
+   "id": "uprizeos-enterprise",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [],
+   "price": "$3500.00/month",
+   "public": true,
+   "remove": "aither remove uprizeos-enterprise",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/uprizeos-enterprise",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/uprizeos-enterprise",
+   "status": "paid",
+   "title": "UpRizeOS Enterprise",
+   "verified": "",
+   "what": "Enterprise spatial operating universe built on AitherMesh and 3D BeadSpace orchestration."
   },
   {
    "add": "aither add world-studio-pro",

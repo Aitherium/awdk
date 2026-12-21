@@ -31,6 +31,9 @@ from typing import Any, Callable, Dict, List, Optional
 
 CHAT_PORT = 8080
 CHAT_ALIAS = "bonsai-selfhost"
+DEFAULT_AITHER_MODEL = "aitherbits-4b-v3-omni"
+DEFAULT_KV_QUANT = "tq2"
+DEFAULT_OMNI_CTX = 131072
 #: The port ``adk.embeddings`` probes on this machine in the aither-code-embed space.
 EMBED_PORT = 8229
 #: Single loopback port for unified ``--omni`` serving (replaces the dual-PID 8080 + 8229 split).
@@ -55,6 +58,54 @@ def install_root() -> Path:
 
 def models_dir(root: Optional[Path] = None) -> Path:
     return (root or install_root()) / "models"
+
+
+def model_search_dirs(root: Optional[Path] = None) -> List[Path]:
+    """Candidate model weight directories checked during GGUF auto-discovery."""
+    from . import catalogue
+
+    dirs: List[Path] = []
+    if root is not None:
+        dirs.append(models_dir(root))
+    for d in catalogue.default_model_dirs():
+        if d not in dirs:
+            dirs.append(d)
+    default_d = models_dir(None)
+    if default_d not in dirs:
+        dirs.append(default_d)
+    return dirs
+
+
+def find_model_file(
+    filename_or_id: str,
+    *,
+    root: Optional[Path] = None,
+    extra_dirs: Optional[List[Path]] = None,
+) -> Optional[Path]:
+    """Locate a local GGUF across ``~/.local/share/awnix/models``, ``~/.aither/models``, ``/models`` and *root*."""
+    cand_dirs: List[Path] = []
+    for d in (extra_dirs or []):
+        p = Path(d).expanduser()
+        if p not in cand_dirs:
+            cand_dirs.append(p)
+    for d in model_search_dirs(root):
+        if d not in cand_dirs:
+            cand_dirs.append(d)
+    name = str(filename_or_id or "").strip()
+    if not name:
+        return None
+    direct = Path(name).expanduser()
+    if direct.is_file():
+        return direct
+    for d in cand_dirs:
+        hit = d / name
+        if hit.is_file():
+            return hit
+        if d.is_dir():
+            for match in sorted(d.rglob(name)):
+                if match.is_file():
+                    return match
+    return None
 
 
 def server_binary(root: Optional[Path] = None) -> Path:
@@ -125,22 +176,112 @@ def stop_ours(root: Path, role: str, say: Say) -> None:
     pidfile.unlink(missing_ok=True)
 
 
+def _start_via_awzeal_systemd(
+    model: Dict[str, Any],
+    gguf: Path,
+    say: Say,
+    wait_s: float,
+) -> Optional[int]:
+    """Use the host's universal ``awzeal-local-gpu.service`` (:10000) when available.
+
+    Returns the running server PID on success, or None if this host does not have
+    ``awzeal-local-gpu.service`` installed.
+    """
+    import shutil
+
+    if not shutil.which("systemctl"):
+        return None
+    check = subprocess.run(
+        ["systemctl", "--user", "cat", "awzeal-local-gpu.service"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=3,
+        check=False,
+    )
+    if check.returncode != 0:
+        return None
+
+    alias = str(model.get("alias") or model.get("id") or gguf.stem).strip()
+    kv_quant = str(model.get("kv_quant") or DEFAULT_KV_QUANT).strip()
+    aither_dir = Path(os.environ.get("AITHER_HOME") or str(Path.home() / ".aither")).expanduser()
+    aither_dir.mkdir(parents=True, exist_ok=True)
+    env_path = aither_dir / "awzeal-gpu.env"
+    env_path.write_text(
+        f"AWZEAL_GPU_MODEL={gguf}\n"
+        f"AWZEAL_GPU_ALIAS={alias}\n"
+        f"AWZEAL_GPU_CTX=auto\n"
+        f"AWZEAL_GPU_KV_QUANT={kv_quant}\n",
+        encoding="utf-8",
+    )
+    # Best-effort drain existing :10000 GPU server before switching.
+    try:
+        req = urllib.request.Request(
+            "http://127.0.0.1:10000/v1/gpu/drain",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.0):
+            pass
+    except Exception:
+        pass
+
+    res = subprocess.run(
+        ["systemctl", "--user", "restart", "awzeal-local-gpu.service"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if res.returncode != 0:
+        raise ServeError(
+            f"awzeal-local-gpu.service failed to start for {gguf.name}: "
+            f"{(res.stderr or res.stdout or '').strip()}"
+        )
+    say(f"  started awzeal-local-gpu.service on 127.0.0.1:10000; loading {gguf.name}")
+    deadline = time.monotonic() + min(wait_s, 180.0)
+    while time.monotonic() < deadline:
+        if _healthy(10000):
+            pid_res = subprocess.run(
+                ["systemctl", "--user", "show", "-p", "MainPID", "--value", "awzeal-local-gpu.service"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            try:
+                pid = int((pid_res.stdout or "").strip() or "0")
+                if pid > 0:
+                    return pid
+            except ValueError:
+                pass
+            return 1
+        time.sleep(0.5)
+    raise ServeError(f"awzeal-local-gpu.service did not become healthy in {min(wait_s, 180.0):.0f}s for {gguf.name}")
+
+
 def start(model: Dict[str, Any], gguf: Path, port: int, root: Optional[Path] = None,
           say: Say = print, wait_s: float = 300.0) -> int:
-    """Serve ``gguf`` on 127.0.0.1:port with the installer's binary. -> pid.
+    """Serve ``gguf`` on loopback via native ``awzeal`` first, falling back to legacy binary only if configured. -> pid.
 
     Raises:
         ServeError: No installed server, the port belongs to another program, or the
             server exited / never became healthy (the log path is named).
     """
+    role = str(model.get("role") or "chat")
+    # Prefer native awzeal-local-gpu.service for chat models on hosts that ship it (never demand llama-server).
+    if role == "chat" and root is None and not os.environ.get("AITHER_BONSAI_ROOT", "").strip():
+        az_pid = _start_via_awzeal_systemd(model, gguf, say, wait_s)
+        if az_pid is not None:
+            return az_pid
+
     root = root or install_root()
     server = server_binary(root)
     if not server.is_file():
-        from adk.home.models import bonsai_install_hint
-
-        raise ServeError(f"no llama-server at {server}. The Bonsai installer puts it "
-                         f"there: {bonsai_install_hint()}")
-    role = str(model.get("role") or "chat")
+        raise ServeError(
+            f"no awzeal inference engine found (checked awzeal-local-gpu.service and {server}). "
+            "Install awzeal (aithercore) or run `adk doctor` to inspect local inference runtimes."
+        )
     stop_ours(root, role, say)
     deadline = time.monotonic() + 15
     while _answers(port) and time.monotonic() < deadline:
@@ -197,9 +338,13 @@ def write_active_model_state(
     mmproj: Optional[Path] = None,
     drafter_file: Optional[Path] = None,
     state_path: Optional[Path] = None,
+    kv_quant: Optional[str] = None,
+    ctx_size: Optional[int] = None,
 ) -> Optional[Path]:
     """Persist the active cartridge pointer to ``active-model.json`` (best-effort)."""
     target = state_path or active_model_state_path()
+    eff_kv = str(kv_quant or model.get("kv_quant") or DEFAULT_KV_QUANT)
+    eff_ctx = int(ctx_size or model.get("recommended_ctx") or model.get("max_ctx") or DEFAULT_OMNI_CTX)
     payload = {
         "schema": 1,
         "id": str(model.get("id") or ""),
@@ -208,6 +353,9 @@ def write_active_model_state(
         "ple_file": str(ple_file) if ple_file else "",
         "mmproj": str(mmproj) if mmproj else "",
         "drafter_file": str(drafter_file) if drafter_file else "",
+        "kv_quant": eff_kv,
+        "max_ctx": eff_ctx,
+        "ctx_size": eff_ctx,
         "updated_at": int(time.time()),
     }
     try:
@@ -221,7 +369,7 @@ def write_active_model_state(
 def bench_live(
     port: int,
     *,
-    model_id: str = CHAT_ALIAS,
+    model_id: str = DEFAULT_AITHER_MODEL,
     max_tokens: int = 64,
     prompt: str = "Write a concise 4-line Python function that checks whether a string is a palindrome.",
     timeout: float = 120.0,
@@ -376,9 +524,10 @@ def omni_server_args(
     mmproj: Optional[Path] = None,
     whisper_model: Optional[Path] = None,
     embed_model: Optional[Path] = None,
-    alias: str = CHAT_ALIAS,
-    ctx_size: int = 16384,
+    alias: str = DEFAULT_AITHER_MODEL,
+    ctx_size: int = DEFAULT_OMNI_CTX,
     engine: str = "awzeal",
+    kv_quant: str = DEFAULT_KV_QUANT,
 ) -> List[str]:
     """Build single-process Omni server arguments on ONE loopback port.
 
@@ -395,6 +544,8 @@ def omni_server_args(
             "--port", str(port),
             "--ctx", str(ctx_size),
         ]
+        if kv_quant:
+            argv.extend(["--kv-quant", str(kv_quant)])
     else:
         argv = [
             "--model", str(gguf),
@@ -427,9 +578,10 @@ def omni_server_command(
     whisper_model: Optional[Path] = None,
     embed_model: Optional[Path] = None,
     root: Optional[Path] = None,
-    alias: str = CHAT_ALIAS,
-    ctx_size: int = 16384,
+    alias: str = DEFAULT_AITHER_MODEL,
+    ctx_size: int = DEFAULT_OMNI_CTX,
     awzeal_root: Optional[Path] = None,
+    kv_quant: str = DEFAULT_KV_QUANT,
 ) -> List[str]:
     """Resolve the full argv for the unified Omni process (prefers ``awzeal_serve.py``)."""
     az_root = awzeal_root or Path("/opt/awzeal")
@@ -447,6 +599,7 @@ def omni_server_command(
                 alias=alias,
                 ctx_size=ctx_size,
                 engine="awzeal",
+                kv_quant=kv_quant,
             ),
         ]
     server = server_binary(root)
@@ -461,6 +614,7 @@ def omni_server_command(
             alias=alias,
             ctx_size=ctx_size,
             engine="llama-server",
+            kv_quant=kv_quant,
         ),
     ]
 
@@ -522,6 +676,8 @@ def omni_backend_config(
     port: int = OMNI_PORT,
     *,
     embed_model_id: str = "aither-code-embed",
+    kv_quant: str = DEFAULT_KV_QUANT,
+    ctx_size: int = DEFAULT_OMNI_CTX,
 ) -> Dict[str, Any]:
     """Saved-config keys pointing chat, embeddings, and voice STT at ONE Omni loopback port."""
     base = f"http://127.0.0.1:{port}"
@@ -531,8 +687,10 @@ def omni_backend_config(
         "omni_url": base,
         "default_backend": "vllm",
         "inference_url": v1,
-        "default_model": CHAT_ALIAS,
+        "default_model": str(model_id or DEFAULT_AITHER_MODEL),
         "local_model_id": str(model_id),
+        "kv_quant": str(kv_quant or DEFAULT_KV_QUANT),
+        "context_length": int(ctx_size or DEFAULT_OMNI_CTX),
         "embeddings_url": v1,
         "embeddings_model": str(embed_model_id),
         "embed_space": str(embed_model_id),
@@ -585,7 +743,7 @@ def start_omni(
             "it was left running. Pass --port to use another port."
         )
 
-    companions = discover_omni_companions(gguf.parent, extra_dirs=[models_dir(root)])
+    companions = discover_omni_companions(gguf.parent, extra_dirs=model_search_dirs(root))
     resolved_mmproj = mmproj if mmproj is not None else companions["mmproj"]
     resolved_whisper = whisper_model if whisper_model is not None else companions["whisper_model"]
     resolved_embed = embed_model if embed_model is not None else companions["embed_model"]
@@ -597,8 +755,10 @@ def start_omni(
         whisper_model=resolved_whisper,
         embed_model=resolved_embed,
         root=root,
-        alias=str(model.get("alias") or CHAT_ALIAS),
+        alias=str(model.get("alias") or model.get("id") or DEFAULT_AITHER_MODEL),
+        ctx_size=int(model.get("recommended_ctx") or model.get("max_ctx") or DEFAULT_OMNI_CTX),
         awzeal_root=az_root,
+        kv_quant=str(model.get("kv_quant") or DEFAULT_KV_QUANT),
     )
 
     from adk.home.bonsai2 import _server_env

@@ -124,7 +124,6 @@ def test_cmd_solve_without_fusion_keeps_legacy_env(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(fusion_mod, "FusionCenter", _ExplodingCenter)
     monkeypatch.setattr(solve_mod, "_play", _fake_play)
-    monkeypatch.setitem(solve_mod.ENVIRONMENTS, "counter", lambda _a: object())
     monkeypatch.setattr(solve_mod, "_config", lambda _a: SimpleNamespace(budget=SimpleNamespace(max_llm_calls=5, max_actions=5, max_wall_s=10)))
     monkeypatch.setattr(solve_mod, "build_backend", lambda _a: object())
     monkeypatch.setattr(solve_mod, "resolve_label", lambda _m: "fake-model")
@@ -198,7 +197,6 @@ def test_cai_agents_fusion_center_delegation_and_presets(
     _CAI_ROOT = _ROOT / "AitherOS" / "dev" / "bench"
     if str(_CAI_ROOT) not in sys.path:
         sys.path.insert(0, str(_CAI_ROOT))
-    pytest.importorskip("coding_agent_index", reason="coding_agent_index lives in the monorepo")
 
     import adk.fusion as fusion_mod
     from coding_agent_index.agents import AitherOSFusionAgent, AwdkAgent, AwshAgent
@@ -260,7 +258,6 @@ def test_fusion_endpoint_flags_balanced_local_dgx_and_closer(tmp_path: Path) -> 
     _CAI_ROOT = _ROOT / "AitherOS" / "dev" / "bench"
     if str(_CAI_ROOT) not in sys.path:
         sys.path.insert(0, str(_CAI_ROOT))
-    pytest.importorskip("coding_agent_index", reason="coding_agent_index lives in the monorepo")
 
     from coding_agent_index.agents import AitherOSFusionAgent
 
@@ -356,7 +353,6 @@ def test_cai_hermes_agent_install_and_version_command(tmp_path: Path) -> None:
     _CAI_ROOT = _ROOT / "AitherOS" / "dev" / "bench"
     if str(_CAI_ROOT) not in sys.path:
         sys.path.insert(0, str(_CAI_ROOT))
-    pytest.importorskip("coding_agent_index", reason="coding_agent_index lives in the monorepo")
 
     from coding_agent_index import CAIHermesAgent
 
@@ -403,7 +399,6 @@ def test_fusion_agent_balanced_preserves_allow_cloud_egress(tmp_path: Path) -> N
     _CAI_ROOT = _ROOT / "AitherOS" / "dev" / "bench"
     if str(_CAI_ROOT) not in sys.path:
         sys.path.insert(0, str(_CAI_ROOT))
-    pytest.importorskip("coding_agent_index", reason="coding_agent_index lives in the monorepo")
 
     from coding_agent_index.agents import AitherOSFusionAgent
 

@@ -2197,7 +2197,7 @@ def create_app(
     # "/" and "/chat" serve only the static chat page (no data); the page then
     # authenticates to the gated /chat/stream with the bearer from its URL fragment.
     # Similarly, "/aeon" serves the group-chat UI; "/aeon/stream" is bearer-gated.
-    _skip_auth_paths = {"/", "/chat", "/aeon", "/ui", "/local", "/health", "/docs",
+    _skip_auth_paths = {"/", "/chat", "/aeon", "/ui", "/local", "/phone-twin", "/health", "/docs",
                         "/openapi.json", "/metrics", "/demo", "/redoc",
                         # Canonical A2A v0.3.0 read-only Agent Card discovery.
                         "/.well-known/agent-card.json", "/.well-known/agent.json",
@@ -9153,6 +9153,21 @@ def create_app(
         logger.info("Local AI routes mounted (/api/local/*)")
     except ImportError as e:
         logger.warning("Local AI routes not available: %s", e)
+
+    # ── Shared Virtual Phone Twin UI (/phone-twin) + /api/phone/* proxy & WS stream ──
+    try:
+        from adk.harnesses.phone_routes import create_phone_router as _create_phone_router
+
+        app.include_router(
+            _create_phone_router(
+                api_prefix="/api/phone",
+                include_ui=True,
+                require_auth=False,
+            )
+        )
+        logger.info("Virtual Phone Twin routes mounted (/phone-twin, /api/phone/*)")
+    except ImportError as e:
+        logger.warning("Virtual Phone Twin routes not available: %s", e)
 
     return app
 

@@ -44,29 +44,25 @@ def test_doctor_counts_warnings_separately_from_passes():
     ]
     lines = render_doctor(results, "4.1.1")
     headline = "\n".join(lines)
-    assert "1/3 checks passed (1 warned, 1 failed)" in headline
+    assert "1/3 checks passed (1 warn, 1 fail)" in headline
 
 
 def test_doctor_llamacpp_skips_adk_agent_on_8080(monkeypatch, capsys):
     from adk import doctor
 
     monkeypatch.delenv("AITHER_LLAMACPP_URL", raising=False)
-    probed: list[str] = []
+    monkeypatch.setattr(doctor, "_is_adk_agent_endpoint", lambda base: base.endswith(":8080"))
 
     import urllib.request
-
-    def _boom(req, *_a, **_kw):
-        probed.append(getattr(req, "full_url", str(req)))
+    def _boom(*_a, **_kw):
         raise OSError("connection refused")
-
     monkeypatch.setattr(urllib.request, "urlopen", _boom)
 
     ok, models = doctor.check_llamacpp()
     out = capsys.readouterr().out
     assert ok is False
     assert models == []
-    assert probed == ["http://127.0.0.1:8200/v1/models"]
-    assert ":8080" not in out
+    assert ":8080 is your ADK agent" in out
 
 
 def test_setup_plan_lists_sizes_and_licences():

@@ -9,7 +9,7 @@ description: >-
   serve`; an ACP editor or registry client spawns it on stdio and drives it.
   The `adk acp config <editor>` command emits the editor's agent.json for this
   runtime command.
-framework: hermes
+framework: native
 protocol: acp
 runtime:
   type: python

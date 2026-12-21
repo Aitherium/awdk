@@ -1,0 +1,1943 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Aither Virtual Phone Twin</title>
+<style>
+  :root {
+    --pt-bg: #05070c;
+    --pt-surface: rgba(14, 19, 29, 0.86);
+    --pt-surface-2: rgba(20, 27, 40, 0.72);
+    --pt-glass: rgba(255, 255, 255, 0.035);
+    --pt-border: rgba(232, 238, 248, 0.10);
+    --pt-border-hi: rgba(98, 198, 200, 0.44);
+    --pt-ink: #edf1f8;
+    --pt-muted: rgba(237, 241, 248, 0.62);
+    --pt-dim: rgba(237, 241, 248, 0.42);
+    --pt-accent: #62c6c8;
+    --pt-accent-glow: rgba(98, 198, 200, 0.22);
+    --pt-ok: #34d399;
+    --pt-warn: #fbbf24;
+    --pt-err: #fb7185;
+    --pt-sans: system-ui, -apple-system, "Segoe UI", Roboto, Inter, sans-serif;
+    --pt-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background:
+      radial-gradient(900px 540px at 14% -8%, rgba(98, 198, 200, 0.11), transparent 62%),
+      radial-gradient(760px 520px at 96% 108%, rgba(86, 134, 245, 0.09), transparent 58%),
+      var(--pt-bg);
+    color: var(--pt-ink);
+    font: 13px/1.45 var(--pt-sans);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    width: 100vw;
+    min-height: 0;
+  }
+
+  /* Top compact/status chrome */
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    background: rgba(8, 11, 18, 0.88);
+    border-bottom: 1px solid var(--pt-border);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    flex: none;
+    min-height: 44px;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--pt-dim);
+    transition: background 0.2s, box-shadow 0.2s;
+  }
+  .app[data-status="linked"] .dot,
+  .app[data-mirror="live"] .dot {
+    background: var(--pt-accent);
+    box-shadow: 0 0 10px rgba(98, 198, 200, 0.8);
+  }
+  .app[data-status="unplugged"] .dot {
+    background: var(--pt-warn);
+    box-shadow: 0 0 8px rgba(251, 191, 36, 0.55);
+  }
+  .app[data-status="offline"] .dot {
+    background: var(--pt-err);
+  }
+  .brand-wrap {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    min-width: 0;
+    flex: 1;
+  }
+  .brand-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .brand-sub {
+    font-size: 11px;
+    color: var(--pt-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pill {
+    font: 10.5px/1 var(--pt-mono);
+    padding: 4px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--pt-border);
+    background: var(--pt-glass);
+    color: var(--pt-muted);
+    white-space: nowrap;
+    flex: none;
+  }
+  .pill.live {
+    color: var(--pt-accent);
+    border-color: var(--pt-border-hi);
+    background: rgba(98, 198, 200, 0.12);
+  }
+  .pill.ok {
+    color: var(--pt-ok);
+    border-color: rgba(52, 211, 153, 0.36);
+    background: rgba(52, 211, 153, 0.10);
+  }
+  .pill.err {
+    color: var(--pt-err);
+    border-color: rgba(251, 113, 133, 0.36);
+    background: rgba(251, 113, 133, 0.10);
+  }
+
+  /* Compact top tab bar (hidden on wide desktop unless ?compact=1) */
+  .compact-tabs {
+    display: none;
+    gap: 4px;
+    padding: 6px 10px;
+    background: rgba(8, 11, 18, 0.72);
+    border-bottom: 1px solid var(--pt-border);
+    flex: none;
+  }
+  .compact-tabs button {
+    flex: 1;
+    height: 29px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--pt-muted);
+    font: 12px/1 var(--pt-sans);
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .compact-tabs button.active {
+    background: rgba(98, 198, 200, 0.15);
+    border-color: var(--pt-border-hi);
+    color: var(--pt-accent);
+  }
+
+  /* Main responsive layout */
+  .layout {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(300px, 410px) 1fr;
+  }
+
+  /* Left stage: virtual phone bezel + nav bar */
+  .stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px;
+    background: rgba(7, 10, 16, 0.78);
+    border-right: 1px solid var(--pt-border);
+    min-height: 0;
+    gap: 10px;
+  }
+  .bezel {
+    position: relative;
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(180deg, #06080f 0%, #020306 100%);
+    border: 1px solid rgba(237, 241, 248, 0.14);
+    border-radius: 24px;
+    overflow: hidden;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.08),
+      0 18px 42px rgba(0, 0, 0, 0.62);
+  }
+  #screen {
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    display: none;
+    outline: none;
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    background: #000;
+  }
+  #screen.live { display: block; }
+  #snapshot-img {
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    display: none;
+    object-fit: contain;
+    user-select: none;
+    cursor: pointer;
+  }
+  #snapshot-img.live { display: block; }
+
+  .bezel-overlay-hud {
+    position: absolute;
+    top: 10px;
+    left: 12px;
+    right: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    pointer-events: none;
+    z-index: 3;
+  }
+  .bezel-hud-tag {
+    font: 10px/1 var(--pt-mono);
+    padding: 3px 7px;
+    border-radius: 999px;
+    background: rgba(5, 7, 12, 0.72);
+    border: 1px solid rgba(237, 241, 248, 0.14);
+    color: var(--pt-muted);
+    backdrop-filter: blur(8px);
+    display: none;
+  }
+  .bezel-hud-tag.on { display: inline-block; }
+
+  .placeholder {
+    text-align: center;
+    padding: 18px 16px;
+    color: var(--pt-muted);
+    max-width: 310px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    overflow-y: auto;
+    max-height: 100%;
+  }
+  .placeholder .big {
+    font-size: 14.5px;
+    color: var(--pt-ink);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .placeholder .sub {
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--pt-muted);
+  }
+  .qr-box {
+    background: #ffffff;
+    padding: 10px;
+    border-radius: 16px;
+    display: none;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.52);
+  }
+  .qr-box.on { display: block; }
+  .qr-box img {
+    display: block;
+    width: 192px;
+    height: 192px;
+    image-rendering: pixelated;
+  }
+  .qr-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    justify-content: center;
+  }
+  .qr-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: center;
+    margin-top: 2px;
+  }
+
+  .nav-bar {
+    display: flex;
+    gap: 5px;
+    width: 100%;
+    justify-content: center;
+    flex-wrap: wrap;
+    flex: none;
+  }
+  .nav-bar button {
+    height: 30px;
+    padding: 0 9px;
+    font-size: 11.5px;
+    border-radius: 8px;
+    border: 1px solid var(--pt-border);
+    background: var(--pt-glass);
+    color: var(--pt-ink);
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .nav-bar button:hover:not(:disabled) {
+    background: rgba(98, 198, 200, 0.14);
+    border-color: var(--pt-border-hi);
+  }
+  .nav-bar button:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  /* Right panel */
+  .side {
+    overflow-y: auto;
+    padding: 16px 18px 24px;
+    min-height: 0;
+  }
+  h1 {
+    font-size: 18px;
+    font-weight: 500;
+    margin: 0 0 4px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    letter-spacing: -0.01em;
+  }
+  h2 {
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--pt-dim);
+    margin: 14px 0 7px;
+    font-weight: 600;
+  }
+  .lead {
+    color: var(--pt-muted);
+    margin: 0 0 12px;
+    font-size: 12.5px;
+  }
+  .acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+    margin: 0 0 12px;
+  }
+
+  button.btn, .btn {
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 8px;
+    cursor: pointer;
+    font: 12px/1 var(--pt-sans);
+    font-weight: 500;
+    border: 1px solid rgba(237, 241, 248, 0.16);
+    background: var(--pt-glass);
+    color: var(--pt-ink);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+    text-decoration: none;
+  }
+  button.btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(237, 241, 248, 0.28);
+  }
+  button.btn.primary {
+    background: var(--pt-accent);
+    color: #05070c;
+    border-color: transparent;
+    font-weight: 600;
+  }
+  button.btn.primary:hover:not(:disabled) {
+    background: #77d4d6;
+  }
+  button.btn.sm {
+    height: 25px;
+    padding: 0 8px;
+    font-size: 11px;
+    border-radius: 7px;
+  }
+  button.btn:disabled {
+    opacity: 0.42;
+    cursor: default;
+  }
+
+  .side-tabs {
+    display: flex;
+    gap: 6px;
+    margin: 0 0 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--pt-border);
+  }
+  .side-tabs button {
+    height: 29px;
+    padding: 0 12px;
+    border-radius: 8px;
+    font: 12px/1 var(--pt-sans);
+    font-weight: 500;
+    border: 1px solid var(--pt-border);
+    background: var(--pt-glass);
+    color: var(--pt-muted);
+    cursor: pointer;
+  }
+  .side-tabs button.active {
+    background: rgba(98, 198, 200, 0.16);
+    border-color: var(--pt-border-hi);
+    color: var(--pt-accent);
+  }
+
+  .card {
+    background: var(--pt-surface);
+    border: 1px solid var(--pt-border);
+    border-radius: 12px;
+    padding: 11px 12px;
+    margin-bottom: 10px;
+    backdrop-filter: blur(10px);
+  }
+  .row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  input[type="text"], input[type="search"], textarea {
+    background: rgba(3, 5, 10, 0.55);
+    color: var(--pt-ink);
+    border: 1px solid rgba(237, 241, 248, 0.15);
+    border-radius: 8px;
+    padding: 6px 10px;
+    font: 12.5px/1.35 var(--pt-sans);
+    outline: none;
+    min-width: 0;
+  }
+  input[type="text"]:focus, input[type="search"]:focus, textarea:focus {
+    border-color: var(--pt-border-hi);
+    box-shadow: 0 0 0 2px rgba(98, 198, 200, 0.14);
+  }
+  .mono { font-family: var(--pt-mono); font-size: 11.5px; }
+  .empty { color: var(--pt-dim); font-size: 12px; }
+  .err-banner {
+    background: rgba(251, 113, 133, 0.12);
+    border: 1px solid rgba(251, 113, 133, 0.34);
+    color: #fda4af;
+    border-radius: 9px;
+    padding: 8px 10px;
+    margin: 0 0 10px;
+    font-size: 12px;
+  }
+  .ok-banner {
+    background: rgba(52, 211, 153, 0.10);
+    border: 1px solid rgba(52, 211, 153, 0.30);
+    color: #6ee7b7;
+    border-radius: 9px;
+    padding: 7px 10px;
+    margin: 0 0 10px;
+    font-size: 11.5px;
+    word-break: break-all;
+  }
+
+  .net-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .net-pill {
+    font: 11px/1 var(--pt-mono);
+    padding: 4px 8px;
+    border-radius: 999px;
+    background: rgba(98, 198, 200, 0.10);
+    border: 1px solid rgba(98, 198, 200, 0.28);
+    color: var(--pt-accent);
+  }
+
+  /* Apps drawer */
+  .apps-bar {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .apps-bar input { flex: 1; height: 31px; }
+  .apps-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+    gap: 8px;
+  }
+  .app-tile {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 9px 10px;
+    border-radius: 10px;
+    background: var(--pt-surface-2);
+    border: 1px solid var(--pt-border);
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .app-tile:hover {
+    border-color: var(--pt-border-hi);
+    background: rgba(98, 198, 200, 0.07);
+  }
+  .app-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    min-width: 0;
+  }
+  .app-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    flex: none;
+    object-fit: cover;
+    background: rgba(98, 198, 200, 0.15);
+    color: var(--pt-accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 600;
+    font-size: 12.5px;
+    border: 1px solid rgba(98, 198, 200, 0.26);
+  }
+  .app-meta { flex: 1; min-width: 0; }
+  .app-name {
+    font-size: 12.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .app-pkg {
+    font: 10.5px/1.2 var(--pt-mono);
+    color: var(--pt-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .app-acts {
+    display: flex;
+    gap: 5px;
+  }
+  .app-acts button { flex: 1; }
+
+  /* Notifications */
+  .notif {
+    padding: 8px 0;
+    border-top: 1px solid var(--pt-border);
+  }
+  .notif:first-child { border-top: 0; padding-top: 0; }
+  .notif:last-child { padding-bottom: 0; }
+  .notif-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    font-weight: 500;
+    font-size: 12.5px;
+  }
+  .notif-app {
+    color: var(--pt-accent);
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    flex: none;
+  }
+  .notif-text {
+    color: var(--pt-muted);
+    font-size: 12px;
+    margin: 3px 0 7px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .notif-acts {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .notif-acts input {
+    flex: 1;
+    min-width: 110px;
+    height: 26px;
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+
+  /* Clipboard push */
+  .clip-row {
+    display: flex;
+    gap: 6px;
+    align-items: stretch;
+  }
+  .clip-row input { flex: 1; height: 30px; }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    bottom: 14px;
+    left: 50%;
+    transform: translateX(-50%) translateY(8px);
+    background: rgba(15, 23, 36, 0.96);
+    border: 1px solid var(--pt-border-hi);
+    color: var(--pt-ink);
+    padding: 7px 14px;
+    border-radius: 999px;
+    font-size: 12px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s, transform 0.2s;
+    z-index: 50;
+    max-width: 90vw;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  /* Compact / narrow sidepanel mode (416px awcopilot right-rail & browser sidepanel) */
+  .app.compact .compact-tabs { display: flex; }
+  .app.compact .side-tabs { display: none; }
+  .app.compact .layout {
+    display: block;
+    position: relative;
+  }
+  .app.compact .stage,
+  .app.compact .side {
+    width: 100%;
+    height: 100%;
+    border-right: 0;
+  }
+  .app.compact .stage { padding: 10px; gap: 8px; }
+  .app.compact .side { padding: 10px 12px 18px; }
+  .app.compact .qr-box img { width: 172px; height: 172px; }
+  .app.compact .apps-grid { grid-template-columns: 1fr; }
+  .app.compact[data-compact-tab="phone"] .side { display: none; }
+  .app.compact[data-compact-tab="apps"] .stage,
+  .app.compact[data-compact-tab="alerts"] .stage { display: none; }
+  .app.compact .brand-sub { display: none; }
+
+  @media (max-width: 680px) {
+    .compact-tabs { display: flex; }
+    .side-tabs { display: none; }
+    .layout { display: block; position: relative; }
+    .stage, .side { width: 100%; height: 100%; border-right: 0; }
+    .app[data-compact-tab="phone"] .side { display: none; }
+    .app[data-compact-tab="apps"] .stage,
+    .app[data-compact-tab="alerts"] .stage { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app" id="app" data-status="loading" data-mirror="stopped" data-compact-tab="phone">
+  <header class="topbar">
+    <span class="dot" id="top-dot"></span>
+    <div class="brand-wrap">
+      <span class="brand-title" id="top-title">Virtual Phone Twin</span>
+      <span class="brand-sub" id="top-sub">Connecting…</span>
+    </div>
+    <span class="pill" id="transport-pill">WS</span>
+    <button class="btn sm" id="popout-btn" title="Pop out native Desktop Virtual Phone Twin window">Pop out ↗</button>
+  </header>
+
+  <nav class="compact-tabs" id="compact-tabs" aria-label="Phone Twin views">
+    <button type="button" data-ctab="phone" class="active">Phone</button>
+    <button type="button" data-ctab="apps" id="ctab-apps">Apps (0)</button>
+    <button type="button" data-ctab="alerts" id="ctab-alerts">Alerts (0)</button>
+  </nav>
+
+  <div class="layout">
+    <section class="stage" id="stage">
+      <div class="bezel" id="bezel">
+        <div class="bezel-overlay-hud">
+          <span class="bezel-hud-tag" id="hud-mode">H.264 60fps</span>
+          <span class="bezel-hud-tag" id="hud-fps">0 fps</span>
+        </div>
+        <canvas id="screen" tabindex="0" aria-label="Interactive Virtual Phone screen"></canvas>
+        <img id="snapshot-img" alt="Virtual Phone snapshot" />
+        <div class="placeholder" id="placeholder">
+          <div class="big" id="placeholder-title">Scan with the Aither app</div>
+          <div class="qr-box" id="qr-box"><img id="qr-img" alt="Aither Phone Link QR code" /></div>
+          <div class="sub" id="placeholder-msg">Open <b>Aither</b> on your phone → <b>Scan QR</b>. Works over Wi-Fi, Tailscale Mesh, or Tunnel — no USB, no account.</div>
+          <div class="qr-meta" id="qr-meta"></div>
+          <div class="qr-actions" id="qr-actions">
+            <button type="button" class="btn sm primary" id="qr-refresh-btn">Refresh QR</button>
+            <button type="button" class="btn sm" id="bezel-start-btn" style="display:none">Start Virtual Phone</button>
+            <button type="button" class="btn sm" id="bezel-popout-btn">Pop out Desktop Window</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="nav-bar" id="nav-bar">
+        <button type="button" data-nav="back" title="Back (Esc)">◀ Back</button>
+        <button type="button" data-nav="home" title="Home">● Home</button>
+        <button type="button" data-nav="recents" title="Recent apps">■ Recents</button>
+        <button type="button" data-nav="notifications" title="Notification shade">▾ Shade</button>
+        <button type="button" data-nav="rotate" title="Rotate screen">↻ Rotate</button>
+        <button type="button" data-nav="power" title="Screen power">⏻ Power</button>
+      </div>
+    </section>
+
+    <main class="side" id="side"></main>
+  </div>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+
+(() => {
+  const KEY_MAP = {
+    Enter: 66,
+    Backspace: 67,
+    Delete: 112,
+    Tab: 61,
+    Escape: 111,
+    ArrowUp: 19,
+    ArrowDown: 20,
+    ArrowLeft: 21,
+    ArrowRight: 22,
+    Home: 122,
+    End: 123,
+    PageUp: 92,
+    PageDown: 93,
+  };
+
+  const VIDEO_HEADER_BYTES = 13;
+  const DEFAULT_HARNESS_WS = "ws://127.0.0.1:8362/desk/phone/stream";
+
+  function parseConfig() {
+    const loc = window.location || { search: "", hash: "", port: "", host: "127.0.0.1:8362", protocol: "http:" };
+    const qs = new URLSearchParams(loc.search || "");
+    const hashMatch = /[#&](?:k|token)=([^&]+)/.exec(loc.hash || "");
+    const token = (qs.get("token") || (hashMatch ? decodeURIComponent(hashMatch[1]) : "") || "").trim();
+    const compactParam = (qs.get("compact") || "").trim().toLowerCase();
+    const compact = compactParam === "1" || compactParam === "true" || compactParam === "yes";
+    const initialTab = (qs.get("tab") || "").trim().toLowerCase();
+
+    const port = String(loc.port || "");
+    const wsProto = loc.protocol === "https:" ? "wss:" : "ws:";
+    const host = loc.host || "127.0.0.1:8362";
+
+    let apiBase = (qs.get("apiBase") || "").trim().replace(/\/+$/, "");
+    if (!apiBase) {
+      if (port === "8362") apiBase = "/desk/phone";
+      else if (port === "47931") apiBase = "/phone";
+      else apiBase = "/api/phone";
+    }
+
+    let wsBaseRaw = (qs.get("wsBase") || "").trim().replace(/\/+$/, "");
+    let wsCandidates = [];
+    if (wsBaseRaw) {
+      const normalized = wsBaseRaw.endsWith("/stream") ? wsBaseRaw : `${wsBaseRaw}/stream`;
+      wsCandidates.push(normalized);
+    } else if (port === "8362" || apiBase.endsWith("/desk/phone")) {
+      wsCandidates.push(`${wsProto}//${host}/desk/phone/stream`);
+    } else if (port === "47931" || apiBase === "/phone") {
+      wsCandidates.push(`${wsProto}//${host}/phone/stream`);
+    } else if (port === "9446" || port === "9444" || port === "9449") {
+      wsCandidates.push(DEFAULT_HARNESS_WS);
+    } else {
+      wsCandidates.push(`${wsProto}//${host}/api/phone/stream`);
+      wsCandidates.push(DEFAULT_HARNESS_WS);
+    }
+
+    if (token) {
+      wsCandidates = wsCandidates.map((u) => {
+        const sep = u.includes("?") ? "&" : "?";
+        return `${u}${sep}token=${encodeURIComponent(token)}`;
+      });
+    }
+
+    return { apiBase, wsCandidates, token, compact, initialTab };
+  }
+
+  const CFG = parseConfig();
+
+  const appEl = document.getElementById("app");
+  const topTitle = document.getElementById("top-title");
+  const topSub = document.getElementById("top-sub");
+  const transportPill = document.getElementById("transport-pill");
+  const popoutBtn = document.getElementById("popout-btn");
+  const bezelPopoutBtn = document.getElementById("bezel-popout-btn");
+  const bezelStartBtn = document.getElementById("bezel-start-btn");
+  const qrRefreshBtn = document.getElementById("qr-refresh-btn");
+  const compactTabs = [...document.querySelectorAll("#compact-tabs button")];
+  const ctabApps = document.getElementById("ctab-apps");
+  const ctabAlerts = document.getElementById("ctab-alerts");
+
+  const canvas = document.getElementById("screen");
+  const ctx = canvas.getContext("2d");
+  const snapImg = document.getElementById("snapshot-img");
+  const placeholder = document.getElementById("placeholder");
+  const placeholderTitle = document.getElementById("placeholder-title");
+  const placeholderMsg = document.getElementById("placeholder-msg");
+  const qrBox = document.getElementById("qr-box");
+  const qrImg = document.getElementById("qr-img");
+  const qrMeta = document.getElementById("qr-meta");
+  const hudMode = document.getElementById("hud-mode");
+  const hudFps = document.getElementById("hud-fps");
+  const navButtons = [...document.querySelectorAll("#nav-bar button")];
+  const side = document.getElementById("side");
+  const toastEl = document.getElementById("toast");
+
+  if (CFG.compact) appEl.classList.add("compact");
+  if (CFG.initialTab === "apps" || CFG.initialTab === "alerts" || CFG.initialTab === "phone") {
+    appEl.dataset.compactTab = CFG.initialTab;
+  }
+
+  const state = {
+    status: { ok: false, status: "loading", headline: "Connecting to Virtual Phone Twin…", next: "" },
+    qr: null,
+    apps: [],
+    notifications: [],
+    lastPinned: "",
+    busy: "",
+    error: "",
+    sideTab: CFG.initialTab === "apps" ? "apps" : "alerts",
+    compactTab: appEl.dataset.compactTab || "phone",
+    appsQuery: "",
+    quickPkg: "",
+    clipboardDraft: "",
+    wsConnected: false,
+    wsCandidateIdx: 0,
+    streamState: "stopped",
+    useSnapshotFallback: typeof window.VideoDecoder === "undefined",
+  };
+
+  let ws = null;
+  let wsReconnectTimer = null;
+  let wsRetryDelay = 1500;
+  let pollTimer = null;
+  let snapshotTimer = null;
+  let toastTimer = null;
+
+  let decoder = null;
+  let codecConfigBytes = null;
+  let decoderConfigured = false;
+  let waitingForKey = true;
+  let screenW = 1080;
+  let screenH = 2340;
+  let pointerDown = false;
+  let framesInWindow = 0;
+  let lastFpsTick = Date.now();
+  let lastRenderedFps = 0;
+
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function showToast(msg) {
+    toastEl.textContent = String(msg || "");
+    toastEl.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2600);
+  }
+
+  function apiHeaders(hasBody) {
+    const h = { Accept: "application/json" };
+    if (hasBody) h["Content-Type"] = "application/json";
+    if (CFG.token) h.Authorization = `Bearer ${CFG.token}`;
+    return h;
+  }
+
+  async function apiFetch(path, opts = {}) {
+    const method = (opts.method || "GET").toUpperCase();
+    const hasBody = opts.body !== undefined && opts.body !== null;
+    const url = `${CFG.apiBase}${path}`;
+    const res = await fetch(url, {
+      method,
+      headers: apiHeaders(hasBody),
+      body: hasBody ? JSON.stringify(opts.body) : undefined,
+      cache: "no-store",
+    });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = { ok: res.ok, httpStatus: res.status };
+    }
+    return { status: res.status, ok: res.ok && data && data.ok !== false, data: data || {} };
+  }
+
+  /* ── WebCodecs H.264 decoder ─────────────────────────────────────────────── */
+
+  function detectAvcCodec(bytes) {
+    for (let i = 0; i < bytes.length - 6; i += 1) {
+      const s4 = bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 0 && bytes[i + 3] === 1;
+      const s3 = !s4 && bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 1;
+      if (!s4 && !s3) continue;
+      const nalStart = i + (s4 ? 4 : 3);
+      if ((bytes[nalStart] & 0x1f) === 7 && nalStart + 3 < bytes.length) {
+        const hex = (v) => v.toString(16).padStart(2, "0").toUpperCase();
+        return `avc1.${hex(bytes[nalStart + 1])}${hex(bytes[nalStart + 2])}${hex(bytes[nalStart + 3])}`;
+      }
+    }
+    return "avc1.42E01F";
+  }
+
+  function resetDecoder() {
+    if (decoder) {
+      try { decoder.close(); } catch { /* ignore */ }
+      decoder = null;
+    }
+    decoderConfigured = false;
+    waitingForKey = true;
+    codecConfigBytes = null;
+  }
+
+  function ensureDecoder(configBytes) {
+    if (typeof window.VideoDecoder === "undefined" || typeof window.EncodedVideoChunk === "undefined") {
+      state.useSnapshotFallback = true;
+      startSnapshotFallback();
+      return false;
+    }
+    try {
+      if (!decoder || decoder.state === "closed") {
+        decoder = new window.VideoDecoder({
+          output: (frame) => {
+            if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+              canvas.width = frame.displayWidth;
+              canvas.height = frame.displayHeight;
+              screenW = frame.displayWidth;
+              screenH = frame.displayHeight;
+            }
+            ctx.drawImage(frame, 0, 0);
+            frame.close();
+            showLiveSurface("canvas");
+            framesInWindow += 1;
+            const now = Date.now();
+            if (now - lastFpsTick >= 1000) {
+              lastRenderedFps = Math.round((framesInWindow * 1000) / Math.max(1, now - lastFpsTick));
+              framesInWindow = 0;
+              lastFpsTick = now;
+              hudFps.textContent = `${lastRenderedFps} fps`;
+              hudFps.classList.add("on");
+            }
+          },
+          error: () => {
+            resetDecoder();
+            state.useSnapshotFallback = true;
+            startSnapshotFallback();
+          },
+        });
+      }
+      const codec = detectAvcCodec(configBytes);
+      decoder.configure({
+        codec,
+        optimizeForLatency: true,
+        hardwareAcceleration: "prefer-hardware",
+      });
+      decoderConfigured = true;
+      waitingForKey = true;
+      return true;
+    } catch {
+      state.useSnapshotFallback = true;
+      startSnapshotFallback();
+      return false;
+    }
+  }
+
+  function parseBinaryVideoFrame(buffer) {
+    if (!buffer || buffer.byteLength <= VIDEO_HEADER_BYTES) return null;
+    const dv = new DataView(buffer);
+    const flags = dv.getUint8(0);
+    const ptsHi = dv.getUint32(1, false);
+    const ptsLo = dv.getUint32(5, false);
+    const pts = ptsHi * 4294967296 + ptsLo;
+    const width = dv.getUint16(9, false);
+    const height = dv.getUint16(11, false);
+    const data = new Uint8Array(buffer, VIDEO_HEADER_BYTES);
+    return {
+      config: (flags & 1) !== 0,
+      key: (flags & 2) !== 0,
+      pts,
+      width,
+      height,
+      data,
+    };
+  }
+
+  function handleBinaryVideo(buffer) {
+    const pkt = parseBinaryVideoFrame(buffer);
+    if (!pkt) return;
+    if (pkt.width > 0 && pkt.height > 0) {
+      screenW = pkt.width;
+      screenH = pkt.height;
+    }
+    if (state.useSnapshotFallback) return;
+    if (pkt.config) {
+      codecConfigBytes = new Uint8Array(pkt.data);
+      ensureDecoder(codecConfigBytes);
+      return;
+    }
+    if (!decoderConfigured) {
+      if (codecConfigBytes) ensureDecoder(codecConfigBytes);
+      else ensureDecoder(pkt.data);
+    }
+    if (!decoder || decoder.state !== "configured") return;
+    if (waitingForKey && !pkt.key) return;
+
+    let payload = pkt.data;
+    if (pkt.key && codecConfigBytes) {
+      payload = new Uint8Array(codecConfigBytes.length + pkt.data.length);
+      payload.set(codecConfigBytes, 0);
+      payload.set(pkt.data, codecConfigBytes.length);
+      waitingForKey = false;
+    } else if (pkt.key) {
+      waitingForKey = false;
+    }
+
+    try {
+      decoder.decode(new window.EncodedVideoChunk({
+        type: pkt.key ? "key" : "delta",
+        timestamp: Number(pkt.pts) || 0,
+        data: payload,
+      }));
+      state.streamState = "live";
+      showLiveSurface("canvas");
+    } catch {
+      waitingForKey = true;
+    }
+  }
+
+  function showLiveSurface(kind) {
+    const isLive = kind === "canvas" || kind === "snapshot";
+    appEl.dataset.mirror = isLive ? "live" : "stopped";
+    canvas.classList.toggle("live", kind === "canvas");
+    snapImg.classList.toggle("live", kind === "snapshot");
+    placeholder.style.display = isLive ? "none" : "";
+    for (const b of navButtons) b.disabled = !isLive && !isPhoneLinked();
+    if (kind === "canvas") {
+      hudMode.textContent = "WebCodecs H.264";
+      hudMode.classList.add("on");
+    } else if (kind === "snapshot") {
+      hudMode.textContent = "Snapshot Fallback";
+      hudMode.classList.add("on");
+      hudFps.classList.remove("on");
+    } else {
+      hudMode.classList.remove("on");
+      hudFps.classList.remove("on");
+    }
+  }
+
+  function renderSnapshotDataUrl(dataUrl, w, h) {
+    if (!dataUrl) return;
+    if (w > 0) screenW = w;
+    if (h > 0) screenH = h;
+    snapImg.src = dataUrl;
+    if (state.useSnapshotFallback || !canvas.classList.contains("live")) {
+      showLiveSurface("snapshot");
+    }
+  }
+
+  async function pullRawSnapshot() {
+    if (document.hidden) return;
+    if (!state.useSnapshotFallback && state.wsConnected && canvas.classList.contains("live")) return;
+    const isLinkedOrLive = isPhoneLinked() || state.streamState === "live" || state.status.mirrorState === "live";
+    if (!isLinkedOrLive) return;
+    try {
+      const headers = {};
+      if (CFG.token) headers.Authorization = `Bearer ${CFG.token}`;
+      const res = await fetch(`${CFG.apiBase}/snapshot?raw=1&t=${Date.now()}`, {
+        headers,
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      if (!blob || !blob.size) return;
+      const objUrl = URL.createObjectURL(blob);
+      const prev = snapImg.dataset.objUrl;
+      snapImg.dataset.objUrl = objUrl;
+      snapImg.src = objUrl;
+      if (prev) setTimeout(() => URL.revokeObjectURL(prev), 1500);
+      showLiveSurface("snapshot");
+    } catch { /* ignore snapshot poll error */ }
+  }
+
+  function startSnapshotFallback() {
+    if (snapshotTimer) return;
+    snapshotTimer = setInterval(pullRawSnapshot, 1200);
+    void pullRawSnapshot();
+    updateTransportPill();
+  }
+
+  function stopSnapshotFallback() {
+    if (!snapshotTimer) return;
+    clearInterval(snapshotTimer);
+    snapshotTimer = null;
+  }
+
+  /* ── WebSocket bidirectional stream ──────────────────────────────────────── */
+
+  function updateTransportPill() {
+    if (!state.status.ok) {
+      transportPill.textContent = "Offline";
+      transportPill.className = "pill err";
+      return;
+    }
+    if (state.streamState === "live" && !state.useSnapshotFallback && state.wsConnected) {
+      transportPill.textContent = "H.264 Live";
+      transportPill.className = "pill live";
+    } else if (state.useSnapshotFallback) {
+      transportPill.textContent = "Snapshot";
+      transportPill.className = "pill";
+    } else if (state.wsConnected) {
+      transportPill.textContent = "Stream Ready";
+      transportPill.className = "pill ok";
+    } else {
+      transportPill.textContent = "HTTP Poll";
+      transportPill.className = "pill";
+    }
+  }
+
+  function handleWsJson(msg) {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.kind === "session") {
+      if (msg.width > 0) screenW = msg.width;
+      if (msg.height > 0) screenH = msg.height;
+      const st = String(msg.state || "stopped");
+      state.streamState = st;
+      if (st === "live" && !state.useSnapshotFallback) {
+        showLiveSurface("canvas");
+      } else if (st === "live" && state.useSnapshotFallback) {
+        startSnapshotFallback();
+      } else if (st === "stopped" || st === "offline") {
+        resetDecoder();
+        showLiveSurface("none");
+      }
+      updateTransportPill();
+      renderBezelState();
+      return;
+    }
+    if (msg.kind === "screen-state") {
+      const live = Boolean(msg.live || msg.state === "live");
+      state.streamState = live ? "live" : String(msg.state || "stopped");
+      if (msg.width > 0) screenW = msg.width;
+      if (msg.height > 0) screenH = msg.height;
+      if (!live) {
+        resetDecoder();
+        showLiveSurface("none");
+      } else if (state.useSnapshotFallback) {
+        startSnapshotFallback();
+      }
+      updateTransportPill();
+      renderBezelState();
+      return;
+    }
+    if (msg.kind === "screen.snapshot" && msg.imageB64) {
+      const mime = msg.mime === "image/png" ? "image/png" : "image/jpeg";
+      renderSnapshotDataUrl(`data:${mime};base64,${msg.imageB64}`, Number(msg.width) || 0, Number(msg.height) || 0);
+      return;
+    }
+    if (msg.kind === "apps.sync" && Array.isArray(msg.apps)) {
+      state.apps = msg.apps;
+      updateTabBadges();
+      renderSide();
+      return;
+    }
+    if (msg.kind === "notify.push" || msg.kind === "notify.removed" || msg.kind === "notify.sync") {
+      void refreshNotifications();
+    }
+  }
+
+  function connectStream() {
+    clearTimeout(wsReconnectTimer);
+    if (!CFG.wsCandidates.length) {
+      startSnapshotFallback();
+      return;
+    }
+    const url = CFG.wsCandidates[state.wsCandidateIdx % CFG.wsCandidates.length];
+    try {
+      ws = new WebSocket(url);
+      ws.binaryType = "arraybuffer";
+    } catch {
+      state.wsConnected = false;
+      startSnapshotFallback();
+      scheduleWsReconnect();
+      return;
+    }
+
+    let opened = false;
+    ws.onopen = () => {
+      opened = true;
+      state.wsConnected = true;
+      wsRetryDelay = 1500;
+      if (!state.useSnapshotFallback) stopSnapshotFallback();
+      updateTransportPill();
+    };
+    ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        handleBinaryVideo(ev.data);
+        return;
+      }
+      if (typeof ev.data === "string") {
+        try {
+          handleWsJson(JSON.parse(ev.data));
+        } catch { /* ignore malformed frame */ }
+      }
+    };
+    ws.onerror = () => {
+      if (!opened && CFG.wsCandidates.length > 1) {
+        state.wsCandidateIdx = (state.wsCandidateIdx + 1) % CFG.wsCandidates.length;
+      }
+    };
+    ws.onclose = () => {
+      state.wsConnected = false;
+      ws = null;
+      if (state.streamState === "live") startSnapshotFallback();
+      updateTransportPill();
+      scheduleWsReconnect();
+    };
+  }
+
+  function scheduleWsReconnect() {
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = setTimeout(() => {
+      wsRetryDelay = Math.min(10000, Math.round(wsRetryDelay * 1.4));
+      connectStream();
+    }, wsRetryDelay);
+  }
+
+  /* ── Interactive input (WS primary, HTTP POST /action fallback) ─────────── */
+
+  function sendInput(ev) {
+    if (!ev || typeof ev !== "object") return;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify(ev));
+        return;
+      } catch { /* fall through to HTTP */ }
+    }
+    void apiFetch("/action", {
+      method: "POST",
+      body: { action: "input", event: ev },
+    });
+  }
+
+  function surfaceToPhone(surfaceEl, ev) {
+    const r = surfaceEl.getBoundingClientRect();
+    if (!r.width || !r.height) return { x: 0, y: 0 };
+    const x = Math.max(0, Math.min(screenW - 1, Math.round(((ev.clientX - r.left) / r.width) * screenW)));
+    const y = Math.max(0, Math.min(screenH - 1, Math.round(((ev.clientY - r.top) / r.height) * screenH)));
+    return { x, y };
+  }
+
+  function bindInteractiveSurface(surfaceEl) {
+    surfaceEl.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0) return;
+      if (surfaceEl.focus) surfaceEl.focus();
+      if (surfaceEl.setPointerCapture) {
+        try { surfaceEl.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+      }
+      pointerDown = true;
+      const p = surfaceToPhone(surfaceEl, ev);
+      sendInput({ kind: "touch", action: 0, x: p.x, y: p.y });
+    });
+    surfaceEl.addEventListener("pointermove", (ev) => {
+      if (!pointerDown) return;
+      const p = surfaceToPhone(surfaceEl, ev);
+      sendInput({ kind: "touch", action: 2, x: p.x, y: p.y });
+    });
+    for (const upEvt of ["pointerup", "pointercancel"]) {
+      surfaceEl.addEventListener(upEvt, (ev) => {
+        if (!pointerDown) return;
+        pointerDown = false;
+        const p = surfaceToPhone(surfaceEl, ev);
+        sendInput({ kind: "touch", action: 1, x: p.x, y: p.y });
+      });
+    }
+    surfaceEl.addEventListener("wheel", (ev) => {
+      ev.preventDefault();
+      const p = surfaceToPhone(surfaceEl, ev);
+      const vScroll = ev.deltaY < 0 ? 1.5 : -1.5;
+      const hScroll = Math.abs(ev.deltaX) > 4 ? (ev.deltaX < 0 ? 1.5 : -1.5) : 0;
+      sendInput({ kind: "scroll", x: p.x, y: p.y, hScroll, vScroll });
+    }, { passive: false });
+  }
+
+  bindInteractiveSurface(canvas);
+  bindInteractiveSurface(snapImg);
+
+  canvas.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      sendInput({ kind: "back" });
+      return;
+    }
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "v") {
+      return;
+    }
+    if (KEY_MAP[ev.key] !== undefined) {
+      ev.preventDefault();
+      sendInput({ kind: "key", action: 0, keycode: KEY_MAP[ev.key] });
+      sendInput({ kind: "key", action: 1, keycode: KEY_MAP[ev.key] });
+      return;
+    }
+    if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
+      sendInput({ kind: "text", text: ev.key });
+    }
+  });
+
+  canvas.addEventListener("paste", (ev) => {
+    const text = ev.clipboardData && ev.clipboardData.getData("text/plain");
+    if (text) {
+      ev.preventDefault();
+      sendInput({ kind: "clipboard", text, paste: true });
+      showToast("Pasted to phone");
+    }
+  });
+
+  for (const b of navButtons) {
+    b.addEventListener("click", () => {
+      sendInput({ kind: b.dataset.nav });
+      if (canvas.classList.contains("live")) canvas.focus();
+    });
+  }
+
+  /* ── API actions & polling ───────────────────────────────────────────────── */
+
+  function isPhoneLinked() {
+    const st = String((state.status && state.status.status) || "").toLowerCase();
+    return Boolean(state.status && state.status.ok)
+      && (st === "linked" || st === "connected" || st === "mirroring" || st === "virtual" || st === "online");
+  }
+
+  async function refreshStatus() {
+    try {
+      const r = await apiFetch("/status");
+      state.status = r.data || { ok: false, status: "offline" };
+      if (state.status.ok) {
+        state.error = state.status.error || "";
+        if (state.status.qr && state.status.qr.qrDataUrl && (!state.qr || !state.qr.qrDataUrl)) {
+          state.qr = state.status.qr;
+        }
+        if (Array.isArray(state.status.apps) && state.status.apps.length) {
+          state.apps = state.status.apps;
+        }
+        if (Array.isArray(state.status.notifications)) {
+          state.notifications = state.status.notifications;
+        }
+        const mState = (state.status.mirror && state.status.mirror.state) || state.status.mirrorState || "stopped";
+        if (mState === "live" && state.streamState !== "live") {
+          state.streamState = "live";
+          if (state.useSnapshotFallback || !state.wsConnected) startSnapshotFallback();
+        } else if (mState !== "live" && !state.wsConnected) {
+          state.streamState = mState;
+        }
+      } else {
+        state.error = state.status.error || "awdesk Virtual Phone bridge is offline";
+      }
+    } catch (err) {
+      state.status = { ok: false, status: "offline", headline: "Virtual Phone Twin offline", error: String(err.message || err) };
+      state.error = state.status.error;
+    }
+    renderAll();
+  }
+
+  async function refreshQr(forceRefresh) {
+    state.busy = forceRefresh ? "qr" : state.busy;
+    if (forceRefresh) renderBezelState();
+    try {
+      const r = await apiFetch("/qr", forceRefresh ? { method: "POST", body: { refresh: true } } : { method: "GET" });
+      if (r.ok && r.data && r.data.qrDataUrl) {
+        state.qr = r.data;
+        if (forceRefresh) showToast("Generated fresh pairing QR");
+      } else if (forceRefresh) {
+        showToast(r.data.error || "Could not refresh QR");
+      }
+    } catch {
+      if (forceRefresh) showToast("Bridge offline — cannot refresh QR");
+    } finally {
+      if (forceRefresh) state.busy = "";
+      renderBezelState();
+    }
+  }
+
+  async function refreshApps(forceRefresh) {
+    if (forceRefresh) {
+      state.busy = "apps";
+      renderSide();
+    }
+    try {
+      const r = await apiFetch(forceRefresh ? "/apps?refresh=1" : "/apps");
+      if (r.ok && Array.isArray(r.data.apps)) {
+        state.apps = r.data.apps;
+      }
+    } catch { /* keep cached */ }
+    if (forceRefresh) state.busy = "";
+    updateTabBadges();
+    renderSide();
+  }
+
+  async function refreshNotifications() {
+    try {
+      const r = await apiFetch("/notifications");
+      if (r.ok && Array.isArray(r.data.notifications)) {
+        state.notifications = r.data.notifications;
+      }
+    } catch { /* keep cached */ }
+    updateTabBadges();
+    renderSide();
+  }
+
+  async function popOutDesktop() {
+    try {
+      const r = await apiFetch("/open", { method: "POST", body: {} });
+      if (r.ok) showToast("Opened Desktop Virtual Phone Twin");
+      else showToast(r.data.error || "Could not open desktop window");
+    } catch {
+      showToast("Bridge offline");
+    }
+  }
+
+  async function runAction(action, extra) {
+    state.busy = action;
+    renderSide();
+    try {
+      const r = await apiFetch("/action", {
+        method: "POST",
+        body: { ...(extra || {}), action },
+      });
+      if (r.ok) {
+        if (action === "clipboard-push") showToast("Pushed clipboard to phone");
+        else if (action === "notif-reply") showToast("Reply sent");
+        else if (action === "notif-dismiss") showToast("Notification dismissed");
+        else if (action === "mirror-start" || action === "virtual-start") {
+          showToast("Starting Virtual Phone stream…");
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            try { ws.send(JSON.stringify({ kind: "screen.start" })); } catch { /* ignore */ }
+          }
+        } else if (action === "mirror-stop") {
+          showToast("Stopped screen stream");
+          resetDecoder();
+          showLiveSurface("none");
+        } else {
+          showToast(`Done: ${action}`);
+        }
+      } else {
+        showToast(r.data.error || `Action failed: ${action}`);
+      }
+    } catch {
+      showToast("Bridge offline");
+    } finally {
+      state.busy = "";
+      void refreshStatus();
+      void refreshNotifications();
+    }
+  }
+
+  async function launchApp(pkg) {
+    const clean = String(pkg || "").trim();
+    if (!clean) return;
+    state.busy = "launch";
+    renderSide();
+    try {
+      const r = await apiFetch("/app/open", {
+        method: "POST",
+        body: { pkg: clean, openPanel: false },
+      });
+      if (r.ok) {
+        showToast(`Launching ${clean}`);
+        if (CFG.compact || window.innerWidth <= 680) setCompactTab("phone");
+      } else {
+        showToast(r.data.error || `Could not launch ${clean}`);
+      }
+    } catch {
+      showToast("Bridge offline");
+    } finally {
+      state.busy = "";
+      renderSide();
+    }
+  }
+
+  async function pinAppToDesktop(pkg, label, iconB64) {
+    const clean = String(pkg || "").trim();
+    if (!clean) return;
+    state.busy = "pin";
+    renderSide();
+    try {
+      const body = { pkg: clean };
+      if (label) body.label = label;
+      if (iconB64) body.iconB64 = iconB64;
+      const r = await apiFetch("/pin-desktop", { method: "POST", body });
+      if (r.ok) {
+        state.lastPinned = r.data.path || r.data.desktopFile || clean;
+        showToast(`Pinned ${label || clean} to Desktop`);
+      } else {
+        showToast(r.data.error || "Could not pin app");
+      }
+    } catch {
+      showToast("Bridge offline");
+    } finally {
+      state.busy = "";
+      renderSide();
+    }
+  }
+
+  /* ── Rendering ───────────────────────────────────────────────────────────── */
+
+  function updateTabBadges() {
+    ctabApps.textContent = `Apps (${state.apps.length})`;
+    ctabAlerts.textContent = `Alerts (${state.notifications.length})`;
+  }
+
+  function setCompactTab(tab) {
+    state.compactTab = tab;
+    appEl.dataset.compactTab = tab;
+    for (const b of compactTabs) {
+      b.classList.toggle("active", b.dataset.ctab === tab);
+    }
+    if (tab === "apps") state.sideTab = "apps";
+    else if (tab === "alerts") state.sideTab = "alerts";
+    renderSide();
+  }
+
+  for (const b of compactTabs) {
+    b.addEventListener("click", () => setCompactTab(b.dataset.ctab));
+  }
+  popoutBtn.addEventListener("click", popOutDesktop);
+  bezelPopoutBtn.addEventListener("click", popOutDesktop);
+  qrRefreshBtn.addEventListener("click", () => refreshQr(true));
+  bezelStartBtn.addEventListener("click", () => runAction("mirror-start"));
+
+  function networkInfo() {
+    const s = state.status || {};
+    const q = state.qr || {};
+    const net = s.network || {};
+    const lanAddrs = (Array.isArray(s.lanAddrs) && s.lanAddrs.length)
+      ? s.lanAddrs
+      : ((Array.isArray(net.lanAddrs) && net.lanAddrs.length)
+        ? net.lanAddrs
+        : (Array.isArray(q.lanAddrs) ? q.lanAddrs : []));
+    const meshAddr = s.meshAddr || net.meshAddr || q.meshAddr || "";
+    const port = Number(s.port || net.port || q.port || 47938);
+    const listening = Boolean(s.meshListening || net.listening || q.meshListening);
+    return { lanAddrs, meshAddr, port, listening };
+  }
+
+  function renderBezelState() {
+    const s = state.status || {};
+    const st = String(s.status || "offline");
+    appEl.dataset.status = s.ok ? st : "offline";
+
+    const model = (s.model && s.model !== "your phone") ? s.model : "Virtual Phone Twin";
+    topTitle.textContent = isPhoneLinked() ? model : "Virtual Phone Twin";
+    topSub.textContent = s.ok
+      ? (s.headline || (isPhoneLinked() ? "Linked" : "Ready to pair"))
+      : "Bridge offline";
+
+    const live = state.streamState === "live" && (canvas.classList.contains("live") || snapImg.classList.contains("live"));
+    for (const b of navButtons) b.disabled = !live && !isPhoneLinked();
+
+    if (live) {
+      placeholder.style.display = "none";
+      return;
+    }
+
+    placeholder.style.display = "";
+    const qr = state.qr && state.qr.qrDataUrl ? state.qr : (s.qr && s.qr.qrDataUrl ? s.qr : null);
+    const net = networkInfo();
+    qrMeta.replaceChildren();
+    for (const ip of net.lanAddrs) {
+      qrMeta.append(el("span", "net-pill", `LAN ${ip}:${net.port}`));
+    }
+    if (net.meshAddr) {
+      qrMeta.append(el("span", "net-pill", `Mesh ${net.meshAddr}:${net.port}`));
+    } else if (net.listening) {
+      qrMeta.append(el("span", "net-pill", `Mesh ready :${net.port}`));
+    }
+
+    if (!s.ok) {
+      qrBox.classList.remove("on");
+      qrRefreshBtn.style.display = "none";
+      bezelStartBtn.style.display = "none";
+      placeholderTitle.textContent = "Virtual Phone bridge offline";
+      placeholderMsg.textContent = s.error || "Start awdesk on this desktop to enable live QR pairing and 60fps mirroring.";
+      return;
+    }
+
+    if (isPhoneLinked()) {
+      qrBox.classList.remove("on");
+      qrRefreshBtn.style.display = "none";
+      bezelStartBtn.style.display = "";
+      bezelStartBtn.disabled = Boolean(state.busy);
+      placeholderTitle.textContent = model;
+      placeholderMsg.textContent = s.next || "Phone is linked. Click Start Virtual Phone to stream live.";
+    } else if (qr && qr.qrDataUrl) {
+      qrImg.src = qr.qrDataUrl;
+      qrBox.classList.add("on");
+      qrRefreshBtn.style.display = "";
+      qrRefreshBtn.disabled = state.busy === "qr";
+      qrRefreshBtn.textContent = state.busy === "qr" ? "Refreshing…" : "Refresh QR";
+      bezelStartBtn.style.display = "none";
+      placeholderTitle.textContent = "Scan with the Aither app";
+      placeholderMsg.textContent = qr.message || "Open Aither on your phone → Scan QR. Works over Wi-Fi, Tailscale Mesh, or Tunnel — zero account.";
+    } else {
+      qrBox.classList.remove("on");
+      qrRefreshBtn.style.display = "";
+      qrRefreshBtn.textContent = "Load QR";
+      bezelStartBtn.style.display = "none";
+      placeholderTitle.textContent = "Zero-account QR pairing";
+      placeholderMsg.textContent = s.next || "Click Load QR to pair your Android phone over Wi-Fi or Mesh.";
+    }
+  }
+
+  function renderAppsPanel() {
+    const wrap = el("div");
+    const bar = el("div", "apps-bar");
+    const search = document.createElement("input");
+    search.id = "apps-search";
+    search.type = "search";
+    search.placeholder = `Search ${state.apps.length} phone apps…`;
+    search.value = state.appsQuery;
+    const syncBtn = el("button", "btn", state.busy === "apps" ? "Syncing…" : "Refresh");
+    syncBtn.type = "button";
+    syncBtn.disabled = Boolean(state.busy);
+    syncBtn.addEventListener("click", () => refreshApps(true));
+    bar.append(search, syncBtn);
+    wrap.append(bar);
+
+    const gridHost = el("div");
+    const renderGrid = () => {
+      gridHost.replaceChildren();
+      const q = state.appsQuery.trim().toLowerCase();
+      const list = q
+        ? state.apps.filter((a) =>
+          String(a.label || "").toLowerCase().includes(q)
+          || String(a.pkg || "").toLowerCase().includes(q)
+          || String(a.category || "").toLowerCase().includes(q))
+        : state.apps;
+
+      if (!list.length) {
+        const emptyCard = el("div", "card");
+        emptyCard.append(el("div", "empty", state.apps.length
+          ? `No apps match "${state.appsQuery}".`
+          : "No phone apps synced yet. Pair your phone via QR and tap Refresh — synced apps stay cached across reconnects."));
+        gridHost.append(emptyCard);
+        return;
+      }
+
+      const grid = el("div", "apps-grid");
+      for (const app of list) {
+        const tile = el("div", "app-tile");
+        const head = el("div", "app-head");
+        head.title = `Launch ${app.label || app.pkg}`;
+        if (app.iconB64) {
+          const img = document.createElement("img");
+          img.className = "app-icon";
+          img.alt = app.label || app.pkg;
+          img.src = app.iconB64.startsWith("data:") ? app.iconB64 : `data:image/png;base64,${app.iconB64}`;
+          head.append(img);
+        } else {
+          const mono = String(app.label || app.pkg || "?").trim().slice(0, 2).toUpperCase();
+          head.append(el("div", "app-icon", mono));
+        }
+        const meta = el("div", "app-meta");
+        meta.append(el("div", "app-name", app.label || app.pkg));
+        meta.append(el("div", "app-pkg", app.pkg));
+        head.append(meta);
+        head.addEventListener("click", () => launchApp(app.pkg));
+
+        const acts = el("div", "app-acts");
+        const openBtn = el("button", "btn sm primary", "Open");
+        openBtn.type = "button";
+        openBtn.disabled = Boolean(state.busy);
+        openBtn.addEventListener("click", () => launchApp(app.pkg));
+        const pinBtn = el("button", "btn sm", "Pin to Desktop");
+        pinBtn.type = "button";
+        pinBtn.disabled = Boolean(state.busy);
+        pinBtn.addEventListener("click", () => pinAppToDesktop(app.pkg, app.label || "", app.iconB64 || ""));
+        acts.append(openBtn, pinBtn);
+
+        tile.append(head, acts);
+        grid.append(tile);
+      }
+      gridHost.append(grid);
+    };
+
+    search.addEventListener("input", () => {
+      state.appsQuery = search.value;
+      renderGrid();
+    });
+    renderGrid();
+    wrap.append(gridHost);
+
+    // Direct package launch / pin
+    wrap.append(el("h2", "", "Launch or pin by package"));
+    const qCard = el("div", "card");
+    const qRow = el("div", "row");
+    const pkgInp = document.createElement("input");
+    pkgInp.id = "quick-pkg";
+    pkgInp.type = "text";
+    pkgInp.className = "mono";
+    pkgInp.style.flex = "1";
+    pkgInp.placeholder = "com.whatsapp";
+    pkgInp.value = state.quickPkg;
+    pkgInp.addEventListener("input", () => { state.quickPkg = pkgInp.value; });
+    const qOpen = el("button", "btn sm primary", "Launch");
+    qOpen.type = "button";
+    qOpen.disabled = Boolean(state.busy);
+    qOpen.addEventListener("click", () => launchApp(pkgInp.value));
+    const qPin = el("button", "btn sm", "Pin to Desktop");
+    qPin.type = "button";
+    qPin.disabled = Boolean(state.busy);
+    qPin.addEventListener("click", () => pinAppToDesktop(pkgInp.value, "", ""));
+    qRow.append(pkgInp, qOpen, qPin);
+    qCard.append(qRow);
+    wrap.append(qCard);
+
+    return wrap;
+  }
+
+  function renderAlertsPanel() {
+    const wrap = el("div");
+    const net = networkInfo();
+
+    // Direct link network badges
+    const netCard = el("div", "card");
+    netCard.append(el("div", "empty", net.listening
+      ? "Direct Aither Link listener active (zero-account LAN / Mesh):"
+      : "Direct Aither Link listener status:"));
+    const pills = el("div", "net-pills");
+    for (const ip of net.lanAddrs) {
+      pills.append(el("span", "net-pill", `LAN ${ip}:${net.port}`));
+    }
+    if (net.meshAddr) {
+      pills.append(el("span", "net-pill", `Mesh ${net.meshAddr}:${net.port}`));
+    } else {
+      pills.append(el("span", "net-pill", net.listening ? `Listening :${net.port}` : "Offline"));
+    }
+    netCard.append(pills);
+    wrap.append(netCard);
+
+    // Clipboard push
+    wrap.append(el("h2", "", "Push clipboard to phone"));
+    const clipCard = el("div", "card");
+    const clipRow = el("div", "clip-row");
+    const clipInp = document.createElement("input");
+    clipInp.id = "clip-input";
+    clipInp.type = "text";
+    clipInp.placeholder = "Paste link, code, or text to send to phone…";
+    clipInp.value = state.clipboardDraft;
+    clipInp.addEventListener("input", () => { state.clipboardDraft = clipInp.value; });
+    const pushBtn = el("button", "btn sm primary", "Push");
+    pushBtn.type = "button";
+    pushBtn.disabled = Boolean(state.busy);
+    const sendClip = () => {
+      const txt = clipInp.value.trim();
+      if (!txt) return showToast("Enter text to push");
+      state.clipboardDraft = "";
+      clipInp.value = "";
+      void runAction("clipboard-push", { text: txt, paste: true });
+    };
+    pushBtn.addEventListener("click", sendClip);
+    clipInp.addEventListener("keydown", (e) => { if (e.key === "Enter") sendClip(); });
+    clipRow.append(clipInp, pushBtn);
+    clipCard.append(clipRow);
+    wrap.append(clipCard);
+
+    // Live notifications
+    const notifHead = el("div", "row");
+    notifHead.style.justifyContent = "space-between";
+    notifHead.append(el("h2", "", `Phone notifications (${state.notifications.length})`));
+    const refNotif = el("button", "btn sm", "Refresh");
+    refNotif.type = "button";
+    refNotif.addEventListener("click", refreshNotifications);
+    notifHead.append(refNotif);
+    wrap.append(notifHead);
+
+    const notifCard = el("div", "card");
+    if (!state.notifications.length) {
+      notifCard.append(el("div", "empty", "No active phone notifications. Incoming notifications appear here with Open, Reply, and Dismiss."));
+    } else {
+      for (const n of state.notifications) {
+        const row = el("div", "notif");
+        const head = el("div", "notif-head");
+        head.append(el("span", "", n.title || n.app || "Notification"));
+        head.append(el("span", "notif-app", n.app || n.pkg || "phone"));
+        row.append(head);
+        if (n.text) row.append(el("div", "notif-text", n.text));
+
+        const acts = el("div", "notif-acts");
+        if (n.canReply) {
+          const inp = document.createElement("input");
+          inp.type = "text";
+          inp.placeholder = `Reply to ${n.title || n.app || "sender"}…`;
+          const sendBtn = el("button", "btn sm primary", "Reply");
+          sendBtn.type = "button";
+          const doReply = () => {
+            const text = inp.value.trim();
+            if (!text) return;
+            inp.value = "";
+            void runAction("notif-reply", { key: n.key, cardId: n.cardId, text });
+          };
+          sendBtn.addEventListener("click", doReply);
+          inp.addEventListener("keydown", (e) => { if (e.key === "Enter") doReply(); });
+          acts.append(inp, sendBtn);
+        }
+        const openBtn = el("button", "btn sm", "Open");
+        openBtn.type = "button";
+        openBtn.addEventListener("click", () => runAction("notif-open", { pkg: n.pkg, key: n.key }));
+        const dimBtn = el("button", "btn sm", "Dismiss");
+        dimBtn.type = "button";
+        dimBtn.addEventListener("click", () => runAction("notif-dismiss", { key: n.key, cardId: n.cardId }));
+        acts.append(openBtn, dimBtn);
+        row.append(acts);
+        notifCard.append(row);
+      }
+    }
+    wrap.append(notifCard);
+    return wrap;
+  }
+
+  function renderSide() {
+    const activeId = document.activeElement && document.activeElement.id;
+    const caret = document.activeElement && typeof document.activeElement.selectionStart === "number"
+      ? document.activeElement.selectionStart
+      : null;
+
+    side.replaceChildren();
+    const s = state.status || {};
+    const h = el("h1");
+    h.append(el("span", "dot"), document.createTextNode(s.headline || "Virtual Phone Twin"));
+    side.append(h);
+    if (s.next) side.append(el("p", "lead", s.next));
+    if (state.error) side.append(el("div", "err-banner", state.error));
+    if (state.lastPinned) side.append(el("div", "ok-banner", `Pinned launcher: ${state.lastPinned}`));
+
+    const acts = el("div", "acts");
+    if (isPhoneLinked()) {
+      if (state.streamState === "live") {
+        const stopBtn = el("button", "btn", "Stop screen");
+        stopBtn.type = "button";
+        stopBtn.disabled = Boolean(state.busy);
+        stopBtn.addEventListener("click", () => runAction("mirror-stop"));
+        acts.append(stopBtn);
+      } else {
+        const startBtn = el("button", "btn primary", "Start Virtual Phone");
+        startBtn.type = "button";
+        startBtn.disabled = Boolean(state.busy);
+        startBtn.addEventListener("click", () => runAction("mirror-start"));
+        acts.append(startBtn);
+      }
+    } else if (s.ok) {
+      const qrBtn = el("button", "btn primary", "Refresh QR");
+      qrBtn.type = "button";
+      qrBtn.disabled = Boolean(state.busy);
+      qrBtn.addEventListener("click", () => refreshQr(true));
+      acts.append(qrBtn);
+    }
+    const popBtn = el("button", "btn", "Pop out Desktop Window");
+    popBtn.type = "button";
+    popBtn.addEventListener("click", popOutDesktop);
+    acts.append(popBtn);
+
+    if (state.useSnapshotFallback || !state.wsConnected) {
+      const snapBtn = el("button", "btn", "Refresh Snapshot");
+      snapBtn.type = "button";
+      snapBtn.addEventListener("click", pullRawSnapshot);
+      acts.append(snapBtn);
+    }
+    side.append(acts);
+
+    // Wide-mode side tabs
+    const tabs = el("div", "side-tabs");
+    const alertsTab = el("button", state.sideTab === "alerts" ? "active" : "", `Alerts & Clipboard (${state.notifications.length})`);
+    alertsTab.type = "button";
+    alertsTab.addEventListener("click", () => { state.sideTab = "alerts"; renderSide(); });
+    const appsTab = el("button", state.sideTab === "apps" ? "active" : "", `Apps (${state.apps.length})`);
+    appsTab.type = "button";
+    appsTab.addEventListener("click", () => { state.sideTab = "apps"; renderSide(); });
+    tabs.append(alertsTab, appsTab);
+    side.append(tabs);
+
+    const showingApps = (CFG.compact || window.innerWidth <= 680)
+      ? state.compactTab === "apps"
+      : state.sideTab === "apps";
+    side.append(showingApps ? renderAppsPanel() : renderAlertsPanel());
+
+    if (activeId === "apps-search" || activeId === "quick-pkg" || activeId === "clip-input") {
+      const target = document.getElementById(activeId);
+      if (target) {
+        target.focus();
+        if (caret !== null) {
+          try { target.setSelectionRange(caret, caret); } catch { /* ignore */ }
+        }
+      }
+    }
+  }
+
+  function renderAll() {
+    updateTabBadges();
+    updateTransportPill();
+    renderBezelState();
+    renderSide();
+  }
+
+  /* ── Boot ────────────────────────────────────────────────────────────────── */
+
+  async function boot() {
+    renderAll();
+    await Promise.all([refreshStatus(), refreshQr(false), refreshApps(false), refreshNotifications()]);
+    connectStream();
+    if (state.useSnapshotFallback) startSnapshotFallback();
+    pollTimer = setInterval(() => {
+      if (document.hidden) return;
+      void refreshStatus();
+      void refreshNotifications();
+    }, 4500);
+  }
+
+  window.addEventListener("beforeunload", () => {
+    clearTimeout(wsReconnectTimer);
+    clearInterval(pollTimer);
+    stopSnapshotFallback();
+    resetDecoder();
+    if (ws) {
+      try { ws.close(); } catch { /* ignore */ }
+    }
+  });
+
+  void boot();
+})();
+</script>
+</body>
+</html>

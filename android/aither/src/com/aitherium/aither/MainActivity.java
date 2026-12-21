@@ -452,9 +452,6 @@ public class MainActivity extends Activity implements Shell.Host {
         if (owner != null && owner != cfg.platformOwner()) {
             cfg.set("platform_owner", owner.booleanValue()); // the OS gates its own apps
         }
-        if (Session.licenseProfile != null) {
-            cfg.saveLicenseProfile(Session.licenseProfile);
-        }
         if (cfg.approvalsOnDuty()) DutyService.sync(this);
         long sinceReload = System.currentTimeMillis() - lastSignedIn;
         // a page that stays on the sign-in page with a good session is reloaded once, not in a loop

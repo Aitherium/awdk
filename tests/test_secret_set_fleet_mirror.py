@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
+import sys
 from unittest import mock
 
 import adk.cli as cli
@@ -58,3 +60,60 @@ def test_secret_set_fail_soft_when_fleet_unreachable(capsys):
     out = capsys.readouterr().out
     assert "local keyring only" in out
     assert "whsec_unit_test_dummy_value_99999" not in out
+
+
+def test_secret_set_stdin_prompts_with_getpass_on_tty(capsys):
+    fake_stdin = mock.MagicMock()
+    fake_stdin.isatty.return_value = True
+    stored: list[tuple[str, str]] = []
+
+    def fake_secret_set(k, v):
+        stored.append((k, v))
+        return json.dumps({"success": True})
+
+    with mock.patch.object(sys, "stdin", fake_stdin), \
+         mock.patch("getpass.getpass", return_value="  tty_secret_val  ") as m_getpass, \
+         mock.patch("adk.builtin_tools.secret_set", side_effect=fake_secret_set):
+        rc = cli.cmd_secret(_make_args(value=None, stdin=True, local_only=True))
+
+    assert rc == 0
+    m_getpass.assert_called_once_with("Enter TEST_MIRROR_KEY: ")
+    fake_stdin.read.assert_not_called()
+    assert stored == [("TEST_MIRROR_KEY", "tty_secret_val")]
+    out = capsys.readouterr().out
+    assert "tty_secret_val" not in out
+
+
+def test_secret_set_stdin_cancelled_on_tty_eof(capsys):
+    fake_stdin = mock.MagicMock()
+    fake_stdin.isatty.return_value = True
+
+    with mock.patch.object(sys, "stdin", fake_stdin), \
+         mock.patch("getpass.getpass", side_effect=EOFError()), \
+         mock.patch("adk.builtin_tools.secret_set") as m_set:
+        rc = cli.cmd_secret(_make_args(value=None, stdin=True, local_only=True))
+
+    assert rc == 1
+    m_set.assert_not_called()
+    out = capsys.readouterr().out
+    assert "cancelled" in out
+
+
+def test_secret_set_stdin_reads_pipe_when_not_tty(capsys):
+    fake_stdin = io.StringIO("  piped_secret_val\n")
+    stored: list[tuple[str, str]] = []
+
+    def fake_secret_set(k, v):
+        stored.append((k, v))
+        return json.dumps({"success": True})
+
+    with mock.patch.object(sys, "stdin", fake_stdin), \
+         mock.patch("getpass.getpass") as m_getpass, \
+         mock.patch("adk.builtin_tools.secret_set", side_effect=fake_secret_set):
+        rc = cli.cmd_secret(_make_args(value=None, stdin=True, local_only=True))
+
+    assert rc == 0
+    m_getpass.assert_not_called()
+    assert stored == [("TEST_MIRROR_KEY", "piped_secret_val")]
+    out = capsys.readouterr().out
+    assert "piped_secret_val" not in out

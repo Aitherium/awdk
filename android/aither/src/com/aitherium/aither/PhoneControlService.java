@@ -340,7 +340,7 @@ public class PhoneControlService extends AccessibilityService {
     }
 
     void openPackage(String pkg) {
-        if (pkg == null || pkg.isEmpty()) return;
+        if (!PhoneLinkProtocol.validPackageName(pkg)) return;
         main.post(() -> {
             try {
                 Intent i = getPackageManager().getLaunchIntentForPackage(pkg);

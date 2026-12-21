@@ -24,7 +24,7 @@ name = "awdk"
 #
 # Continue the existing line, never restart it: a user moving across a
 # downgrade gets a silently older package.
-version = "4.2.8"
+version = "4.2.9"
 description = "Build AI agents with real memory + faculties on any backend, local or cloud. Open-core: free local runtime with typed memory, knowledge graph, code graph and ReAct; paid tiers (api.aitherium.com) unlock fleets, channels, reasoning and marketplace packs."
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -373,13 +373,14 @@ adk-bug = "adk.bugreport:main"
 # stdlib-only and must start with -S (no site-packages).
 adk-awdelegate = "adk.awdelegate:main"
 adk-shell = "adk.shell.cli:entry"
-# Aither TUI: Hermes v1.0 / awsh-tui + Aitherium Obsidian skin + native aitheros orchestration plugin.
-aither-tui = "adk.packs.hermes.tui:main"
+# NOTE: `aither-tui` is owned exclusively by `awsh-tui` (never register it in `awdk`,
+# or installing/upgrading `awdk` after `awsh-tui` clobbers `~/.local/bin/aither-tui`).
 adk-awconnect-host = "adk.awconnect_setup:native_host_main"
 # Aither Hearth (the product; its pack id stays `agent-home`): the desktop, awdesk
 # and awsh launchers look for this name first. The same CLI as `adk home`.
 aither-hearth = "adk.home.cli:main"
-# `@aitherium/awsh` owns the `awsh` binary; awdk exposes `awdk-shell` instead of shadowing it.
+aither-fusion = "adk.fusion:main"
+# `@aitherium/awsh` / `awsh-tui` owns `awsh`; `awdk-shell` exposes awdk's default-stack shell without shadowing `awsh`.
 awdk-shell = "adk.default_stack:awsh_main"
 awpack = "adk.pack_manager_cli:main"
 awzeal = "adk.awzeal_cli:main"
@@ -456,6 +457,9 @@ artifacts = [
     # .env.example, .gitignore and .adk-next-steps are dotfiles. Named here so a
     # wheel cannot ship the template without them.
     "adk/templates/flue/**/*",
+    # Standalone sovereign full-stack app template (`adk create-app`): includes
+    # dotfiles (.env.example.j2) and non-Python assets (Caddyfile.j2, TSX/CSS/SQL).
+    "adk/templates/sovereign/**/*",
 ]
 
 [tool.hatch.build.targets.wheel]

@@ -9,13 +9,13 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 class Settings(BaseSettings):
-    app_name: str = "{{ agent_display_name }}"
+    app_name: str = {{ agent_display_name | tojson }}
     secret_key: str = ""
     api_key: str = ""
     port: int = {{ port }}
 
     # LLM Provider: portal, aitheros, llamacpp, deepseek, openai, anthropic, gemini, custom
-    llm_provider: str = "portal"
+    llm_provider: str = {{ llm_provider | default('portal') | tojson }}
     llm_fallback: str = ""
 
     # portal.aitherium.com hosted inference

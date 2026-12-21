@@ -33,10 +33,7 @@ def _scoped_repo_awseal(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
         sys.modules.pop(name, None)
     monkeypatch.syspath_prepend(str(_AWSEAL_PKG))
     try:
-        try:
-            yield importlib.import_module("awseal")
-        except ImportError:
-            pytest.skip("awseal package not installed in standalone awdk test env")
+        yield importlib.import_module("awseal")
     finally:
         for name in [
             k for k in list(sys.modules) if k == "awseal" or k.startswith("awseal.")

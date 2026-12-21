@@ -260,10 +260,6 @@ async def _check_awzeal() -> tuple[bool, bool, list[str]]:
     )
     models: list[str] = []
     running = False
-    try:
-        import httpx
-    except ImportError:
-        return installed, False, []
     for port in (8126, 8124, 8098):
         try:
             async with httpx.AsyncClient(timeout=1.5) as client:

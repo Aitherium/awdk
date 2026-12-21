@@ -415,7 +415,7 @@ def onboard_remote(host: str, user: str, *, port: int = 22, key_path: str = "",
     if bool(device.get("online")) and not os.getenv("AITHER_SKIP_MESH_SSH_SYNC"):
         try:
             from adk.mesh_ssh import sync_mesh_ssh
-            ssh_rep = sync_mesh_ssh(extra_users=[user], explicit_identity=key_path, verify_pairs=False)
+            ssh_rep = sync_mesh_ssh(extra_users=[user], explicit_identity=key_path, verify=False)
             step("ssh-sync", bool(ssh_rep.get("ok")), {
                 "reachable_count": ssh_rep.get("reachable_count", 0),
                 "keys_in_mesh": ssh_rep.get("keys_in_mesh", 0),

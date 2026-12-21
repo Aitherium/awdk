@@ -22,10 +22,10 @@ from awsettings.domains import builtin_domains  # noqa: E402
 
 def test_awsettings_office_domain_registered(tmp_path: Path, monkeypatch):
     domains = builtin_domains()
-    if "office" in domains:
-        dom = domains["office"]
-        assert "enabled" in dom.synced_keys
-        assert "roster" in dom.synced_keys
+    assert "office" in domains
+    dom = domains["office"]
+    assert "enabled" in dom.synced_keys
+    assert "roster" in dom.synced_keys
 
     cfg = tmp_path / "office.json"
     cfg.write_text(json.dumps({"enabled": True, "local_model": "aitherzeal-35b"}), encoding="utf-8")

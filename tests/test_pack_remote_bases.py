@@ -67,13 +67,12 @@ def test_the_kit_resolvers_never_answer_localhost_8001(monkeypatch):
 
 
 def test_a_misdirected_override_falls_through_to_the_bridge_with_the_bearer(monkeypatch):
-    bad = "https://wrong.example"
-    monkeypatch.setenv("AITHER_API_URL", bad)
+    monkeypatch.setenv("AITHER_API_URL", MCP)  # the measured machine's user env
     seen = []
 
     def get(base, route, headers, timeout):
         seen.append((base, route, headers.get("Authorization")))
-        if base == bad:
+        if base == MCP:
             return _Resp(404)
         rows = {"/api/v1/catalog/packs": [{"id": "atlas-pack"}, {"id": "dup"}],
                 "/v1/packs/catalog": [{"id": "git-github"}, {"id": "dup", "x": 1}]}[route]
@@ -84,7 +83,7 @@ def test_a_misdirected_override_falls_through_to_the_bridge_with_the_bearer(monk
     assert [p["id"] for p in packs] == ["atlas-pack", "dup", "git-github"]
     assert "x" not in packs[1], "first id wins"
     assert all(auth == "Bearer tok-1" for _b, _r, auth in seen)
-    assert any(line.startswith(bad) and "HTTP 404" in line for line in tried)
+    assert any(line.startswith(MCP) and "HTTP 404" in line for line in tried)
 
 
 def test_a_401_is_reported_as_not_signed_in_not_swallowed(monkeypatch):
@@ -110,13 +109,12 @@ def test_a_live_answer_is_labelled_live(monkeypatch):
 
 
 def test_download_moves_past_a_404_host_and_stops_at_a_license_answer(monkeypatch):
-    bad = "https://wrong.example"
-    monkeypatch.setenv("AITHER_API_URL", bad)
+    monkeypatch.setenv("AITHER_API_URL", MCP)
     calls = []
 
     def get(base, route, headers, timeout):
         calls.append(("GET", base))
-        return _Resp(404) if base == bad else _Resp(200, content=b"tar")
+        return _Resp(404) if base == MCP else _Resp(200, content=b"tar")
 
     def post(base, route, headers, timeout):
         calls.append(("POST", base))
@@ -124,7 +122,7 @@ def test_download_moves_past_a_404_host_and_stops_at_a_license_answer(monkeypatc
 
     resp, base, _tried = pack_remote.download("git-github", get=get, post=post)
     assert resp.status_code == 200 and base == BRIDGE
-    assert calls == [("GET", bad), ("POST", bad), ("GET", BRIDGE)]
+    assert calls == [("GET", MCP), ("POST", MCP), ("GET", BRIDGE)]
 
     resp, base, _tried = pack_remote.download(
         "paid", "https://genesis.example",

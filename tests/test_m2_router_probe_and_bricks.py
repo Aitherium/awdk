@@ -212,7 +212,7 @@ def test_unpublished_monorepo_bricks_make_zero_pypi_requests(
 
     monkeypatch.setattr(bricks, "latest", _forbid_latest)
 
-    for unpub in ("awmodel", "awneuron", "awengine", "awharness", "awpatch", "microsec"):
+    for unpub in ("awengine", "awharness", "awpatch", "microsec"):
         assert bricks.is_pypi_published(unpub) is False
         row = bricks._row(
             unpub,
@@ -465,7 +465,6 @@ def test_adk_fusion_presets_succeeds_against_standalone_awrouter_serve(
     monkeypatch.syspath_prepend(awrouter_pkg)
     monkeypatch.setitem(sys.modules, "lib.fusion_service", None)
 
-    pytest.importorskip("awrouter", reason="awrouter lives in the monorepo")
     from awrouter.registry import Backend, Registry
     from awrouter.resolver import ResolutionPolicy, Resolver
     from awrouter.server import build_app

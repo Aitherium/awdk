@@ -79,8 +79,8 @@ ALLOWED_CORS_ORIGINS: frozenset[str] = frozenset({
     "http://127.0.0.1:3000",
 })
 
-#: Known local native engine ports (RTX 5090 / workstation 35B, 27B, and awnix :10000 lanes).
-KNOWN_ENGINE_PORTS: Tuple[int, ...] = (8126, 8098, 8124, 10000)
+#: Known local native engine ports (RTX 5090 / workstation 35B and 27B lanes).
+KNOWN_ENGINE_PORTS: Tuple[int, ...] = (8126, 8098, 8124)
 
 
 # ---------------------------------------------------------------------------
@@ -114,7 +114,7 @@ class CatalogModel:
     urls: Tuple[str, ...]
     min_vram_gb: float
     default_max_context: int
-    family: str  # qwen4_35b | bonsai_27b | aithercore | aitherbits_4b_omni | qwen35_4b
+    family: str  # qwen4_35b | bonsai_27b | qwen35_4b
     mmproj: Optional[CompanionArtifact] = None
     mtp: Optional[CompanionArtifact] = None
 
@@ -169,58 +169,14 @@ AWZEAL_CATALOG: Tuple[CatalogModel, ...] = (
         mtp=_QWEN4_MTP_V1,
     ),
     CatalogModel(
-        id="aitherzeal-35b-engineer",
-        aliases=(
-            "aitherzeal-35b-engineer-v1",
-            "zeal-35b-engineer",
-            "engineer-35b",
-        ),
-        label="AitherZeal-35B-Engineer-v1-Mixed (Q4_K + PTQ1_0 Coding Workstation)",
-        tier="workstation_gpu",
-        hf_repo=f"{HF_ORG}/AitherZeal-35B-Engineer-v1-Mixed",
-        file="AitherZeal-35B-Engineer-v1-Mixed.gguf",
-        size_bytes=0,
-        sha256="2c9662b3b254eaf6d72f273c469d0a968c683d5a4f7e2c152f6931c91da11d99",
-        urls=(
-            f"https://huggingface.co/{HF_ORG}/AitherZeal-35B-Engineer-v1-Mixed/resolve/main/AitherZeal-35B-Engineer-v1-Mixed.gguf",
-            f"{WEIGHTS_MIRROR_BASE}/AitherZeal-35B-Engineer-v1-Mixed.gguf",
-        ),
-        min_vram_gb=24.0,
-        default_max_context=65536,
-        family="qwen4_35b",
-        mmproj=_QWEN4_MMPROJ_Q8,
-        mtp=None,
-    ),
-    CatalogModel(
-        id="aitherzeal-35b-v2-128e",
-        aliases=(
-            "aitherzeal-35b-128e",
-            "zeal-35b-128e",
-            "zeal-35b-128e-omni",
-            "35b-128e",
-        ),
-        label="AitherZeal-35B-v2-128E-PTQ1_0-MoTE (128-Expert Omni MoE)",
-        tier="laptop_gpu",
-        hf_repo=f"{HF_ORG}/AitherZeal-35B-v2-128E-PTQ1_0-MoTE",
-        file="AitherZeal-35B-v2-128E-PTQ1_0-MoTE.gguf",
-        size_bytes=19_985_674_272,
-        sha256="15c9ff240fca1ebaa101db0e1dd1c2770a4a30c1660be2b53095eda1d1391dcd",
-        urls=(
-            f"https://huggingface.co/{HF_ORG}/AitherZeal-35B-v2-128E-PTQ1_0-MoTE/resolve/main/AitherZeal-35B-v2-128E-PTQ1_0-MoTE.gguf",
-            f"{WEIGHTS_MIRROR_BASE}/AitherZeal-35B-v2-128E-PTQ1_0-MoTE.gguf",
-        ),
-        min_vram_gb=12.0,
-        default_max_context=65536,
-        family="qwen4_35b",
-        mmproj=_QWEN4_MMPROJ_Q8,
-        mtp=None,
-    ),
-    CatalogModel(
         id="aitherzeal-35b-v2-lb2-v2",
         aliases=(
             "aitherzeal-35b-lb2",
+            "aitherzeal-35b-v2-128e",
+            "aitherzeal-35b-128e",
             "lb2",
             "35b-lb2",
+            "35b-128e",
         ),
         label="AitherZeal-35B-v2-LB2-v2 (5.21 GiB sub-1-bit MoE)",
         tier="laptop_gpu",
@@ -236,102 +192,6 @@ AWZEAL_CATALOG: Tuple[CatalogModel, ...] = (
         default_max_context=32768,
         family="qwen4_35b",
         mmproj=_QWEN4_MMPROJ_Q8,
-        mtp=None,
-    ),
-    CatalogModel(
-        id="aithercore-14b-mixed",
-        aliases=(
-            "aithercore-14b",
-            "aithercore-14b-molora",
-            "core-14b",
-            "14b",
-        ),
-        label="AitherCore-14B-Hadamard-Mixed (6.04 GiB Q8_0-Attn + PTQ2_A32 Flagship)",
-        tier="laptop_gpu",
-        hf_repo=f"{HF_ORG}/AitherCore-14B-Hadamard-PTQ2_A32",
-        file="AitherCore-14B-Hadamard-Mixed.gguf",
-        size_bytes=0,
-        sha256="4c8774d3fad7a75957283eec70d3f52ceed1a304aedc445adf854ebe7ecb34b6",
-        urls=(
-            f"https://huggingface.co/{HF_ORG}/AitherCore-14B-Hadamard-PTQ2_A32/resolve/main/AitherCore-14B-Hadamard-Mixed.gguf",
-            f"{WEIGHTS_MIRROR_BASE}/AitherCore-14B-Hadamard-Mixed.gguf",
-        ),
-        min_vram_gb=8.0,
-        default_max_context=16384,
-        family="aithercore",
-        mmproj=None,
-        mtp=None,
-    ),
-    CatalogModel(
-        id="aithercore-8b-mixed",
-        aliases=(
-            "aithercore-8b",
-            "core-8b",
-            "8b",
-        ),
-        label="AitherCore-8B-Hadamard-Mixed (3.98 GiB Daily Driver)",
-        tier="laptop_gpu",
-        hf_repo=f"{HF_ORG}/AitherCore-8B-Hadamard-PTQ2_A32",
-        file="AitherCore-8B-Hadamard-Mixed.gguf",
-        size_bytes=0,
-        sha256="6185f9e1a0775dcd8f537785f86a84616aad15f754429d560e81cdbf132f175c",
-        urls=(
-            f"https://huggingface.co/{HF_ORG}/AitherCore-8B-Hadamard-PTQ2_A32/resolve/main/AitherCore-8B-Hadamard-Mixed.gguf",
-            f"{WEIGHTS_MIRROR_BASE}/AitherCore-8B-Hadamard-Mixed.gguf",
-        ),
-        min_vram_gb=6.0,
-        default_max_context=16384,
-        family="aithercore",
-        mmproj=None,
-        mtp=None,
-    ),
-    CatalogModel(
-        id="aithercore-3b-mixed",
-        aliases=(
-            "aithercore-3b",
-            "core-3b",
-            "3b",
-        ),
-        label="AitherCore-3B-Hadamard-Mixed (1.77 GiB Dense Edge)",
-        tier="cpu_edge",
-        hf_repo=f"{HF_ORG}/AitherCore-3B-Hadamard-PTQ2_A32",
-        file="AitherCore-3B-Hadamard-Mixed.gguf",
-        size_bytes=0,
-        sha256="df367e4b25dd40097839ec0be6e8077c6d4a2c165440201fafe8c62aef3c9a71",
-        urls=(
-            f"https://huggingface.co/{HF_ORG}/AitherCore-3B-Hadamard-PTQ2_A32/resolve/main/AitherCore-3B-Hadamard-Mixed.gguf",
-            f"{WEIGHTS_MIRROR_BASE}/AitherCore-3B-Hadamard-Mixed.gguf",
-        ),
-        min_vram_gb=0.0,
-        default_max_context=16384,
-        family="aithercore",
-        mmproj=None,
-        mtp=None,
-    ),
-    CatalogModel(
-        id="aitherbits-4b-v3-omni",
-        aliases=(
-            "aither-bits-omni",
-            "aitherbits-omni",
-            "aitherbits-4b-omni",
-            "skydive-4b-omni",
-            "bits-omni",
-            "4b-omni",
-        ),
-        label="AitherBits-4B-v3-Omni (1.40 GiB Hadamard PTQ2_A32 · Voice + Vision)",
-        tier="cpu_edge",
-        hf_repo=f"{HF_ORG}/AitherBits-4B-v3-Omni",
-        file="AitherBits-4B-v3-Hadamard-PTQ2_A32.gguf",
-        size_bytes=1_502_550_848,
-        sha256="475215361d12bd5661977426f3c5d2839916cee3aab791e8cc64036e645d3125",
-        urls=(
-            f"https://huggingface.co/{HF_ORG}/AitherBits-4B-v3-Omni/resolve/main/AitherBits-4B-v3-Hadamard-PTQ2_A32.gguf",
-            f"{WEIGHTS_MIRROR_BASE}/AitherBits-4B-v3-Hadamard-PTQ2_A32.gguf",
-        ),
-        min_vram_gb=0.0,
-        default_max_context=8192,
-        family="aitherbits_4b_omni",
-        mmproj=None,
         mtp=None,
     ),
     CatalogModel(
@@ -421,9 +281,9 @@ def detect_hardware_tier(
       - ``workstation_gpu`` (RTX 5090 / >= 24 GB VRAM, or >= 48 GB Apple unified):
         ``AitherZeal-35B-v2-PTQ1_0-MoTE`` + ``mmproj-Q8_0`` + ``MTP``
       - ``laptop_gpu`` (8–23.9 GB discrete VRAM, or 16–47.9 GB Apple unified):
-        ``AitherZeal-35B-v2-128E`` / ``AitherCore-14B-Hadamard-Mixed`` / ``Bonsai-2.5-27B + VL``
+        ``AitherZeal-35B-v2-128E`` / ``Bonsai-2.5-27B + VL`` (1-click pull: ``AitherZeal-35B-v2-LB2-v2``)
       - ``cpu_edge`` (CPU / no-GPU / < 8 GB VRAM):
-        ``AitherBits-4B-v3-Omni`` (fallback ``AitherCore-3B-Hadamard-Mixed`` / ``AitherBits-4B-v2``)
+        ``AitherBits-4B-v2``
     """
     hw = hardware if hardware is not None else (
         None if (vram_gb is not None or accelerator is not None) else hw_probe.detect()
@@ -461,12 +321,9 @@ def detect_hardware_tier(
             recommended_display="AitherZeal-35B-v2-PTQ1_0-MoTE + mmproj-Q8_0 + MTP",
             recommended_candidates=(
                 "AitherZeal-35B-v2-PTQ1_0-MoTE",
-                "AitherZeal-35B-Engineer-v1-Mixed",
                 "AitherZeal-35B-v2-128E",
                 "AitherZeal-35B-v2-LB2-v2",
-                "AitherCore-14B-Hadamard-Mixed",
                 "Bonsai-2.5-27B-VL",
-                "AitherBits-4B-v3-Omni",
                 "AitherBits-4B-v2",
             ),
             pull_model_id="aitherzeal-35b-v2-ptq1_0-mote",
@@ -486,14 +343,11 @@ def detect_hardware_tier(
             vram_gb=eff_vram_gb,
             ram_gb=sys_ram_gb,
             recommended_model_id="aitherzeal-35b-v2-128e",
-            recommended_display="AitherZeal-35B-v2-128E / AitherCore-14B / Bonsai-2.5-27B + VL",
+            recommended_display="AitherZeal-35B-v2-128E / Bonsai-2.5-27B + VL",
             recommended_candidates=(
                 "AitherZeal-35B-v2-128E",
-                "AitherCore-14B-Hadamard-Mixed",
                 "Bonsai-2.5-27B-VL",
                 "AitherZeal-35B-v2-LB2-v2",
-                "AitherCore-8B-Hadamard-Mixed",
-                "AitherBits-4B-v3-Omni",
                 "AitherBits-4B-v2",
             ),
             pull_model_id="aitherzeal-35b-v2-lb2-v2",
@@ -511,20 +365,14 @@ def detect_hardware_tier(
         device_name=dev,
         vram_gb=eff_vram_gb,
         ram_gb=sys_ram_gb,
-        recommended_model_id="aitherbits-4b-v3-omni",
-        recommended_display="AitherBits-4B-v3-Omni (1.40 GiB Hadamard PTQ2_A32 · Voice + Vision)",
-        recommended_candidates=(
-            "AitherBits-4B-v3-Omni",
-            "AitherCore-3B-Hadamard-Mixed",
-            "AitherBits-4B-v2",
-            "Bonsai-2-4B",
-            "Bonsai-1.7B",
-        ),
-        pull_model_id="aitherbits-4b-v3-omni",
-        hf_repo=f"{HF_ORG}/AitherBits-4B-v3-Omni",
-        expect_vision=True,
+        recommended_model_id="aitherbits-4b-v2",
+        recommended_display="AitherBits-4B-v2",
+        recommended_candidates=("AitherBits-4B-v2", "Bonsai-2-4B", "Bonsai-1.7B"),
+        pull_model_id="aitherbits-4b-v2",
+        hf_repo=f"{HF_ORG}/AitherBits-4B-v2-PTQ1_0",
+        expect_vision=False,
         expect_mtp=False,
-        default_max_context=8192,
+        default_max_context=16384,
     )
 
 
@@ -538,7 +386,7 @@ class DiscoveredModel:
     """A runnable GGUF weight discovered on disk, paired with optional vision + MTP."""
 
     id: str
-    family: str  # qwen4_35b | bonsai_27b | aithercore | aitherbits_4b_omni | qwen35_4b | generic_gguf
+    family: str  # qwen4_35b | bonsai_27b | qwen35_4b | generic_gguf
     gguf_path: Path
     size_bytes: int
     mmproj_path: Optional[Path] = None
@@ -571,19 +419,7 @@ class DiscoveredModel:
         }
 
 
-_NON_CHAT_STEM_TOKENS = (
-    "embed",
-    "whisper",
-    "wav2vec",
-    "kokoro",
-    "rerank",
-    "vad",
-    "chatterbox",
-    "t3-turbo",
-    "audioproj",
-    "-lora",
-    "_lora",
-)
+_NON_CHAT_STEM_TOKENS = ("embed", "whisper", "wav2vec", "kokoro", "rerank", "vad", "chatterbox", "t3-turbo")
 
 
 def default_model_dir(env: Optional[Dict[str, str]] = None, home: Optional[Path] = None) -> Path:
@@ -600,8 +436,6 @@ def _classify_gguf_kind(path: Path) -> str:
     low = path.name.lower()
     if low.endswith(".part") or ".part" in low:
         return "ignore"
-    if low.endswith(".audioproj.gguf") or low.endswith(".lora.gguf"):
-        return "ignore"
     if low.endswith(".mtp.gguf") or "-mtp-" in low or "_mtp_" in low or low.startswith("mtp"):
         return "mtp"
     if "mmproj" in low:
@@ -616,25 +450,13 @@ def _infer_family_and_id(path: Path) -> Tuple[str, str, int]:
     if low.endswith(".mtp"):
         low = low[:-4]
     if "35b" in low or "qwen4" in low or "aitherzeal" in low:
-        if "engineer" in low:
-            return "qwen4_35b", "aitherzeal-35b-engineer", 65536
         if "lb2" in low:
             return "qwen4_35b", "aitherzeal-35b-v2-lb2-v2", 32768
         if "128e" in low:
             return "qwen4_35b", "aitherzeal-35b-v2-128e", 65536
         return "qwen4_35b", "aitherzeal-35b-v2-ptq1_0-mote", 131072
-    if "aithercore" in low:
-        if "14b" in low:
-            return "aithercore", "aithercore-14b-mixed", 16384
-        if "8b" in low:
-            return "aithercore", "aithercore-8b-mixed", 16384
-        if "3b" in low:
-            return "aithercore", "aithercore-3b-mixed", 16384
-        return "aithercore", path.stem.lower(), 16384
     if "27b" in low:
         return "bonsai_27b", "bonsai-2.5-27b", 32768
-    if "aitherbits" in low and ("v3" in low or "omni" in low or "hadamard" in low or "ptq2" in low):
-        return "aitherbits_4b_omni", "aitherbits-4b-v3-omni", 8192
     if "aitherbits" in low or ("4b" in low and "v2" in low):
         return "qwen35_4b", "aitherbits-4b-v2", 16384
     if "4b" in low:
@@ -651,16 +473,9 @@ def _pick_best_mmproj(family: str, mmprojs: Sequence[Path], model_parent: Path) 
         same_dir = 1 if p.parent == model_parent else 0
         fam_match = 0
         if family == "qwen4_35b" and ("qwen4" in low or "35b" in low or "aitherzeal" in low):
-            fam_match = 3
-        elif family == "bonsai_27b" and "4b" not in low:
-            if "27b" in low:
-                fam_match = 3
-            elif "bonsai" in low or "qwen3" in low:
-                fam_match = 2
-        elif family == "aitherbits_4b_omni" and (
-            "4b" in low or "aitherbits" in low or "bonsai-2-4b" in low
-        ):
-            fam_match = 3
+            fam_match = 2
+        elif family == "bonsai_27b" and ("27b" in low or "bonsai" in low or "qwen3" in low):
+            fam_match = 2
         elif family == "generic_gguf" and same_dir:
             fam_match = 1
         # Q8_0 is the default resident vision tower (~581 MiB vs ~856 MiB F16).
@@ -670,20 +485,14 @@ def _pick_best_mmproj(family: str, mmprojs: Sequence[Path], model_parent: Path) 
     ranked = sorted(mmprojs, key=_score, reverse=True)
     best = ranked[0]
     low = best.name.lower()
-    if family in ("qwen35_4b", "aithercore"):
+    if family == "qwen35_4b":
         return None
-    if family == "aitherbits_4b_omni":
-        if not ("4b" in low or "aitherbits" in low or "bonsai-2-4b" in low):
-            return None
-        if "35b" in low or "27b" in low or "qwen4" in low:
-            return None
-        return best
     if family == "generic_gguf":
         if best.parent != model_parent or any(t in low for t in ("qwen4", "35b", "27b", "bonsai")):
             return None
     if family == "qwen4_35b" and ("27b" in low and "qwen4" not in low and "35b" not in low):
         return None
-    if family == "bonsai_27b" and ("qwen4" in low or "35b" in low or "4b" in low):
+    if family == "bonsai_27b" and ("qwen4" in low or "35b" in low):
         return None
     return best
 
@@ -802,26 +611,20 @@ def select_model_for_tier(
         return None
 
     if tier.tier == "workstation_gpu":
-        # Prefer full 256E MoTE > Engineer > 128E / LB2 > AitherCore-14B > 27B > 4B Omni
+        # Prefer full 256E MoTE > 128E / LB2 > 27B > 4B
         prefs = (
             "aitherzeal-35b-v2-ptq1_0-mote",
-            "aitherzeal-35b-engineer",
             "aitherzeal-35b-v2-128e",
             "aitherzeal-35b-v2-lb2-v2",
-            "aithercore-14b-mixed",
             "bonsai-2.5-27b",
-            "aitherbits-4b-v3-omni",
             "aitherbits-4b-v2",
         )
     elif tier.tier == "laptop_gpu":
-        # Prefer 128E / AitherCore-14B / Bonsai 2.5 27B / LB2 / AitherCore-8B / 4B Omni
+        # Prefer 128E / Bonsai 2.5 27B / LB2 (~5-8 GiB weights) that fit 8-16 GB VRAM
         prefs = (
             "aitherzeal-35b-v2-128e",
-            "aithercore-14b-mixed",
             "bonsai-2.5-27b",
             "aitherzeal-35b-v2-lb2-v2",
-            "aithercore-8b-mixed",
-            "aitherbits-4b-v3-omni",
             "aitherbits-4b-v2",
         )
         max_bytes = int(max(tier.vram_gb, 8.0) * (1024 ** 3) * 0.92)
@@ -834,12 +637,7 @@ def select_model_for_tier(
         return pool[0]
     else:
         # CPU / no-GPU: cap to compact <= 4.5 GB models first so decode stays interactive
-        prefs = (
-            "aitherbits-4b-v3-omni",
-            "aithercore-3b-mixed",
-            "aitherbits-4b-v2",
-            "aithercore-8b-mixed",
-        )
+        prefs = ("aitherbits-4b-v2",)
         compact = [d for d in discovered if d.size_bytes <= int(4.5 * (1024 ** 3))]
         pool = compact if compact else list(discovered)
         for pid in prefs:
@@ -877,7 +675,7 @@ def pull_awzeal_model(
     gguf_dest = fetcher(
         list(cat.urls),
         dest_root / cat.file,
-        size_bytes=(cat.size_bytes or None),
+        size_bytes=cat.size_bytes,
         sha256=cat.sha256,
         say=say,
     )

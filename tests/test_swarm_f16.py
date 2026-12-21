@@ -235,7 +235,6 @@ def test_swarm_routes_rejects_invalid_pools_workers_and_isolation_with_422(tmp_p
         return p
 
     # Cover both local_room=True and Genesis-unreachable fallback (local_only=True, no genesis_factory)
-    monkeypatch.setenv("AITHER_GENESIS_URL", "http://127.0.0.1:1")
     app = FastAPI()
     swarm_routes.mount(
         app,
@@ -305,7 +304,7 @@ def test_swarm_routes_awseal_011_compat_and_duplicate_slot_id_422(tmp_path, monk
     # 2. Simulated awseal 0.1.1 (no from_dict/verify_files/sign_files) still signs & verifies fail-closed
     if str(_AWSEAL_PKG) not in _sys.path:
         _sys.path.insert(0, str(_AWSEAL_PKG))
-    real_awseal = pytest.importorskip("awseal", reason="awseal package not installed in standalone awdk test env")
+    import awseal as real_awseal  # noqa: PLC0415
 
     priv = tmp_path / "k.key"
     real_awseal.keygen(priv)

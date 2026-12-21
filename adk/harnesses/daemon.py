@@ -7187,6 +7187,20 @@ def create_app(
             },
         )
 
+    # ── Shared Virtual Phone Twin UI & awdesk :47931 proxy + WS stream ──
+    from adk.harnesses.phone_routes import mount_phone_routes as _mount_phone_routes
+
+    _mount_phone_routes(
+        app,
+        api_prefix="/desk/phone",
+        include_ui=True,
+        require_auth=True,
+        resolve_principal=resolve_principal,
+        bearer=bearer,
+        allowed_origins_fn=allowed_origins,
+        get_bridge_url_fn=get_bridge_url,
+    )
+
     return app
 
 

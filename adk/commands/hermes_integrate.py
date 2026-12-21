@@ -114,9 +114,8 @@ PREFERRED_LOCAL_MODELS: Tuple[str, ...] = (
 def _probe_http_ok(url: str, timeout: float = 1.2) -> bool:
     try:
         import httpx
-        from adk._tls import tls_verify
 
-        resp = httpx.get(url, timeout=timeout, verify=tls_verify())
+        resp = httpx.get(url, timeout=timeout, verify=False)
         return resp.status_code < 500
     except Exception:
         return False
@@ -126,9 +125,8 @@ def _probe_models_ids(url: str, timeout: float = 1.2) -> Optional[List[str]]:
     """Return served model IDs from an OpenAI-compatible ``/models`` URL, or None if unreachable."""
     try:
         import httpx
-        from adk._tls import tls_verify
 
-        resp = httpx.get(url, timeout=timeout, verify=tls_verify())
+        resp = httpx.get(url, timeout=timeout, verify=False)
         if resp.status_code >= 500:
             return None
         try:

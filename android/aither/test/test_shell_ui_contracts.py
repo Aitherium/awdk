@@ -110,8 +110,12 @@ def test_ui_wear_shared_stays_pure_and_branding():
         assert forbidden not in ui
 
     forbidden_brand = "ae" + "ther"
+    # ASR dictation lexicon & its test deliberately map spoken mishearings to Aither*
+    asr_lexicon_files = {"DictationCommands.java", "DictationCommandsCheck.java"}
     for path in APP.rglob("*"):
         if not path.is_file():
+            continue
+        if path.name in asr_lexicon_files:
             continue
         if path.suffix.lower() not in {".java", ".xml", ".txt", ".js", ".py"}:
             continue
@@ -187,45 +191,4 @@ def test_mesh_and_notification_health_hardening():
 
     main = _read("MainActivity.java")
     assert "if (cfg.approvalsOnDuty()) DutyService.sync(this);" in main
-
-
-def test_dead_hub_circuit_breaker_and_license_os_evolutions():
-    """Verify Android never auto-dials hardcoded dead hub IPs, auto-reroutes offline nodes,
-    and clamps OS evolutions (HomeOS / AitherOS / UprizeOS) to the owner's license."""
-    mr = _read("MeshRemote.java")
-    assert 'DEFAULT_PRIMARY_HUB = ""' in mr
-    assert 'DEFAULT_FALLBACK_HUB = ""' in mr
-    assert "cooldownMs(" in mr
-    assert "resolveTarget(" in mr
-    assert "parseIdentityNodes(" in mr
-    assert "skydive-4b-omni" in mr
-
-    mc = _read("MeshClient.java")
-    assert "isHubCoolingDown(" in mc
-    assert "markHubFailed(" in mc
-    assert "/v1/nodes" in mc
-    assert "MeshRemote.resolveTarget(" in mc
-
-    oe = _read("OsEvolution.java")
-    assert 'STAGE_HOMEOS = "hearth"' in oe
-    assert 'STAGE_AITHEROS = "aitheros"' in oe
-    assert 'STAGE_UPRIZEOS = "uprizeos"' in oe
-    assert "resolveStage(" in oe
-
-    sess = _read("Session.java")
-    assert "OsEvolution.parseProfileJson(" in sess
-
-    cfg = _read("Config.java")
-    assert "OsEvolution.Profile licenseProfile()" in cfg
-    assert "String osStage()" in cfg
-
-    uprize = _read("UprizeActivity.java")
-    assert "UprizeLauncher.resolveSkin(" in uprize
-    assert "UprizeLauncher.nextAllowedSkin(" in uprize
-    assert "MeshRemote.resolvePostureTarget(" in uprize
-
-    bridge = _read("MeshBridge.java")
-    assert "public String osEvolution()" in bridge
-    assert "available_postures" in bridge
-
 

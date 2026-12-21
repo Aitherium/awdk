@@ -9,7 +9,8 @@ import json
 import logging
 import os
 import re
-from typing import Any, AsyncIterator
+import time
+from typing import AsyncIterator
 from urllib.parse import urlparse
 
 import httpx
@@ -1086,7 +1087,7 @@ class OpenAIProvider(LLMProvider):
         self,
         base_url: str = "https://api.openai.com/v1",
         api_key: str = "",
-        default_model: str | None = None,
+        default_model: str = "gpt-4o-mini",
         timeout: float | None = None,
         ctk_by_model: dict[str, dict] | None = None,
         verify: "bool | str | None" = None,
@@ -1096,11 +1097,9 @@ class OpenAIProvider(LLMProvider):
     ):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
-        if default_model is None:
-            self.default_model = "gpt-4o-mini" if "api.openai.com" in self.base_url.lower() else "default"
-        else:
-            self.default_model = default_model
+        self.default_model = default_model
         self._timeout = _resolve_timeout(timeout)
+        self._deadline_monotonic: float | None = None
         self._stream_chat = stream_chat
         self._chunk_idle_timeout_override = chunk_idle_timeout
         self._priority = priority
@@ -1179,8 +1178,17 @@ class OpenAIProvider(LLMProvider):
         out["priority"] = sched_prio
         return out
 
+    def _remaining_deadline(self) -> float | None:
+        dl = getattr(self, "_deadline_monotonic", None)
+        if dl is None:
+            return None
+        return max(0.0, float(dl) - time.monotonic())
+
     def _client(self) -> httpx.AsyncClient:
         t = self._timeout
+        rem_dl = self._remaining_deadline()
+        if rem_dl is not None:
+            t = max(0.2, min(t, rem_dl))
         timeout_cfg = httpx.Timeout(
             connect=min(_CONNECT_TIMEOUT_CAP_S, t),
             read=t,
@@ -1796,6 +1804,14 @@ class OpenAIProvider(LLMProvider):
                             url, request=getattr(exc, "_request", None)) from exc
                     raise
                 wait = min(max(floor, min(2 ** attempt, 30)), 120)
+                rem_dl = self._remaining_deadline()
+                if rem_dl is not None:
+                    if rem_dl <= 0.1 or (isinstance(exc, httpx.ConnectError) and rem_dl < 1.5):
+                        if isinstance(exc, httpx.ConnectError):
+                            raise LLMBackendUnreachable(
+                                url, request=getattr(exc, "_request", None)) from exc
+                        raise
+                    wait = min(wait, max(0.0, rem_dl - 0.25))
                 logger.warning(
                     "Transient %s from %s — retrying in %ds (%d/%d)...",
                     type(exc).__name__, url, wait, attempt, max_retries,
@@ -1817,6 +1833,11 @@ class OpenAIProvider(LLMProvider):
             except (ValueError, TypeError):
                 wait = max(floor, min(2 ** attempt, 30))
             wait = min(wait, 120)
+            rem_dl = self._remaining_deadline()
+            if rem_dl is not None:
+                if rem_dl <= 0.1:
+                    break
+                wait = min(wait, max(0.0, rem_dl - 0.25))
             logger.warning(
                 "Transient %s from %s — retrying in %ds (%d/%d)...",
                 resp.status_code, url, wait, attempt, max_retries,
@@ -1852,6 +1873,14 @@ class OpenAIProvider(LLMProvider):
                             url, request=getattr(exc, "_request", None)) from exc
                     raise
                 wait = min(max(floor, min(2 ** attempt, 30)), 120)
+                rem_dl = self._remaining_deadline()
+                if rem_dl is not None:
+                    if rem_dl <= 0.1 or (isinstance(exc, httpx.ConnectError) and rem_dl < 1.5):
+                        if isinstance(exc, httpx.ConnectError):
+                            raise LLMBackendUnreachable(
+                                url, request=getattr(exc, "_request", None)) from exc
+                        raise
+                    wait = min(wait, max(0.0, rem_dl - 0.25))
                 logger.warning(
                     "Transient %s from %s — retrying in %ds (%d/%d)...",
                     type(exc).__name__, url, wait, attempt, max_retries,
@@ -1874,6 +1903,11 @@ class OpenAIProvider(LLMProvider):
             except (ValueError, TypeError):
                 wait = max(floor, min(2 ** attempt, 30))
             wait = min(wait, 120)  # cap at 2 minutes
+            rem_dl = self._remaining_deadline()
+            if rem_dl is not None:
+                if rem_dl <= 0.1:
+                    break
+                wait = min(wait, max(0.0, rem_dl - 0.25))
             logger.warning(
                 "Transient %s from %s — retrying in %ds (%d/%d)...",
                 resp.status_code, url, wait, attempt, max_retries,

@@ -83,6 +83,7 @@ TIMEOUTS = {
     "history": 15.0,
     "desktop": 10.0,
     "commands": 15.0,
+    "phone": 10.0,
 }
 
 Transport = Callable[..., Tuple[int, str]]
@@ -193,10 +194,12 @@ _bridge_cache: "tuple[float, str] | None" = None
 
 
 def _env_bridge_url() -> str:
-    """``AWDESK_URL``; awsh hands ``AITHERSHELL_AWDESK_URL`` over as the EVENTS url."""
+    """``AWDESK_BRIDGE_URL`` / ``AWDESK_URL``; awsh hands ``AITHERSHELL_AWDESK_URL`` over as the EVENTS url."""
     url = (
-        os.environ.get("AWDESK_URL")
+        os.environ.get("AWDESK_BRIDGE_URL")
+        or os.environ.get("AWDESK_URL")
         or os.environ.get("AITHERSHELL_AWDESK_URL")
+        or os.environ.get("AWDESK_PHONE_BASE_URL")
         or ""
     ).strip()
     return url.rstrip("/").removesuffix("/events")
@@ -541,9 +544,197 @@ class DeskBridgeClient:
             self.sleep(interval_s)
             waited += interval_s
 
+    # -- Virtual Phone Twin (/phone/* on awdesk :47931) -------------------------
+    def _phone_call(
+        self,
+        method: str,
+        path: str,
+        payload: Optional[dict] = None,
+        *,
+        timeout: Optional[float] = None,
+    ) -> dict:
+        """Fail-soft call to ``/phone/*`` on the awdesk loopback bridge."""
+        body = json.dumps(payload) if payload is not None else ("{}" if method.upper() == "POST" else None)
+        try:
+            status, raw = self.transport(
+                method.upper(),
+                self.url.rstrip("/") + path,
+                body,
+                TIMEOUTS["phone"] if timeout is None else float(timeout),
+            )
+        except Exception as exc:
+            return {
+                "ok": False,
+                "status": "offline",
+                "error": f"awdesk phone bridge unreachable ({exc.__class__.__name__})",
+            }
+        doc = _parse(raw)
+        if not isinstance(doc, dict):
+            doc = {"ok": False, "error": "non-object reply"}
+        if 200 <= status < 300:
+            doc.setdefault("ok", True)
+            return doc
+        doc["ok"] = False
+        doc.setdefault("httpStatus", int(status))
+        doc.setdefault("status", "offline" if status in (404, 502, 503, 504) else "error")
+        doc.setdefault("error", f"HTTP {status}")
+        return doc
+
+    def phone_status(self) -> dict:
+        """GET /phone/status with fail-soft normalized defaults."""
+        doc = self._phone_call("GET", "/phone/status")
+        if not doc.get("ok"):
+            out = {
+                "ok": False,
+                "status": str(doc.get("status") or "offline"),
+                "headline": "Virtual Phone Twin offline",
+                "model": "",
+                "deviceId": "",
+                "transport": "",
+                "lanAddrs": [],
+                "meshAddr": "",
+                "port": 47938,
+                "meshListening": False,
+                "mirrorState": "stopped",
+                "notificationsCount": 0,
+                "appsCount": 0,
+                "notifications": [],
+                "apps": [],
+                "pinnedPhones": [],
+                "error": str(doc.get("error") or "awdesk offline"),
+            }
+            out.update({k: v for k, v in doc.items() if v is not None})
+            out["ok"] = False
+            return out
+        net = doc.get("network") if isinstance(doc.get("network"), dict) else {}
+        doc.setdefault("status", "ready")
+        doc.setdefault("lanAddrs", list(net.get("lanAddrs") or []))
+        doc.setdefault("meshAddr", str(net.get("meshAddr") or ""))
+        doc.setdefault("port", int(net.get("port") or 47938))
+        doc.setdefault("meshListening", bool(net.get("listening")))
+        mirror = doc.get("mirror") if isinstance(doc.get("mirror"), dict) else {}
+        doc.setdefault("mirrorState", str(mirror.get("state") or "stopped"))
+        notifs = doc.get("notifications") if isinstance(doc.get("notifications"), list) else []
+        apps = doc.get("apps") if isinstance(doc.get("apps"), list) else []
+        doc.setdefault("notificationsCount", len(notifs))
+        doc.setdefault("appsCount", len(apps))
+        return doc
+
+    def phone_qr(self, *, refresh: bool = False) -> dict:
+        """GET /phone/qr (or POST /phone/qr with refresh=True) for zero-account pairing."""
+        if refresh:
+            doc = self._phone_call("POST", "/phone/qr", {"refresh": True})
+        else:
+            doc = self._phone_call("GET", "/phone/qr")
+        if not doc.get("ok"):
+            doc.setdefault("status", "offline")
+            doc.setdefault("qrDataUrl", "")
+            doc.setdefault("uri", "")
+            doc.setdefault("lanAddrs", [])
+            doc.setdefault("port", 47938)
+            return doc
+        doc.setdefault("lanAddrs", [])
+        doc.setdefault("port", 47938)
+        return doc
+
+    def phone_open(self, *, pkg: str = "", serial: str = "") -> dict:
+        """POST /phone/open to raise the native awdesk Virtual Phone Twin window."""
+        payload: dict[str, Any] = {}
+        if str(pkg or "").strip():
+            payload["pkg"] = str(pkg).strip()
+        if str(serial or "").strip():
+            payload["serial"] = str(serial).strip()
+        return self._phone_call("POST", "/phone/open", payload)
+
+    def phone_apps(self, *, refresh: bool = False) -> dict:
+        """GET /phone/apps returning synced Android apps."""
+        path = "/phone/apps?refresh=1" if refresh else "/phone/apps"
+        doc = self._phone_call("GET", path)
+        apps = doc.get("apps") if isinstance(doc.get("apps"), list) else []
+        doc["apps"] = apps
+        doc.setdefault("count", len(apps))
+        return doc
+
+    def phone_open_app(self, pkg: str, *, open_panel: bool = True, serial: str = "") -> dict:
+        """POST /phone/app/open to launch an Android app inside Virtual Phone Twin."""
+        clean_pkg = str(pkg or "").strip()
+        if not clean_pkg:
+            return {"ok": False, "status": "error", "error": "missing pkg"}
+        payload: dict[str, Any] = {"pkg": clean_pkg, "openPanel": bool(open_panel)}
+        if str(serial or "").strip():
+            payload["serial"] = str(serial).strip()
+        return self._phone_call("POST", "/phone/app/open", payload)
+
+    def phone_notifications(self) -> dict:
+        """GET /phone/notifications returning active phone notifications."""
+        doc = self._phone_call("GET", "/phone/notifications")
+        notifs = doc.get("notifications") if isinstance(doc.get("notifications"), list) else []
+        doc["notifications"] = notifs
+        doc.setdefault("count", len(notifs))
+        return doc
+
+    def phone_action(self, action: str, payload: Optional[dict] = None) -> dict:
+        """POST /phone/action (mirror-start, mirror-stop, notif-*, clipboard-push, input, ...)."""
+        clean_action = str(action or "").strip()
+        if not clean_action:
+            return {"ok": False, "status": "error", "error": "missing action"}
+        body: dict[str, Any] = dict(payload) if isinstance(payload, dict) else {}
+        body["action"] = clean_action
+        return self._phone_call("POST", "/phone/action", body)
+
+    def phone_pin_desktop(self, pkg: str, label: str = "", icon_b64: str = "") -> dict:
+        """POST /phone/pin-desktop to create a native desktop launcher for a phone app."""
+        clean_pkg = str(pkg or "").strip()
+        if not clean_pkg:
+            return {"ok": False, "status": "error", "error": "missing pkg"}
+        body: dict[str, Any] = {"pkg": clean_pkg}
+        if str(label or "").strip():
+            body["label"] = str(label).strip()
+        if str(icon_b64 or "").strip():
+            body["iconB64"] = str(icon_b64).strip()
+        return self._phone_call("POST", "/phone/pin-desktop", body)
+
+
+DeskBridge = DeskBridgeClient
+
+
+def phone_status(*, url: Optional[str] = None) -> dict:
+    return DeskBridgeClient(url=url).phone_status()
+
+
+def phone_qr(*, refresh: bool = False, url: Optional[str] = None) -> dict:
+    return DeskBridgeClient(url=url).phone_qr(refresh=refresh)
+
+
+def phone_open(*, pkg: str = "", serial: str = "", url: Optional[str] = None) -> dict:
+    return DeskBridgeClient(url=url).phone_open(pkg=pkg, serial=serial)
+
+
+def phone_apps(*, refresh: bool = False, url: Optional[str] = None) -> dict:
+    return DeskBridgeClient(url=url).phone_apps(refresh=refresh)
+
+
+def phone_open_app(pkg: str, *, open_panel: bool = True, serial: str = "", url: Optional[str] = None) -> dict:
+    return DeskBridgeClient(url=url).phone_open_app(pkg, open_panel=open_panel, serial=serial)
+
+
+def phone_notifications(*, url: Optional[str] = None) -> dict:
+    return DeskBridgeClient(url=url).phone_notifications()
+
+
+def phone_action(action: str, payload: Optional[dict] = None, *, url: Optional[str] = None) -> dict:
+    return DeskBridgeClient(url=url).phone_action(action, payload)
+
+
+def phone_pin_desktop(pkg: str, label: str = "", icon_b64: str = "", *, url: Optional[str] = None) -> dict:
+    return DeskBridgeClient(url=url).phone_pin_desktop(pkg, label=label, icon_b64=icon_b64)
+
 
 __all__ = [
-    "FLEET_VERBS", "TIMEOUTS", "DeskBridgeClient", "build_request", "build_command_request",
-    "build_history_request", "build_fallback_argv", "exit_code_for", "get_bridge_url",
-    "bridge_token", "explain_status", "build_desktop_request", "DESKTOP_SURFACES",
+    "FLEET_VERBS", "TIMEOUTS", "DeskBridge", "DeskBridgeClient", "build_request",
+    "build_command_request", "build_history_request", "build_fallback_argv",
+    "exit_code_for", "get_bridge_url", "bridge_token", "explain_status",
+    "build_desktop_request", "DESKTOP_SURFACES",
+    "phone_status", "phone_qr", "phone_open", "phone_apps", "phone_open_app",
+    "phone_notifications", "phone_action", "phone_pin_desktop",
 ]

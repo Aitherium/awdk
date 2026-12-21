@@ -211,13 +211,14 @@ def test_fetch_model_joins_release_slices_and_checks_the_whole(tmp_path, serve):
     half = SIZE // 2
     _, a = serve(blob=BLOB[:half])
     _, b = serve(blob=BLOB[half:])
+    dest_dir = tmp_path / "models"
     model = {"id": "m", "file": "m.gguf", "urls": [a, b], "join": True, "sha256": SHA,
              "size_bytes": SIZE}
-    path, hashed = download.fetch_model(model, tmp_path, say=_quiet)
+    path, hashed = download.fetch_model(model, dest_dir, say=_quiet)
     assert path.read_bytes() == BLOB and hashed
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["m.gguf"], "slices were left behind"
+    assert sorted(p.name for p in dest_dir.iterdir()) == ["m.gguf"], "slices were left behind"
     # A joined file that is not what the catalogue describes is refused, not installed.
     path.unlink()
     with pytest.raises(download.DownloadError, match="sha256 mismatch after joining"):
-        download.fetch_model(dict(model, sha256="0" * 64), tmp_path, say=_quiet)
+        download.fetch_model(dict(model, sha256="0" * 64), dest_dir, say=_quiet)
     assert not path.exists()

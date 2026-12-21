@@ -54,13 +54,18 @@
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
 
-    <!-- Android 11+ hides other apps' services: the speech recognizer and the voice that reads answers -->
+    <!-- Android 11+ hides other apps' services: speech recognizer, TTS, companion apps, and
+         Play-Store-safe launcher apps query for Virtual Phone Twin App Drawer -->
     <queries>
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
         </intent>
         <package android:name="org.openaw.app" />
         <package android:name="com.aitherium.aionyn" />
@@ -199,9 +204,10 @@
             </intent-filter>
         </activity>
 
-        <!-- "Link a device": sign a watch, TV or laptop in by its code. The watch's QR is an
-             app.aitherium.com App Link (MainActivity hands it here); aither://link?code= and the
-             IdP's /link page open here too. Nothing is approved without the owner's tap. -->
+        <!-- "Link a device" & zero-account Sovereign Family Join:
+             - Cloud flow: aither://link?code= and idp.aitherium.com/link (owner tap approves).
+             - Zero-account LAN/QR/BLE flow: aither://family-join?url=...&token=...&mesh=...&pub=...&role=adult|child
+               joins a local sovereign household + Family Room + local Family Shield DoH with zero cloud account. -->
         <activity
             android:name=".LinkActivity"
             android:label="Link a device"
@@ -214,6 +220,12 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="aither" android:host="link" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="aither" android:host="family-join" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

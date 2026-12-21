@@ -96,6 +96,7 @@
 </header>
 <nav id="nav">
   <button data-tab="chat" class="active">Chat</button>
+  <button data-tab="phone">Phone Twin</button>
   <button data-tab="ondevice">On-device</button>
   <button data-tab="backend">Backend</button>
   <button data-tab="config">Config</button>
@@ -126,6 +127,22 @@
       <textarea id="chatIn" rows="1" placeholder="Message the agent…" style="flex:1"></textarea>
       <button class="btn" id="chatSend">Send</button>
     </form>
+  </section>
+
+  <!-- PHONE TWIN — canonical shared Virtual Phone Twin UI (/phone-twin) -->
+  <section class="tab" id="tab-phone">
+    <div class="card" style="padding:10px 14px; margin-bottom:10px">
+      <div class="row">
+        <h3 style="margin:0; flex:1">Virtual Phone Twin <span class="chip ok">Shared UI</span></h3>
+        <a class="btn ghost" id="phoneTwinPopout" href="/phone-twin?apiBase=/api/phone" target="_blank" rel="noopener" style="text-decoration:none; padding:6px 12px; border-radius:7px; font-size:12.5px">Open full page ↗</a>
+      </div>
+    </div>
+    <iframe
+      id="phoneTwinFrame"
+      title="Aither Virtual Phone Twin"
+      allow="clipboard-read; clipboard-write"
+      style="width:100%; height:calc(100vh - 190px); min-height:560px; border:1px solid var(--line); border-radius:12px; background:#05070c;"
+    ></iframe>
   </section>
 
   <!-- SECRETS — the local encrypted vault (adk.vault_lockbox), same store as `aither vault` -->
@@ -1563,6 +1580,15 @@ $("flux-refresh")?.addEventListener("click", loaders.flux);
 document.querySelector('[data-tab="flux"]')?.addEventListener("click", () => {
   if (!fluxCache) loaders.flux();
 });
+
+// ── PHONE TWIN (canonical shared /phone-twin UI) ──
+loaders.phone = () => {
+  const frame = $("phoneTwinFrame");
+  if (!frame || frame.dataset.loaded === "1") return;
+  const hash = KEY ? "#k=" + encodeURIComponent(KEY) : "";
+  frame.src = "/phone-twin?apiBase=/api/phone" + hash;
+  frame.dataset.loaded = "1";
+};
 </script>
 
 <!-- On-device WebGPU chat: transformers.js runs the model in the browser on the GPU.

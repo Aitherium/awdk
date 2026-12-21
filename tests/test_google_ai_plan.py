@@ -703,21 +703,106 @@ def _start_stub_local_bridge():
         stream: bool,
     ):
         calls.append({"upstream": spec.name, "model": payload.get("model"), "stream": stream})
+        msgs = payload.get("messages") or []
+        is_call_tool = any("call_tool" in str(m.get("content", "")) for m in msgs)
+        is_stream_me = any("stream me" in str(m.get("content", "")) for m in msgs)
+
         if stream:
-            if any("call_tool" in str(m.get("content", "")) for m in payload.get("messages") or []):
+            def _sse(obj: dict[str, Any]) -> bytes:
+                return f"data: {json.dumps(obj)}\n\n".encode("utf-8")
+
+            if is_call_tool:
                 def _gen_tool():
-                    yield b'data: {"id":"cmpl-tool","object":"chat.completion.chunk","model":"bonsai2-27b","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"local_call_1","type":"function","function":{"name":"read_file","arguments":"{\\"path\\":\\"README.md\\"}"}}]},"finish_reason":null}]}\n\n'
-                    yield b'data: {"id":"cmpl-tool","object":"chat.completion.chunk","model":"bonsai2-27b","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n'
+                    yield _sse({
+                        "id": "cmpl-tool",
+                        "object": "chat.completion.chunk",
+                        "model": spec.default_model,
+                        "choices": [{
+                            "index": 0,
+                            "delta": {
+                                "role": "assistant",
+                                "tool_calls": [{
+                                    "index": 0,
+                                    "id": "local_call_1",
+                                    "type": "function",
+                                    "function": {"name": "read_file", "arguments": '{"path":'},
+                                }],
+                            },
+                            "finish_reason": None,
+                        }],
+                    })
+                    yield _sse({
+                        "id": "cmpl-tool",
+                        "object": "chat.completion.chunk",
+                        "model": spec.default_model,
+                        "choices": [{
+                            "index": 0,
+                            "delta": {
+                                "tool_calls": [{
+                                    "index": 0,
+                                    "function": {"arguments": '"README.md"}'},
+                                }],
+                            },
+                            "finish_reason": None,
+                        }],
+                    })
+                    yield _sse({
+                        "id": "cmpl-tool",
+                        "object": "chat.completion.chunk",
+                        "model": spec.default_model,
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+                    })
+                    yield _sse({
+                        "id": "cmpl-tool",
+                        "object": "chat.completion.chunk",
+                        "model": spec.default_model,
+                        "choices": [],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                    })
                     yield b"data: [DONE]\n\n"
                 return 200, {"Content-Type": "text/event-stream"}, _gen_tool()
 
-            def _gen():
-                yield b'data: {"id":"cmpl-1","object":"chat.completion.chunk","model":"bonsai2-27b","choices":[{"index":0,"delta":{"role":"assistant","content":"local "},"finish_reason":null}]}\n\n'
-                yield b'data: {"id":"cmpl-1","object":"chat.completion.chunk","model":"bonsai2-27b","choices":[{"index":0,"delta":{"content":"5090"},"finish_reason":"stop"}]}\n\n'
-                yield b"data: [DONE]\n\n"
-            return 200, {"Content-Type": "text/event-stream"}, _gen()
+            if is_stream_me:
+                def _gen_stream():
+                    yield _sse({
+                        "id": "cmpl-1",
+                        "object": "chat.completion.chunk",
+                        "model": spec.default_model,
+                        "choices": [{"index": 0, "delta": {"role": "assistant", "content": "local "}, "finish_reason": None}],
+                    })
+                    yield _sse({
+                        "id": "cmpl-1",
+                        "object": "chat.completion.chunk",
+                        "model": spec.default_model,
+                        "choices": [{"index": 0, "delta": {"content": "5090"}, "finish_reason": "stop"}],
+                    })
+                    yield b"data: [DONE]\n\n"
+                return 200, {"Content-Type": "text/event-stream"}, _gen_stream()
 
-        if any("call_tool" in str(m.get("content", "")) for m in payload.get("messages") or []):
+            def _gen_ok():
+                yield _sse({
+                    "id": "cmpl-ok",
+                    "object": "chat.completion.chunk",
+                    "model": spec.default_model,
+                    "choices": [{"index": 0, "delta": {"role": "assistant", "content": "served-by-"}, "finish_reason": None}],
+                })
+                yield _sse({
+                    "id": "cmpl-ok",
+                    "object": "chat.completion.chunk",
+                    "model": spec.default_model,
+                    "choices": [{"index": 0, "delta": {"content": spec.default_model}, "finish_reason": "stop"}],
+                })
+                yield _sse({
+                    "id": "cmpl-ok",
+                    "object": "chat.completion.chunk",
+                    "model": spec.default_model,
+                    "choices": [],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18},
+                })
+                yield b"data: [DONE]\n\n"
+            return 200, {"Content-Type": "text/event-stream"}, _gen_ok()
+
+        if is_call_tool:
             doc = {
                 "id": "cmpl-tool",
                 "model": spec.default_model,
@@ -821,7 +906,7 @@ def test_e2e_failover_chat_circuit_breaker_recovery_stream_and_tool_continuity(
         # Test 4a: chat() daily 429 -> 0 retries, immediate failover to local bridge
         r1 = asyncio.run(router.chat([Message(role="user", content="hello")], model=DEFAULT_MODEL))
         assert google_hits["count"] == 1
-        assert r1.content in ("served-by-bonsai2-27b", "local 5090")
+        assert r1.content == "served-by-bonsai2-27b"
         assert bridge_calls[-1]["upstream"] == "bonsai2"
 
         # Verify cost log recorded 0.0 for local-bridge
@@ -945,3 +1030,63 @@ def test_cli_status_json_never_leaks_tokens_or_private_d_scalar(tmp_path: Path) 
     doc = json.loads(raw_out)
     assert doc["signed_in"] is True
     assert doc["jwk_thumbprint"] == jwk_thumbprint(jwk)
+
+
+def test_google_oauth_base_url_override_honored_at_call_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    from adk.llm import google_ai_plan_auth as auth_mod
+
+    monkeypatch.setenv("AITHER_GOOGLE_OAUTH_BASE_URL", "http://127.0.0.1:41234/")
+    assert auth_mod.GOOGLE_AUTHORIZE_URL == "https://accounts.google.com/o/oauth2/v2/auth"
+    assert auth_mod.GOOGLE_TOKEN_URL == "https://oauth2.googleapis.com/token"
+    assert auth_mod.GOOGLE_REVOKE_URL == "https://oauth2.googleapis.com/revoke"
+
+    auth_url = build_authorize_url(
+        client_id="cid-mock",
+        redirect_uri="http://127.0.0.1:50000/oauth2callback",
+        code_challenge="ch123",
+        state="st123",
+        nonce="no123",
+    )
+    assert auth_url.startswith("http://127.0.0.1:41234/o/oauth2/v2/auth?")
+
+    jwk = generate_dpop_jwk()
+    proof = create_dpop_proof(jwk, jti="jti-1", iat=1764285600)
+    _, payload, _ = _decode_jws(proof)
+    assert payload["htu"] == "http://127.0.0.1:41234/token"
+
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        if str(request.url).endswith("/revoke"):
+            return httpx.Response(200, json={})
+        return httpx.Response(
+            200,
+            json={
+                "access_token": "ya29.mock",
+                "refresh_token": "1//mock",
+                "expires_in": 3600,
+                "scope": GOOGLE_AI_PLAN_SCOPES,
+                "id_token": _make_fake_id_token(aud="cid-mock", nonce="no123"),
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    cred = asyncio.run(
+        exchange_authorization_code(
+            code="code-1",
+            code_verifier="ver-1",
+            redirect_uri="http://127.0.0.1:50000/oauth2callback",
+            client_id="cid-mock",
+            client_secret="csec-mock",
+            expected_nonce="no123",
+            transport=transport,
+        )
+    )
+    asyncio.run(refresh_credential(cred, client_secret="csec-mock", transport=transport))
+    assert asyncio.run(auth_mod.revoke_token("ya29.mock", transport=transport)) is True
+    assert seen_urls == [
+        "http://127.0.0.1:41234/token",
+        "http://127.0.0.1:41234/token",
+        "http://127.0.0.1:41234/revoke",
+    ]

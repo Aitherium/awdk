@@ -180,8 +180,9 @@ final class Updater {
         Check c = new Check();
         try {
             p.edit().putLong("checked_at", System.currentTimeMillis()).apply();
-            if (Flavor.STORE) {
-                c.state = "updates come from Google Play";
+            if (!Flavor.allowsSelfUpdate()) {
+                c.state = Flavor.STORE ? "updates come from Google Play"
+                        : "in-app self-update is disabled in Family Shield builds";
                 return done(c, false);
             }
             String mine = ownCert();

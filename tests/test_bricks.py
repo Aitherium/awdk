@@ -70,9 +70,9 @@ def test_an_editable_install_is_refused_not_clobbered(monkeypatch):
 
 
 def test_a_git_installed_brick_is_refused(monkeypatch):
-    monkeypatch.setattr(bricks, "FAMILY", (("awmine", "awmine", "git"),))
+    git_brick = next(bid for bid, _dist, src in bricks.FAMILY if src == "git")
     monkeypatch.setattr(bricks, "installed", _fake_installed())
-    res = bricks.upgrade("awmine")
+    res = bricks.upgrade(git_brick)
     assert res["ok"] is False and "git" in res["error"]
 
 
@@ -119,3 +119,48 @@ def test_json_is_accepted_before_or_after_the_verb(monkeypatch, capsys, argv):
     monkeypatch.setattr(bricks, "status", lambda check_latest=True: [])
     assert bricks.main(argv) == 0
     assert capsys.readouterr().out.strip() == "[]"
+
+
+def test_uv_tool_and_local_bin_detected_without_path_and_pypi_status(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AITHER_HOME_OVERRIDE", str(tmp_path))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+
+    # uv tool metadata for awneuron
+    di = tmp_path / ".local" / "share" / "uv" / "tools" / "awneuron" / "lib" / "python3.14" / "site-packages" / "awneuron-0.3.0.dist-info"
+    di.mkdir(parents=True)
+    (di / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: awneuron\nVersion: 0.3.0\nHome-page: https://github.com/Aitherium/awneuron\n",
+        encoding="utf-8",
+    )
+
+    # ~/.local/bin binary for awpatch without ~/.local/bin in PATH
+    local_bin = tmp_path / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    awpatch_bin = local_bin / "awpatch"
+    awpatch_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    awpatch_bin.chmod(0o755)
+
+    assert bricks.is_pypi_published("awneuron") is True
+    assert bricks.is_pypi_published("awmodel") is True
+    for unpub in ("awengine", "awharness", "awpatch", "microsec"):
+        assert bricks.is_pypi_published(unpub) is False
+
+    monkeypatch.setattr(bricks.md, "distribution", lambda _d: (_ for _ in ()).throw(bricks.md.PackageNotFoundError(_d)))
+    monkeypatch.setattr(bricks.md, "distributions", lambda: [])
+    monkeypatch.setattr(bricks.bricks_os, "row", lambda check_latest=True: None)
+
+    info_neuron = bricks.installed("awneuron", bid="awneuron")
+    assert info_neuron is not None
+    assert info_neuron["version"] == "0.3.0"
+    assert info_neuron["uv_tool"] is True
+
+    info_patch = bricks.installed("awpatch", bid="awpatch")
+    assert info_patch is not None
+    assert info_patch["uv_tool"] is True
+
+    rows = {r["id"]: r for r in bricks.status(check_latest=False)}
+    assert rows["awneuron"]["uv_tool"] is True
+    assert rows["awneuron"]["pypi_published"] is True
+    assert rows["awpatch"]["uv_tool"] is True
+    assert rows["awpatch"]["pypi_published"] is False

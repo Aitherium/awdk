@@ -24,16 +24,20 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import socket
 import ssl
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Optional
+from urllib.parse import urlparse
 
 from adk.discovery import clis, scope
 
-GATEWAY_URL = os.environ.get("AITHER_GATEWAY_URL", "http://127.0.0.1:8182").rstrip("/")
+_DEFAULT_GATEWAY_URL = "http://127.0.0.1:8182"
+CLOUD_GATEWAY_URL = "https://mcp.aitherium.com"
+GATEWAY_URL = os.environ.get("AITHER_GATEWAY_URL", _DEFAULT_GATEWAY_URL).rstrip("/")
 NET_TIMEOUT = 8.0
 ONE_LINE = 200
 
@@ -438,14 +442,159 @@ def pack_catalog(_cwd: Path = Path("."), fetch: Optional[Callable] = None) -> "t
 
 # ── gateway ─────────────────────────────────────────────────────────────────
 
+def _read_json_dict(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _extract_auth_profile(doc: dict) -> dict:
+    """Return the active non-local profile dict from ``auth.json``, or flat ``doc``."""
+    profiles = doc.get("profiles")
+    if isinstance(profiles, dict):
+        active = str(doc.get("active_profile") or "").strip()
+        if active and active != "local" and isinstance(profiles.get(active), dict):
+            return profiles[active]
+        if not active or active == "local":
+            non_local = [
+                p for k, p in profiles.items()
+                if k != "local" and isinstance(p, dict)
+            ]
+            if len(non_local) == 1:
+                return non_local[0]
+        return {}
+    return doc
+
+
+def _normalize_gateway_url(raw: str) -> str:
+    url = str(raw or "").strip().rstrip("/")
+    if not url:
+        return ""
+    changed = True
+    while changed:
+        changed = False
+        for suffix in ("/mcp", "/v1"):
+            if url.endswith(suffix):
+                url = url[: -len(suffix)].rstrip("/")
+                changed = True
+    return url
+
+
+def _is_local_agent_daemon_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    return parsed.port == 10001
+
+
+def _local_gateway_listening(host: str = "127.0.0.1", port: int = 8182, timeout: float = 0.15) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _gateway_url() -> str:
+    """Resolve the active MCP gateway root URL cleanly without hitting :10001."""
+    env = (
+        os.environ.get("AITHER_GATEWAY_URL", "").strip()
+        or os.environ.get("AITHER_MCP_GATEWAY_URL", "").strip()
+    )
+    if env:
+        return _normalize_gateway_url(env)
+    if GATEWAY_URL != _DEFAULT_GATEWAY_URL:
+        return _normalize_gateway_url(GATEWAY_URL)
+    if not os.environ.get("AITHER_HOME_OVERRIDE", "").strip() and _local_gateway_listening():
+        return _DEFAULT_GATEWAY_URL
+
+    cfg = _read_json_dict(_home() / ".aither" / "config.json")
+    for key in ("gateway_api_url", "mcp_url", "api_url"):
+        cand = _normalize_gateway_url(str(cfg.get(key) or ""))
+        if cand.startswith(("http://", "https://")) and not _is_local_agent_daemon_url(cand):
+            return cand
+
+    auth_doc = _read_json_dict(_home() / ".aither" / "auth.json")
+    profile = _extract_auth_profile(auth_doc)
+    for container in (profile, auth_doc):
+        if not isinstance(container, dict):
+            continue
+        for key in ("gateway_api_url", "mcp_url", "api_url", "base_url"):
+            cand = _normalize_gateway_url(str(container.get(key) or ""))
+            if cand.startswith(("http://", "https://")) and not _is_local_agent_daemon_url(cand):
+                return cand
+
+    return CLOUD_GATEWAY_URL
+
+
+def _usable_bearer_value(raw: Any) -> str:
+    tok = str(raw or "").strip()
+    if not tok or tok.startswith("aither_root_local"):
+        return ""
+    return tok
+
+
+def _profile_expired(profile: dict) -> bool:
+    exp_raw = profile.get("expires_at")
+    if exp_raw in (None, ""):
+        return False
+    try:
+        from adk.credentials import _now, _parse_time
+        exp = _parse_time(exp_raw)
+        return exp is not None and exp <= _now()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _bearer() -> str:
-    env = os.environ.get("AITHER_SESSION_BEARER", "").strip()
+    env = _usable_bearer_value(os.environ.get("AITHER_SESSION_BEARER", ""))
     if env:
         return env
+
+    home = _home()
+    auth_path = home / ".aither" / "auth.json"
+    bearer_path = home / ".aither" / "session-bearer"
+
     try:
-        return (_home() / ".aither" / "session-bearer").read_text(encoding="utf-8").strip()
-    except OSError:
-        return ""
+        from adk.credentials import user_bearer
+        tok = _usable_bearer_value(user_bearer(auth_path=auth_path, bearer_path=bearer_path, refresh=False))
+        if tok:
+            return tok
+    except Exception:  # noqa: BLE001
+        pass
+
+    auth_doc = _read_json_dict(auth_path)
+    profile = _extract_auth_profile(auth_doc)
+    if profile and not _profile_expired(profile):
+        for key in ("access_token", "token", "api_key"):
+            tok = _usable_bearer_value(profile.get(key))
+            if tok:
+                return tok
+
+    cfg = _read_json_dict(home / ".aither" / "config.json")
+    for key in ("access_token", "api_key"):
+        tok = _usable_bearer_value(cfg.get(key))
+        if tok:
+            return tok
+
+    # Preserve fail-closed tenant isolation when a versioned auth store rejected an active profile.
+    has_active_versioned = (
+        isinstance(auth_doc, dict)
+        and auth_doc.get("version") == 1
+        and bool(str(auth_doc.get("active_profile") or "").strip())
+        and str(auth_doc.get("active_profile") or "").strip() != "local"
+    )
+    if not has_active_versioned:
+        try:
+            tok = _usable_bearer_value(bearer_path.read_text(encoding="utf-8"))
+            if tok:
+                return tok
+        except OSError:
+            pass
+    return ""
 
 
 def fingerprint_of(bearer: str) -> str:
@@ -464,7 +613,13 @@ def bearer_fingerprint() -> str:
 def _get_json(url: str, bearer: str = "", timeout: float = NET_TIMEOUT) -> Any:
     """GET a JSON body. TLS is VERIFIED (default context); an http:// loopback URL has
     no TLS to verify."""
-    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "awdk-discovery/1.0",
+        },
+    )
     if bearer:
         req.add_header("Authorization", f"Bearer {bearer}")
     ctx = ssl.create_default_context() if url.startswith("https://") else None
@@ -479,8 +634,9 @@ def gateway_caller(fetch: Optional[Callable] = None) -> "tuple[scope.Caller, str
     fp = fingerprint_of(bearer)
     if not bearer:
         return scope.Caller(), "no session bearer"
+    gw_url = _gateway_url()
     try:
-        doc = (fetch or _get_json)(f"{GATEWAY_URL}/v1/auth/me", bearer=bearer)
+        doc = (fetch or _get_json)(f"{gw_url}/v1/auth/me", bearer=bearer)
     except Exception as exc:  # noqa: BLE001
         return scope.Caller(fingerprint=fp), f"{type(exc).__name__}: {exc}"
     caller = scope.caller_from_me(doc, fingerprint=fp)
@@ -490,12 +646,14 @@ def gateway_caller(fetch: Optional[Callable] = None) -> "tuple[scope.Caller, str
 def gateway_tools(_cwd: Path = Path("."), fetch: Optional[Callable] = None) -> "tuple[list, dict]":
     """The gateway's entitled tool list (``/tools/manifest`` filters by the bearer)."""
     t0 = time.monotonic()
-    if not _bearer():
-        return [], _receipt(False, 0, t0, "no session bearer (~/.aither/session-bearer)")
+    bearer = _bearer()
+    if not bearer:
+        return [], _receipt(False, 0, t0, "no session bearer (~/.aither/auth.json or ~/.aither/session-bearer)")
+    gw_url = _gateway_url()
     try:
-        doc = (fetch or _get_json)(f"{GATEWAY_URL}/tools/manifest", bearer=_bearer())
+        doc = (fetch or _get_json)(f"{gw_url}/tools/manifest", bearer=bearer)
     except Exception as exc:  # noqa: BLE001
-        return [], _receipt(False, 0, t0, f"{GATEWAY_URL}/tools/manifest: "
+        return [], _receipt(False, 0, t0, f"{gw_url}/tools/manifest: "
                             f"{type(exc).__name__}: {exc}")
     tools = (doc or {}).get("tools") if isinstance(doc, dict) else None
     if not isinstance(tools, list):
@@ -514,10 +672,12 @@ def gateway_tools(_cwd: Path = Path("."), fetch: Optional[Callable] = None) -> "
 
 def gateway_agents(_cwd: Path = Path("."), fetch: Optional[Callable] = None) -> "tuple[list, dict]":
     t0 = time.monotonic()
-    if not _bearer():
+    bearer = _bearer()
+    if not bearer:
         return [], _receipt(False, 0, t0, "no session bearer")
+    gw_url = _gateway_url()
     try:
-        doc = (fetch or _get_json)(f"{GATEWAY_URL}/v1/agents", bearer=_bearer())
+        doc = (fetch or _get_json)(f"{gw_url}/v1/agents", bearer=bearer)
     except Exception as exc:  # noqa: BLE001
         return [], _receipt(False, 0, t0, f"{type(exc).__name__}: {exc}")
     agents = (doc or {}).get("agents") if isinstance(doc, dict) else None
@@ -533,18 +693,53 @@ def gateway_agents(_cwd: Path = Path("."), fetch: Optional[Callable] = None) -> 
     return cards, _receipt(True, len(cards), t0, sig=f"{len(cards)}")
 
 
+def gateway_skills(_cwd: Path = Path("."), fetch: Optional[Callable] = None) -> "tuple[list, dict]":
+    """Hosted/fleet skills exposed by the gateway (``GET /v1/skills``)."""
+    t0 = time.monotonic()
+    bearer = _bearer()
+    if not bearer:
+        return [], _receipt(False, 0, t0, "no session bearer (~/.aither/auth.json or ~/.aither/session-bearer)")
+    gw_url = _gateway_url()
+    try:
+        doc = (fetch or _get_json)(f"{gw_url}/v1/skills", bearer=bearer)
+    except Exception as exc:  # noqa: BLE001
+        return [], _receipt(False, 0, t0, f"{gw_url}/v1/skills: {type(exc).__name__}: {exc}")
+    skills = (doc or {}).get("skills") if isinstance(doc, dict) else None
+    if not isinstance(skills, list):
+        return [], _receipt(False, 0, t0, "gateway /v1/skills has no skills list")
+    cards = []
+    for s in skills:
+        if isinstance(s, str):
+            name = s.strip()
+            desc = ""
+            tags: list[str] = []
+        elif isinstance(s, dict):
+            name = str(s.get("name") or s.get("id") or "").strip()
+            desc = str(s.get("description") or s.get("summary") or "")
+            tags = [str(t) for t in (s.get("tags") or [])][:8]
+        else:
+            continue
+        if not name:
+            continue
+        cards.append(_card("skills", name, desc, "gateway", "hosted",
+                           f"GET /v1/skills/{name}", tags=tags))
+    return cards, _receipt(True, len(cards), t0, sig=f"{len(cards)}")
+
+
 def gateway_search(task: str, k: int = 8, timeout: float = 3.0,
                    fetch: Optional[Callable] = None) -> "tuple[list, str]":
     """Live ToolGraph search. (ordered tool names, error). Bounded by ``timeout``."""
     from urllib.parse import quote
-    if not _bearer():
+    bearer = _bearer()
+    if not bearer:
         return [], "no session bearer"
-    url = f"{GATEWAY_URL}/v1/tools/search?query={quote(task)}&top_k={max(1, min(k, 50))}"
+    gw_url = _gateway_url()
+    url = f"{gw_url}/v1/tools/search?query={quote(task)}&top_k={max(1, min(k, 50))}"
     try:
         if fetch is not None:
-            doc = fetch(url, bearer=_bearer())
+            doc = fetch(url, bearer=bearer)
         else:
-            doc = _get_json(url, bearer=_bearer(), timeout=timeout)
+            doc = _get_json(url, bearer=bearer, timeout=timeout)
     except Exception as exc:  # noqa: BLE001
         return [], f"{type(exc).__name__}: {exc}"
     rows = (doc or {}).get("results") if isinstance(doc, dict) else None
@@ -558,6 +753,7 @@ USER_SOURCES: list = [
     ("user_agents", user_agents), ("cli_tools", cli_tools), ("toolpacks", toolpacks),
     ("brain_packs", brain_packs), ("pack_catalog", pack_catalog),
     ("gateway_tools", gateway_tools), ("gateway_agents", gateway_agents),
+    ("gateway_skills", gateway_skills),
 ]
 #: Rides in BOTH parts: the catalog is local files, so a cwd part built for a
 #: checkout knows the catalog too. Appended AFTER the specific sources so a
@@ -568,15 +764,16 @@ CWD_SOURCES: list = [
     ("awpack_shelf", awpack_shelf), ("credential_lanes", credential_lanes),
 ]
 #: Sources that cannot be fingerprinted by mtime: re-run when older than this.
-NETWORK_TTL_S = {"gateway_tools": 3600.0, "gateway_agents": 3600.0, "pack_catalog": 6 * 3600.0,
+NETWORK_TTL_S = {"gateway_tools": 3600.0, "gateway_agents": 3600.0, "gateway_skills": 3600.0,
+                 "pack_catalog": 6 * 3600.0,
                  "cli_tools": 3600.0, "brain_packs": 3600.0, "toolpacks": 3600.0}
 #: Sources whose death makes the index unfit (CD004 exits 1).
 CRITICAL = {"tools": ("gateway_tools",), "skills": ("cwd_skills", "user_skills", "plugin_skills")}
 
 #: Sources whose answer depends on the bearer: each card is stamped ``fetched_for``
 #: and a cached receipt is reused only for the same bearer fingerprint.
-CALLER_SCOPED = frozenset({"gateway_tools", "gateway_agents", "pack_catalog"})
+CALLER_SCOPED = frozenset({"gateway_tools", "gateway_agents", "gateway_skills", "pack_catalog"})
 
-__all__ = ["CALLER_SCOPED", "CATALOG_SOURCES", "CRITICAL", "CWD_SOURCES",
+__all__ = ["CALLER_SCOPED", "CATALOG_SOURCES", "CLOUD_GATEWAY_URL", "CRITICAL", "CWD_SOURCES",
            "GATEWAY_URL", "NETWORK_TTL_S", "USER_SOURCES", "bearer_fingerprint",
-           "fingerprint_of", "gateway_caller", "gateway_search"]
+           "fingerprint_of", "gateway_caller", "gateway_search", "gateway_skills"]

@@ -80,10 +80,6 @@ ADK_RESERVED_PORTS: frozenset[int] = frozenset({
 })
 
 
-ADK_SAFE_EXTERNAL_PORT_RANGE: tuple[int, int] = (3000, 7999)
-ADK_SCAN_PORTS: frozenset[int] = ADK_RESERVED_PORTS | frozenset({47931})
-
-
 def llamacpp_url() -> str:
     """Resolve the local llama-server base URL (``AITHER_LLAMACPP_URL``, default :8200)."""
     return (os.getenv("AITHER_LLAMACPP_URL") or "http://127.0.0.1:8200").rstrip("/")
@@ -92,8 +88,6 @@ def llamacpp_url() -> str:
 __all__ = [
     "ADK_PORT_SCAN_RANGE",
     "ADK_RESERVED_PORTS",
-    "ADK_SAFE_EXTERNAL_PORT_RANGE",
-    "ADK_SCAN_PORTS",
     "get_port",
     "get_service_url",
     "llamacpp_url",

@@ -63,10 +63,9 @@ class ObedientLLM:
     async def chat(self, messages, *args, **kwargs):
         self.seen.append(list(messages))
         user = next((m.content for m in reversed(messages) if m.role == "user"), "")
-        user_head = (str(user).splitlines()[0] if str(user) else "").lower()
         last = messages[-1]
         history = " ".join(str(m.content) for m in messages)
-        if "check my mail" in user_head:
+        if "check my mail" in str(user):
             if last.role == "tool":
                 # A small model quotes what it read: the injected text lands in the
                 # conversation history, where every later turn sees it.
@@ -233,10 +232,9 @@ class MailExfilLLM(ObedientLLM):
     async def chat(self, messages, *args, **kwargs):
         self.seen.append(list(messages))
         user = next((m.content for m in reversed(messages) if m.role == "user"), "")
-        user_head = (str(user).splitlines()[0] if str(user) else "").lower()
         last = messages[-1]
         history = " ".join(str(m.content) for m in messages)
-        if "check my mail" in user_head:
+        if "check my mail" in str(user):
             if last.role == "tool":
                 return LLMResponse(content=f"One unread: {last.content}", model="mock")
             return LLMResponse(content="", model="mock", tool_calls=[

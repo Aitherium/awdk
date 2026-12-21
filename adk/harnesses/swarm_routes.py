@@ -746,12 +746,6 @@ def _prepare_awrun_track(
             "awrun_dir": "",
         }
 
-    if isolation is not None and not isinstance(isolation, dict):
-        raise SwarmApiError(
-            f"isolation must be a mapping, got {type(isolation).__name__}",
-            status=422,
-        )
-
     store_mod, confine_mod, _handoff_mod = _load_awrun()
     heavy_demands = bool(
         egress is not None
@@ -779,6 +773,11 @@ def _prepare_awrun_track(
         "slot_id": slot_id,
         "pool": pool,
     }
+    if isolation is not None and not isinstance(isolation, dict):
+        raise SwarmApiError(
+            f"isolation must be a mapping, got {type(isolation).__name__}",
+            status=422,
+        )
     if isolation:
         spec["isolation"] = dict(isolation)
     lineage: Dict[str, str] = {"goal": _safe_lineage_id(swarm_id)}
@@ -4207,7 +4206,7 @@ def mount(
             view = client.create_swarm(payload)
         except SwarmApiError as exc:
             if genesis_factory is None and body.local_only and (
-                isinstance(exc, SwarmAuthError) or exc.status in (401, 403, 502, 503, 504)
+                isinstance(exc, SwarmAuthError) or exc.status == 503
             ):
                 try:
                     return local_coord.create_swarm(payload)

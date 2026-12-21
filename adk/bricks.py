@@ -60,7 +60,7 @@ INDEX_URL = os.environ.get("ADK_BRICKS_INDEX", "https://pypi.org/pypi")
 
 #: Unpublished monorepo bricks that must never trigger PyPI 404 lookups.
 UNPUBLISHED_BRICKS: frozenset[str] = frozenset(
-    {"awmodel", "awneuron", "awengine", "awharness", "awpatch", "microsec"}
+    {"awengine", "awharness", "awpatch", "microsec"}
 )
 
 
@@ -72,18 +72,28 @@ def is_pypi_published(name: str) -> bool:
     try:
         entry = brick_family.by_id().get(key)
         if isinstance(entry, dict):
-            if str(entry.get("status") or "").strip().lower() == "unpublished":
-                return False
             install = str(entry.get("install") or "").strip().lower()
             if "not on pypi" in install:
+                return False
+            m = _PIP_INSTALL.match(entry.get("install") or "")
+            if m and m.group(1).lower() != "git":
+                return True
+            if str(entry.get("status") or "").strip().lower() == "unpublished":
                 return False
     except Exception:  # noqa: BLE001
         pass
     return True
 
 
+def _home() -> Path:
+    override = (os.environ.get("AITHER_HOME_OVERRIDE") or "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home()
+
+
 def home() -> Path:
-    return Path(os.environ.get("ADK_BRICKS_HOME") or Path.home() / ".aither" / "bricks")
+    return Path(os.environ.get("ADK_BRICKS_HOME") or _home() / ".aither" / "bricks")
 
 
 def history_path() -> Path:
@@ -129,12 +139,153 @@ def _marked_aither(dist: md.Distribution) -> bool:
     return "aitherium" in blob
 
 
-def installed(dist_name: str) -> dict | None:
+def _normalize_dist_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", str(name or "").strip().lower())
+
+
+def _parse_metadata_headers(meta_path: Path) -> tuple[str, str | None, str]:
+    name = ""
+    version: str | None = None
+    blob_parts: list[str] = []
+    try:
+        for line in meta_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                break
+            if ":" not in line:
+                continue
+            k, _, v = line.partition(":")
+            kl = k.strip().lower()
+            vs = v.strip()
+            if kl == "name":
+                name = vs
+            elif kl == "version":
+                version = vs or None
+            elif kl in ("author", "author-email", "home-page", "project-url"):
+                blob_parts.append(vs)
+    except OSError:
+        return "", None, ""
+    return name, version, " ".join(blob_parts).lower()
+
+
+def _info_from_dist_info(dist_info: Path, fallback_name: str) -> tuple[str, dict, bool]:
+    name, version, blob = _parse_metadata_headers(dist_info / "METADATA")
+    editable, location = False, None
+    try:
+        du_path = dist_info / "direct_url.json"
+        if du_path.is_file():
+            direct = json.loads(du_path.read_text(encoding="utf-8"))
+            editable = bool(direct.get("dir_info", {}).get("editable"))
+            location = direct.get("url")
+    except (OSError, ValueError):
+        editable, location = False, None
+    import_name = None
+    try:
+        tl_path = dist_info / "top_level.txt"
+        if tl_path.is_file():
+            top = tl_path.read_text(encoding="utf-8", errors="replace")
+            if top:
+                import_name = top.split()[0].strip()
+    except OSError:
+        import_name = None
+    resolved_name = name or fallback_name
+    return resolved_name, {
+        "version": version,
+        "editable": editable,
+        "location": location,
+        "import_name": import_name or resolved_name.replace("-", "_"),
+        "uv_tool": True,
+    }, ("aitherium" in blob)
+
+
+def _uv_tool_dist_infos(tool_dir: Path) -> list[Path]:
+    found: list[Path] = []
+    for pattern in ("lib*/python*/site-packages/*.dist-info", "Lib/site-packages/*.dist-info"):
+        found.extend(sorted(tool_dir.glob(pattern)))
+    return found
+
+
+def _uv_tool_installed(dist_name: str, bid: str | None = None) -> dict | None:
+    """Detect a brick installed via ``uv tool`` or present under ``~/.local/bin``."""
+    h = _home()
+    tools_root = h / ".local" / "share" / "uv" / "tools"
+    targets = {
+        _normalize_dist_name(c)
+        for c in (dist_name, bid or "")
+        if c and c.strip()
+    }
+    if tools_root.is_dir():
+        cand_dirs: list[Path] = []
+        for raw in (dist_name, dist_name.lower(), dist_name.replace("_", "-"), dist_name.replace("-", "_"),
+                    bid or "", (bid or "").lower(), (bid or "").replace("_", "-")):
+            if not raw:
+                continue
+            p = tools_root / raw
+            if p.is_dir() and p not in cand_dirs:
+                cand_dirs.append(p)
+        for tool_dir in cand_dirs:
+            for di in _uv_tool_dist_infos(tool_dir):
+                name, info, _is_aither = _info_from_dist_info(di, dist_name)
+                if name and _normalize_dist_name(name) in targets:
+                    return info
+
+    local_bin_dir = h / ".local" / "bin"
+    if local_bin_dir.is_dir():
+        exe_candidates: list[str] = []
+        for base in (bid or dist_name, dist_name):
+            if not base:
+                continue
+            exe = f"{base}.exe" if os.name == "nt" else base
+            if exe not in exe_candidates:
+                exe_candidates.append(exe)
+        for exe in exe_candidates:
+            bin_path = local_bin_dir / exe
+            if bin_path.is_file():
+                try:
+                    resolved = bin_path.resolve()
+                    if resolved.parent.name in ("bin", "Scripts"):
+                        tool_dir = resolved.parent.parent
+                        for di in _uv_tool_dist_infos(tool_dir):
+                            name, info, _is_aither = _info_from_dist_info(di, dist_name)
+                            if name and _normalize_dist_name(name) in targets:
+                                return info
+                except OSError:
+                    pass
+                return {
+                    "version": None,
+                    "editable": False,
+                    "location": str(bin_path),
+                    "import_name": dist_name.replace("-", "_"),
+                    "uv_tool": True,
+                }
+    return None
+
+
+def _iter_uv_tool_aither_dists() -> list[tuple[str, dict]]:
+    """Return ``(dist_name, info)`` for Aitherium-marked ``aw*`` packages in ``uv tool`` envs."""
+    tools_root = _home() / ".local" / "share" / "uv" / "tools"
+    if not tools_root.is_dir():
+        return []
+    out: list[tuple[str, dict]] = []
+    for tool_dir in sorted(tools_root.iterdir()):
+        if not tool_dir.is_dir():
+            continue
+        t_norm = _normalize_dist_name(tool_dir.name)
+        for di in _uv_tool_dist_infos(tool_dir):
+            name, info, is_aither = _info_from_dist_info(di, tool_dir.name)
+            low = (name or "").strip().lower()
+            if not low.startswith("aw"):
+                continue
+            if is_aither or _normalize_dist_name(low) == t_norm:
+                out.append((low, info))
+    return out
+
+
+def installed(dist_name: str, bid: str | None = None) -> dict | None:
     """{version, editable, location, import_name} for an installed dist, else None."""
     try:
         dist = md.distribution(dist_name)
     except md.PackageNotFoundError:
-        return None
+        return _uv_tool_installed(dist_name, bid=bid)
     editable, location = False, None
     try:
         raw = dist.read_text("direct_url.json")
@@ -158,6 +309,7 @@ def installed(dist_name: str) -> dict | None:
         "editable": editable,
         "location": location,
         "import_name": import_name or dist_name.replace("-", "_"),
+        "uv_tool": False,
     }
 
 
@@ -181,10 +333,11 @@ def status(check_latest: bool = True) -> list[dict]:
     todo: list[tuple[str, str, str, dict]] = []
     seen: set[str] = set()
     for bid, dist, src in FAMILY:
-        info = installed(dist)
+        info = installed(dist, bid=bid)
         if info is None:
             continue
         seen.add(dist.lower())
+        seen.add(bid.lower())
         todo.append((bid, dist, src, info))
     for d in md.distributions():
         name = (d.metadata.get("Name") or "").lower()
@@ -193,7 +346,20 @@ def status(check_latest: bool = True) -> list[dict]:
         if _marked_aither(d):
             info = installed(name)
             if info:
+                seen.add(name)
                 todo.append((name, name, "unlisted", info))
+    for name, info in _iter_uv_tool_aither_dists():
+        if name in seen or name in fam:
+            continue
+        seen.add(name)
+        todo.append((name, name, "unlisted", info))
+    for unpub in sorted(UNPUBLISHED_BRICKS):
+        if unpub in seen or unpub in fam:
+            continue
+        info = _uv_tool_installed(unpub, bid=unpub)
+        if info:
+            seen.add(unpub)
+            todo.append((unpub, unpub, "unlisted", info))
     # One index lookup per brick is network-bound: a small pool turns ~50
     # sequential round trips (4.9 s measured) into a few, so a settings pane
     # can call this without hanging. Order is preserved.
@@ -213,6 +379,7 @@ def _row(bid: str, dist: str, src: str, info: dict, check_latest: bool) -> dict:
         "source": src,
         "installed": info["version"],
         "editable": info["editable"],
+        "uv_tool": bool(info.get("uv_tool")),
         "latest": None,
         "error": None,
         "outdated": False,
@@ -421,8 +588,9 @@ def _print_rows(rows: list[dict]) -> None:
         return
     for r in rows:
         mark = "EDITABLE" if r["editable"] else ("OUTDATED" if r["outdated"] else "")
+        kind = "[PYPI]" if r.get("pypi_published", True) else "[MONO]"
         latest_s = r["latest"] or ("?" if r["error"] else "-")
-        print(f"{r['id']:14s} {r['installed'] or '?':>10s} -> {latest_s:10s} {mark:8s} "
+        print(f"{r['id']:14s} {kind:6s} {r['installed'] or '?':>10s} -> {latest_s:10s} {mark:8s} "
               f"{r['error'] or r['action']}")
 
 

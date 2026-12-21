@@ -25,10 +25,11 @@ def test_parse_peers_rejects_bad_port():
 
 
 def test_recommend_model_tiers():
-    assert pool.recommend_model(2.5, prefer_rpc=True).id == "bonsai-1.7b"
-    assert pool.recommend_model(4.0, prefer_rpc=True).id == "bonsai-4b"
-    assert pool.recommend_model(8.0, prefer_rpc=True).id == "bonsai-8b"
-    assert pool.recommend_model(16.0, prefer_rpc=True).id == "qwen3-30b-a3b-q2k"
+    assert pool.recommend_model(2.0, prefer_rpc=True).id == "bonsai-1.7b"
+    assert pool.recommend_model(4.0, prefer_rpc=True).id == "aithercore-3b-mixed"
+    assert pool.recommend_model(8.0, prefer_rpc=True).id == "aithercore-8b-mixed"
+    assert pool.recommend_model(11.0, prefer_rpc=True).id == "aithercore-14b-mixed"
+    assert pool.recommend_model(16.0, prefer_rpc=True).id == "aitherzeal-35b-v2"
     assert pool.recommend_model(4.0, prefer_rpc=False).id == "aitherbits-4b-v3-omni"
 
 
@@ -46,7 +47,7 @@ def test_pool_plan_json_output(capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] is True
     assert out["usable_pooled_ram_gb"] > 14.0
-    assert out["recommended_pooled_model"]["id"] == "qwen3-30b-a3b-q2k"
+    assert out["recommended_pooled_model"]["id"] == "aitherzeal-35b-v2"
     assert out["native_voice_vision_phone_model"]["id"] == "aitherbits-4b-v3-omni"
     assert "aitherium.com/pool.sh" in out["worker_command"]
 

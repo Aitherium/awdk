@@ -492,7 +492,7 @@
    "status": "unpublished",
    "kind": "tool",
    "tagline": "Parallel auto-firing cognitive neuron swarms across code, memory, git, world-model, routines, and MicroSec.",
-   "install": null,
+   "install": "pip install awneuron",
    "module": "awneuron",
    "pairs_with": [
     "awgit",

@@ -66,19 +66,201 @@ class UpstreamSpec:
     extra_headers: Dict[str, str] = field(default_factory=dict)
 
 
-def _resolve_deepseek_api_key() -> str:
-    """Resolve DEEPSEEK_API_KEY from env or a 0600 secret file (never logged)."""
-    direct = (os.environ.get("DEEPSEEK_API_KEY") or "").strip()
-    if direct:
-        return direct
-    key_file = (os.environ.get("DEEPSEEK_API_KEY_FILE") or "").strip()
-    candidates = [key_file] if key_file else []
-    candidates.extend([
-        os.path.expanduser("~/.aither/secrets/deepseek_api_key"),
-        "/etc/aither/deepseek_api_key",
-        "/root/.aither/secrets/deepseek_api_key",
-    ])
-    for cand in candidates:
+from pathlib import Path
+
+
+def _bridge_aither_home() -> Path:
+    raw = (os.environ.get("AITHER_HOME") or "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home() / ".aither"
+
+
+def _bridge_parse_flat_yaml(path: Path) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    if not path.is_file():
+        return out
+    try:
+        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or ":" not in line:
+                continue
+            k, v = line.split(":", 1)
+            k = k.strip()
+            v = v.strip()
+            if " #" in v:
+                v = v.split(" #", 1)[0].strip()
+            if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
+                v = v[1:-1]
+            if k:
+                out[k] = v
+    except OSError:
+        pass
+    return out
+
+
+def _bridge_offline_flag() -> bool:
+    env_raw = (os.environ.get("AITHER_OFFLINE") or "").strip().lower()
+    if env_raw in ("1", "true", "yes", "on"):
+        return True
+    if env_raw in ("0", "false", "no", "off"):
+        return False
+    root = Path(os.environ.get("AWNIX_AWSH_ROOT", "") or "/")
+    layers: List[Path] = [root / "usr" / "lib" / "awsh" / "shell.yaml"]
+    drop = root / "usr" / "lib" / "awsh" / "shell.d"
+    try:
+        if drop.is_dir():
+            layers.extend(sorted(p for p in drop.glob("*.yaml") if p.is_file()))
+    except OSError:
+        pass
+    layers.append(root / "etc" / "awsh" / "shell.yaml")
+    layers.append(_bridge_aither_home() / "shell.yaml")
+    merged: Dict[str, str] = {}
+    for layer in layers:
+        merged.update(_bridge_parse_flat_yaml(layer))
+    return (merged.get("offline") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _bridge_saved_context() -> Tuple[Dict[str, Any], str, Dict[str, str], bool]:
+    ah = _bridge_aither_home()
+    custom_home = bool((os.environ.get("AITHER_HOME") or "").strip())
+    saved_cfg: Dict[str, Any] = {}
+    bearer = ""
+    secrets: Dict[str, str] = {}
+    if not custom_home:
+        try:
+            from adk.config import _active_profile_creds, load_saved_config
+
+            cfg = load_saved_config()
+            if isinstance(cfg, dict):
+                saved_cfg.update(cfg)
+            creds = _active_profile_creds()
+            if isinstance(creds, dict):
+                for k, v in creds.items():
+                    saved_cfg.setdefault(k, v)
+        except Exception:  # noqa: BLE001
+            pass
+    if not saved_cfg:
+        cfg_yaml = ah / "config.yaml"
+        if cfg_yaml.is_file():
+            try:
+                import yaml  # type: ignore
+
+                loaded = yaml.safe_load(cfg_yaml.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    saved_cfg.update(loaded)
+            except Exception:  # noqa: BLE001
+                saved_cfg.update(_bridge_parse_flat_yaml(cfg_yaml))
+        cfg_json = ah / "config.json"
+        if cfg_json.is_file():
+            try:
+                raw = json.loads(cfg_json.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    saved_cfg.update(raw)
+            except Exception:  # noqa: BLE001
+                pass
+    try:
+        import inspect as _inspect
+        from adk.credentials import user_bearer
+
+        auth_file = ah / "auth.json"
+        bearer_file = ah / "session-bearer"
+        sig = _inspect.signature(user_bearer).parameters
+        if "auth_path" in sig and "bearer_path" in sig:
+            bearer = str(user_bearer(auth_path=auth_file, bearer_path=bearer_file) or "").strip()
+        elif not custom_home:
+            bearer = str(user_bearer() or "").strip()
+    except Exception:  # noqa: BLE001
+        bearer = ""
+    try:
+        auth_path = ah / "auth.json"
+        if auth_path.is_file():
+            doc = json.loads(auth_path.read_text(encoding="utf-8"))
+            if isinstance(doc, dict):
+                prof = (doc.get("profiles") or {}).get(doc.get("active_profile") or "")
+                for src in ([prof] if isinstance(prof, dict) else []) + [doc]:
+                    for k in ("mcp_url", "api_url", "gateway_inference_url", "access_token"):
+                        if src.get(k) and not saved_cfg.get(k):
+                            saved_cfg[k] = src[k]
+                if not bearer:
+                    tok = str(
+                        saved_cfg.get("access_token")
+                        or doc.get("access_token")
+                        or doc.get("token")
+                        or doc.get("api_key")
+                        or ""
+                    ).strip()
+                    if tok and not tok.startswith("aither_root_local"):
+                        bearer = tok
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from adk.builtin_tools import _load_secrets
+
+        raw_sec = _load_secrets()
+        if isinstance(raw_sec, dict):
+            secrets.update(raw_sec)
+    except Exception:  # noqa: BLE001
+        pass
+    # Also surface keys from provider_keys.json and tui/.env under $AITHER_HOME
+    pk_path = ah / "provider_keys.json"
+    if pk_path.is_file():
+        try:
+            pk_doc = json.loads(pk_path.read_text(encoding="utf-8"))
+            if isinstance(pk_doc, dict):
+                pk_env = {
+                    "deepseek": "DEEPSEEK_API_KEY",
+                    "openrouter": "OPENROUTER_API_KEY",
+                    "gemini": "GEMINI_API_KEY",
+                    "google": "GOOGLE_API_KEY",
+                    "anthropic": "ANTHROPIC_API_KEY",
+                    "openai": "OPENAI_API_KEY",
+                }
+                for pk_name, env_k in pk_env.items():
+                    v = str(pk_doc.get(pk_name) or "").strip()
+                    if v and not secrets.get(env_k):
+                        secrets[env_k] = v
+        except Exception:  # noqa: BLE001
+            pass
+    dotenv_path = ah / "tui" / ".env"
+    if dotenv_path.is_file():
+        try:
+            for raw in dotenv_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                if line.startswith("export "):
+                    line = line[7:].strip()
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and v and not secrets.get(k):
+                    secrets[k] = v
+        except OSError:
+            pass
+    return saved_cfg, bearer, secrets, _bridge_offline_flag()
+
+
+def _resolve_secret_or_key(
+    env_names: Tuple[str, ...],
+    secret_files: Tuple[str, ...],
+    config_keys: Tuple[str, ...],
+    secrets: Dict[str, str],
+    saved_cfg: Dict[str, Any],
+) -> str:
+    for env_name in env_names:
+        val = (os.environ.get(env_name) or "").strip()
+        if val:
+            return val
+    for env_name in env_names:
+        val = str(secrets.get(env_name) or "").strip()
+        if val:
+            return val
+    for cfg_key in config_keys:
+        val = str(saved_cfg.get(cfg_key) or "").strip()
+        if val:
+            return val
+    for cand in secret_files:
         if not cand:
             continue
         try:
@@ -90,6 +272,24 @@ def _resolve_deepseek_api_key() -> str:
         except OSError:
             continue
     return ""
+
+
+def _resolve_deepseek_api_key() -> str:
+    """Resolve DEEPSEEK_API_KEY from env, adk secret, config, or a 0600 secret file (never logged)."""
+    saved_cfg, _bearer, secrets, _offline = _bridge_saved_context()
+    key_file = (os.environ.get("DEEPSEEK_API_KEY_FILE") or "").strip()
+    files = ([key_file] if key_file else []) + [
+        str(_bridge_aither_home() / "secrets" / "deepseek_api_key"),
+        "/etc/aither/deepseek_api_key",
+        "/root/.aither/secrets/deepseek_api_key",
+    ]
+    return _resolve_secret_or_key(
+        ("DEEPSEEK_API_KEY",),
+        tuple(files),
+        ("deepseek_api_key",),
+        secrets,
+        saved_cfg,
+    )
 
 
 def default_upstreams() -> List[UpstreamSpec]:
@@ -107,6 +307,8 @@ def default_upstreams() -> List[UpstreamSpec]:
             )
         ]
 
+    saved_cfg, bearer, secrets, offline = _bridge_saved_context()
+
     awzeal35_url = (os.environ.get("AITHER_AWZEAL35_URL") or "http://127.0.0.1:8126").strip().rstrip("/")
     awzeal35_dgx_url = (os.environ.get("AITHER_AWZEAL35_DGX_URL") or "http://100.64.0.1:8124").strip().rstrip("/")
     bonsai2_url = (os.environ.get("AITHER_BONSAI2_URL") or "http://127.0.0.1:8098").strip().rstrip("/")
@@ -121,7 +323,27 @@ def default_upstreams() -> List[UpstreamSpec]:
     ).strip().rstrip("/")
     awzeal_url = (os.environ.get("AITHER_AWZEAL_URL") or "http://127.0.0.1:8126").strip().rstrip("/")
 
-    lanes: List[UpstreamSpec] = [
+    lanes: List[UpstreamSpec] = []
+
+    cfg_inf = str(saved_cfg.get("inference_url") or "").strip().rstrip("/")
+    if cfg_inf.endswith("/v1"):
+        cfg_inf = cfg_inf[:-3]
+    cfg_inf_host = (urllib.parse.urlparse(cfg_inf).hostname or "").lower() if cfg_inf else ""
+    if cfg_inf and cfg_inf_host in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+        cfg_model = str(saved_cfg.get("inference_model") or saved_cfg.get("default_model") or "default").strip() or "default"
+        lanes.append(
+            UpstreamSpec(
+                name="configured-local",
+                base_url=cfg_inf,
+                default_model=cfg_model,
+                aliases=("configured-local", cfg_model, "local", "default"),
+                context_window=32768,
+                verify_tls=False,
+                priority=0,
+            )
+        )
+
+    lanes.extend([
         UpstreamSpec(
             name="aitherzeal-35b-5090",
             base_url=awzeal35_url,
@@ -227,11 +449,33 @@ def default_upstreams() -> List[UpstreamSpec]:
             priority=6,
             multimodal=True,
         ),
-    ]
+    ])
+
+    seen_urls = {spec.base_url.rstrip("/") for spec in lanes}
+    for idx, (cpu_name, cpu_url) in enumerate((
+        ("cpu-llama-8080", "http://127.0.0.1:8080"),
+        ("cpu-llama-8090", "http://127.0.0.1:8090"),
+        ("cpu-awzeal-8200", "http://127.0.0.1:8200"),
+        ("cpu-8209", "http://127.0.0.1:8209"),
+        ("ollama-11434", "http://127.0.0.1:11434"),
+    )):
+        if cpu_url in seen_urls:
+            continue
+        lanes.append(
+            UpstreamSpec(
+                name=cpu_name,
+                base_url=cpu_url,
+                default_model="default",
+                aliases=(cpu_name, "local", "default"),
+                context_window=32768,
+                verify_tls=False,
+                priority=20 + idx,
+            )
+        )
 
     deepseek_key = _resolve_deepseek_api_key()
     deepseek_disabled = (os.environ.get("AITHER_LOCAL_BRIDGE_NO_DEEPSEEK") or "").strip() == "1"
-    if deepseek_key and not deepseek_disabled:
+    if not offline and deepseek_key and not deepseek_disabled:
         ds_url = (os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com").strip().rstrip("/")
         if ds_url.endswith("/v1"):
             ds_url = ds_url[:-3]
@@ -259,6 +503,71 @@ def default_upstreams() -> List[UpstreamSpec]:
                 verify_tls=True,
                 priority=50,
                 api_key=deepseek_key,
+                is_cloud=True,
+            )
+        )
+
+    openrouter_key = _resolve_secret_or_key(
+        ("OPENROUTER_API_KEY",),
+        (str(_bridge_aither_home() / "secrets" / "openrouter_api_key"),),
+        ("openrouter_api_key",),
+        secrets,
+        saved_cfg,
+    )
+    if not offline and openrouter_key:
+        or_url = (os.environ.get("OPENROUTER_BASE_URL") or "https://openrouter.ai/api").strip().rstrip("/")
+        if or_url.endswith("/v1"):
+            or_url = or_url[:-3]
+        lanes.append(
+            UpstreamSpec(
+                name="openrouter-api",
+                base_url=or_url,
+                default_model="deepseek/deepseek-chat",
+                aliases=("openrouter", "or-deepseek-v4.1-flash", "or-deepseek-v4-pro", "or-claude-sonnet"),
+                context_window=1048576,
+                verify_tls=True,
+                priority=52,
+                api_key=openrouter_key,
+                is_cloud=True,
+            )
+        )
+
+    hosted_disabled = (os.environ.get("AITHER_LOCAL_BRIDGE_NO_HOSTED") or "").strip() == "1"
+    if not offline and not hosted_disabled:
+        hosted_base = (
+            str(saved_cfg.get("gateway_inference_url") or "").strip()
+            or str(saved_cfg.get("mcp_url") or "").strip()
+            or str(os.environ.get("AITHER_MCP_URL") or "").strip()
+            or "https://mcp.aitherium.com"
+        ).rstrip("/")
+        if hosted_base.endswith("/v1"):
+            hosted_base = hosted_base[:-3]
+        hosted_key = _resolve_secret_or_key(
+            ("AITHER_API_KEY", "AITHERIUM_API_KEY"),
+            (),
+            ("api_key", "access_token"),
+            secrets,
+            saved_cfg,
+        ) or bearer
+        lanes.append(
+            UpstreamSpec(
+                name="aitherium-hosted",
+                base_url=hosted_base,
+                default_model="aither-fusion",
+                aliases=(
+                    "aither-fusion",
+                    "aither-fusion-balanced",
+                    "aither-fusion-standard",
+                    "aither-fusion-fast",
+                    "aither-fusion-max",
+                    "aitherzeal-35b",
+                    "aitherbits-4b-v2",
+                    "hosted",
+                ),
+                context_window=65536,
+                verify_tls=True,
+                priority=60,
+                api_key=hosted_key,
                 is_cloud=True,
             )
         )

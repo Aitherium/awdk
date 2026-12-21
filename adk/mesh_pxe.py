@@ -1428,6 +1428,7 @@ def enable_pxe_service(
         raise RuntimeError("No wired Ethernet interface detected — plug in an Ethernet adapter or pass --iface")
     ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
     ENV_PATH.write_text(
+        "PYTHONDONTWRITEBYTECODE=1\n"
         f"AITHER_PXE_IFACE={chosen}\n"
         f"AITHER_PXE_MODE={mode}\n"
         f"AITHER_PXE_SUBNET={subnet}\n"

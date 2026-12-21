@@ -193,6 +193,370 @@ def _default_architect_base_url() -> str:
     return "http://100.64.0.1:8124/v1"
 
 
+_LOCAL_CPU_CANDIDATE_PORTS: Tuple[str, ...] = (
+    "http://127.0.0.1:8080",
+    "http://127.0.0.1:8090",
+    "http://127.0.0.1:8200",
+    "http://127.0.0.1:8209",
+    "http://127.0.0.1:11434",
+    "https://127.0.0.1:8150",
+    "http://127.0.0.1:8150",
+    "http://127.0.0.1:8126",
+)
+
+
+def _aither_home_dir() -> Path:
+    raw = (os.environ.get("AITHER_HOME") or "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home() / ".aither"
+
+
+def _parse_flat_yaml_scalars(path: Path) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    if not path.is_file():
+        return out
+    try:
+        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or ":" not in line:
+                continue
+            k, v = line.split(":", 1)
+            k = k.strip()
+            v = v.strip()
+            if " #" in v:
+                v = v.split(" #", 1)[0].strip()
+            if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
+                v = v[1:-1]
+            if k:
+                out[k] = v
+    except OSError:
+        pass
+    return out
+
+
+def _system_offline_flag() -> bool:
+    env_raw = (os.environ.get("AITHER_OFFLINE") or "").strip().lower()
+    if env_raw in ("1", "true", "yes", "on"):
+        return True
+    if env_raw in ("0", "false", "no", "off"):
+        return False
+    root = Path(os.environ.get("AWNIX_AWSH_ROOT", "") or "/")
+    layers: List[Path] = [root / "usr" / "lib" / "awsh" / "shell.yaml"]
+    drop = root / "usr" / "lib" / "awsh" / "shell.d"
+    try:
+        if drop.is_dir():
+            layers.extend(sorted(p for p in drop.glob("*.yaml") if p.is_file()))
+    except OSError:
+        pass
+    layers.append(root / "etc" / "awsh" / "shell.yaml")
+    layers.append(_aither_home_dir() / "shell.yaml")
+    merged: Dict[str, str] = {}
+    for layer in layers:
+        merged.update(_parse_flat_yaml_scalars(layer))
+    return (merged.get("offline") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _read_secrets_safe() -> Dict[str, str]:
+    try:
+        from adk.builtin_tools import _load_secrets
+
+        raw = _load_secrets()
+        return dict(raw) if isinstance(raw, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _read_tui_dotenv_safe() -> Dict[str, str]:
+    dotenv_path = _aither_home_dir() / "tui" / ".env"
+    out: Dict[str, str] = {}
+    if not dotenv_path.is_file():
+        return out
+    try:
+        for raw in dotenv_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip()
+            if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
+                v = v[1:-1]
+            if k and v:
+                out[k] = v
+    except OSError:
+        pass
+    return out
+
+
+def _read_provider_keys_safe() -> Dict[str, str]:
+    pk_path = _aither_home_dir() / "provider_keys.json"
+    if not pk_path.is_file():
+        return {}
+    try:
+        raw = json.loads(pk_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {str(k).strip().lower(): str(v).strip() for k, v in raw.items() if isinstance(v, str) and v.strip()}
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def _read_saved_config_safe() -> Dict[str, Any]:
+    ah = _aither_home_dir()
+    custom_home = bool((os.environ.get("AITHER_HOME") or "").strip())
+    out: Dict[str, Any] = {}
+    if not custom_home:
+        try:
+            from adk.config import load_saved_config
+
+            cfg = load_saved_config()
+            if isinstance(cfg, dict) and cfg:
+                out.update(cfg)
+        except ImportError:
+            pass
+        except Exception:  # noqa: BLE001
+            pass
+    if not out:
+        cfg_yaml = ah / "config.yaml"
+        if cfg_yaml.is_file():
+            try:
+                import yaml  # type: ignore
+
+                loaded = yaml.safe_load(cfg_yaml.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    out.update(loaded)
+            except Exception:  # noqa: BLE001
+                out.update(_parse_flat_yaml_scalars(cfg_yaml))
+        cfg_json = ah / "config.json"
+        if cfg_json.is_file():
+            try:
+                raw = json.loads(cfg_json.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    out.update(raw)
+            except Exception:  # noqa: BLE001
+                pass
+    return out
+
+
+def _read_auth_profile_safe() -> Tuple[str, Dict[str, Any]]:
+    ah = _aither_home_dir()
+    auth_file = ah / "auth.json"
+    bearer_file = ah / "session-bearer"
+    custom_home = bool((os.environ.get("AITHER_HOME") or "").strip())
+    bearer = ""
+    prof_data: Dict[str, Any] = {}
+    try:
+        from adk.credentials import user_bearer
+
+        sig = _inspect.signature(user_bearer).parameters
+        if "auth_path" in sig and "bearer_path" in sig:
+            bearer = str(user_bearer(auth_path=auth_file, bearer_path=bearer_file) or "").strip()
+        elif not custom_home:
+            bearer = str(user_bearer() or "").strip()
+    except Exception:  # noqa: BLE001
+        bearer = ""
+    if not custom_home:
+        try:
+            from adk.config import _active_profile_creds
+
+            creds = _active_profile_creds()
+            if isinstance(creds, dict):
+                prof_data.update(creds)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        if auth_file.is_file():
+            doc = json.loads(auth_file.read_text(encoding="utf-8"))
+            if isinstance(doc, dict):
+                active = str(doc.get("active_profile") or "")
+                profiles = doc.get("profiles") or {}
+                prof = profiles.get(active) if isinstance(profiles, dict) else None
+                sources = [prof] if isinstance(prof, dict) else []
+                if isinstance(prof, dict) and isinstance(prof.get("user"), dict):
+                    sources.append(prof["user"])
+                sources.append(doc)
+                for src in sources:
+                    for k in (
+                        "gateway_inference_url",
+                        "api_url",
+                        "mcp_url",
+                        "identity_url",
+                        "access_token",
+                        "tenant_id",
+                        "tenant_slug",
+                        "workspace_id",
+                        "workspace_slug",
+                    ):
+                        if src.get(k) and not prof_data.get(k):
+                            prof_data[k] = src[k]
+                if not bearer:
+                    tok = str(
+                        prof_data.get("access_token")
+                        or doc.get("access_token")
+                        or doc.get("token")
+                        or doc.get("api_key")
+                        or ""
+                    ).strip()
+                    if tok and not tok.startswith("aither_root_local"):
+                        bearer = tok
+    except Exception:  # noqa: BLE001
+        pass
+    return bearer, prof_data
+
+
+def _google_ai_plan_token_safe() -> str:
+    ah = _aither_home_dir()
+    custom_home = bool((os.environ.get("AITHER_HOME") or "").strip())
+    if custom_home:
+        for cand in (ah / "google_ai_plan_auth.json", ah / "tui" / "auth.json"):
+            if cand.is_file():
+                try:
+                    doc = json.loads(cand.read_text(encoding="utf-8"))
+                    if isinstance(doc, dict):
+                        tok = str(doc.get("access_token") or doc.get("refresh_token") or "").strip()
+                        if tok:
+                            return tok
+                except Exception:  # noqa: BLE001
+                    pass
+        return ""
+    try:
+        from adk.llm.google_ai_plan_auth import GoogleAIPlanCredentialStore
+
+        cred = GoogleAIPlanCredentialStore().load(verify_binding=True)
+        if cred is not None and (cred.access_token or cred.refresh_token):
+            return str(cred.access_token or "google-ai-plan-oauth")
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _probe_local_health(base_url: str, timeout: float = 0.35) -> Dict[str, Any]:
+    v1_url = _normalize_v1_url(base_url)
+    root = v1_url[:-3] if v1_url.endswith("/v1") else v1_url
+    if not root:
+        return {}
+    try:
+        with httpx.Client(
+            timeout=httpx.Timeout(timeout, connect=timeout),
+            verify=_tls_verify_for(root),
+            trust_env=False,
+        ) as client:
+            resp = client.get(f"{root}/health")
+        if resp.status_code == 200:
+            doc = resp.json()
+            return doc if isinstance(doc, dict) else {}
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def _read_fusion_runtime_context() -> Dict[str, Any]:
+    saved_cfg = _read_saved_config_safe()
+    bearer, auth_profile = _read_auth_profile_safe()
+    secrets = _read_secrets_safe()
+    offline = _system_offline_flag()
+    gap_token = _google_ai_plan_token_safe()
+    return {
+        "saved_cfg": saved_cfg,
+        "bearer": bearer,
+        "auth_profile": auth_profile,
+        "secrets": secrets,
+        "offline": offline,
+        "google_ai_plan_ready": bool(gap_token),
+        "google_ai_plan_token": gap_token,
+    }
+
+
+def _probe_openai_v1_models(base_url: str, api_key: str = "", timeout: float = 0.35) -> Tuple[bool, List[str]]:
+    v1_url = _normalize_v1_url(base_url)
+    if not v1_url:
+        return False, []
+    headers: Dict[str, str] = {"Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    try:
+        with httpx.Client(
+            timeout=httpx.Timeout(timeout, connect=timeout),
+            verify=_tls_verify_for(v1_url),
+            trust_env=False,
+        ) as client:
+            resp = client.get(f"{v1_url}/models", headers=headers)
+        if resp.status_code != 200:
+            return False, []
+        data = resp.json()
+        rows = data.get("data") if isinstance(data, dict) else []
+        models = [
+            str(item.get("id") or "").strip()
+            for item in (rows if isinstance(rows, list) else [])
+            if isinstance(item, dict)
+            and item.get("id")
+            and not ((item.get("aither") or {}).get("fusion_virtual") is True if isinstance(item.get("aither"), dict) else False)
+        ]
+        return True, models
+    except Exception:  # noqa: BLE001
+        return False, []
+
+
+def _discover_local_cpu_endpoint(saved_cfg: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
+    cfg = saved_cfg or {}
+    cfg_url = str(cfg.get("inference_url") or "").strip()
+    cfg_model = str(cfg.get("inference_model") or cfg.get("default_model") or "").strip()
+    if cfg_url and _is_local_url(cfg_url):
+        ok, models = _probe_openai_v1_models(cfg_url)
+        if ok:
+            return _normalize_v1_url(cfg_url), cfg_model or (models[0] if models else "")
+    if (os.environ.get("AITHER_DISABLE_LOCAL_DISCOVERY") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    ):
+        return "", ""
+    for cand in _LOCAL_CPU_CANDIDATE_PORTS:
+        ok, models = _probe_openai_v1_models(cand)
+        if ok:
+            v1_url = _normalize_v1_url(cand)
+            first_model = models[0] if models else ("aitherzeal-35b" if ":8126" in cand else "")
+            return v1_url, first_model
+    return "", ""
+
+
+def _resolve_hosted_fallback(
+    saved_cfg: Dict[str, Any],
+    auth_profile: Dict[str, Any],
+    bearer: str,
+    secrets: Dict[str, str],
+    offline: bool,
+) -> Tuple[str, str]:
+    if offline:
+        return "", ""
+    raw_url = (
+        str(saved_cfg.get("gateway_inference_url") or "").strip()
+        or str(auth_profile.get("gateway_inference_url") or "").strip()
+        or str(saved_cfg.get("mcp_url") or "").strip()
+        or str(auth_profile.get("mcp_url") or "").strip()
+        or str(os.environ.get("AITHER_MCP_URL") or "").strip()
+        or "https://mcp.aitherium.com"
+    )
+    hosted_url = _normalize_v1_url(raw_url)
+    hosted_key = (
+        str(os.environ.get("AITHER_API_KEY") or "").strip()
+        or str(os.environ.get("AITHERIUM_API_KEY") or "").strip()
+        or str(secrets.get("AITHER_API_KEY") or "").strip()
+        or str(secrets.get("AITHERIUM_API_KEY") or "").strip()
+        or str(saved_cfg.get("api_key") or "").strip()
+        or str(saved_cfg.get("access_token") or "").strip()
+        or str(auth_profile.get("access_token") or "").strip()
+        or bearer
+    )
+    return hosted_url, hosted_key
+
+
 def _fusion_tool_turn_think_decision(messages: Any) -> Tuple[bool, str]:
     """Six Pillars ThinkGate rule for local tool loops:
     - Initial user/planning turns -> think ON (``no_think=False``).
@@ -791,6 +1155,19 @@ class FusionTeamConfig:
             "closer": "",
         }
     )
+    # Out-of-the-box runtime discovery metadata (populated by from_preset)
+    discovered_local_url: str = ""
+    discovered_local_model: str = ""
+    hosted_fallback_url: str = ""
+    hosted_api_key: str = ""
+    offline_mode: bool = False
+    fast_provider: str = ""
+    architect_provider: str = ""
+    builder_provider: str = ""
+    closer_provider: str = ""
+    local_slots: int = 0
+    local_max_ctx: int = 0
+    local_kv_quant: str = ""
 
     def effective_fast_loops(self) -> int:
         loops = max(1, int(self.fast_loops or self.lyra_loops or 5))
@@ -799,42 +1176,114 @@ class FusionTeamConfig:
         return loops
 
     def effective_allow_cloud_egress(self) -> bool:
+        if getattr(self, "offline_mode", False):
+            return False
         if self.allow_cloud_egress is not None:
             return bool(self.allow_cloud_egress)
-        if (self.preset or "").strip().lower() == "sovereign":
+        if (self.preset or "").strip().lower() in ("sovereign", "fast", "local-cpu"):
             return False
-        return bool((not self.local_first_builder) or (self.preset or "balanced").strip().lower() != "sovereign")
+        return bool((not self.local_first_builder) or (self.preset or "balanced").strip().lower() not in ("sovereign", "fast", "local-cpu"))
+
+    def _resolve_provider_api_key(self, env_name: str) -> str:
+        en = (env_name or "").strip()
+        if not en:
+            return ""
+        env_aliases = ("GEMINI_API_KEY", "GOOGLE_API_KEY") if en in ("GEMINI_API_KEY", "GOOGLE_API_KEY") else (en,)
+        for name in env_aliases:
+            val = (os.environ.get(name) or "").strip()
+            if val:
+                return val
+        dotenv = _read_tui_dotenv_safe()
+        for name in env_aliases:
+            val = str(dotenv.get(name) or "").strip()
+            if val:
+                return val
+        pk_map = {
+            "DEEPSEEK_API_KEY": ("deepseek",),
+            "OPENROUTER_API_KEY": ("openrouter",),
+            "GEMINI_API_KEY": ("gemini", "google"),
+            "GOOGLE_API_KEY": ("google", "gemini"),
+            "ANTHROPIC_API_KEY": ("anthropic",),
+            "OPENAI_API_KEY": ("openai",),
+        }
+        pkeys = _read_provider_keys_safe()
+        for pk in pk_map.get(en, ()):
+            val = str(pkeys.get(pk) or "").strip()
+            if val:
+                return val
+        secrets = _read_secrets_safe()
+        for name in env_aliases:
+            if secrets.get(name):
+                return str(secrets[name]).strip()
+        saved_cfg = _read_saved_config_safe()
+        env_to_cfg = {
+            "DEEPSEEK_API_KEY": ("deepseek_api_key",),
+            "OPENROUTER_API_KEY": ("openrouter_api_key",),
+            "GEMINI_API_KEY": ("gemini_api_key", "google_api_key"),
+            "GOOGLE_API_KEY": ("google_api_key", "gemini_api_key"),
+            "ANTHROPIC_API_KEY": ("anthropic_api_key",),
+            "OPENAI_API_KEY": ("openai_api_key",),
+            "AITHER_API_KEY": ("api_key", "access_token"),
+            "AITHERIUM_API_KEY": ("api_key", "access_token"),
+        }
+        for cfg_key in env_to_cfg.get(en, ()):
+            cval = str(saved_cfg.get(cfg_key) or "").strip()
+            if cval:
+                return cval
+        return ""
 
     def resolved_cloud_key(self) -> str:
         if self.cloud_api_key:
             return self.cloud_api_key
         if self.cloud_api_key_env:
-            val = os.environ.get(self.cloud_api_key_env, "").strip()
+            val = self._resolve_provider_api_key(self.cloud_api_key_env)
             if val:
                 return val
+        if "mcp.aitherium.com" in (self.cloud_base_url or "") or self.cloud_api_key_env in ("AITHER_API_KEY", "AITHERIUM_API_KEY"):
+            for kname in ("AITHER_API_KEY", "AITHERIUM_API_KEY"):
+                val = self._resolve_provider_api_key(kname)
+                if val:
+                    return val
+            if self.hosted_api_key:
+                return self.hosted_api_key
+            bearer, _ = _read_auth_profile_safe()
+            if bearer:
+                return bearer
         return self.local_api_key
 
     def resolved_tier2_key(self) -> str:
         if self.tier2_api_key:
             return self.tier2_api_key
         if self.tier2_api_key_env:
-            val = os.environ.get(self.tier2_api_key_env, "").strip()
+            val = self._resolve_provider_api_key(self.tier2_api_key_env)
             if val:
                 return val
-            if self.tier2_api_key_env == "GEMINI_API_KEY":
-                gval = os.environ.get("GOOGLE_API_KEY", "").strip()
-                if gval:
-                    return gval
+        if self.tier2_api_key_env == "GEMINI_API_KEY" or "gemini" in (self.closer_model or "").lower():
+            gap_tok = _google_ai_plan_token_safe()
+            if gap_tok:
+                return gap_tok
         return self.resolved_cloud_key()
 
     @classmethod
     def from_preset(cls, preset: str, **overrides: Any) -> "FusionTeamConfig":
-        """Materialize a ``FusionTeamConfig`` from ``sovereign``, ``balanced``, ``max``, or ``pinned``."""
+        """Materialize a ``FusionTeamConfig`` from ``sovereign``, ``balanced``, ``max``, ``fast``, ``local-cpu``, ``hybrid-deepseek``, ``hybrid-neon``, ``hybrid-deepseek-neon``, ``cloud-byok``, or ``pinned``."""
         norm = (preset or "balanced").strip().lower()
         if norm in ("standard", "default"):
             norm = "balanced"
-        if norm not in ("sovereign", "balanced", "max", "pinned"):
-            raise ValueError(f"Unsupported Fusion preset {preset!r}; expected sovereign|balanced|max|pinned")
+        supported = (
+            "sovereign",
+            "balanced",
+            "max",
+            "fast",
+            "local-cpu",
+            "hybrid-deepseek",
+            "hybrid-neon",
+            "hybrid-deepseek-neon",
+            "cloud-byok",
+            "pinned",
+        )
+        if norm not in supported:
+            raise ValueError(f"Unsupported Fusion preset {preset!r}; expected {'|'.join(supported)}")
 
         if norm == "pinned":
             pinned_model = str(
@@ -906,12 +1355,40 @@ class FusionTeamConfig:
             base_kw.update(overrides)
             return cls(**base_kw)
 
+        rt_ctx = _read_fusion_runtime_context()
+        saved_cfg = rt_ctx["saved_cfg"]
+        disc_url, disc_model = _discover_local_cpu_endpoint(saved_cfg)
+        health_meta = _probe_local_health(disc_url) if disc_url else {}
+        disc_slots = int(health_meta.get("slots_total") or health_meta.get("n_slots") or 0) if health_meta else 0
+        disc_ctx = int(health_meta.get("max_ctx") or health_meta.get("n_ctx") or 0) if health_meta else 0
+        disc_kv = str(health_meta.get("kv_quant") or "").strip() if health_meta else ""
+        hosted_url, hosted_key = _resolve_hosted_fallback(
+            saved_cfg,
+            rt_ctx["auth_profile"],
+            rt_ctx["bearer"],
+            rt_ctx["secrets"],
+            rt_ctx["offline"],
+        )
+        env_coder_set = bool(os.environ.get("AITHER_CODER_URL") or os.environ.get("AITHER_AWZEAL35B_URL"))
+        env_arch_set = bool(
+            os.environ.get("AITHER_DGX_LLAMACPP_URL")
+            or os.environ.get("FUSION_ARCHITECT_URL")
+            or os.environ.get("AITHER_FUSION_ARCHITECT_URL")
+        )
         local_5090 = _normalize_v1_url(
             os.environ.get("AITHER_CODER_URL")
             or os.environ.get("AITHER_AWZEAL35B_URL")
+            or disc_url
             or "http://127.0.0.1:8126/v1"
         )
-        arch_dgx = _default_architect_base_url()
+        arch_dgx = disc_url if (disc_url and not env_arch_set) else _default_architect_base_url()
+        common_disc = dict(
+            discovered_local_url=disc_url if not env_coder_set else "",
+            discovered_local_model=disc_model if not env_coder_set else "",
+            local_slots=disc_slots,
+            local_max_ctx=disc_ctx,
+            local_kv_quant=disc_kv,
+        )
 
         if norm == "sovereign":
             base_kw: Dict[str, Any] = dict(
@@ -934,6 +1411,172 @@ class FusionTeamConfig:
                 mcts_prospect_k=3,
                 critique_stage2_only=True,
                 always_frontier_audit=False,
+                hosted_fallback_url="",
+                hosted_api_key="",
+                offline_mode=rt_ctx["offline"],
+                **common_disc,
+            )
+        elif norm in ("fast", "local-cpu"):
+            loc_m = disc_model or ("aitherbits-4b-v2" if norm == "fast" else "aitherbits-4b-v3-omni")
+            base_kw = dict(
+                preset=norm,
+                local_first_builder=True,
+                allow_cloud_egress=False,
+                require_fairy_approval_for_cloud=True,
+                max_trial_cost_usd=0.0,
+                scout_model=loc_m,
+                fast_model=loc_m,
+                architect_model=loc_m,
+                builder_model=loc_m,
+                verifier_model=loc_m,
+                closer_model=loc_m,
+                fast_base_url=local_5090,
+                local_base_url=local_5090,
+                architect_base_url=disc_url or local_5090,
+                tier2_base_url="",
+                tier2_api_key_env="",
+                mcts_prospect_k=1,
+                critique_stage2_only=True,
+                always_frontier_audit=False,
+                hosted_fallback_url="",
+                hosted_api_key="",
+                offline_mode=rt_ctx["offline"],
+                fast_provider="local",
+                architect_provider="local",
+                builder_provider="local",
+                closer_provider="none",
+                **common_disc,
+            )
+        elif norm == "hybrid-deepseek":
+            fast_m = disc_model or "aitherbits-4b-v3-omni"
+            base_kw = dict(
+                preset="hybrid-deepseek",
+                local_first_builder=False,
+                allow_cloud_egress=True,
+                require_fairy_approval_for_cloud=False,
+                max_trial_cost_usd=1.00,
+                scout_model=fast_m,
+                fast_model=fast_m,
+                architect_model="deepseek-chat",
+                builder_model="deepseek-chat",
+                verifier_model="deepseek-chat",
+                closer_model="deepseek-reasoner",
+                fast_base_url=local_5090 if disc_url else "https://api.deepseek.com/v1",
+                local_base_url=local_5090 if disc_url else "https://127.0.0.1:8150/v1",
+                architect_base_url="https://api.deepseek.com/v1",
+                cloud_base_url="https://api.deepseek.com/v1",
+                cloud_api_key_env="DEEPSEEK_API_KEY",
+                tier2_base_url="https://api.deepseek.com/v1",
+                tier2_api_key_env="DEEPSEEK_API_KEY",
+                mcts_prospect_k=3,
+                critique_stage2_only=True,
+                always_frontier_audit=False,
+                hosted_fallback_url=hosted_url,
+                hosted_api_key=hosted_key,
+                offline_mode=rt_ctx["offline"],
+                fast_provider="local" if disc_url else "deepseek_direct",
+                architect_provider="deepseek_direct",
+                builder_provider="deepseek_direct",
+                closer_provider="deepseek_direct",
+                **common_disc,
+            )
+        elif norm == "hybrid-neon":
+            fast_m = disc_model or "aitherbits-4b-v3-omni"
+            base_kw = dict(
+                preset="hybrid-neon",
+                local_first_builder=False,
+                allow_cloud_egress=True,
+                require_fairy_approval_for_cloud=False,
+                max_trial_cost_usd=1.00,
+                scout_model=fast_m,
+                fast_model=fast_m,
+                architect_model="gemini-4-neon",
+                builder_model="gemini-4-neon",
+                verifier_model="gemini-4-neon",
+                closer_model="gemini-4-neon",
+                fast_base_url=local_5090 if disc_url else "https://generativelanguage.googleapis.com/v1beta/openai",
+                local_base_url=local_5090 if disc_url else "https://127.0.0.1:8150/v1",
+                architect_base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                cloud_base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                cloud_api_key_env="GEMINI_API_KEY",
+                tier2_base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                tier2_api_key_env="GEMINI_API_KEY",
+                mcts_prospect_k=3,
+                critique_stage2_only=True,
+                always_frontier_audit=False,
+                hosted_fallback_url=hosted_url,
+                hosted_api_key=hosted_key,
+                offline_mode=rt_ctx["offline"],
+                fast_provider="local" if disc_url else "google_direct",
+                architect_provider="google_direct",
+                builder_provider="google_direct",
+                closer_provider="google_direct",
+                **common_disc,
+            )
+        elif norm == "hybrid-deepseek-neon":
+            fast_m = disc_model or "deepseek-v4-flash"
+            base_kw = dict(
+                preset="hybrid-deepseek-neon",
+                local_first_builder=False,
+                allow_cloud_egress=True,
+                require_fairy_approval_for_cloud=False,
+                max_trial_cost_usd=1.00,
+                scout_model=fast_m,
+                fast_model=fast_m,
+                architect_model="gemini-4-neon",
+                builder_model="deepseek-v4-flash",
+                verifier_model="deepseek-v4-flash",
+                closer_model="gemini-4-neon",
+                fast_base_url=local_5090 if disc_url else "https://api.deepseek.com/v1",
+                local_base_url=local_5090 if disc_url else "https://127.0.0.1:8150/v1",
+                architect_base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                cloud_base_url="https://api.deepseek.com/v1",
+                cloud_api_key_env="DEEPSEEK_API_KEY",
+                tier2_base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                tier2_api_key_env="GEMINI_API_KEY",
+                mcts_prospect_k=3,
+                critique_stage2_only=True,
+                always_frontier_audit=False,
+                hosted_fallback_url=hosted_url,
+                hosted_api_key=hosted_key,
+                offline_mode=rt_ctx["offline"],
+                fast_provider="local" if disc_url else "deepseek_direct",
+                architect_provider="google_direct",
+                builder_provider="deepseek_direct",
+                closer_provider="google_direct",
+                **common_disc,
+            )
+        elif norm == "cloud-byok":
+            base_kw = dict(
+                preset="cloud-byok",
+                local_first_builder=False,
+                allow_cloud_egress=True,
+                require_fairy_approval_for_cloud=False,
+                max_trial_cost_usd=2.00,
+                scout_model="deepseek-v4-flash",
+                fast_model="deepseek-v4-flash",
+                architect_model="gemini-4-neon",
+                builder_model="deepseek-reasoner",
+                verifier_model="deepseek-v4-flash",
+                closer_model="gemini-4-neon",
+                fast_base_url="https://api.deepseek.com/v1",
+                local_base_url=local_5090 if disc_url else "https://127.0.0.1:8150/v1",
+                architect_base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                cloud_base_url="https://api.deepseek.com/v1",
+                cloud_api_key_env="DEEPSEEK_API_KEY",
+                tier2_base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                tier2_api_key_env="GEMINI_API_KEY",
+                mcts_prospect_k=3,
+                critique_stage2_only=True,
+                always_frontier_audit=False,
+                hosted_fallback_url=hosted_url,
+                hosted_api_key=hosted_key,
+                offline_mode=rt_ctx["offline"],
+                fast_provider="deepseek_direct",
+                architect_provider="google_direct",
+                builder_provider="deepseek_direct",
+                closer_provider="google_direct",
+                **common_disc,
             )
         elif norm == "balanced":
             base_kw = dict(
@@ -949,6 +1592,7 @@ class FusionTeamConfig:
                 verifier_model="aitherzeal-35b-dgx",
                 closer_model="deepseek-reasoner",
                 fast_base_url=local_5090,
+                local_base_url=local_5090 if disc_url else "https://127.0.0.1:8150/v1",
                 architect_base_url=arch_dgx,
                 cloud_base_url="https://api.deepseek.com/v1",
                 cloud_api_key_env="DEEPSEEK_API_KEY",
@@ -957,6 +1601,10 @@ class FusionTeamConfig:
                 mcts_prospect_k=3,
                 critique_stage2_only=True,
                 always_frontier_audit=False,
+                hosted_fallback_url=hosted_url,
+                hosted_api_key=hosted_key,
+                offline_mode=rt_ctx["offline"],
+                **common_disc,
             )
         else:
             base_kw = dict(
@@ -972,6 +1620,7 @@ class FusionTeamConfig:
                 verifier_model="aitherzeal-35b-dgx",
                 closer_model="gemini-4-neon",
                 fast_base_url=local_5090,
+                local_base_url=local_5090 if disc_url else "https://127.0.0.1:8150/v1",
                 architect_base_url=arch_dgx,
                 cloud_base_url="https://api.deepseek.com/v1",
                 cloud_api_key_env="DEEPSEEK_API_KEY",
@@ -980,6 +1629,10 @@ class FusionTeamConfig:
                 mcts_prospect_k=3,
                 critique_stage2_only=True,
                 always_frontier_audit=True,
+                hosted_fallback_url=hosted_url,
+                hosted_api_key=hosted_key,
+                offline_mode=rt_ctx["offline"],
+                **common_disc,
             )
 
         base_kw.update(overrides)
@@ -1009,6 +1662,21 @@ class FusionResult:
     cost_usd: float = 0.0
     tokens_by_lane: Dict[str, Dict[str, int]] = field(default_factory=dict)
     artifacts: Dict[str, str] = field(default_factory=dict)
+
+
+_WORKSPACE_QA_HINT_RE = re.compile(
+    r"(?:\brepo(?:sitory)?\b|\bcodebase\b|\bworkspace\b|\bdirectory\b|\bfolder\b"
+    r"|\bfile(?:s)?\b|\bthis\s+project\b|\bgit\s+(?:diff|log|status)\b"
+    r"|/[\w.-]+/[\w.-]+|\b[\w.-]+\.(?:py|js|ts|tsx|go|rs|java|c|cpp|h|yaml|yml|json|toml|md|sh)\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_trivial_qa_prompt(task: str) -> bool:
+    txt = (task or "").strip()
+    if not txt or len(txt) > 320:
+        return False
+    return not bool(_WORKSPACE_QA_HINT_RE.search(txt))
 
 
 class FusionCenter:
@@ -1102,11 +1770,27 @@ class FusionCenter:
         )
         return rc == 0 and "__GIT__" in (out or "")
 
+    def _should_use_google_ai_plan(self, model: str) -> bool:
+        if getattr(self.cfg, "offline_mode", False) or not self.cfg.effective_allow_cloud_egress():
+            return False
+        low = (model or "").lower()
+        if "gemini" not in low:
+            return False
+        if self.cfg.pinned_base_url or self.cfg.tier2_api_key:
+            return False
+        if self.cfg._resolve_provider_api_key("GEMINI_API_KEY"):
+            return False
+        return bool(_google_ai_plan_token_safe())
+
     def _has_real_cloud_key(self, model: str) -> bool:
         if self.cfg.pinned_base_url:
             return True
+        if self._should_use_google_ai_plan(model):
+            return True
         base_url, api_key = self._endpoint_for(model)
         if _is_local_url(base_url):
+            return True
+        if self.cfg.hosted_fallback_url and base_url.rstrip("/") == self.cfg.hosted_fallback_url.rstrip("/"):
             return True
         return bool(api_key and api_key != self.cfg.local_api_key)
 
@@ -1233,25 +1917,155 @@ class FusionCenter:
         return "stay_local", vdict
 
     def _endpoint_for(self, model: str, *, prefer_local: bool = False, prefer_tier2: bool = False) -> Tuple[str, str]:
+        offline_or_sovereign = bool(
+            getattr(self.cfg, "offline_mode", False) or not self.cfg.effective_allow_cloud_egress()
+        )
         if self.cfg.pinned_base_url:
+            if offline_or_sovereign and not _is_local_url(self.cfg.pinned_base_url):
+                return "", ""
             return self.cfg.pinned_base_url.rstrip("/"), (self.cfg.pinned_api_key or self.cfg.local_api_key)
         low = (model or "").lower()
+        disc_url = (getattr(self.cfg, "discovered_local_url", "") or "").strip().rstrip("/")
+        disc_model = (getattr(self.cfg, "discovered_local_model", "") or "").strip().lower()
+        hosted_url = (getattr(self.cfg, "hosted_fallback_url", "") or "").strip().rstrip("/")
+        hosted_key = (getattr(self.cfg, "hosted_api_key", "") or "").strip() or "aither-free"
+        if disc_model and low == disc_model and disc_url:
+            return disc_url, self.cfg.local_api_key
         if "aitherapex" in low:
             apex_env = os.environ.get("AITHER_APEX_URL", "").strip().rstrip("/")
             if apex_env:
                 return (apex_env if apex_env.endswith("/v1") else f"{apex_env}/v1"), self.cfg.local_api_key
+            if disc_url:
+                return disc_url, self.cfg.local_api_key
             return self.cfg.local_base_url.rstrip("/"), self.cfg.local_api_key
         if any(k in low for k in ("qwen4-35b-q4", "aitherzeal-35b-dgx", "aitherzeal-35b-engineer")) and self.cfg.architect_base_url:
-            return self.cfg.architect_base_url.rstrip("/"), self.cfg.local_api_key
+            if disc_url and not (os.environ.get("AITHER_DGX_LLAMACPP_URL") or os.environ.get("FUSION_ARCHITECT_URL") or os.environ.get("AITHER_FUSION_ARCHITECT_URL")):
+                return disc_url, self.cfg.local_api_key
+            if _is_local_url(self.cfg.architect_base_url):
+                return self.cfg.architect_base_url.rstrip("/"), self.cfg.local_api_key
         if (prefer_local or low == (self.cfg.fast_model or "").lower()) and getattr(self.cfg, "fast_base_url", ""):
-            return self.cfg.fast_base_url.rstrip("/"), (getattr(self.cfg, "fast_api_key", "") or self.cfg.local_api_key)
+            if disc_url and not (os.environ.get("AITHER_CODER_URL") or os.environ.get("AITHER_AWZEAL35B_URL")):
+                return disc_url, self.cfg.local_api_key
+            if _is_local_url(self.cfg.fast_base_url) or not offline_or_sovereign:
+                fb_u = self.cfg.fast_base_url.rstrip("/")
+                if not _is_local_url(fb_u) and "deepseek" in low:
+                    ds_k = self.cfg._resolve_provider_api_key("DEEPSEEK_API_KEY")
+                    if ds_k:
+                        return fb_u, ds_k
+                    if hosted_url:
+                        return hosted_url, hosted_key
+                return fb_u, (getattr(self.cfg, "fast_api_key", "") or self.cfg.local_api_key)
         if "aitherzeal-35b" in low and os.environ.get("AITHER_AWZEAL35B_URL"):
             return _normalize_v1_url(os.environ["AITHER_AWZEAL35B_URL"]), self.cfg.local_api_key
-        if prefer_local or any(k in low for k in ("aitherzeal", "aitherapex", "aitherbits", "bonsai", "-5090", "-dgx", "-pool")):
-            return self.cfg.local_base_url.rstrip("/"), self.cfg.local_api_key
-        if prefer_tier2 or any(k in low for k in ("google/", "anthropic/", "openai/", "gemini-4", "claude-", "gpt-6")):
-            return self.cfg.tier2_base_url.rstrip("/"), self.cfg.resolved_tier2_key()
-        return self.cfg.cloud_base_url.rstrip("/"), self.cfg.resolved_cloud_key()
+        if prefer_local or any(k in low for k in ("aitherzeal", "aitherapex", "aitherbits", "aithercore", "aithergale", "bonsai", "-5090", "-dgx", "-pool", "aither-fusion")):
+            if disc_url:
+                return disc_url, self.cfg.local_api_key
+            if _is_local_url(self.cfg.local_base_url) or not offline_or_sovereign:
+                return self.cfg.local_base_url.rstrip("/"), self.cfg.local_api_key
+
+        if offline_or_sovereign:
+            if disc_url:
+                return disc_url, self.cfg.local_api_key
+            if any(
+                k in low
+                for k in (
+                    "deepseek",
+                    "claude-",
+                    "anthropic/",
+                    "gpt-",
+                    "o1-",
+                    "o3-",
+                    "o4-",
+                    "openai/",
+                    "gemini-",
+                    "google/",
+                    "openrouter/",
+                )
+            ):
+                return "", ""
+            if getattr(self.cfg, "fast_base_url", "") and _is_local_url(self.cfg.fast_base_url):
+                return self.cfg.fast_base_url.rstrip("/"), (getattr(self.cfg, "fast_api_key", "") or self.cfg.local_api_key)
+            if _is_local_url(self.cfg.local_base_url):
+                return self.cfg.local_base_url.rstrip("/"), self.cfg.local_api_key
+            return "", ""
+
+        if any(k in low for k in ("claude-", "anthropic/")):
+            ant_key = self.cfg._resolve_provider_api_key("ANTHROPIC_API_KEY")
+            if ant_key:
+                return "https://api.anthropic.com/v1", ant_key
+            or_key = self.cfg._resolve_provider_api_key("OPENROUTER_API_KEY")
+            if or_key:
+                return "https://openrouter.ai/api/v1", or_key
+            if hosted_url:
+                return hosted_url, hosted_key
+            return "https://api.anthropic.com/v1", self.cfg.local_api_key
+
+        if low.startswith(("gpt-", "o1-", "o3-", "o4-", "openai/")):
+            oai_key = self.cfg._resolve_provider_api_key("OPENAI_API_KEY")
+            if oai_key:
+                return "https://api.openai.com/v1", oai_key
+            or_key = self.cfg._resolve_provider_api_key("OPENROUTER_API_KEY")
+            if or_key:
+                return "https://openrouter.ai/api/v1", or_key
+            if hosted_url:
+                return hosted_url, hosted_key
+            return "https://api.openai.com/v1", self.cfg.local_api_key
+
+        if "deepseek" in low and not low.startswith(("openrouter/",)):
+            ds_key = self.cfg._resolve_provider_api_key("DEEPSEEK_API_KEY")
+            ds_url = "https://api.deepseek.com/v1"
+            if ds_key:
+                return ds_url, ds_key
+            or_key = self.cfg._resolve_provider_api_key("OPENROUTER_API_KEY")
+            if or_key and "openrouter" in (self.cfg.cloud_base_url or ""):
+                return "https://openrouter.ai/api/v1", or_key
+            if hosted_url:
+                return hosted_url, hosted_key
+            return ds_url, self.cfg.local_api_key
+
+        if prefer_tier2 or any(k in low for k in ("google/", "gemini-")):
+            t2_key = self.cfg.resolved_tier2_key()
+            t2_url = self.cfg.tier2_base_url.rstrip("/")
+            if "gemini" in low and (not t2_url or "deepseek" in t2_url):
+                t2_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+                gkey = self.cfg._resolve_provider_api_key("GEMINI_API_KEY")
+                if gkey:
+                    t2_key = gkey
+            if (not t2_url or t2_key == self.cfg.local_api_key) and hosted_url:
+                return hosted_url, hosted_key
+            return t2_url, t2_key
+
+        c_key = self.cfg.resolved_cloud_key()
+        c_url = self.cfg.cloud_base_url.rstrip("/")
+        if (not c_url or c_key == self.cfg.local_api_key) and hosted_url:
+            return hosted_url, hosted_key
+        return c_url, c_key
+
+    def _remap_wire_model(self, model: str, base_url: str) -> str:
+        cur = (base_url or "").rstrip("/")
+        disc_url = (getattr(self.cfg, "discovered_local_url", "") or "").rstrip("/")
+        disc_model = (getattr(self.cfg, "discovered_local_model", "") or "").strip()
+        if disc_url and cur == disc_url and disc_model:
+            offline_or_sovereign = bool(
+                getattr(self.cfg, "offline_mode", False) or not self.cfg.effective_allow_cloud_egress()
+            )
+            if offline_or_sovereign or (model or "").lower().startswith(("aitherzeal", "aither-zeal")):
+                return disc_model
+        hosted_url = (getattr(self.cfg, "hosted_fallback_url", "") or "").rstrip("/")
+        if hosted_url and cur == hosted_url:
+            low = (model or "").strip().lower()
+            if low in {
+                "aither-fusion",
+                "aither-fusion-sovereign",
+                "aither-fusion-balanced",
+                "aither-fusion-fast",
+                "aither-fusion-max",
+                "aitherzeal-35b",
+                "aitherbits-4b-v2",
+            }:
+                return model
+            return "aither-fusion-max" if (self.cfg.preset or "").strip().lower() == "max" else "aither-fusion"
+        return model
 
     async def _invoke_chat(
         self,
@@ -1345,12 +2159,17 @@ class FusionCenter:
         )
 
     def _local_zeal_fallback_endpoint(self, current_base_url: str) -> Optional[Tuple[str, str, str]]:
-        """Return ``(v1_url, api_key, model)`` for live local 5090 ``aitherzeal-35b`` (or Spark :8124)
-        when a DGX Spark / Apex endpoint wedges or Spark :8125 (``qwen4-35b-q4-dgx``) is offline."""
+        """Return ``(v1_url, api_key, model)`` for live local 5090 ``aitherzeal-35b``, Spark :8124,
+        discovered CPU OpenAI server, or hosted ``mcp.aitherium.com`` fallback."""
         cur = (current_base_url or "").rstrip("/")
         if not cur:
             return None
         arch_url = (getattr(self.cfg, "architect_base_url", "") or "").rstrip("/")
+        disc_url = (getattr(self.cfg, "discovered_local_url", "") or "").rstrip("/")
+        disc_model = (getattr(self.cfg, "discovered_local_model", "") or "").strip() or "aitherzeal-35b"
+        hosted_url = (getattr(self.cfg, "hosted_fallback_url", "") or "").rstrip("/")
+        hosted_key = (getattr(self.cfg, "hosted_api_key", "") or "").strip() or "aither-free"
+
         # If Spark :8125 is offline, fail over to live Spark :8124 (aitherzeal-35b-engineer-mixed) first
         if ":8125" in cur:
             spark_8124 = _normalize_v1_url(
@@ -1362,18 +2181,36 @@ class FusionCenter:
             any(tok in cur for tok in (":8124", ":8125", ":8131", "100.64.0.1"))
             or (bool(arch_url) and cur == arch_url)
         )
-        if not is_dgx:
-            return None
-        env_local = os.environ.get("AITHER_AWZEAL35B_URL", "").strip().rstrip("/")
-        if env_local:
-            fb_url = env_local if env_local.endswith("/v1") else f"{env_local}/v1"
-        elif getattr(self.cfg, "fast_base_url", ""):
-            fb_url = self.cfg.fast_base_url.rstrip("/")
-        else:
-            fb_url = self.cfg.local_base_url.rstrip("/")
-        if fb_url == cur:
-            return None
-        return fb_url, self.cfg.local_api_key, "aitherzeal-35b"
+        if is_dgx:
+            env_local = os.environ.get("AITHER_AWZEAL35B_URL", "").strip().rstrip("/")
+            if env_local:
+                fb_url = env_local if env_local.endswith("/v1") else f"{env_local}/v1"
+                if fb_url != cur:
+                    return fb_url, self.cfg.local_api_key, "aitherzeal-35b"
+            if disc_url and disc_url != cur:
+                return disc_url, self.cfg.local_api_key, disc_model
+            if getattr(self.cfg, "fast_base_url", "") and self.cfg.fast_base_url.rstrip("/") != cur:
+                fb_url = self.cfg.fast_base_url.rstrip("/")
+                if not any(tok in fb_url for tok in (":8126", ":8150")) or not hosted_url or not self.cfg.effective_allow_cloud_egress():
+                    return fb_url, self.cfg.local_api_key, "aitherzeal-35b"
+            if self.cfg.local_base_url.rstrip("/") != cur:
+                fb_url = self.cfg.local_base_url.rstrip("/")
+                if not any(tok in fb_url for tok in (":8126", ":8150")) or not hosted_url or not self.cfg.effective_allow_cloud_egress():
+                    return fb_url, self.cfg.local_api_key, "aitherzeal-35b"
+
+        if disc_url and disc_url != cur and _is_local_url(cur):
+            return disc_url, self.cfg.local_api_key, disc_model
+
+        if (
+            hosted_url
+            and cur != hosted_url
+            and _is_local_url(cur)
+            and self.cfg.effective_allow_cloud_egress()
+            and not getattr(self.cfg, "offline_mode", False)
+        ):
+            virt = "aither-fusion-max" if (self.cfg.preset or "").strip().lower() == "max" else "aither-fusion"
+            return hosted_url, hosted_key, virt
+        return None
 
     async def _one_shot(
         self,
@@ -1388,11 +2225,40 @@ class FusionCenter:
         prefer_local: bool = False,
         effort: Optional[int] = None,
     ) -> str:
+        if self._should_use_google_ai_plan(model):
+            from adk.llm.base import Message as _GapMessage
+            from adk.llm.google_ai_plan import GoogleAIPlanProvider
+
+            gap = GoogleAIPlanProvider(default_model=model)
+            resp = await gap.chat(
+                [_GapMessage(role="system", content=system), _GapMessage(role="user", content=user)],
+                model=model,
+                max_tokens=max_tokens,
+                effort=effort,
+            )
+            self._record_usage(
+                lane,
+                model,
+                int(getattr(resp, "prompt_tokens", 0) or 0),
+                int(getattr(resp, "cache_read_tokens", 0) or 0),
+                int(getattr(resp, "completion_tokens", 0) or 0),
+            )
+            return _strip_thinking(str(getattr(resp, "content", "") or ""))
+
         base_url, api_key = self._endpoint_for(model, prefer_local=prefer_local)
+        if not base_url or (
+            (getattr(self.cfg, "offline_mode", False) or not self.cfg.effective_allow_cloud_egress())
+            and not _is_local_url(base_url)
+        ):
+            self._emit("cloud_blocked_offline", lane=lane, model=model, base_url=base_url)
+            raise RuntimeError(
+                f"Offline/sovereign mode blocks non-local endpoint {base_url!r} for model {model!r}"
+            )
+        wire_model = self._remap_wire_model(model, base_url)
         is_local = (not bool(self.cfg.pinned_base_url)) and _is_local_url(base_url)
         sampling = model_sampling_params(model, thinking=thinking)
         body: Dict[str, Any] = {
-            "model": model,
+            "model": wire_model,
             "max_tokens": max_tokens,
             **sampling,
             "messages": [
@@ -1707,10 +2573,21 @@ class FusionCenter:
     ) -> Tuple[str, Dict[str, Any]]:
         from adk.agent import AitherAgent
 
+        use_gap = self._should_use_google_ai_plan(model)
         base_url, api_key = self._endpoint_for(model, prefer_local=fast_no_think)
-        is_local = (not bool(self.cfg.pinned_base_url)) and _is_local_url(base_url)
-        _prev_max_loops = os.environ.get("ADK_MAX_TOOL_LOOPS")
-        _prev_max_tokens = os.environ.get("ADK_TOOL_MAX_TOKENS")
+        if not use_gap and (
+            not base_url
+            or (
+                (getattr(self.cfg, "offline_mode", False) or not self.cfg.effective_allow_cloud_egress())
+                and not _is_local_url(base_url)
+            )
+        ):
+            self._emit("cloud_blocked_offline", lane=lane, model=model, base_url=base_url)
+            raise RuntimeError(
+                f"Offline/sovereign mode blocks non-local endpoint {base_url!r} for model {model!r}"
+            )
+        wire_model = model if use_gap else self._remap_wire_model(model, base_url)
+        is_local = (not use_gap) and (not bool(self.cfg.pinned_base_url)) and _is_local_url(base_url)
         os.environ["ADK_MAX_TOOL_LOOPS"] = str(tool_loops)
         if not is_local:
             os.environ["ADK_TOOL_MAX_TOKENS"] = "24576"
@@ -1727,16 +2604,21 @@ class FusionCenter:
             agent._tool_sel.mode = "all"
         if hasattr(agent, "prefix_cache_stable"):
             agent.prefix_cache_stable = False
-        agent.switch_backend("vllm", base_url=base_url, model=model)
+        if use_gap:
+            agent.switch_backend("google-ai-plan", model=wire_model)
+        else:
+            agent.switch_backend("vllm", base_url=base_url, model=wire_model)
         provider = getattr(agent.llm, "_provider", None)
         fb_spec = self._local_zeal_fallback_endpoint(base_url)
         if provider is not None:
             if hasattr(provider, "_timeout"):
                 if fb_spec is not None:
                     _turn_cap = float(os.environ.get("AITHER_FUSION_DGX_TURN_TIMEOUT_S", "30.0") or 30.0)
-                    provider._timeout = float(min(max(20.0, _turn_cap), max(30.0, budget_s)))
+                    provider._timeout = float(min(max(20.0, _turn_cap), max(1.0, budget_s)))
                 else:
-                    provider._timeout = float(min(1800.0, max(120.0, budget_s)))
+                    provider._timeout = float(min(1800.0, max(min(budget_s, 120.0), budget_s)))
+            if hasattr(provider, "_deadline_monotonic"):
+                provider._deadline_monotonic = time.monotonic() + max(0.5, float(budget_s))
             if hasattr(provider, "api_key"):
                 provider.api_key = api_key
             if hasattr(provider, "_verify"):
@@ -1958,9 +2840,9 @@ class FusionCenter:
         if lane_effort is not None:
             chat_kw["effort"] = int(lane_effort)
         spec_timeout = (
-            max(45.0, min(budget_s, float(os.environ.get("AITHER_FUSION_DGX_TIMEOUT_S", "75.0") or 75.0)))
+            max(min(budget_s, 45.0), min(budget_s, float(os.environ.get("AITHER_FUSION_DGX_TIMEOUT_S", "75.0") or 75.0)))
             if fb_spec is not None
-            else max(30.0, budget_s)
+            else max(1.0, budget_s)
         )
         try:
             resp = await asyncio.wait_for(agent.chat(prompt, **chat_kw), timeout=spec_timeout)
@@ -1998,9 +2880,11 @@ class FusionCenter:
                     if hasattr(fb_prov, "_priority"):
                         fb_prov._priority = "interactive"
                     if hasattr(fb_prov, "_timeout"):
-                        fb_prov._timeout = float(min(600.0, max(60.0, budget_s)))
+                        fb_prov._timeout = float(min(600.0, max(1.0, budget_s)))
+                    if hasattr(fb_prov, "_deadline_monotonic"):
+                        fb_prov._deadline_monotonic = time.monotonic() + max(0.5, float(budget_s))
                 try:
-                    resp2 = await asyncio.wait_for(agent.chat(prompt, **chat_kw), timeout=max(30.0, budget_s))
+                    resp2 = await asyncio.wait_for(agent.chat(prompt, **chat_kw), timeout=max(1.0, budget_s))
                     reply = _extract_agent_reply(resp2)
                     state.pop("timed_out", None)
                     state.pop("error", None)
@@ -2011,34 +2895,137 @@ class FusionCenter:
                         model=fb_model,
                         error=f"{type(exc2).__name__}: {exc2}"[:200],
                     )
-        finally:
-            if _prev_max_loops is None:
-                os.environ.pop("ADK_MAX_TOOL_LOOPS", None)
-            else:
-                os.environ["ADK_MAX_TOOL_LOOPS"] = _prev_max_loops
-            if _prev_max_tokens is None:
-                os.environ.pop("ADK_TOOL_MAX_TOKENS", None)
-            else:
-                os.environ["ADK_TOOL_MAX_TOKENS"] = _prev_max_tokens
         return reply, state
+
+    @staticmethod
+    def _parse_git_porcelain(raw_out: str) -> Dict[str, str]:
+        """Parse ``git status --porcelain`` lines into ``{path: raw_line}``."""
+        entries: Dict[str, str] = {}
+        for ln in (raw_out or "").splitlines():
+            if not ln.strip() or len(ln) < 4:
+                continue
+            path_part = ln[3:].strip()
+            if " -> " in path_part:
+                path_part = path_part.split(" -> ", 1)[-1].strip()
+            path_part = path_part.strip('"')
+            if path_part:
+                entries[path_part] = ln
+        return entries
+
+    async def _snapshot_git_dirty(self, target: ExecutionTarget) -> Dict[str, str]:
+        """Capture pre-existing dirty git paths before Stage-1 scout executes."""
+        rc, out = await target.exec("git status --porcelain 2>/dev/null || true", timeout=20)
+        if rc != 0:
+            return {}
+        return self._parse_git_porcelain(out or "")
 
     async def _guard_zero_diff_stage1(
         self,
         target: ExecutionTarget,
         *,
         read_only_scout: bool = True,
+        mode: str = "",
+        is_read_only: Optional[bool] = None,
+        pre_dirty: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
-        """Ensure Stage-1 read-only scout leaves zero tracked mutations in git."""
+        """Ensure Stage-1 read-only scout leaves zero unintended tracked mutations in git.
+
+        Never runs destructive ``git checkout -- .`` during read-only QA or on a
+        real git repository that already has uncommitted developer edits unless
+        explicitly opted in via ``AITHER_FUSION_ALLOW_DESTRUCTIVE_RESET=1``.
+        """
         if not self.cfg.scout_zero_diff_guard or not read_only_scout:
             return {"checked": False, "clean": True, "reverted": False}
         if not await self._is_git_workspace(target):
             return {"checked": False, "clean": True, "reverted": False, "reason": "non_git_or_disabled"}
+
+        effective_mode = (mode or self.cfg.mode or "").strip().lower()
+        qa_readonly = bool(is_read_only) or effective_mode == "qa"
+        allow_destructive = os.environ.get("AITHER_FUSION_ALLOW_DESTRUCTIVE_RESET", "").strip() == "1"
+        work_dir = str(getattr(target, "work_dir", "") or "").strip()
+        is_real_git_repo = isinstance(target, HostWorkspaceTarget) or (
+            bool(work_dir) and os.path.exists(os.path.join(work_dir, ".git"))
+        )
 
         rc, out = await target.exec("git status --porcelain 2>/dev/null || true", timeout=20)
         dirty = [ln for ln in (out or "").splitlines() if ln.strip()]
         if rc != 0 or not dirty:
             res = {"checked": True, "clean": True, "reverted": False}
             self._gate_results["scout_zero_diff_guard"] = res
+            return res
+
+        if qa_readonly and not allow_destructive:
+            logger.warning(
+                "FusionStage1Guard: skipping destructive git reset in read-only QA mode (%d dirty entries in %s)",
+                len(dirty),
+                work_dir or "<target>",
+            )
+            res = {
+                "checked": True,
+                "clean": False,
+                "reverted": False,
+                "skipped_reason": "readonly_qa_mode",
+                "dirty_entries": dirty[:20],
+            }
+            self._gate_results["scout_zero_diff_guard"] = res
+            self._emit("scout_zero_diff_guard", **res)
+            return res
+
+        if is_real_git_repo and not allow_destructive:
+            if pre_dirty is None:
+                logger.warning(
+                    "FusionStage1Guard: refusing destructive `git checkout -- .` on real repo %s without pre-run dirty snapshot or AITHER_FUSION_ALLOW_DESTRUCTIVE_RESET=1",
+                    work_dir or "<target>",
+                )
+                res = {
+                    "checked": True,
+                    "clean": False,
+                    "reverted": False,
+                    "skipped_reason": "preexisting_dirty_no_opt_in",
+                    "dirty_entries": dirty[:20],
+                }
+                self._gate_results["scout_zero_diff_guard"] = res
+                self._emit("scout_zero_diff_guard", **res)
+                return res
+
+            post_map = self._parse_git_porcelain(out or "")
+            new_tracked_paths: List[str] = []
+            for rel_path, line in post_map.items():
+                if rel_path not in pre_dirty:
+                    st_code = line[:2]
+                    if "?" not in st_code:
+                        new_tracked_paths.append(rel_path)
+
+            if not new_tracked_paths:
+                logger.info(
+                    "FusionStage1Guard: preserving %d pre-existing dirty entries in %s",
+                    len(pre_dirty),
+                    work_dir or "<target>",
+                )
+                res = {
+                    "checked": True,
+                    "clean": True,
+                    "reverted": False,
+                    "skipped_reason": "preexisting_dirty_preserved",
+                    "preexisting_dirty_count": len(pre_dirty),
+                    "dirty_entries": dirty[:20],
+                }
+                self._gate_results["scout_zero_diff_guard"] = res
+                self._emit("scout_zero_diff_guard", **res)
+                return res
+
+            quoted_paths = " ".join(shlex.quote(p) for p in new_tracked_paths[:50])
+            await target.exec(f"git checkout -- {quoted_paths} 2>/dev/null || true", timeout=20)
+            res = {
+                "checked": True,
+                "clean": False,
+                "reverted": True,
+                "reverted_paths": new_tracked_paths[:20],
+                "preexisting_dirty_preserved": len(pre_dirty),
+                "dirty_entries": dirty[:20],
+            }
+            self._gate_results["scout_zero_diff_guard"] = res
+            self._emit("scout_zero_diff_guard", **res)
             return res
 
         await target.exec("git checkout -- . 2>/dev/null || true", timeout=20)
@@ -2322,15 +3309,15 @@ class FusionCenter:
         parsed_verdict = _parse_ignis_verdict(ignis_reply)
         details["parsed_verdict"] = parsed_verdict
 
+        if parsed_verdict is False:
+            details["bypassed_pass_gates"] = True
+            return False, ["verdict_fail"], details
+
         ia_ok: Optional[bool] = None
         if self.cfg.ignis_audit_script_path:
             ia_ok = await self._verify_ignis_audit_script(target)
             if ia_ok is not None:
                 details["ignis_audit_script"] = ia_ok
-
-        if parsed_verdict is False:
-            details["bypassed_pass_gates"] = True
-            return False, ["verdict_fail"], details
 
         if parsed_verdict is None:
             details["ignis_audit_script"] = ia_ok
@@ -2521,6 +3508,57 @@ class FusionCenter:
         # Use a consistent task context window across synthesis, Ignis verification, and revision
         # so Ignis never flags grounded facts from the middle of a long prompt as hallucinations.
         task_ctx = _short(task, 12000)
+
+        # Single-slot CPU / trivial health-check QA fast-path:
+        # Execute 1 bounded _one_shot call (skipping multi-turn Ignis/Closer loops that wedge 1-slot CPUs).
+        single_slot_or_trivial = (
+            int(getattr(self.cfg, "local_slots", 0) or 0) == 1
+            or _is_trivial_qa_prompt(task)
+        )
+        t_s1 = time.time()
+        rem = max(min(budget, 12.0), budget - (t_s1 - t0))
+        if single_slot_or_trivial:
+            single_model = fast_m or arch_m
+            single_reply = ""
+            for cand_m in (single_model, arch_m) if (arch_m and arch_m != single_model) else (single_model,):
+                if not cand_m:
+                    continue
+                try:
+                    single_reply = await self._one_shot(
+                        "qa_single_shot",
+                        cand_m,
+                        qa_sys,
+                        task_ctx,
+                        max_tokens=512 if _is_trivial_qa_prompt(task) else 1024,
+                        timeout=max(min(rem, 10.0), min(45.0, rem)),
+                        thinking=False,
+                        prefer_local=True,
+                    )
+                    single_model = cand_m
+                    if single_reply.strip():
+                        break
+                except Exception as exc:  # noqa: BLE001
+                    self._emit("qa_synthesis_error", model=cand_m, error=str(exc)[:160])
+            self._emit(
+                "qa_synthesis_done",
+                model=single_model,
+                chars=len(single_reply),
+                single_slot_fastpath=True,
+                ms=round((time.time() - t_s1) * 1000.0, 1),
+            )
+            return FusionResult(
+                final_reply=single_reply,
+                spec="",
+                ignis_passed=bool(single_reply.strip()),
+                rounds=1 if single_reply.strip() else 0,
+                tool_calls=0,
+                writes=0,
+                wall_seconds=round(time.time() - t0, 2),
+                events=list(self.events),
+                fairy_decisions=list(self._fairy_decisions),
+                cost_usd=round(self._cost_usd, 6),
+                tokens_by_lane=dict(self._tokens_by_lane),
+            )
 
         # Stage 1: Direct local synthesis ($0 RTX 5090 primary, DGX Spark fallback)
         t_s1 = time.time()
@@ -3024,7 +4062,12 @@ class FusionCenter:
         if (
             is_read_only
             and str(self.cfg.mode or "").strip().lower() == "qa"
-            and (budget <= 120.0 or work_dir_norm in ("", "/tmp", "/var/tmp"))
+            and (
+                budget <= 120.0
+                or work_dir_norm in ("", "/tmp", "/var/tmp")
+                or int(getattr(self.cfg, "local_slots", 0) or 0) == 1
+                or _is_trivial_qa_prompt(task)
+            )
         ):
             return await self._run_fast_readonly_qa(task, t0=t0, budget=budget)
 
@@ -3103,9 +4146,21 @@ class FusionCenter:
         stage1_loops = self.cfg.effective_fast_loops() if self.cfg.tier1_containment else self.cfg.lyra_loops
         if is_triage:
             stage1_loops = min(stage1_loops, 6)
-        stage1_budget = min(float(self.cfg.fast_max_seconds), max(45.0, budget * float(self.cfg.fast_budget_share)))
+        stage1_budget = min(
+            float(self.cfg.fast_max_seconds),
+            max(min(budget, 45.0), budget * float(self.cfg.fast_budget_share)),
+        )
+        stage1_budget = min(stage1_budget, max(0.5, budget - (time.time() - t0)))
         if is_triage:
             stage1_budget = min(stage1_budget, 90.0)
+        _wd_str = str(getattr(target, "work_dir", "") or "").strip()
+        _is_real_git_repo = bool(
+            is_git
+            and (isinstance(target, HostWorkspaceTarget) or (bool(_wd_str) and os.path.exists(os.path.join(_wd_str, ".git"))))
+        )
+        _pre_stage1_dirty: Optional[Dict[str, str]] = None
+        if _is_real_git_repo and self.cfg.scout_zero_diff_guard and stage1_read_only:
+            _pre_stage1_dirty = await self._snapshot_git_dirty(target)
         lyra_reply, lyra_st = await self._invoke_specialist(
             lane="lyra_recon",
             persona="lyra",
@@ -3123,7 +4178,43 @@ class FusionCenter:
             lane_effort=2,
         )
         total_calls += int(lyra_st.get("calls") or 0)
-        await self._guard_zero_diff_stage1(target, read_only_scout=stage1_read_only)
+        await self._guard_zero_diff_stage1(
+            target,
+            read_only_scout=stage1_read_only,
+            mode=mode,
+            is_read_only=is_read_only,
+            pre_dirty=_pre_stage1_dirty,
+        )
+        rem_after_lyra = budget - (time.time() - t0)
+        lyra_err = str(lyra_st.get("error") or "")
+        lyra_unreachable = (
+            ("LLMBackendUnreachable" in lyra_err or "ConnectError" in lyra_err or bool(lyra_st.get("timed_out")))
+            and not (lyra_reply or "").strip()
+        )
+        if rem_after_lyra <= 0.5 or (
+            lyra_unreachable and (self.cfg.preset == "pinned" or budget <= 15.0 or rem_after_lyra < 1.5)
+        ):
+            self._emit("fusion_early_abort", stage="lyra_recon", rem_s=round(rem_after_lyra, 2), error=lyra_err[:160])
+            return FusionResult(
+                final_reply=lyra_reply or lyra_err,
+                spec="",
+                ignis_passed=False,
+                rounds=0,
+                tool_calls=total_calls,
+                writes=total_writes,
+                wall_seconds=round(time.time() - t0, 2),
+                events=list(self.events),
+                checkpoint_path=checkpoint_path,
+                escalated_to=escalated_to,
+                escalation_card_id=escalation_card_id,
+                handoff_session_id=handoff_session_id,
+                fairy_decisions=list(self._fairy_decisions),
+                mcts_summary=mcts_summary,
+                gate_results=dict(self._gate_results),
+                cost_usd=round(self._cost_usd, 6),
+                tokens_by_lane=dict(self._tokens_by_lane),
+                artifacts=dict(self._artifacts),
+            )
         mem_notes = "\n".join(str(x).strip() for x in (lyra_st.get("notes") or []) if str(x).strip()).strip()
         _, disk_notes = await target.exec(f"tail -c 4000 {shlex.quote(self.cfg.state_dir)}/NOTES.md 2>/dev/null", timeout=20)
         notes = "\n".join(p for p in ((disk_notes or "").strip(), mem_notes) if p).strip()[:4000]
@@ -3139,7 +4230,8 @@ class FusionCenter:
             "into a concise plain-Markdown numbered checklist (REQ-1, REQ-2, ...). Output ONLY the checklist."
         )
         atlas_user = f"TASK:\n{_short(task, 6000)}{ws_seed}\n\nLYRA NOTES:\n{notes or '(none)'}\n\nLYRA SUMMARY:\n{_short(lyra_reply, 1500)}"
-        atlas_timeout = max(25.0, min(60.0, budget * 0.25))
+        rem_atlas = max(0.5, budget - (time.time() - t0))
+        atlas_timeout = min(60.0, max(min(rem_atlas, 25.0), min(rem_atlas, budget * 0.25)))
         if self.cfg.architect_model:
             try:
                 spec = _strip_tool_markup(await self._invoke_chat(
@@ -3230,18 +4322,41 @@ class FusionCenter:
         active_branch: Optional[Any] = None
         mcts_awm_store: Optional[Any] = None
         if not is_read_only and not is_triage:
-            mcts_hook, active_branch, mcts_awm_store = await self._run_prospect_planner(
-                target,
-                task,
-                spec=spec,
-                notes=notes,
-                repo_profile=repo_profile,
-                remaining_budget_s=max(60.0, budget - (time.time() - t0)),
-            )
+            if (budget - (time.time() - t0)) > 0.5:
+                mcts_hook, active_branch, mcts_awm_store = await self._run_prospect_planner(
+                    target,
+                    task,
+                    spec=spec,
+                    notes=notes,
+                    repo_profile=repo_profile,
+                    remaining_budget_s=max(1.0, budget - (time.time() - t0)),
+                )
 
         try:
             # 3. Demiurge (local-first $0 when local_first_builder=True; Fairy-gated before cloud builder)
             rem = budget - (time.time() - t0)
+            if rem <= 0.5:
+                self._emit("fusion_early_abort", stage="demiurge_builder", rem_s=round(rem, 2))
+                return FusionResult(
+                    final_reply=spec or lyra_reply,
+                    spec=spec,
+                    ignis_passed=False,
+                    rounds=0,
+                    tool_calls=total_calls,
+                    writes=total_writes,
+                    wall_seconds=round(time.time() - t0, 2),
+                    events=list(self.events),
+                    checkpoint_path=checkpoint_path,
+                    escalated_to=escalated_to,
+                    escalation_card_id=escalation_card_id,
+                    handoff_session_id=handoff_session_id,
+                    fairy_decisions=list(self._fairy_decisions),
+                    mcts_summary=mcts_hook.summary() if mcts_hook else mcts_summary,
+                    gate_results=dict(self._gate_results),
+                    cost_usd=round(self._cost_usd, 6),
+                    tokens_by_lane=dict(self._tokens_by_lane),
+                    artifacts=dict(self._artifacts),
+                )
             keep_builder_local = (
                 (not self.cfg.effective_allow_cloud_egress())
                 or (
@@ -3321,9 +4436,9 @@ class FusionCenter:
                 else (min(self.cfg.demiurge_loops, 14) if is_triage else self.cfg.demiurge_loops)
             )
             demi_budget = (
-                max(60.0, min(rem * 0.45, 180.0))
+                min(180.0, max(min(rem, 60.0), rem * 0.45))
                 if is_triage
-                else max(90.0, min(rem * 0.48, 600.0))
+                else min(600.0, max(min(rem, 90.0), rem * 0.48))
             )
             reply, demi_st = await self._invoke_specialist(
                 lane="demiurge_builder",
@@ -3655,15 +4770,7 @@ class FusionCenter:
                             if ignis_passed
                             else format_failing_test_handoff(ignis_st, demi_st, repo_profile, max_chars=4000)
                         )
-                        mcts_out_txt = "\n".join(
-                            p
-                            for p in (
-                                (ignis_reply or "").strip(),
-                                mcts_fail_txt,
-                                (self._last_audit_output or "").strip(),
-                            )
-                            if p
-                        )
+                        mcts_out_txt = "\n".join(p for p in ((ignis_reply or "").strip(), mcts_fail_txt) if p)
                         has_verified_best = mcts_hook.planner.best_checkpoint_node is not None
                         rem_now = budget - (time.time() - t0)
                         will_closer = (not ignis_passed) and rem_now >= 90.0 and not self._is_cost_capped()
@@ -3671,7 +4778,6 @@ class FusionCenter:
                             mcts_outcome = await mcts_hook.record_verification(
                                 active_branch,
                                 output=mcts_out_txt,
-                                exit_code=self._last_audit_rc,
                                 ignis_passed=ignis_passed,
                                 timed_out=bool(ignis_st.get("timed_out")),
                                 writes=int(demi_st.get("writes") or 0),
@@ -3681,7 +4787,6 @@ class FusionCenter:
 
                             sig = parse_verifier_signal(
                                 mcts_out_txt,
-                                exit_code=self._last_audit_rc,
                                 ignis_passed=ignis_passed,
                                 timed_out=bool(ignis_st.get("timed_out")),
                             )
@@ -3836,14 +4941,6 @@ class FusionCenter:
                         self._emit("ignis_verdict", round=r_idx, passed=True, verified_by="closer_audit_rerun")
                         if mcts_hook is not None and active_branch is not None:
                             try:
-                                await mcts_hook.record_verification(
-                                    active_branch,
-                                    output=(self._last_audit_output or "VERDICT: PASS").strip(),
-                                    exit_code=0,
-                                    ignis_passed=True,
-                                    timed_out=False,
-                                    writes=int(closer_st.get("writes") or 0),
-                                )
                                 checkpoint_path, checkpoint_bytes = await mcts_hook.save_branch_checkpoint(
                                     active_branch,
                                     stage=f"closer_verified_round_{r_idx}",
@@ -4060,4 +5157,30 @@ class FusionCenter:
 
 FusionConfig = FusionTeamConfig
 FusionOrchestrator = FusionCenter
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """Console entry point for ``aither-fusion`` -> ``adk fusion ...``."""
+    import sys as _sys
+
+    from adk.cli import main as _cli_main
+
+    args = list(_sys.argv[1:] if argv is None else argv)
+    old_argv = list(_sys.argv)
+    suppress_update_banner = "--json" in args and "ADK_NO_UPDATE_CHECK" not in os.environ
+    try:
+        if suppress_update_banner:
+            os.environ["ADK_NO_UPDATE_CHECK"] = "1"
+        _sys.argv = ["adk", "fusion", *args]
+        rc = _cli_main()
+        return int(rc) if isinstance(rc, int) else 0
+    except SystemExit as exc:
+        code = exc.code
+        if code is None:
+            return 0
+        return int(code) if isinstance(code, int) else 1
+    finally:
+        _sys.argv = old_argv
+        if suppress_update_banner:
+            os.environ.pop("ADK_NO_UPDATE_CHECK", None)
 

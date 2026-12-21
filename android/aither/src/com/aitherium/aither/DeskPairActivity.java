@@ -185,19 +185,14 @@ public class DeskPairActivity extends Activity {
 
     /** Calls POST /link/pair-qr across LAN IPs -> Tailscale -> Cloudflare Tunnel. Returns null on success. */
     private String performQrPair(PhoneLinkProtocol.PairQr qr) {
-        String hello = DeskLinkBridge.signForService(this, qr.deskId);
-        if (hello == null || hello.isEmpty()) {
-            return "Open Aither once so this phone creates its device key, then scan again.";
+        DeskLinkBridge.SignedHello signed = DeskLinkBridge.signWithPubForService(this, qr.deskId, true);
+        if (signed == null || signed.header == null || signed.header.isEmpty()
+                || !PhoneLinkProtocol.validPubHex(signed.pubHex)) {
+            return "Could not initialize local Ed25519 device key — please try scanning again.";
         }
-        String body;
-        try {
-            body = new JSONObject()
-                    .put("code", qr.code)
-                    .put("model", Build.MODEL == null ? "Android" : Build.MODEL)
-                    .toString();
-        } catch (Exception e) {
-            return "json error";
-        }
+        String hello = signed.header;
+        String body = PhoneLinkProtocol.buildPairQrBody(
+                qr.code, Build.MODEL == null ? "Android" : Build.MODEL, signed.pubHex);
 
         String lastErr = "PC unreachable on Wi-Fi, Mesh, or Tunnel";
         for (String host : qr.directHosts()) {

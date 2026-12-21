@@ -53,7 +53,7 @@ async def lifespan(app: FastAPI):
     try:
         from adk.agent_registry import register_local_agent
         register_local_agent(
-            "{{ agent_name }}",
+            {{ agent_name | tojson }},
             settings.port,
             capabilities=["chat", "rag", "document_upload"],
             instance_id=settings.instance_id,

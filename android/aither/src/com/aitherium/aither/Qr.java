@@ -4,9 +4,10 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * A small QR Code encoder (ISO/IEC 18004): byte mode, error correction level M, versions
- * 1-10 (up to 213 bytes, plenty for a sign-in link). Pure Java with no dependencies, so the
- * watch draws the device-link QR without a library and test/DeviceLinkCheck.java encodes on a
- * desktop JVM (dev/tests decode the result with OpenCV to prove it scans).
+ * 1-25 (up to 997 bytes, plenty for both device-link URLs and full sovereign
+ * {@code aither://family-join} invites carrying Ed25519 pubkeys + signed {@code awnboard} tokens).
+ * Pure Java with no dependencies, so the watch draws the device-link QR without a library and
+ * test/DeviceLinkCheck.java + test/FamilyJoinCheck.java encode on a desktop JVM.
  *
  * {@code Qr.encode(text)} returns the module grid, true = dark, without the quiet zone
  * (draw 4 light modules around it).
@@ -14,19 +15,33 @@ import java.nio.charset.StandardCharsets;
 final class Qr {
     private Qr() {}
 
-    // Level M, versions 1..10 (index 0 unused).
-    private static final int[] ECC_PER_BLOCK = {0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26};
-    private static final int[] BLOCKS = {0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5};
+    static final int MAX_VERSION = 25;
+
+    // ISO/IEC 18004 Table 9: Level M, versions 1..25 (index 0 unused).
+    private static final int[] ECC_PER_BLOCK = {
+        0,
+        10, 16, 26, 18, 24, 16, 18, 22, 22, 26,
+        30, 22, 22, 24, 24, 28, 28, 26, 26, 26,
+        26, 28, 28, 28, 28
+    };
+    private static final int[] BLOCKS = {
+        0,
+        1, 1, 1, 2, 2, 4, 4, 4, 5, 5,
+        5, 8, 9, 9, 10, 10, 11, 13, 14, 16,
+        17, 17, 18, 20, 21
+    };
     private static final int FORMAT_M = 0; // level M's two format bits
 
     static boolean[][] encode(String text) {
         byte[] data = text.getBytes(StandardCharsets.UTF_8);
         int ver = 1;
-        for (; ver <= 10; ver++) {
+        for (; ver <= MAX_VERSION; ver++) {
             int lenBits = ver <= 9 ? 8 : 16;
             if (4 + lenBits + data.length * 8 <= dataCodewords(ver) * 8) break;
         }
-        if (ver > 10) throw new IllegalArgumentException("too long for a version-10 QR: " + data.length + " bytes");
+        if (ver > MAX_VERSION) {
+            throw new IllegalArgumentException("too long for a version-" + MAX_VERSION + " QR: " + data.length + " bytes");
+        }
         int cap = dataCodewords(ver);
         Bits bb = new Bits();
         bb.put(0b0100, 4);

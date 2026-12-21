@@ -15,9 +15,7 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
-bs = pytest.importorskip(
-    "adk.harnesses.blog_sync", reason="adk.harnesses.blog_sync is not shipped in standalone awdk"
-)
+from adk.harnesses import blog_sync as bs
 
 NOW = datetime(2026, 12, 6, 2, 45, 0, tzinfo=timezone.utc)
 

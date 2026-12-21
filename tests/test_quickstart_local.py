@@ -118,7 +118,7 @@ class TestPickBackend:
         assert result == "llamacpp"
 
     def test_cuda_small_vram_skips_vllm(self):
-        """CUDA with <16GB VRAM → skips vllm even if Docker available."""
+        """CUDA with <16GB VRAM → skips vllm even if Docker available (picks aithercore for 6-15GB)."""
         accel = MockAccelInfo(kind="cuda", vram_gb=8.0)
         with patch("adk.local_backends.docker_available", return_value=True):
             result = pick_backend(accel, prefer="auto")
@@ -154,7 +154,7 @@ class TestCmdQuickstartLocal:
     """Test the quickstart-local command (with mocks)."""
 
     def test_dry_run_llamacpp(self, capsys, tmp_path):
-        """Test dry-run flow for llamacpp backend does NOT mutate ~/.aither/config.json."""
+        """Test dry-run flow for llamacpp backend."""
         args = _make_args(
             backend="llamacpp",
             dry_run=True,
@@ -181,9 +181,14 @@ class TestCmdQuickstartLocal:
         assert exit_code == 0
         mock_install.assert_called_once()
         mock_save.assert_not_called()
+        out = capsys.readouterr().out
+        assert "[DRY] Would write to ~/.aither/config.json" in out
+        assert "setup_backend: llamacpp" in out
+        assert "inference_url: http://localhost:8200/v1" in out
+        assert "inference_model: Q4_K_M" in out
 
-    def test_non_dry_run_llamacpp_saves_config(self, capsys, tmp_path):
-        """Non-dry-run quickstart-local persists setup_backend and inference_url."""
+    def test_non_dry_run_llamacpp_persists_config(self, tmp_path):
+        """Non-dry-run quickstart-local persists setup_backend, inference_url, inference_model."""
         args = _make_args(
             backend="llamacpp",
             dry_run=False,
@@ -212,7 +217,8 @@ class TestCmdQuickstartLocal:
         mock_save.assert_called_once()
         saved_config = mock_save.call_args[0][0]
         assert saved_config["setup_backend"] == "llamacpp"
-        assert "inference_url" in saved_config
+        assert saved_config["inference_url"] == "http://localhost:8200/v1"
+        assert saved_config["inference_model"] == "Q4_K_M"
 
     def test_backend_auto_detection(self, tmp_path):
         """Test auto backend detection."""

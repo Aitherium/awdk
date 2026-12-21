@@ -14,7 +14,7 @@ def _resolve_version() -> str:
     try:
         return _pkg_version("awdk")
     except PackageNotFoundError:  # running from a source checkout without install
-        __version__ = "4.2.8"  # kept in sync by packaging/sync_versions.py
+        __version__ = "4.2.9"  # kept in sync by packaging/sync_versions.py
         return __version__
 
 
@@ -511,6 +511,17 @@ def __getattr__(name):
     if name in ("has_ellipsis_body", "strategy", "get_strategy_meta"):
         import adk.ellipsis as _e
         return getattr(_e, name)
+    if name in (
+        "CopilotWorkflowSpec",
+        "CopilotWorkflowRuntime",
+        "ResolvedWorkflowRuntime",
+        "WorkflowEntitlementDecision",
+        "WorkflowEntitlementError",
+        "WorkflowNotFoundError",
+        "check_workflow_entitlement",
+    ):
+        import adk.copilot_workflows as _cw
+        return getattr(_cw, name)
     if name in ("OOAgent", "AgenticReturnError"):
         import adk.core.oo as _oo
         return getattr(_oo, name)

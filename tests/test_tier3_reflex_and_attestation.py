@@ -18,7 +18,6 @@ from adk.plutus_future_gate import verify_trade_thesis_futures
 
 
 def _set_isolated_ledger(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    pytest.importorskip("awmodel", reason="awmodel is an optional cognition brick")
     ledger_path = tmp_path / "receipts" / "ledger.jsonl"
     key_path = tmp_path / "receipts" / "signing.key"
     monkeypatch.setenv("AITHER_RECEIPT_LEDGER", str(ledger_path))

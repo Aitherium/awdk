@@ -36,8 +36,11 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
+from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 import httpx
 
@@ -54,6 +57,18 @@ log = logging.getLogger("adk.settings_sync")
 
 _PREFS_PATH = "/api/settings/preferences"
 
+_CREDENTIAL_KEYS = frozenset({
+    "api_key",
+    "apikey",
+    "token",
+    "access_token",
+    "refresh_token",
+    "secret",
+    "password",
+    "bearer",
+    "headers",
+})
+
 
 def _default_portal_url() -> str:
     return (
@@ -61,6 +76,217 @@ def _default_portal_url() -> str:
         or os.environ.get("AITHER_ELYSIUM_URL")
         or "https://api.aitherium.com"
     ).rstrip("/")
+
+
+def resolve_portal_url(identity_url: str = "") -> str:
+    """Resolve the Veil/portal settings hub URL from *identity_url*.
+
+    ``/api/settings/preferences`` lives on Veil (``api.aitherium.com``), NOT
+    ``mcp.aitherium.com`` or ``idp.aitherium.com``. Localhost and custom
+    sovereign URLs are preserved verbatim unless ``AITHER_PORTAL_URL`` or
+    ``AITHER_ELYSIUM_URL`` is explicitly set.
+    """
+    env_portal = (
+        os.environ.get("AITHER_PORTAL_URL")
+        or os.environ.get("AITHER_ELYSIUM_URL")
+        or ""
+    ).strip()
+    if env_portal:
+        return env_portal.rstrip("/")
+    raw = (identity_url or "").strip().rstrip("/")
+    if not raw:
+        return "https://api.aitherium.com"
+    host = (urlparse(raw).hostname or "").lower()
+    if host == "aitherium.com" or host.endswith(".aitherium.com"):
+        return "https://api.aitherium.com"
+    return raw
+
+
+def _tui_config_path() -> Path:
+    """Return ``~/.aither/tui/config.yaml`` (honoring ``AITHER_TUI_HOME`` with legacy env fallback)."""
+    custom = (
+        os.environ.get("AITHER_TUI_HOME")
+        or os.environ.get("HERMES_HOME")
+        or ""
+    ).strip()
+    if custom:
+        return Path(custom).expanduser() / "config.yaml"
+    return Path.home() / ".aither" / "tui" / "config.yaml"
+
+
+def _strip_credential_keys(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            k: _strip_credential_keys(v)
+            for k, v in value.items()
+            if str(k).lower() not in _CREDENTIAL_KEYS
+        }
+    if isinstance(value, list):
+        return [_strip_credential_keys(item) for item in value]
+    return value
+
+
+def _deep_merge_dict(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    out = dict(base)
+    for k, v in incoming.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge_dict(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def _is_loopback_endpoint(url: str) -> bool:
+    host = (urlparse((url or "").strip()).hostname or "").strip("[]").lower()
+    return host in ("127.0.0.1", "localhost", "::1", "localhost.localdomain") or host.endswith(".localhost")
+
+
+def _system_awsh_offline() -> bool:
+    """Return True when active system awsh config layers declare ``offline: true``."""
+    root = Path(os.environ.get("AWNIX_AWSH_ROOT", "") or "/")
+    layers: list[Path] = [root / "usr/lib/awsh/shell.yaml"]
+    drop = root / "usr/lib/awsh/shell.d"
+    try:
+        if drop.is_dir():
+            layers.extend(sorted(p for p in drop.glob("*.yaml") if p.is_file()))
+    except OSError as exc:
+        log.debug("awsh shell.d scan skipped: %s", exc)
+    layers.append(root / "etc/awsh/shell.yaml")
+
+    merged: dict[str, str] = {}
+    line_re = re.compile(r"^(\w+):\s*(.+)$")
+    for path in layers:
+        try:
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for line in re.split(r"\r?\n", text):
+            m = line_re.match(line)
+            if not m:
+                continue
+            merged[m.group(1)] = re.sub(r"^[\"']|[\"']$", "", m.group(2).strip())
+    return (merged.get("offline") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _saved_endpoints_fallback() -> dict[str, Any]:
+    """Read saved gateway/API/MCP endpoints from config.json when caller didn't pass them."""
+    try:
+        saved = load_saved_config()
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(saved, dict):
+        return {}
+    eps: dict[str, Any] = {}
+    for k in ("gateway_api_url", "api_url", "mcp_url", "identity_url"):
+        val = str(saved.get(k) or "").strip()
+        if val:
+            eps[k] = val
+    return eps
+
+
+def seed_tui_config(
+    endpoints: Optional[dict[str, Any]] = None,
+    awsh_prefs: Optional[dict[str, Any]] = None,
+    *,
+    offline: Optional[bool] = None,
+) -> Optional[Path]:
+    """Non-destructively seed/merge ``~/.aither/tui/config.yaml`` (fail-soft).
+
+    Preserves any pre-existing non-empty ``model`` configuration while ensuring
+    ``skills.index_mode: lazy``, ``plugins.aitheros`` (when online), and any
+    sanitized ``preferences.awsh`` keys from portal sync are applied.
+    """
+    if offline is None:
+        offline = _system_awsh_offline()
+    path = _tui_config_path()
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except Exception:  # noqa: BLE001 — fallback minimal writer when PyYAML missing
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                path.write_text("skills:\n  index_mode: lazy\n", encoding="utf-8")
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+            return path
+        except OSError:
+            return None
+
+    try:
+        existing: dict[str, Any] = {}
+        if path.is_file():
+            loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+
+        skills = existing.setdefault("skills", {})
+        if isinstance(skills, dict):
+            skills.setdefault("index_mode", "lazy")
+
+        if not offline:
+            plugins = existing.setdefault("plugins", {})
+            if isinstance(plugins, dict):
+                aitheros = plugins.setdefault("aitheros", {})
+                if isinstance(aitheros, dict):
+                    aitheros.setdefault("enabled", True)
+                    eps = endpoints or {}
+                    raw_gw = str(
+                        eps.get("gateway_api_url") or eps.get("api_url") or ""
+                    ).strip().rstrip("/")
+                    raw_mcp = str(eps.get("mcp_url") or "").strip().rstrip("/")
+                    gw_url = raw_gw or "https://mcp.aitherium.com"
+                    mcp_url = raw_mcp or (f"{raw_gw}/mcp" if raw_gw else "https://mcp.aitherium.com/mcp")
+                    aitheros.setdefault("gateway_url", gw_url)
+                    aitheros.setdefault("mcp_url", mcp_url)
+
+        if isinstance(awsh_prefs, dict) and awsh_prefs:
+            sanitized = _strip_credential_keys(awsh_prefs)
+            if isinstance(sanitized, dict):
+                # Never clobber any pre-existing non-empty model configuration on the box.
+                existing_model = existing.get("model")
+                if (
+                    isinstance(existing_model, dict)
+                    and existing_model
+                    and "model" in sanitized
+                ):
+                    sanitized = {k: v for k, v in sanitized.items() if k != "model"}
+                # Never inject non-loopback cloud endpoints onto offline: true systems.
+                if offline:
+                    if isinstance(sanitized.get("model"), dict):
+                        m_url = str(sanitized["model"].get("base_url") or "")
+                        if m_url and not _is_loopback_endpoint(m_url):
+                            sanitized = {k: v for k, v in sanitized.items() if k != "model"}
+                    if isinstance(sanitized.get("plugins"), dict):
+                        plugins_in = dict(sanitized["plugins"])
+                        aith_in = plugins_in.get("aitheros")
+                        if isinstance(aith_in, dict):
+                            gw = str(aith_in.get("gateway_url") or "")
+                            mc = str(aith_in.get("mcp_url") or "")
+                            if (gw and not _is_loopback_endpoint(gw)) or (mc and not _is_loopback_endpoint(mc)):
+                                plugins_in.pop("aitheros", None)
+                                if plugins_in:
+                                    sanitized = {**sanitized, "plugins": plugins_in}
+                                else:
+                                    sanitized = {k: v for k, v in sanitized.items() if k != "plugins"}
+                existing = _deep_merge_dict(existing, sanitized)
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            yaml.safe_dump(existing, sort_keys=False, default_flow_style=False),
+            encoding="utf-8",
+        )
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        return path
+    except Exception as exc:  # noqa: BLE001 — fail-soft
+        log.debug("seed_tui_config skipped: %s", exc)
+        return None
 
 
 _SYNC_TOKEN_ENVS = ("AITHER_PORTAL_TOKEN", "AITHER_SYNC_TOKEN")
@@ -96,10 +322,12 @@ def build_snapshot() -> dict:
     saved = load_saved_config()
     servers = _load_mcp_servers()
     llm = {}
-    if saved.get("llm_provider"):
-        llm["provider"] = saved["llm_provider"]
-    if saved.get("model"):
-        llm["model"] = saved["model"]
+    provider = saved.get("llm_provider") or saved.get("default_backend")
+    model = saved.get("model") or saved.get("inference_model") or saved.get("default_model")
+    if provider:
+        llm["provider"] = provider
+    if model:
+        llm["model"] = model
     return {
         "llm": llm,
         "packs": list(saved.get("required_packs") or []),
@@ -123,6 +351,8 @@ class SettingsSyncClient:
         *,
         debounce_seconds: Optional[float] = None,
         timeout_seconds: Optional[float] = None,
+        endpoints: Optional[dict[str, Any]] = None,
+        offline: Optional[bool] = None,
     ):
         self.portal_url = (portal_url or _default_portal_url()).rstrip("/")
         self.auth_token = auth_token if auth_token is not None else _resolve_token()
@@ -136,6 +366,8 @@ class SettingsSyncClient:
             if timeout_seconds is not None
             else float(os.environ.get("AITHER_SETTINGS_SYNC_TIMEOUT", "15.0"))
         )
+        self.endpoints = dict(endpoints) if isinstance(endpoints, dict) else None
+        self.offline = offline
         self._last_push = 0.0
 
     @staticmethod
@@ -196,57 +428,91 @@ class SettingsSyncClient:
             log.info("settings pull error (using local cache): %s", exc)
             return {}
 
-    async def pull_and_apply(self, agent: Any = None) -> dict:
-        """Portal source-of-truth pull: apply ``preferences.adk`` over local cache."""
+    async def pull_and_apply(
+        self,
+        agent: Any = None,
+        *,
+        endpoints: Optional[dict[str, Any]] = None,
+        offline: Optional[bool] = None,
+    ) -> dict:
+        """Portal source-of-truth pull: apply ``preferences.adk`` & ``preferences.awsh``."""
         prefs = await self.fetch_profile()
-        adk = prefs.get("adk") if isinstance(prefs, dict) else None
-        if not isinstance(adk, dict):
+        if not isinstance(prefs, dict):
+            return {"applied": False, "reason": "no prefs on profile"}
+        adk = prefs.get("adk")
+        awsh_prefs = prefs.get("awsh")
+        if not isinstance(adk, dict) and not isinstance(awsh_prefs, dict):
             return {"applied": False, "reason": "no adk prefs on profile"}
 
         applied: list[str] = []
 
-        # LLM backend
-        llm = adk.get("llm") or {}
-        provider = (llm.get("provider") or "").strip()
-        model = llm.get("model") or None
-        if provider:
-            save_saved_config({"llm_provider": provider, **({"model": model} if model else {})})
-            if agent is not None:
-                try:
-                    key = _load_provider_keys().get(provider) or None
-                    agent.llm.switch_backend(provider, api_key=key, model=model)
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("apply llm backend '%s' failed: %s", provider, exc)
-            applied.append("llm")
+        if isinstance(adk, dict):
+            # LLM backend
+            llm = adk.get("llm") or {}
+            provider = (llm.get("provider") or "").strip()
+            model = llm.get("model") or None
+            if provider:
+                saved_now = load_saved_config()
+                existing_inf = str(saved_now.get("inference_url") or "").strip()
+                existing_backend = str(saved_now.get("default_backend") or "").strip().lower()
+                keeps_local = bool(
+                    existing_inf
+                    and _is_loopback_endpoint(existing_inf)
+                    and existing_backend not in ("", "auto", "aitherium", "gateway")
+                )
+                patch: dict[str, Any] = {"llm_provider": provider}
+                if not keeps_local:
+                    patch["default_backend"] = provider
+                if model:
+                    patch["model"] = model
+                    if not keeps_local:
+                        patch["inference_model"] = model
+                        patch["default_model"] = model
+                save_saved_config(patch)
+                if agent is not None:
+                    try:
+                        key = _load_provider_keys().get(provider) or None
+                        agent.llm.switch_backend(provider, api_key=key, model=model)
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("apply llm backend '%s' failed: %s", provider, exc)
+                applied.append("llm")
 
-        # Config allowlist (scalar prefs only)
-        cfg = adk.get("config") or {}
-        safe_cfg = {k: v for k, v in cfg.items() if k in _CONFIG_ALLOWLIST}
-        if safe_cfg:
-            save_saved_config(safe_cfg)
-            applied.append("config")
+            # Config allowlist (scalar prefs only)
+            cfg = adk.get("config") or {}
+            safe_cfg = {k: v for k, v in cfg.items() if k in _CONFIG_ALLOWLIST}
+            if safe_cfg:
+                save_saved_config(safe_cfg)
+                applied.append("config")
 
-        # Enabled packs
-        packs = adk.get("packs")
-        if isinstance(packs, list):
-            save_saved_config({"required_packs": packs})
-            applied.append("packs")
-            if agent is not None and hasattr(agent, "_load_discovered_packs"):
-                try:
-                    agent._load_discovered_packs()
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("pack reload on pull failed: %s", exc)
+            # Enabled packs
+            packs = adk.get("packs")
+            if isinstance(packs, list):
+                save_saved_config({"required_packs": packs})
+                applied.append("packs")
+                if agent is not None and hasattr(agent, "_load_discovered_packs"):
+                    try:
+                        agent._load_discovered_packs()
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("pack reload on pull failed: %s", exc)
 
-        # External MCP servers — persist, and register SSRF-safe ones into the
-        # live agent. Servers whose URL resolves to a private/loopback host are
-        # persisted but NOT auto-registered (Athena SSRF guard still applies even
-        # to the user's own profile entries).
-        servers = adk.get("mcp_servers")
-        if isinstance(servers, list) and servers:
-            _save_mcp_servers(servers)
-            applied.append("mcp_servers")
-            if agent is not None:
-                await self._register_mcp_servers(agent, servers)
+            # External MCP servers — persist, and register SSRF-safe ones into the
+            # live agent. Servers whose URL resolves to a private/loopback host are
+            # persisted but NOT auto-registered (Athena SSRF guard still applies even
+            # to the user's own profile entries).
+            servers = adk.get("mcp_servers")
+            if isinstance(servers, list) and servers:
+                _save_mcp_servers(servers)
+                applied.append("mcp_servers")
+                if agent is not None:
+                    await self._register_mcp_servers(agent, servers)
+
+        if isinstance(awsh_prefs, dict) and awsh_prefs:
+            eff_endpoints = endpoints if endpoints is not None else self.endpoints
+            if eff_endpoints is None:
+                eff_endpoints = _saved_endpoints_fallback() or None
+            eff_offline = offline if offline is not None else self.offline
+            if seed_tui_config(eff_endpoints, awsh_prefs=awsh_prefs, offline=eff_offline) is not None:
+                applied.append("awsh")
 
         return {"applied": bool(applied), "sections": applied}
 

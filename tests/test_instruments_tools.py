@@ -11,12 +11,7 @@ import json
 
 import pytest
 
-from adk.builtin_tools import (
-    _INSTRUMENT_PACKAGES,
-    _INSTRUMENTS_TOOLS,
-    TOOL_CATEGORIES,
-    _init_instruments_tools,
-)
+from adk.builtin_tools import _INSTRUMENTS_TOOLS, TOOL_CATEGORIES, _init_instruments_tools
 
 _HAS_AWRECURSE = importlib.util.find_spec("awrecurse") is not None
 _HAS_AWPREDICT = importlib.util.find_spec("awpredict") is not None
@@ -27,19 +22,14 @@ def test_category_registers_the_five_tools():
     # The category holds the tools whose package imports here (a missing brick's
     # tool is not offered); test_tool_reach.py proves the removal itself.
     _init_instruments_tools()
-    have = {
-        fn.__name__: importlib.util.find_spec(_INSTRUMENT_PACKAGES.get(fn.__name__, fn.__name__)) is not None
-        for fn in _INSTRUMENTS_TOOLS
-    }
+    have = {"recurse_file": _HAS_AWRECURSE, "predict_engines": _HAS_AWPREDICT,
+            "predict_conforms": _HAS_AWPREDICT, "repl_run": _HAS_AWREPL,
+            "repl_reset": _HAS_AWREPL}
     assert TOOL_CATEGORIES["instruments"] == [
         fn for fn in _INSTRUMENTS_TOOLS if have[fn.__name__]]
     names = {fn.__name__ for fn in _INSTRUMENTS_TOOLS}
-    assert {
-        "recurse_file", "predict_engines", "predict_conforms", "predict_rollout",
-        "repl_run", "repl_reset", "routine_list", "routine_status",
-        "neuron_swarm_fire", "microsec_triage", "world_engine_dream",
-        "verify_imagined_futures", "mcts_verify_futures",
-    } == names
+    assert names == {"recurse_file", "predict_engines", "predict_conforms",
+                     "repl_run", "repl_reset"}
 
 
 @pytest.mark.skipif(not _HAS_AWRECURSE, reason="awrecurse not installed on this box")

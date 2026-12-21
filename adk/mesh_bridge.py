@@ -197,6 +197,7 @@ def _render_systemd_unit(python_exe: str, site_dir: str) -> str:
         "[Service]\n"
         "Type=simple\n"
         f"EnvironmentFile={ENV_MARKER_PATH}\n"
+        "Environment=PYTHONDONTWRITEBYTECODE=1\n"
         f"Environment=PYTHONPATH={site_dir}\n"
         f"ExecStart={python_exe} -m adk.mesh_bridge --target headscale --listen 127.0.0.1:443\n"
         "Restart=always\n"

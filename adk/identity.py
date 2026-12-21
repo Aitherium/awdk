@@ -18,7 +18,32 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import yaml
+
+def _yaml_safe_load(stream: Any) -> Any:
+    try:
+        import yaml  # type: ignore[import-untyped]
+
+        return yaml.safe_load(stream)
+    except ImportError:
+        from ruamel.yaml import YAML
+
+        return YAML(typ="safe").load(stream)
+
+
+def _yaml_safe_dump(data: Any) -> str:
+    try:
+        import yaml  # type: ignore[import-untyped]
+
+        return yaml.dump(data, default_flow_style=False)
+    except ImportError:
+        import io
+        from ruamel.yaml import YAML
+
+        dumper = YAML(typ="safe")
+        dumper.default_flow_style = False
+        buf = io.StringIO()
+        dumper.dump(data, buf)
+        return buf.getvalue()
 
 __all__ = [
     "Identity",
@@ -193,7 +218,7 @@ class Identity:
             if sm.timeout_seconds != 60.0:
                 entry["timeout_seconds"] = sm.timeout_seconds
             manifests.append(entry)
-        return yaml.dump({"skills": manifests}, default_flow_style=False)
+        return _yaml_safe_dump({"skills": manifests})
 
 
 def load_soul_md(path: Path) -> dict:
@@ -363,7 +388,7 @@ def _parse_identity(path: Path) -> Identity:
       - version: identity schema version
     """
     with open(path) as f:
-        data = yaml.safe_load(f) or {}
+        data = _yaml_safe_load(f) or {}
 
     spirit = data.get("spirit_snapshot", {})
     will = data.get("will_config", {})

@@ -36,42 +36,6 @@ final class Config {
     }
     /** The signed-in account is the platform owner (Session.owner): owner-only Home apps. */
     boolean platformOwner() { return p.getBoolean("platform_owner", false); }
-    /** Owner's synced license tier ("community" | "starter" | "builder" | "professional" | "enterprise" | "sovereign" | "internal"). */
-    String licenseTier() { return p.getString("license_tier", "community"); }
-    /** Owner's synced pack SKUs (comma-separated). */
-    java.util.List<String> licensePacks() { return OsEvolution.splitPacks(p.getString("license_packs", "")); }
-    /** Explicit OS stages carried by the signed license envelope, if any. */
-    java.util.List<String> licenseStages() { return OsEvolution.splitPacks(p.getString("license_os_stages", "")); }
-    String licenseDefaultStage() { return p.getString("license_default_stage", ""); }
-
-    /** Resolved fail-closed OS evolution profile matching whatever license the owner holds. */
-    OsEvolution.Profile licenseProfile() {
-        return OsEvolution.fromTierAndPacks(
-                licenseTier(), licensePacks(), licenseStages(), licenseDefaultStage(), platformOwner());
-    }
-
-    void saveLicenseProfile(OsEvolution.Profile prof) {
-        if (prof == null) return;
-        p.edit()
-                .putString("license_tier", prof.tier)
-                .putString("license_packs", OsEvolution.joinPacks(prof.packs))
-                .putString("license_os_stages", OsEvolution.joinPacks(prof.allowedStages))
-                .putString("license_default_stage", prof.defaultStage)
-                .putBoolean("platform_owner", prof.platformOwner || platformOwner())
-                .apply();
-    }
-
-    /** Active OS evolution stage ("hearth" | "aitheros" | "uprizeos"), clamped to owner's license. */
-    String osStage() {
-        OsEvolution.Profile prof = licenseProfile();
-        return OsEvolution.resolveStage(p.getString("os_stage", prof.defaultStage), prof);
-    }
-
-    void setOsStage(String stage) {
-        OsEvolution.Profile prof = licenseProfile();
-        String resolved = OsEvolution.resolveStage(stage, prof);
-        p.edit().putString("os_stage", resolved).apply();
-    }
     /**
      * Answer the household's Family AI Pool with this phone's model. The household's own
      * flag (compute_share on this device's row) is the switch: the owner or a guardian sets it
@@ -189,13 +153,65 @@ final class Config {
     /** Has this app asked Android to stop battery-optimizing it (once, for a household phone)? */
     boolean batteryAsked() { return p.getBoolean("battery_asked", false); }
 
-    /** May this phone run the local model? Never a child's; and only once the workspace
-     *  has vouched for it: the registry says owner, or member (an adult the owner invited
-     *  into the household, on a device they enrolled themselves), or the owner paired it. */
+    // ---- zero-account local sovereign family mesh (aither://family-join)
+    String sovereignMeshUrl() { return p.getString("sovereign_mesh_url", ""); }
+    String sovereignMeshId() { return p.getString("sovereign_mesh_id", ""); }
+    String sovereignMeshPub() { return p.getString("sovereign_mesh_pub", ""); }
+    String sovereignDeviceToken() { return p.getString("sovereign_device_token", ""); }
+    String sovereignRole() { return p.getString("sovereign_role", ""); }
+    String sovereignDeviceId() { return p.getString("sovereign_device_id", ""); }
+    /** True when this phone joined a local sovereign household (zero cloud account required). */
+    boolean sovereignJoined() {
+        return !sovereignMeshUrl().isEmpty()
+                && !sovereignDeviceToken().isEmpty()
+                && FamilyJoin.isSovereignLocalDoH(sovereignMeshUrl());
+    }
+    /** Optional user-selected local model id (empty = RAM-aware ModelCatalog.recommendedForRamMb). */
+    String localModelId() { return p.getString("local_model_id", ""); }
+
+    /** Persist a completed zero-account sovereign family join admission. */
+    void saveSovereignJoin(String meshUrl, String meshId, String meshPub, String role,
+                           String deviceToken, String deviceId, String shieldMode) {
+        String normUrl = FamilyJoin.normalizeLocalUrl(meshUrl);
+        if (normUrl.isEmpty() || deviceToken == null || deviceToken.isEmpty()) return;
+        boolean child = "child".equalsIgnoreCase(role);
+        String kind = FamilyJoin.profileKindForRole(role);
+        String devJson;
+        try {
+            devJson = new JSONObject()
+                    .put("token", deviceToken)
+                    .put("device_id", deviceId == null ? "" : deviceId)
+                    .put("mesh_id", meshId == null ? "" : meshId)
+                    .put("mesh_url", normUrl)
+                    .put("sovereign", true)
+                    .toString();
+        } catch (JSONException e) {
+            devJson = "";
+        }
+        SharedPreferences.Editor ed = p.edit()
+                .putString("sovereign_mesh_url", normUrl)
+                .putString("sovereign_mesh_id", meshId == null ? "" : meshId)
+                .putString("sovereign_mesh_pub", meshPub == null ? "" : meshPub)
+                .putString("sovereign_role", child ? "child" : "adult")
+                .putString("sovereign_device_token", deviceToken)
+                .putString("sovereign_device_id", deviceId == null ? "" : deviceId)
+                .putString("profile_kind", kind);
+        if (!devJson.isEmpty()) ed.putString("family_device", devJson);
+        if (child) ed.putBoolean("child_device", true);
+        if (shieldMode != null && !shieldMode.isEmpty()) {
+            ed.putString("shield_mode", shieldMode);
+        } else if (child && "off".equals(shieldMode())) {
+            ed.putString("shield_mode", "filtered");
+        }
+        ed.apply();
+    }
+
+    /** May this phone run the local model? Never a child's; allowed once vouched for by the
+     *  cloud household registry, a paired relay, or a zero-account local sovereign household. */
     String localAiBlocked() {
         String kind = profileKind();
         if ("child".equals(kind)) return "not on a child's phone";
-        if ("owner".equals(kind) || "member".equals(kind) || paired()) return "";
+        if ("owner".equals(kind) || "member".equals(kind) || paired() || sovereignJoined()) return "";
         return "connect this phone to your workspace first";
     }
 

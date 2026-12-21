@@ -123,7 +123,7 @@ final class FamilyApps {
         AppSpec spec = spec(appKey);
         if (spec != null) out.packageName = spec.packageName;
         boolean releaseSigned = Updater.RELEASE_CERT.equals(new Updater(ctx).ownCert());
-        String block = policyBlock(appKey, Flavor.STORE, new Config(ctx).childDevice(), releaseSigned);
+        String block = policyBlock(appKey, !Flavor.allowsSelfUpdate(), new Config(ctx).childDevice(), releaseSigned);
         if (!block.isEmpty()) {
             out.state = block;
             return out;

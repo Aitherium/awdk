@@ -7,12 +7,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.testclient import TestClient
 
-import pytest
-
-eo = pytest.importorskip(
-    "adk.harnesses.editorial_ops",
-    reason="adk.harnesses.editorial_ops is not shipped in standalone awdk",
-)
+from adk.harnesses import editorial_ops as eo
 
 
 def _make_app(tmp_path: Path, *, publish_fn=None, blog_dir: Path | None = None):

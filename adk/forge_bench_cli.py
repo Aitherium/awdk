@@ -8,6 +8,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -20,8 +21,177 @@ def _default_genesis_url() -> str:
     ).rstrip("/")
 
 
-def _auth_headers(token: Optional[str] = None) -> Dict[str, str]:
-    tok = (token or os.environ.get("AITHER_TOKEN") or os.environ.get("AITHER_API_KEY") or "").strip()
+def _parse_iso_dt(value: Any) -> Optional[datetime]:
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(float(value), tz=timezone.utc)
+    raw = str(value).strip()
+    if not raw:
+        return None
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
+def _is_profile_expired(prof: Dict[str, Any]) -> bool:
+    dt = _parse_iso_dt(prof.get("expires_at"))
+    if dt is None:
+        return False
+    return dt <= datetime.now(timezone.utc)
+
+
+def _extract_profile_token(prof: Dict[str, Any]) -> str:
+    if not isinstance(prof, dict):
+        return ""
+    kind = str(prof.get("kind") or "").strip().lower()
+    ttype = str(prof.get("token_type") or "").strip().lower()
+    if kind == "local" or ttype == "local":
+        return ""
+    tok = str(prof.get("access_token") or prof.get("token") or "").strip()
+    if not tok or tok == "aither_root_local" or tok.startswith("aither_root_local"):
+        return ""
+    if _is_profile_expired(prof):
+        return ""
+    return tok
+
+
+def _match_tenant_helpers():
+    try:
+        from adk.credentials import profile_matches_tenant, profile_tenant
+
+        return profile_matches_tenant, profile_tenant
+    except ImportError:
+        def _pt(p: Dict[str, Any]):
+            user = p.get("user") if isinstance(p.get("user"), dict) else {}
+            return (
+                str(p.get("tenant_id") or user.get("tenant_id") or "").strip(),
+                str(p.get("tenant_slug") or user.get("tenant_slug") or "").strip(),
+            )
+
+        def _pm(p: Dict[str, Any], exp: str) -> bool:
+            want = str(exp or "").strip().lower()
+            if not want:
+                return True
+            tid, slug = _pt(p)
+            cands = {c.lower() for c in (tid, slug) if c}
+            if not cands:
+                return False
+            return (
+                want in cands
+                or f"tnt_{want}" in cands
+                or (want.startswith("tnt_") and want[4:] in cands)
+            )
+
+        return _pm, _pt
+
+
+def resolve_genesis_token(
+    token: Optional[str] = None,
+    *,
+    tenant: str = "",
+    aither_dir: Optional[Path] = None,
+) -> str:
+    """Resolve Genesis bearer token: explicit -> AITHER_TOKEN -> AITHER_API_KEY -> auth.json."""
+    explicit = (token or "").strip()
+    if explicit:
+        return explicit
+
+    env_tok = (os.environ.get("AITHER_TOKEN") or "").strip()
+    if env_tok:
+        return env_tok
+
+    env_key = (os.environ.get("AITHER_API_KEY") or "").strip()
+    if env_key:
+        return env_key
+
+    aroot = Path(aither_dir).expanduser() if aither_dir is not None else (Path.home() / ".aither")
+    auth_path = aroot / "auth.json"
+    if not auth_path.is_file():
+        return ""
+    try:
+        data = json.loads(auth_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+
+    want_tenant = (tenant or "").strip()
+    profile_matches_tenant, profile_tenant = _match_tenant_helpers()
+
+    profiles = data.get("profiles")
+    if isinstance(profiles, dict):
+        active_name = str(data.get("active_profile") or "").strip()
+        active_prof = profiles.get(active_name) if active_name else None
+
+        if want_tenant:
+            if (
+                active_name
+                and active_name != "local"
+                and isinstance(active_prof, dict)
+                and profile_matches_tenant(active_prof, want_tenant)
+            ):
+                tok = _extract_profile_token(active_prof)
+                if tok:
+                    return tok
+
+            candidates = []
+            for pname, prof in profiles.items():
+                if pname == "local" or not isinstance(prof, dict):
+                    continue
+                if profile_matches_tenant(prof, want_tenant):
+                    tok = _extract_profile_token(prof)
+                    if tok:
+                        candidates.append((str(prof.get("issued_at") or ""), tok))
+            if candidates:
+                candidates.sort(key=lambda item: item[0], reverse=True)
+                return candidates[0][1]
+
+            # Fail closed if active_profile explicitly carries another tenant;
+            # only allow an un-tenanted legacy non-local active profile.
+            if active_name and active_name != "local" and isinstance(active_prof, dict):
+                tid, slug = profile_tenant(active_prof)
+                if not tid and not slug:
+                    return _extract_profile_token(active_prof)
+            return ""
+
+        if active_name and active_name != "local" and isinstance(active_prof, dict):
+            tok = _extract_profile_token(active_prof)
+            if tok:
+                return tok
+
+        valid_tokens = []
+        for pname, prof in profiles.items():
+            if pname == "local" or not isinstance(prof, dict):
+                continue
+            tok = _extract_profile_token(prof)
+            if tok:
+                valid_tokens.append(tok)
+        if len(valid_tokens) == 1:
+            return valid_tokens[0]
+        return ""
+
+    # Flat legacy auth.json dict
+    if want_tenant:
+        tid, slug = profile_tenant(data)
+        if (tid or slug) and not profile_matches_tenant(data, want_tenant):
+            return ""
+    return _extract_profile_token(data)
+
+
+def _auth_headers(
+    token: Optional[str] = None,
+    *,
+    tenant: str = "",
+    aither_dir: Optional[Path] = None,
+) -> Dict[str, str]:
+    tok = resolve_genesis_token(token, tenant=tenant, aither_dir=aither_dir)
     headers = {"Accept": "application/json"}
     if tok:
         headers["Authorization"] = f"Bearer {tok}"

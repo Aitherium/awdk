@@ -32,24 +32,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 TOOL_REL = Path("AitherOS") / "dev" / "tools" / "awmodels.py"
 POSTURE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-SKIP_HOSTS = frozenset({"rtx5090", "spark", "awnix0", "optiplex"})
-#: Canonical hardware-adaptive postures supported by standalone `awzeal-model-posture` (awnix).
-AWZEAL_MODEL_POSTURES: tuple[str, ...] = (
-    "auto",
-    "aithercore-3b",
-    "aithercore-3b-mixed",
-    "skydive-4b-omni",
-    "aithercore-8b",
-    "aithercore-14b-molora",
-    "zeal-35b-128e-omni",
-    "awzeal-35b-5070",
-    "zeal-35b-engineer",
-    "aitherapex-552b",
-    "media-orchestrator-4b",
-    "full-27b",
-    "unified-192g-app",
-    "mesh-only",
-)
+SKIP_HOSTS = frozenset({"rtx5090", "spark"})
 STATUS_TIMEOUT_S = 60.0
 PLAN_TIMEOUT_S = 60.0
 MIN_DEADLINE_S = 30.0
@@ -119,41 +102,6 @@ def build_status_argv(tool: Path, skip: Sequence[str] = (),
     argv = [python or sys.executable, str(tool), "status", "--json"]
     for host in validate_skip(skip):
         argv += ["--skip", host]
-    return argv
-
-
-def find_awzeal_posture_tool() -> Optional[Path]:
-    """Locate standalone ``awzeal-model-posture`` on awnix/Linux hosts (no monorepo needed)."""
-    import shutil
-
-    for cand in (
-        os.environ.get("AWZEAL_MODEL_POSTURE_BIN", "").strip(),
-        str(Path.home() / ".local" / "bin" / "awzeal-model-posture"),
-        shutil.which("awzeal-model-posture") or "",
-    ):
-        if cand:
-            p = Path(cand).expanduser()
-            if p.is_file() and os.access(p, os.X_OK):
-                return p
-    return None
-
-
-def build_awzeal_status_argv(tool: Path) -> List[str]:
-    return [str(tool), "auto", "--json"]
-
-
-def build_awzeal_use_argv(posture: str, tool: Path, *, dry_run: bool = False) -> List[str]:
-    name = validate_posture_name(posture)
-    if name not in AWZEAL_MODEL_POSTURES:
-        raise ValueError(
-            f"unknown posture {posture!r}; expected one of: {', '.join(AWZEAL_MODEL_POSTURES)}"
-        )
-    if name == "auto":
-        argv = [str(tool), "auto", "--apply", "--json"]
-    else:
-        argv = [str(tool), "set", name]
-    if dry_run:
-        argv.append("--dry-run")
     return argv
 
 
@@ -227,11 +175,7 @@ def find_tool() -> Optional[Path]:
 
 
 def _run_cli(argv: List[str], tool: Path, timeout: float,
-             popen: Any = subprocess.Popen,
-             cwd: Optional[Path] = None) -> tuple[int, str, str]:
-    run_cwd = cwd if cwd is not None else (
-        tool.parents[3] if len(tool.parents) > 3 else tool.parent
-    )
+             popen: Any = subprocess.Popen) -> tuple[int, str, str]:
     proc = popen(
         argv,
         stdout=subprocess.PIPE,
@@ -239,7 +183,7 @@ def _run_cli(argv: List[str], tool: Path, timeout: float,
         text=True,
         encoding="utf-8",
         errors="replace",
-        cwd=str(run_cwd),
+        cwd=str(tool.parents[3]),
         creationflags=_NOWIN,
     )
     try:
@@ -248,43 +192,22 @@ def _run_cli(argv: List[str], tool: Path, timeout: float,
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.communicate()
-        return 124, "", f"{tool.name} timed out after {timeout:.0f}s"
+        return 124, "", f"awmodels.py timed out after {timeout:.0f}s"
 
 
 def _missing_tool_error() -> str:
     return (
-        f"no AitherOS checkout with {TOOL_REL.as_posix()} and no standalone "
-        "awzeal-model-posture binary on this host (set AITHEROS_ROOT or "
-        "AWZEAL_MODEL_POSTURE_BIN)"
+        f"no AitherOS checkout with {TOOL_REL.as_posix()} on this host "
+        "(set AITHEROS_ROOT)"
     )
 
 
 def run_status(skip: Sequence[str] = (), tool: Optional[Path] = None,
                popen: Any = subprocess.Popen) -> Dict[str, Any]:
-    """Run ``awmodels.py status --json`` (or standalone ``awzeal-model-posture auto --json``)."""
+    """Run ``awmodels.py status --json`` on the host."""
     argv_tool = tool or find_tool()
     if argv_tool is None:
-        awzeal_tool = find_awzeal_posture_tool()
-        if awzeal_tool is None:
-            return {"ok": False, "rc": 2, "status": None, "error": _missing_tool_error()}
-        argv = build_awzeal_status_argv(awzeal_tool)
-        rc, stdout, stderr = _run_cli(
-            argv, awzeal_tool, STATUS_TIMEOUT_S, popen=popen, cwd=awzeal_tool.parent
-        )
-        doc = _parse_json(stdout)
-        if doc is None:
-            return {
-                "ok": False,
-                "rc": rc,
-                "backend": "awzeal-model-posture",
-                "status": None,
-                "error": (stderr or "").strip()[-400:]
-                or "awzeal-model-posture auto --json printed no JSON",
-            }
-        status_doc = dict(doc)
-        status_doc.setdefault("active", status_doc.get("current") or status_doc.get("posture") or "unconfigured")
-        status_doc.setdefault("available_postures", list(AWZEAL_MODEL_POSTURES))
-        return {"ok": True, "rc": rc, "backend": "awzeal-model-posture", "status": status_doc}
+        return {"ok": False, "rc": 2, "status": None, "error": _missing_tool_error()}
     argv_tool = Path(argv_tool)
     argv = build_status_argv(argv_tool, skip=skip)
     rc, stdout, stderr = _run_cli(argv, argv_tool, STATUS_TIMEOUT_S, popen=popen)
@@ -297,60 +220,10 @@ def run_status(skip: Sequence[str] = (), tool: Optional[Path] = None,
 
 def run_plan(posture: str, offline: bool = False, tool: Optional[Path] = None,
              popen: Any = subprocess.Popen) -> Dict[str, Any]:
-    """Run ``awmodels.py plan <posture> --json`` (or standalone ``awzeal-model-posture`` plan)."""
+    """Run ``awmodels.py plan <posture> --json`` on the host."""
     argv_tool = tool or find_tool()
     if argv_tool is None:
-        awzeal_tool = find_awzeal_posture_tool()
-        if awzeal_tool is None:
-            return {"ok": False, "rc": 2, "plan": None, "error": _missing_tool_error()}
-        name = validate_posture_name(posture)
-        if name not in AWZEAL_MODEL_POSTURES:
-            return {
-                "ok": False,
-                "rc": 2,
-                "backend": "awzeal-model-posture",
-                "plan": None,
-                "error": (
-                    f"unknown posture '{name}' "
-                    f"(expected: {', '.join(AWZEAL_MODEL_POSTURES)})"
-                ),
-            }
-        argv = build_awzeal_status_argv(awzeal_tool)
-        rc, stdout, stderr = _run_cli(
-            argv, awzeal_tool, PLAN_TIMEOUT_S, popen=popen, cwd=awzeal_tool.parent
-        )
-        doc = _parse_json(stdout)
-        if doc is None:
-            return {
-                "ok": False,
-                "rc": rc,
-                "backend": "awzeal-model-posture",
-                "plan": None,
-                "error": (stderr or "").strip()[-400:]
-                or "awzeal-model-posture auto --json printed no JSON",
-            }
-        target_posture = str(doc.get("recommended") or name) if name == "auto" else name
-        plan_doc: Dict[str, Any] = {
-            "posture": target_posture,
-            "requested": name,
-            "recommended": doc.get("recommended"),
-            "current": doc.get("current"),
-            "reason": doc.get("reason"),
-            "hardware": doc.get("hardware"),
-            "fit": {"ok": True},
-            "available_postures": list(AWZEAL_MODEL_POSTURES),
-            "steps": [
-                {
-                    "id": "awzeal-model-posture",
-                    "command": (
-                        "awzeal-model-posture auto --apply"
-                        if name == "auto"
-                        else f"awzeal-model-posture set {name}"
-                    ),
-                }
-            ],
-        }
-        return {"ok": True, "rc": rc, "backend": "awzeal-model-posture", "plan": plan_doc}
+        return {"ok": False, "rc": 2, "plan": None, "error": _missing_tool_error()}
     argv_tool = Path(argv_tool)
     argv = build_plan_argv(posture, argv_tool, offline=offline)
     rc, stdout, stderr = _run_cli(argv, argv_tool, PLAN_TIMEOUT_S, popen=popen)
@@ -371,92 +244,20 @@ def run_use(
     tool: Optional[Path] = None,
     popen: Any = subprocess.Popen,
 ) -> Dict[str, Any]:
-    """Run ``awmodels.py use <posture> [--yes] --json`` (or standalone ``awzeal-model-posture``)."""
+    """Run ``awmodels.py use <posture> [--yes] --json`` on the host."""
     argv_tool = tool or find_tool()
     if argv_tool is None:
-        awzeal_tool = find_awzeal_posture_tool()
-        if awzeal_tool is None:
-            return {
-                "ok": False,
-                "rc": 2,
-                "posture": posture,
-                "dry_run": dry_run,
-                "applied": False,
-                "busy": False,
-                "steps": [],
-                "log": [],
-                "error": _missing_tool_error(),
-            }
-        name = validate_posture_name(posture)
-        if name not in AWZEAL_MODEL_POSTURES:
-            return {
-                "ok": False,
-                "rc": 2,
-                "backend": "awzeal-model-posture",
-                "posture": name,
-                "dry_run": dry_run,
-                "applied": False,
-                "busy": False,
-                "steps": [],
-                "log": [],
-                "error": (
-                    f"unknown posture '{name}' "
-                    f"(expected: {', '.join(AWZEAL_MODEL_POSTURES)})"
-                ),
-            }
-        valid_deadline = validate_deadline(deadline_s)
-        argv = build_awzeal_use_argv(name, awzeal_tool, dry_run=dry_run)
-        timeout = PLAN_TIMEOUT_S if dry_run else (valid_deadline + 60.0)
-        rc, stdout, stderr = _run_cli(
-            argv, awzeal_tool, timeout, popen=popen, cwd=awzeal_tool.parent
-        )
-        doc = _parse_json(stdout) if name == "auto" else None
-        log_lines = [ln.strip() for ln in (stdout + "\n" + stderr).splitlines() if ln.strip()]
-        if doc is not None:
-            resolved = str(doc.get("recommended") or name)
-            applied = bool(doc.get("applied", rc == 0 and not dry_run))
-            out_auto: Dict[str, Any] = {
-                "ok": rc == 0,
-                "rc": rc,
-                "backend": "awzeal-model-posture",
-                "posture": resolved,
-                "dry_run": bool(doc.get("dry_run", dry_run)),
-                "applied": applied,
-                "busy": rc == BUSY_RC,
-                "steps": [{"id": "awzeal-model-posture", "ok": rc == 0, "detail": doc.get("reason") or resolved}],
-                "log": [str(doc.get("apply_output") or "")] if doc.get("apply_output") else log_lines,
-                "active": resolved if applied else doc.get("current"),
-            }
-            if rc != 0:
-                out_auto["error"] = (stderr or str(doc.get("apply_output") or "")).strip()[-400:] or (
-                    f"awzeal-model-posture exited {rc}"
-                )
-            return out_auto
-        applied = rc == 0 and not dry_run
-        out_set: Dict[str, Any] = {
-            "ok": rc == 0,
-            "rc": rc,
-            "backend": "awzeal-model-posture",
-            "posture": name,
+        return {
+            "ok": False,
+            "rc": 2,
+            "posture": posture,
             "dry_run": dry_run,
-            "applied": applied,
-            "busy": rc == BUSY_RC,
-            "steps": [
-                {
-                    "id": "awzeal-model-posture",
-                    "ok": rc == 0,
-                    "detail": (log_lines[-1] if log_lines else f"set {name}"),
-                }
-            ],
-            "log": log_lines,
+            "applied": False,
+            "busy": False,
+            "steps": [],
+            "log": [],
+            "error": _missing_tool_error(),
         }
-        if applied:
-            out_set["active"] = name
-        if rc != 0:
-            out_set["error"] = (stderr or stdout or "").strip()[-400:] or (
-                f"awzeal-model-posture exited {rc}"
-            )
-        return out_set
     argv_tool = Path(argv_tool)
     valid_deadline = validate_deadline(deadline_s)
     argv = build_use_argv(

@@ -83,6 +83,34 @@ public final class PhoneLinkProtocolCheck {
         eq("map x", pt[0], 1080f);
         eq("map y", pt[1], 2340f);
 
+        // 7. Zero-account /link/pair-qr JSON body includes 64-hex Ed25519 pub key
+        String pub = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        eq("valid pub hex", PhoneLinkProtocol.validPubHex(pub.toUpperCase()), true);
+        eq("invalid pub hex", PhoneLinkProtocol.validPubHex("short"), false);
+        String pairBody = PhoneLinkProtocol.buildPairQrBody("abcdef0123456789", "Pixel 10", pub.toUpperCase());
+        eq("pair body code", pairBody.contains("\"code\":\"abcdef0123456789\""), true);
+        eq("pair body model", pairBody.contains("\"model\":\"Pixel 10\""), true);
+        eq("pair body pub lower", pairBody.contains("\"pub\":\"" + pub + "\""), true);
+
+        // 8. Virtual Phone Twin App Drawer apps.sync formatting, sorting, dedupe, and byte cap
+        eq("valid pkg", PhoneLinkProtocol.validPackageName("com.example.chat"), true);
+        eq("invalid pkg slash", PhoneLinkProtocol.validPackageName("../evil"), false);
+        eq("cat game", PhoneLinkProtocol.appCategoryName(0), "game");
+        eq("cat social", PhoneLinkProtocol.appCategoryName(4), "social");
+        eq("cat productivity", PhoneLinkProtocol.appCategoryName(7), "productivity");
+        eq("cat default", PhoneLinkProtocol.appCategoryName(-1), "other");
+        String sync = PhoneLinkProtocol.buildAppsSyncJson(Arrays.asList(
+                new PhoneLinkProtocol.AppEntry("org.zeta.app", "Zeta", "social", "AAAA"),
+                new PhoneLinkProtocol.AppEntry("com.alpha.app", "Alpha", "productivity", "BBBB"),
+                new PhoneLinkProtocol.AppEntry("com.alpha.app", "Alpha Dup", "other", "CCCC"),
+                new PhoneLinkProtocol.AppEntry("bad pkg!", "Bad", "other", "")
+        ), 120, PhoneLinkProtocol.MAX_SYNC_FRAME_BYTES);
+        eq("apps.sync kind", sync.startsWith("{\"kind\":\"apps.sync\",\"apps\":["), true);
+        eq("apps.sync sorted alpha first", sync.indexOf("com.alpha.app") < sync.indexOf("org.zeta.app"), true);
+        eq("apps.sync deduped", sync.contains("Alpha Dup"), false);
+        eq("apps.sync filtered invalid pkg", sync.contains("bad pkg"), false);
+        eq("apps.sync under 1MiB", sync.getBytes(StandardCharsets.UTF_8).length < (1024 * 1024), true);
+
         if (fails > 0) {
             System.out.println(fails + " FAILED");
             System.exit(1);

@@ -281,17 +281,30 @@ def fake_catalogue(tmp_path, monkeypatch, cat):
     return cat
 
 
-def test_list_shows_every_model_including_refused(fake_catalogue, capsys):
+def test_list_hides_refused_by_default_and_all_shows_every_model(fake_catalogue, capsys):
     assert models_cli.main(["list", "--budget-mb", "4096"]) == 0
     out = capsys.readouterr().out
+    assert "[REFUSED]" not in out
+    assert "small" in out and "big" in out and "embed" in out
+    assert "mid" not in out and "huge" not in out
+    assert out.count("[ok]") == 3
+
+    assert models_cli.main(["list", "--all", "--budget-mb", "4096"]) == 0
+    out_all = capsys.readouterr().out
     for mid in fake_catalogue["models"]:
-        assert mid in out
-    assert out.count("[REFUSED]") == 2 and out.count("[ok]") == 3
-    assert "no licence record for 'mid'" in out
+        assert mid in out_all
+    assert out_all.count("[REFUSED]") == 2 and out_all.count("[ok]") == 3
+    assert "no licence record for 'mid'" in out_all
 
 
 def test_list_json_reports_fit_and_gate(fake_catalogue, capsys):
     assert models_cli.main(["list", "--budget-mb", "4096", "--json"]) == 0
+    default_rows = {r["id"]: r for r in json.loads(capsys.readouterr().out)["models"]}
+    assert set(default_rows) == {"small", "big", "embed"}
+    assert all(r["allowed"] for r in default_rows.values())
+    assert default_rows["big"]["fits"] and default_rows["big"]["floor_mb"] == 4000
+
+    assert models_cli.main(["list", "--all", "--budget-mb", "4096", "--json"]) == 0
     rows = {r["id"]: r for r in json.loads(capsys.readouterr().out)["models"]}
     assert rows["big"]["fits"] and not rows["huge"]["fits"]
     assert rows["big"]["floor_mb"] == 4000 and not rows["mid"]["allowed"]
@@ -597,18 +610,26 @@ def test_shipped_catalogue_fit_matrix_presets_on_hardware_tiers():
     assert m5090["presets"]["assistant"]["recommended"] == "loyal-6gb"
     assert m5090["presets"]["engineer"]["recommended"] == "aitherzeal-35b-engineer-mixed"
     assert m5090["presets"]["private"]["recommended"] == "aitherbits-4b-abliterated"
-    # 12 GB RTX 5070 laptop + 32 GB RAM + 60 GB disk -> flagship = aitherzeal-35b-v2, assistant = loyal-6gb
+    # 24 GB RTX 4090 + 64 GB RAM -> flagship = aitherzeal-35b-v2, engineer = aitherzeal-35b-engineer-mixed
+    m4090 = catalogue.fit_matrix(cat_, vram_mb=24576, ram_mb=65536, free_disk_mb=102400)
+    assert m4090["presets"]["flagship"]["recommended"] == "aitherzeal-35b-v2"
+    assert m4090["presets"]["engineer"]["recommended"] == "aitherzeal-35b-engineer-mixed"
+    # 12 GB RTX 5070 laptop + 32 GB RAM + 60 GB disk -> flagship = aitherzeal-35b-v2-128e, engineer = aitherzeal-35b-v2-body
     m5070 = catalogue.fit_matrix(cat_, vram_mb=12288, ram_mb=32768, free_disk_mb=61440)
-    assert m5070["presets"]["flagship"]["recommended"] == "aitherzeal-35b-v2"
+    assert m5070["presets"]["flagship"]["recommended"] == "aitherzeal-35b-v2-128e"
+    assert m5070["presets"]["engineer"]["recommended"] == "aitherzeal-35b-v2-body"
     assert m5070["presets"]["assistant"]["recommended"] == "loyal-6gb"
     # 8 GB GPU -> flagship = aitherzeal-35b-v2-128e, assistant = loyal-6gb
     m8g = catalogue.fit_matrix(cat_, vram_mb=8192, ram_mb=16384, free_disk_mb=40960)
     assert m8g["presets"]["flagship"]["recommended"] == "aitherzeal-35b-v2-128e"
     assert m8g["presets"]["assistant"]["recommended"] == "loyal-6gb"
-    # CPU-only 16 GB RAM -> never picks awzeal-qwen4-v2; picks loyal-6gb/aitherbits-4b-v2
+    # CPU-only 16 GB RAM -> never picks awzeal-qwen4-v2 or CUDA-only loyal-6gb; picks dense CPU-capable model
     mcpu = catalogue.fit_matrix(cat_, vram_mb=0, ram_mb=16384, free_disk_mb=40960, cpu_only=True)
-    assert mcpu["presets"]["flagship"]["recommended"] == "loyal-6gb"
+    assert mcpu["presets"]["flagship"]["recommended"] == "aithercore-14b-spine-v2.1-mixed"
+    assert mcpu["presets"]["assistant"]["recommended"] == "aithercore-8b-mixed"
     assert mcpu["presets"]["private"]["recommended"] == "aitherbits-4b-abliterated"
+    assert catalogue.recommend_aither(cat_, 16384, cpu_only=True) == "aithercore-8b-mixed"
+    assert catalogue.recommend_aither(cat_, 4096, cpu_only=True) == "bonsai2-4b"
 
 
 def test_fit_cli_json_and_text(capsys):
@@ -617,9 +638,11 @@ def test_fit_cli_json_and_text(capsys):
     doc = json.loads(capsys.readouterr().out)
     assert doc["recommended"] == "aitherzeal-35b-v2"
     assert "flagship" in doc["presets"] and "assistant" in doc["presets"]
+    assert all(r["allowed"] for r in doc["models"]), "default fit must hide [REFUSED] models"
     assert models_cli.main(["fit", "--budget-mb", "12288", "--ram-mb", "32768",
                             "--disk-gb", "60", "--preset", "assistant"]) == 0
     out = capsys.readouterr().out
+    assert "[REFUSED]" not in out
     assert "Recommended (assistant): loyal-6gb" in out
 
 
@@ -631,3 +654,286 @@ def test_use_writes_active_model_state(fake_catalogue, monkeypatch, tmp_path):
     state = json.loads(state_file.read_text(encoding="utf-8"))
     assert state["id"] == "big" and state["schema"] == 1
     assert state["file"].endswith("big.gguf")
+
+
+# ── catalog audit & integrity: URLs, licenses, truthful fits, recommend, info ───────
+
+def test_shipped_catalogue_schema_urls_and_licenses():
+    """Every catalog entry has valid schema, non-dead HTTPS URLs (or local_only), and clean licenses."""
+    cat_ = catalogue.load()
+    models = cat_["models"]
+    hex_chars = set("0123456789abcdef")
+
+    for mid, m in models.items():
+        assert m["id"] == mid
+        assert int(m["size_mb"]) > 0, mid
+        assert int(m.get("size_bytes") or 0) > 0, f"{mid} missing size_bytes"
+        sha = m.get("sha256")
+        if sha:
+            assert len(sha) == 64 and set(sha.lower()) <= hex_chars, mid
+        urls = list(m.get("urls") or [])
+        if m.get("local_only"):
+            assert urls == [], f"local_only {mid} must not advertise remote URLs"
+        else:
+            assert urls, f"{mid} missing download URLs"
+            for u in urls:
+                assert u.startswith("https://"), (mid, u)
+                assert not u.endswith("AitherApex-284B-PTQ1_0-MoTE.gguf"), (mid, u)
+                assert not u.endswith("AitherApex-552B-PTQ1_0-Pruned192.gguf"), (mid, u)
+                assert not u.endswith("aither-voice.onnx.json.part0"), (mid, u)
+            if m.get("join"):
+                assert int(m.get("parts") or 0) == len(urls) and len(urls) >= 2, mid
+        for comp in m.get("companions") or []:
+            assert comp.get("urls"), (mid, comp)
+            for cu in comp["urls"]:
+                assert cu.startswith("https://"), (mid, cu)
+                assert not cu.endswith(".onnx.json.part0"), (mid, cu)
+                assert "weights.aitherium.com/aither-voice-v1/aither-voice.onnx.json" not in cu
+
+    # Verified fixes from live HEAD audit
+    embed = models["aither-code-embed"]
+    assert embed["licence"]["name"] == "Apache-2.0"
+    assert embed["licence"]["redistribution_ok"] is True
+    assert catalogue.licence_verdict(embed).allowed is True
+    assert all("weights.aitherium.com" not in u for u in embed["urls"])
+
+    q38 = models["qwen38-27b"]
+    assert q38["size_bytes"] == 16564259744 and q38["size_mb"] == 15796
+
+    for apex_id in ("aitherapex-552b", "aitherapex-284b"):
+        ap = models[apex_id]
+        assert ap["join"] is True and ap["parts"] == 6 and len(ap["urls"]) == 6
+        assert ap["size_bytes"] == 65713574336
+        assert ap["sha256"] == "fe4aba5e043774816b7ffb8ca8f12c52aac28f82152c54ebdfc5dbb123d004ff"
+
+    for bid in ("bonsai2-2b", "bonsai2-4b", "bonsai2-9b"):
+        assert all("weights.aitherium.com" not in u for u in models[bid]["urls"]), bid
+    assert "The default:" not in models["bonsai2-27b"]["purpose"]
+
+    # Current Aither models registered and verified
+    spine = models["aithercore-14b-spine-v2.1-mixed"]
+    assert spine["size_bytes"] == 6484511712
+    assert spine["sha256"] == "226df57f60a3b94b4d8bb18913ebaa8eaa81e2edcbd529b3735a44786ee671a3"
+    assert catalogue.is_pullable(spine) is True
+
+    molmo = models["aitherbits-2b-molmoweb2"]
+    assert molmo["local_only"] is True and molmo["size_bytes"] == 738554944
+    assert catalogue.is_pullable(molmo) is False
+
+    z128 = models["aitherzeal-35b-v2-128e"]
+    assert z128["max_ctx"] == 1048576 and z128["recommended_ctx"] == 1048576
+    assert z128["kv_quant"] == "tq2"
+
+    core8 = models["aithercore-8b-ptq2"]
+    assert core8["sha256"] == "43139a25fe52381a1c2b9a461d94e7748771c74dd2d1c66883b10208ed1087b3"
+
+    # Bundled model_licenses.yaml includes aither-code-embed-0.6b with redistribution_ok: true
+    from adk.compliance.model_licenses import ModelLicenseRegistry
+
+    reg = ModelLicenseRegistry()
+    embed_lic = reg.get_license("aither-code-embed-0.6b")
+    assert embed_lic is not None
+    assert embed_lic.license == "Apache-2.0"
+    assert embed_lic.license_flags.get("redistribution_ok") is True
+
+
+def test_shipped_truthful_fits_across_hardware_tiers():
+    """NEEDS / FITS reflects real runtime VRAM/RAM + TQ2 KV + PLE, never dumb 2x file size."""
+    cat_ = catalogue.load()
+    models = cat_["models"]
+
+    # 12 GB RTX 5070 Laptop (12227 MiB VRAM, 32 GB RAM)
+    rtx5070_vram, rtx5070_ram = 12227, 32768
+    for mid in (
+        "aitherzeal-35b-v2-128e",
+        "aitherzeal-35b-v2-body",
+        "aitherzeal-35b-v2-lb2",
+        "aithercore-14b-mixed",
+        "aithercore-14b-spine-v2.1-mixed",
+        "aithercore-8b-mixed",
+        "aitherbits-4b-v3-omni",
+        "aither-code-embed",
+    ):
+        assert catalogue.fits(cat_, models[mid], rtx5070_vram, ram_mb=rtx5070_ram) is True, mid
+    assert catalogue.floor_mb(cat_, models["aithercore-14b-mixed"]) == 7200
+    assert catalogue.floor_mb(cat_, models["aitherzeal-35b-v2-body"]) == 10500
+    assert catalogue.floor_mb(cat_, models["aitherzeal-35b-v2-128e"]) == 6800
+    assert catalogue.fits(cat_, models["aitherzeal-35b-v2"], rtx5070_vram, ram_mb=rtx5070_ram) is False
+
+    # 8 GB GPU (8192 MiB VRAM, 16 GB RAM)
+    for mid in (
+        "aitherzeal-35b-v2-128e",
+        "aitherzeal-35b-v2-lb2",
+        "aithercore-14b-mixed",
+        "aithercore-14b-spine-v2.1-mixed",
+        "aithercore-8b-mixed",
+        "aitherbits-4b-v3-omni",
+    ):
+        assert catalogue.fits(cat_, models[mid], 8192, ram_mb=16384) is True, mid
+    assert catalogue.fits(cat_, models["aitherzeal-35b-v2-body"], 8192, ram_mb=16384) is False
+
+    # 24 GB RTX 4090 / 32 GB RTX 5090
+    for mid in (
+        "aitherzeal-35b-v2",
+        "aitherzeal-35b-v2.1",
+        "aitherzeal-35b-engineer-mixed",
+        "aitherzeal-35b-v2-body",
+        "aitherzeal-35b-v2-128e",
+    ):
+        assert catalogue.fits(cat_, models[mid], 24576, ram_mb=65536) is True, mid
+    assert catalogue.fits(cat_, models["aithergale-95b-ptq1"], 32607, ram_mb=65536) is True
+
+    # CPU-only 16 GB RAM: dense/compact Aither models fit; CUDA-only awzeal-qwen4-v2 & loyal-6gb do NOT
+    for mid in ("aitherbits-4b-v3-omni", "aithercore-3b-mixed", "aithercore-8b-mixed", "aithercore-14b-mixed", "bonsai2-4b"):
+        assert catalogue.fits(cat_, models[mid], 16384, cpu_only=True) is True, mid
+    assert catalogue.fits(cat_, models["aitherzeal-35b-v2-128e"], 16384, cpu_only=True) is False
+    assert catalogue.fits(cat_, models["aitherzeal-35b-v2"], 16384, cpu_only=True) is False
+    assert catalogue.fits(cat_, models["loyal-6gb"], 16384, cpu_only=True) is False
+    assert catalogue.fits(cat_, models["loyal-6gb"], 8192, ram_mb=16384) is True
+    loyal_cpu = catalogue.classify_fit(cat_, models["loyal-6gb"], vram_mb=0, ram_mb=32768, cpu_only=True)
+    assert loyal_cpu["fit"] == "too_large" and loyal_cpu["mode"] == "none" and loyal_cpu["gpu_only"] is True
+
+    # Already-downloaded models must not be marked disk_full when free disk is low
+    on_disk_fit = catalogue.classify_fit(
+        cat_, models["aitherzeal-35b-v2-128e"], vram_mb=12227, ram_mb=32768,
+        free_disk_mb=500, on_disk=True,
+    )
+    assert on_disk_fit["fit"] == "perfect"
+    not_on_disk_fit = catalogue.classify_fit(
+        cat_, models["aitherzeal-35b-v2-128e"], vram_mb=12227, ram_mb=32768,
+        free_disk_mb=500, on_disk=False,
+    )
+    assert not_on_disk_fit["fit"] == "disk_full"
+
+
+def test_shipped_default_list_has_zero_refused_and_all_shows_them(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("AITHER_MODEL_DIRS", raising=False)
+    assert models_cli.main(["list", "--budget-mb", "12227"]) == 0
+    out = capsys.readouterr().out
+    assert "[REFUSED]" not in out
+    assert "[DEPRECATED]" not in out
+    assert "lfm3-1.7b" not in out
+    assert "inkling-2-mini" not in out
+    assert "aitherbits-2b-molmoweb2" not in out  # local_only hidden when not on disk
+    for dep_id in ("aithercore-3b-ptq2", "aithercore-8b-ptq2", "aithercore-14b-ptq2"):
+        assert dep_id not in out, f"deprecated {dep_id} must be hidden by default"
+    assert "aither-code-embed" in out
+    assert "aitherzeal-35b-v2-128e" in out
+    assert "aithercore-14b-spine-v2.1-mixed" in out
+
+    assert models_cli.main(["list", "--budget-mb", "12227", "--json"]) == 0
+    default_doc = json.loads(capsys.readouterr().out)
+    assert all(r["allowed"] and not r["deprecated"] for r in default_doc["models"])
+
+    assert models_cli.main(["list", "--all", "--budget-mb", "12227"]) == 0
+    out_all = capsys.readouterr().out
+    assert "[REFUSED]" in out_all
+    assert "[DEPRECATED]" in out_all
+    assert "lfm3-1.7b" in out_all and "inkling-2-mini" in out_all
+    assert "aitherbits-2b-molmoweb2" in out_all
+    for dep_id in ("aithercore-3b-ptq2", "aithercore-8b-ptq2", "aithercore-14b-ptq2"):
+        assert dep_id in out_all
+
+
+@pytest.mark.parametrize("kind,vram,ram,expected", [
+    ("ram", 0, 4096, "bonsai2-4b"),
+    ("ram", 0, 8192, "aithercore-8b-mixed"),
+    ("ram", 0, 16384, "aithercore-8b-mixed"),
+    ("nvidia", 8192, 16384, "aitherzeal-35b-v2-128e"),
+    ("nvidia", 12227, 32768, "aitherzeal-35b-v2-128e"),
+    ("nvidia", 24576, 65536, "aitherzeal-35b-v2"),
+    ("nvidia", 32607, 65536, "aitherzeal-35b-v2"),
+])
+def test_shipped_recommend_cli_picks_pullable_aither_model_per_tier(
+    kind, vram, ram, expected, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("AITHER_MODEL_DIRS", raising=False)
+    monkeypatch.setattr(catalogue, "_free_disk_mb", lambda _path=None: 102400)
+    hw = probe.Hardware(kind, ram if kind == "ram" else vram, "mock-hw", ram)
+    monkeypatch.setattr("adk.models.cli._hardware", lambda _args: hw)
+    assert models_cli.main(["recommend", "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["recommended"] == expected
+    cat_ = catalogue.load()
+    assert catalogue.is_pullable(cat_["models"][doc["recommended"]]) is True
+    assert catalogue.is_deprecated(cat_["models"][doc["recommended"]]) is False
+    assert cat_["models"][doc["recommended"]].get("supports_tools") is True
+
+    assert models_cli.main(["recommend"]) == 0
+    text = capsys.readouterr().out
+    assert f"Recommended: {expected}" in text
+
+
+def test_empirical_gguf_truth_flags_and_deprecation(capsys):
+    """Catalog flags match empirical #25 local GGUF live audit."""
+    cat_ = catalogue.load()
+    models = cat_["models"]
+
+    # Pure 2-bit PTQ2_A32 AitherCore models are deprecated/experimental and never recommended
+    for dep_id in ("aithercore-3b-ptq2", "aithercore-8b-ptq2", "aithercore-14b-ptq2"):
+        m = models[dep_id]
+        assert m.get("deprecated") is True and m.get("experimental") is True
+        assert m.get("supports_tools") is False
+        assert "mixed" in (m.get("summary") or "").lower()
+
+    # loyal-6gb is CUDA-only
+    assert models["loyal-6gb"].get("gpu_only") is True
+    assert models["loyal-6gb"].get("requires_cuda") is True
+
+    # Honest tool/vision flags
+    assert models["aitherbits-4b-v2"]["supports_tools"] is False
+    assert models["aithercore-3b-mixed"]["supports_tools"] is False
+    assert models["aitherbits-4b-v3-omni"]["supports_vision"] is False
+    assert models["aitherbits-4b-v3-omni"]["supports_tools"] is False
+    assert models["aitherbits-4b-v3-omni"].get("cuda_vision") is True
+    assert models["bonsai2-4b"]["supports_tools"] is True
+    assert models["aithercore-8b-mixed"]["supports_tools"] is True
+    assert models["aithercore-14b-mixed"]["supports_tools"] is True
+    assert models["aithercore-14b-spine-v2.1-mixed"]["supports_tools"] is True
+
+    # Default fit hides deprecated models; --all reveals them
+    assert models_cli.main(["fit", "--budget-mb", "12227", "--ram-mb", "32768", "--disk-gb", "60", "--json"]) == 0
+    fit_default = {r["id"] for r in json.loads(capsys.readouterr().out)["models"]}
+    assert not ({"aithercore-3b-ptq2", "aithercore-8b-ptq2", "aithercore-14b-ptq2"} & fit_default)
+
+    assert models_cli.main(["fit", "--all", "--budget-mb", "12227", "--ram-mb", "32768", "--disk-gb", "60", "--json"]) == 0
+    fit_all = {r["id"] for r in json.loads(capsys.readouterr().out)["models"]}
+    assert {"aithercore-3b-ptq2", "aithercore-8b-ptq2", "aithercore-14b-ptq2"} <= fit_all
+
+
+def test_models_info_cli_covers_every_shipped_model_and_aliases(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("AITHER_MODEL_DIRS", raising=False)
+    hw = probe.Hardware("nvidia", 12227, "RTX 5070", 32768)
+    monkeypatch.setattr("adk.models.cli._hardware", lambda _args: hw)
+
+    cat_ = catalogue.load()
+    for mid in sorted(cat_["models"]):
+        assert models_cli.main(["info", mid, "--json"]) == 0
+        doc = json.loads(capsys.readouterr().out)
+        assert doc["id"] == mid
+        assert doc["file"] == cat_["models"][mid]["file"]
+
+    # Alias resolution + text rendering
+    assert models_cli.main(["info", "aithercore-14b-spine"]) == 0
+    out = capsys.readouterr().out
+    assert "Model:       aithercore-14b-spine-v2.1-mixed" in out
+    assert "fits=yes" in out
+
+    # Exact filename wins over alias when both v2 and v2.1 exist on disk
+    mdir = tmp_path / "models"
+    mdir.mkdir()
+    (mdir / "AitherCore-14B-Spine-v2-Hadamard-Mixed.gguf").write_bytes(b"GGUF" + b"\x00" * 16)
+    (mdir / "AitherCore-14B-Spine-v2.1-Hadamard-Mixed.gguf").write_bytes(b"GGUF" + b"\x00" * 16)
+    by_id = catalogue.local_paths_by_id(cat_, dirs=[mdir])
+    assert by_id["aithercore-14b-spine-v2.1-mixed"].endswith("AitherCore-14B-Spine-v2.1-Hadamard-Mixed.gguf")
+
+    # Local-only model refuses pull cleanly instead of crashing
+    assert models_cli.main(["pull", "aitherbits-2b-molmoweb2"]) == 1
+    assert "local-only" in capsys.readouterr().err
+
+    # Unknown model exits 2
+    assert models_cli.main(["info", "definitely-not-a-model"]) == 2
+    assert "no model" in capsys.readouterr().err

@@ -42,7 +42,7 @@ def _get_federation_client():
         api_key=settings.portal_token or settings.portal_api_key,
         node_id=settings.instance_id,
         key_dir=key_dir if key_dir.is_dir() else None,
-        key_name="{{ agent_name }}" if key_dir.is_dir() else None,
+        key_name={{ agent_name | tojson }} if key_dir.is_dir() else None,
     )
     return _federation_client
 
@@ -50,9 +50,9 @@ def _get_federation_client():
 def _build_agent_entry() -> dict:
     """Build the agent entry dict for upsert."""
     return {
-        "name": "{{ agent_name }}",
-        "display_name": settings.aitherium_agent_name or "{{ agent_display_name }}",
-        "description": "{{ agent_description[:100] }}",
+        "name": {{ agent_name | tojson }},
+        "display_name": settings.aitherium_agent_name or {{ agent_display_name | tojson }},
+        "description": {{ agent_description[:100] | tojson }},
         "health_endpoint": "/api/health",
         "capabilities": ["rag_search", "document_analysis", "content_generation"],
         "status": "active",
@@ -103,8 +103,8 @@ async def register_with_portal():
     # Fallback: simple HTTP POST (original behaviour)
     payload = {
         "agent_id": settings.aitherium_agent_id,
-        "name": settings.aitherium_agent_name or "{{ agent_display_name }}",
-        "description": "{{ agent_description[:100] }}",
+        "name": settings.aitherium_agent_name or {{ agent_display_name | tojson }},
+        "description": {{ agent_description[:100] | tojson }},
         "health_endpoint": "/api/health",
         "capabilities": ["rag_search", "document_analysis", "content_generation"],
         "status": "active",

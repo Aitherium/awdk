@@ -1,12 +1,12 @@
 # Hermes Architecture Studio
 
-`hermes` · version `4.2.8` · 18.3 KB
+`hermes` · version `4.2.9` · 6.2 KB
 
-**[Download hermes-4.2.8.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.2.8/hermes-4.2.8.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.2.8/hermes-4.2.8.sha256)
+**[Download hermes-4.2.9.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.2.9/hermes-4.2.9.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.2.9/hermes-4.2.9.sha256)
 
 ```bash
-curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.8/hermes-4.2.8.tar.gz
-tar xzf hermes-4.2.8.tar.gz
+curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.9/hermes-4.2.9.tar.gz
+tar xzf hermes-4.2.9.tar.gz
 python hermes/install.py
 ```
 
@@ -39,13 +39,11 @@ integrate.py
 plugin/__init__.py
 plugin/plugin.yaml
 skills/architecture-review.md
-skills/hermes-aither-orchestrator/SKILL.md
 skills/trade-off-analysis.md
-skins/aither.yaml
 tui.py
 ```
 
 ---
 
-sha256 `bd9d58d9900cbcd54c5b921ab018dc4bc882d38ecc94baaf5a5e39c9bdfd2a66`  
-Built from `v4.2.8` (adk 4.2.8). [All packs](../packs.md)
+sha256 `a548a42e3f3d14603cd4f763c5b51fa6d81891ae47d0965bd5a7acb3cd61499d`  
+Built from `v4.2.9` (adk 4.2.9). [All packs](../packs.md)

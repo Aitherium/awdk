@@ -23,7 +23,6 @@ _ENV = (
     "AITHER_BACKEND", "AITHER_VLLM_URL", "AITHER_LLAMACPP_URL", "AITHER_MICROSCHEDULER_URL",
     "AITHER_LOCAL_LLM_URL", "AITHER_CORE_LLM_URL", "ADK_ALLOW_PAID_CLOUD",
     "ADK_SCHEDULER_METADATA", "AITHER_SPECULATIVE", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
-    "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY", "MOONSHOT_API_KEY",
     "DEEPSEEK_API_KEY", "OLLAMA_HOST", "OLLAMA_URL", "OLLAMA_API_URL",
 )
 
@@ -246,8 +245,6 @@ def _unit_env() -> dict:
 
 
 def test_unit_carries_the_spine_env():
-    if not UNIT.is_file():
-        pytest.skip("monorepo-only .DEPLOYMENT/standalone/systemd/awdk-demo.service not present")
     env = _unit_env()
     assert env["AITHER_LOCAL_LLM_URL"] == "https://127.0.0.1:8150"
     md = json.loads(env["ADK_SCHEDULER_METADATA"])
@@ -256,8 +253,6 @@ def test_unit_carries_the_spine_env():
 
 
 def test_installer_never_uninstalls_before_a_flag_the_host_may_reject():
-    if not INSTALLER.is_file():
-        pytest.skip("monorepo-only .DEPLOYMENT/scripts/install-awdk-demo.sh not present")
     text = INSTALLER.read_text(encoding="utf-8")
     code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
     assert "pip uninstall" not in code

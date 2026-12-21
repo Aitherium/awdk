@@ -56,14 +56,6 @@ class DiscoveredSession:
     harness: str = "claude"
     #: Human-readable harness label.
     harness_label: str = "Claude Code"
-    #: Most recent user prompt recorded for the session ("" if unavailable).
-    last_prompt: str = ""
-    #: Active model name reported by the harness ("" if unavailable).
-    model: str = ""
-    #: Window / language-server address hint ("" if unavailable).
-    window_hint: str = ""
-    #: Epoch timestamp of the most recent recorded activity (0.0 if unknown).
-    last_activity_at: float = 0.0
 
 
 def _encode_cwd(cwd: str) -> str:
@@ -219,11 +211,14 @@ def discover_live_sessions(
         exclude_entrypoint = EXCLUDE_ENTRYPOINT_PATTERN
 
     sessions_path = Path(sessions_dir)
+    if not sessions_path.exists():
+        return []
+
     live_sessions: list[DiscoveredSession] = []
     exclude_re = re.compile(exclude_entrypoint)
 
     try:
-        for state_file in (sessions_path.glob("*.json") if sessions_path.exists() else ()):
+        for state_file in sessions_path.glob("*.json"):
             try:
                 with open(state_file, "r", encoding="utf-8") as f:
                     state = json.load(f)
@@ -334,15 +329,9 @@ def discover_antigravity_sessions(
     import time as _time
 
     raw_dir = os.environ.get("AITHER_ANTIGRAVITY_SESSIONS_DIR", "").strip()
-    aither_home_env = os.environ.get("AITHER_HOME", "").strip()
-    if sessions_dir is not None:
-        base = sessions_dir
-    elif raw_dir:
-        base = Path(raw_dir)
-    elif aither_home_env:
-        base = Path(aither_home_env) / "antigravity_sessions"
-    else:
-        base = Path.home() / ".aither" / "antigravity_sessions"
+    base = sessions_dir or (
+        Path(raw_dir) if raw_dir else Path.home() / ".aither" / "antigravity_sessions"
+    )
     if not base.is_dir():
         return []
     now = _time.time()
@@ -371,13 +360,8 @@ def discover_antigravity_sessions(
                     kind="interactive",
                     status=str(state.get("status") or "idle"),
                     transcript_path=str(state.get("transcriptPath") or ""),
-                    waiting_for=str(state.get("waitingFor") or ""),
                     harness="antigravity",
                     harness_label="Antigravity",
-                    last_prompt=str(state.get("lastPrompt") or ""),
-                    model=str(state.get("modelName") or state.get("model") or ""),
-                    window_hint=str(state.get("windowHint") or state.get("lsAddress") or ""),
-                    last_activity_at=updated,
                 )
             )
     except OSError as exc:

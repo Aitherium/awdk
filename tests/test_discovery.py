@@ -375,3 +375,97 @@ def test_cli_self_test_passes_and_help_exits_zero(capsys) -> None:
 
 def test_parse_age() -> None:
     assert check.parse_age("6h") == 21600 and check.parse_age("90") == 90
+
+
+def test_bearer_reads_auth_json_and_config_json_and_rejects_local_root(home) -> None:
+    # 1) Versioned auth.json active profile
+    auth_file = home / ".aither" / "auth.json"
+    auth_file.parent.mkdir(parents=True, exist_ok=True)
+    auth_file.write_text(json.dumps({
+        "version": 1,
+        "active_profile": "idp.aitherium.com::tnt_demo",
+        "profiles": {
+            "idp.aitherium.com::tnt_demo": {
+                "kind": "session",
+                "access_token": "aither_pat_demo_123456",
+                "tenant_id": "tnt_demo",
+                "expires_at": "2099-01-01T00:00:00Z",
+            }
+        },
+    }), encoding="utf-8")
+    assert sources._bearer() == "aither_pat_demo_123456"
+
+    # 2) Legacy / non-versioned auth.json shape
+    auth_file.write_text(json.dumps({"token": "legacy-tok-999"}), encoding="utf-8")
+    assert sources._bearer() == "legacy-tok-999"
+
+    # 3) Rejects aither_root_local and falls back to config.json api_key
+    auth_file.write_text(json.dumps({"access_token": "aither_root_local_xyz"}), encoding="utf-8")
+    (home / ".aither" / "config.json").write_text(
+        json.dumps({"api_key": "cfg-tok-abc"}), encoding="utf-8"
+    )
+    assert sources._bearer() == "cfg-tok-abc"
+
+
+def test_gateway_url_normalizes_mcp_and_skips_local_agent_daemon(home, monkeypatch) -> None:
+    monkeypatch.delenv("AITHER_GATEWAY_URL", raising=False)
+    monkeypatch.delenv("AITHER_MCP_GATEWAY_URL", raising=False)
+    aither_dir = home / ".aither"
+    aither_dir.mkdir(parents=True, exist_ok=True)
+
+    # Skips :10001 api_url and normalizes /mcp on mcp_url
+    (aither_dir / "config.json").write_text(json.dumps({
+        "api_url": "http://127.0.0.1:10001",
+        "mcp_url": "https://mcp.aitherium.com/mcp",
+    }), encoding="utf-8")
+    assert sources._gateway_url() == "https://mcp.aitherium.com"
+
+    # Falls back to auth.json when config.json only has :10001
+    (aither_dir / "config.json").write_text(json.dumps({
+        "api_url": "http://127.0.0.1:10001",
+    }), encoding="utf-8")
+    (aither_dir / "auth.json").write_text(json.dumps({
+        "active_profile": "plat",
+        "profiles": {"plat": {"mcp_url": "https://edge.example.com/mcp/v1"}},
+    }), encoding="utf-8")
+    assert sources._gateway_url() == "https://edge.example.com"
+
+
+def test_get_json_sends_user_agent_and_gateway_skills_parses_response(home, monkeypatch) -> None:
+    seen_headers = {}
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return b'{"ok": true}'
+
+    def _fake_urlopen(req, timeout=8.0, context=None):
+        _ = (timeout, context)
+        seen_headers.update({k.lower(): v for k, v in req.header_items()})
+        return _FakeResp()
+
+    monkeypatch.setattr(sources.urllib.request, "urlopen", _fake_urlopen)
+    doc = sources._get_json("http://127.0.0.1:8182/v1/auth/me", bearer="tok-ua")
+    assert doc == {"ok": True}
+    assert "awdk-discovery" in seen_headers.get("user-agent", "")
+    assert seen_headers.get("authorization") == "Bearer tok-ua"
+
+    monkeypatch.setenv("AITHER_SESSION_BEARER", "tok-skills")
+    cards, rec = sources.gateway_skills(
+        fetch=lambda url, bearer="": {
+            "skills": [
+                {"name": "safe-git", "description": "Commit safely", "tags": ["git"]},
+                "plain-skill",
+            ]
+        }
+    )
+    assert rec["ok"] is True and rec["count"] == 2
+    assert [c["name"] for c in cards] == ["safe-git", "plain-skill"]
+    assert all(c["domain"] == "skills" and c["hosting"] == "hosted" for c in cards)
+    assert "gateway_skills" in sources.CALLER_SCOPED
+    assert "gateway_skills" not in sources.CRITICAL.get("skills", ())

@@ -1,8 +1,10 @@
 """Build the Aither Android app with the Android SDK's own tools: no Gradle, no AndroidX.
 
-    python awdk/android/aither/build_llama.py         # once: the on-phone model engine (NDK)
-    python awdk/android/aither/build.py [--install SERIAL]
-    python awdk/android/aither/build.py --store --aab     # the Google Play bundle
+    python awdk/android/aither/build_llama.py           # once: llama.cpp on-phone engine (NDK)
+    python awdk/android/aither/build_awzeal_android.py  # optional: native awzeal PTQ2_A32/PTQ1_0 engine (NDK)
+    python awdk/android/aither/build.py [--with-awzeal] [--install SERIAL]
+    python awdk/android/aither/build.py --family-shield [--with-awzeal] # Play-Protect-clean Family Shield APK
+    python awdk/android/aither/build.py --store --aab [--with-awzeal]   # the Google Play bundle
     python awdk/android/aither/build.py --wear [--out DIR] [--install WATCH]  # the watch app
     python awdk/android/aither/build.py --watchface [--install WATCH]  # the watch face
 
@@ -22,10 +24,16 @@ written by ``aither_secret.py --to-file`` into a private temp dir and deleted af
 the signing helper calls back here with ``--release``.
 
 ``--store`` is the Google Play build: Flavor.STORE = true (no self-update; Play updates it) and
-the manifest without the permissions Play restricts (STORE_DROPS). ``--aab`` writes the App
-Bundle Play requires, signed with the same key: that key is the Play UPLOAD key, and Play App
-Signing should be given the same key as the app signing key (exported with Google's pepk)
-so Play installs and GitHub installs carry one certificate and update each
+the manifest without Play-restricted dropper/overlay/screen-capture permissions and components
+(STORE_DROPS / STORE_COMPONENT_DROPS). ``--family-shield`` is the Play-Protect-clean Family Shield
+flavor (Flavor.FAMILY_SHIELD = true): strips ALL Play Protect dropper/overlay/screen-capture/
+accessibility/notification-listener triggers while preserving Hearth, Family Room, DNS-only
+ShieldVpnService, BLE/QR zero-account join (aither://family-join), and local AI.
+``--with-awzeal`` bundles jniLibs/arm64-v8a/libawzeal_bonsai.so + libawzealrunner.so (16 KB
+page-aligned) and sets Flavor.HAS_AWZEAL_ENGINE = true / ModelCatalog.HAS_AWZEAL_ENGINE = true.
+``--aab`` writes the App Bundle Play requires, signed with the same key: that key is the Play
+UPLOAD key, and Play App Signing should be given the same key as the app signing key (exported
+with Google's pepk) so Play installs and GitHub installs carry one certificate and update each
 other. Native code must be 16 KB page aligned (Play, target 35+); PAGE_ALIGN is checked here.
 """
 
@@ -37,6 +45,7 @@ import re
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -49,14 +58,56 @@ BUNDLETOOL = (
     "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29",
 )
 PAGE_ALIGN = 16384
-# permissions Google Play restricts and the store build does not need (see Flavor.java)
+ANDROID_NS = "http://schemas.android.com/apk/res/android"
+ANDROID_NAME_ATTR = f"{{{ANDROID_NS}}}name"
+
+# Permissions Google Play and Google Play Protect flag as dropper / overlay / screen-capture triggers
 STORE_DROPS = (
     "android.permission.SYSTEM_ALERT_WINDOW",
     "android.permission.REQUEST_INSTALL_PACKAGES",
     "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION",
     "android.permission.ENFORCE_UPDATE_OWNERSHIP",
     "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+    "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
 )
+
+# Play-Protect-clean Family Shield drops: zero dropper/overlay/screen-capture permissions
+FAMILY_SHIELD_DROPS = (
+    "android.permission.REQUEST_INSTALL_PACKAGES",
+    "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION",
+    "android.permission.ENFORCE_UPDATE_OWNERSHIP",
+    "android.permission.SYSTEM_ALERT_WINDOW",
+    "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+    "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
+)
+
+# Components stripped in --store (Play policy forbids accessibility remote control, overlay, mediaProjection, self-update)
+STORE_COMPONENT_DROPS = (
+    ".FairyOverlayService",
+    ".PhoneLinkService",
+    ".PhoneControlService",
+    ".PhoneNoticeBridgeService",
+    ".UpdateActivity",
+    ".UpdateResult",
+    ".UpdateJob",
+    ".FamilyInstallResult",
+)
+
+# Components stripped in --family-shield (eliminates ALL Play Protect spyware/dropper heuristics
+# while keeping MainActivity, Hearth, Family Room, ShieldVpnService, BLE/QR aither://family-join, and LlmService)
+FAMILY_SHIELD_COMPONENT_DROPS = (
+    ".DeskPairActivity",
+    ".FairyOverlayService",
+    ".PhoneLinkService",
+    ".PhoneControlService",
+    ".PhoneNoticeBridgeService",
+    ".UpdateActivity",
+    ".UpdateResult",
+    ".UpdateJob",
+    ".FamilyInstallResult",
+)
+
+AWZEAL_LIBS = ("libawzeal_bonsai.so", "libawzealrunner.so")
 
 
 def sdk() -> Path:
@@ -157,33 +208,136 @@ def page_align(so: Path) -> int:
     return min(aligns) if aligns else 0
 
 
-def store_manifest(out: Path) -> Path:
-    """The manifest without STORE_DROPS; refuses a drop that is not there to drop."""
-    text = (HERE / "AndroidManifest.xml").read_text(encoding="utf-8")
-    for perm in STORE_DROPS:
-        line = re.compile(
-            r'[ \t]*<uses-permission android:name="%s" />\r?\n' % re.escape(perm)
-        )
-        text, n = line.subn("", text)
-        if n != 1:
+def _drop_manifest_elements(
+    text: str,
+    drop_perms: tuple[str, ...],
+    drop_components: tuple[str, ...],
+    label: str,
+) -> str:
+    """Parse AndroidManifest.xml cleanly via ElementTree and strip specified permissions & components."""
+    ET.register_namespace("android", ANDROID_NS)
+    root = ET.fromstring(text)
+
+    for perm in drop_perms:
+        matches = [
+            el
+            for el in list(root)
+            if el.tag == "uses-permission" and el.attrib.get(ANDROID_NAME_ATTR) == perm
+        ]
+        if len(matches) != 1:
             raise SystemExit(
-                f"build: --store expected one {perm} in the manifest, found {n}"
+                f"build: {label} expected one {perm} in the manifest, found {len(matches)}"
             )
+        root.remove(matches[0])
+
+    app = root.find("application")
+    if app is None:
+        raise SystemExit(f"build: {label} missing <application> in AndroidManifest.xml")
+
+    for comp in drop_components:
+        matches = [
+            el
+            for el in list(app)
+            if el.tag in ("activity", "service", "receiver", "provider")
+            and el.attrib.get(ANDROID_NAME_ATTR) == comp
+        ]
+        if len(matches) != 1:
+            raise SystemExit(
+                f"build: {label} expected one component {comp} in the manifest, found {len(matches)}"
+            )
+        app.remove(matches[0])
+
+    ET.indent(root, space="    ")
+    return ET.tostring(root, encoding="unicode", xml_declaration=True) + "\n"
+
+
+def flavor_manifest(out: Path, store: bool = False, family_shield: bool = False) -> Path:
+    """Write a Play/Play-Protect-clean manifest for --store and/or --family-shield."""
+    if not store and not family_shield:
+        return HERE / "AndroidManifest.xml"
+    text = (HERE / "AndroidManifest.xml").read_text(encoding="utf-8")
+    perms: list[str] = []
+    comps: list[str] = []
+    if store:
+        for p in STORE_DROPS:
+            if p not in perms:
+                perms.append(p)
+        for c in STORE_COMPONENT_DROPS:
+            if c not in comps:
+                comps.append(c)
+    if family_shield:
+        for p in FAMILY_SHIELD_DROPS:
+            if p not in perms:
+                perms.append(p)
+        for c in FAMILY_SHIELD_COMPONENT_DROPS:
+            if c not in comps:
+                comps.append(c)
+    label = "--family-shield" if family_shield else "--store"
+    cleaned = _drop_manifest_elements(text, tuple(perms), tuple(comps), label)
+    out.mkdir(parents=True, exist_ok=True)
     path = out / "AndroidManifest.xml"
-    path.write_text(text, encoding="utf-8")
+    path.write_text(cleaned, encoding="utf-8")
     return path
+
+
+def store_manifest(out: Path) -> Path:
+    """The manifest without STORE_DROPS / STORE_COMPONENT_DROPS; refuses drift."""
+    return flavor_manifest(out, store=True, family_shield=False)
+
+
+def family_shield_manifest(out: Path) -> Path:
+    """Play-Protect-clean manifest without dropper/overlay/screen-capture/accessibility triggers."""
+    return flavor_manifest(out, store=False, family_shield=True)
+
+
+def flavor_sources(
+    out: Path,
+    srcs: list[str],
+    store: bool = False,
+    family_shield: bool = False,
+    with_awzeal: bool = False,
+) -> list[str]:
+    """Generate Flavor.java (and ModelCatalog.java for --with-awzeal) matching build flags."""
+    if not (store or family_shield or with_awzeal):
+        return srcs
+    src_dir = HERE / "src" / "com" / "aitherium" / "aither"
+    gen_dir = out / "gen"
+    gen_dir.mkdir(parents=True, exist_ok=True)
+
+    flavor = src_dir / "Flavor.java"
+    ftext = flavor.read_text(encoding="utf-8")
+    replacements = [
+        ("STORE = false;", f"STORE = {'true' if store else 'false'};"),
+        ("FAMILY_SHIELD = false;", f"FAMILY_SHIELD = {'true' if family_shield else 'false'};"),
+        ("HAS_AWZEAL_ENGINE = false;", f"HAS_AWZEAL_ENGINE = {'true' if with_awzeal else 'false'};"),
+    ]
+    for old, new in replacements:
+        if ftext.count(old) != 1:
+            raise SystemExit(f"build: Flavor.java has no single '{old}'")
+        ftext = ftext.replace(old, new, 1)
+    gen_flavor = gen_dir / "Flavor.java"
+    gen_flavor.write_text(ftext, encoding="utf-8")
+    replaced = {flavor.resolve(): str(gen_flavor)}
+
+    if with_awzeal:
+        catalog = src_dir / "ModelCatalog.java"
+        ctext = catalog.read_text(encoding="utf-8")
+        if ctext.count("HAS_AWZEAL_ENGINE = false;") != 1:
+            raise SystemExit("build: ModelCatalog.java has no single 'HAS_AWZEAL_ENGINE = false;'")
+        gen_catalog = gen_dir / "ModelCatalog.java"
+        gen_catalog.write_text(
+            ctext.replace("HAS_AWZEAL_ENGINE = false;", "HAS_AWZEAL_ENGINE = true;", 1),
+            encoding="utf-8",
+        )
+        replaced[catalog.resolve()] = str(gen_catalog)
+
+    kept = [s for s in srcs if Path(s).resolve() not in replaced]
+    return kept + list(replaced.values())
 
 
 def store_sources(out: Path, srcs: list[str]) -> list[str]:
     """Flavor.java compiled with STORE = true in place of the checked-in one."""
-    flavor = HERE / "src" / "com" / "aitherium" / "aither" / "Flavor.java"
-    text = flavor.read_text(encoding="utf-8")
-    if text.count("STORE = false;") != 1:
-        raise SystemExit("build: Flavor.java has no single 'STORE = false;'")
-    gen = out / "gen" / "Flavor.java"
-    gen.parent.mkdir(parents=True)
-    gen.write_text(text.replace("STORE = false;", "STORE = true;"), encoding="utf-8")
-    return [s for s in srcs if Path(s).resolve() != flavor.resolve()] + [str(gen)]
+    return flavor_sources(out, srcs, store=True, family_shield=False, with_awzeal=False)
 
 
 def bundletool() -> Path:
@@ -229,7 +383,12 @@ def key_alias(keystore: str, storepass_file: str) -> str:
 
 
 def bundle(
-    out: Path, proto: Path, engine: Path, keystore: str, storepass_file: str
+    out: Path,
+    proto: Path,
+    engine: Path,
+    keystore: str,
+    storepass_file: str,
+    extra_libs: list[tuple[Path, str]] | tuple[tuple[Path, str], ...] = (),
 ) -> Path:
     """An Android App Bundle from aapt2's proto-format APK, the dex and the engine, signed."""
     module = out / "base.zip"
@@ -245,6 +404,8 @@ def bundle(
                 z.writestr(f"root/{name}", src.read(name))
         z.write(out / "dex" / "classes.dex", "dex/classes.dex")
         z.write(engine, "lib/arm64-v8a/libllamaserver.so")
+        for lib_path, arc_name in extra_libs:
+            z.write(lib_path, arc_name)
     config = out / "BundleConfig.json"
     # llama-server is run as a program from nativeLibraryDir, so it must be extracted on
     # install (extractNativeLibs=true): keep native libraries compressed in the bundle
@@ -357,12 +518,34 @@ def rpc_servers(fetch=None) -> list[tuple[Path, str]]:
     return out
 
 
+def awzeal_libs() -> list[tuple[Path, str]]:
+    """Locate and verify 16 KB page-aligned awzeal Android binaries built by build_awzeal_android.py."""
+    lib_dir = HERE / "jniLibs" / "arm64-v8a"
+    out: list[tuple[Path, str]] = []
+    for name in AWZEAL_LIBS:
+        p = lib_dir / name
+        if not p.exists():
+            raise SystemExit(
+                f"build: --with-awzeal requires jniLibs/arm64-v8a/{name} "
+                "(run build_awzeal_android.py first)"
+            )
+        if page_align(p) < PAGE_ALIGN:
+            raise SystemExit(
+                f"build: {p.name} LOAD segments are aligned to {page_align(p)}, "
+                f"Play needs {PAGE_ALIGN}: rebuild it with build_awzeal_android.py"
+            )
+        out.append((p, f"lib/arm64-v8a/{name}"))
+    return out
+
+
 def build(
     out: Path,
     keystore: str = "",
     storepass_file: str = "",
     store: bool = False,
     aab: bool = False,
+    family_shield: bool = False,
+    with_awzeal: bool = False,
 ) -> Path:
     pins()
     root = sdk()
@@ -375,7 +558,7 @@ def build(
     for f in (HERE / "assets").iterdir():
         shutil.copy2(f, out / "assets" / f.name)
     shutil.copy2(ENGINE, out / "assets" / "holder.js")
-    manifest = store_manifest(out) if store else HERE / "AndroidManifest.xml"
+    manifest = flavor_manifest(out, store=store, family_shield=family_shield)
     engine = HERE / "jniLibs" / "arm64-v8a" / "libllamaserver.so"
     if keystore and not engine.exists():
         # a RELEASE without the engine shipped 0.3.18-0.3.24 with no on-phone AI at all
@@ -391,6 +574,7 @@ def build(
         )
     if (store or aab) and not engine.exists():
         raise SystemExit("build: a store build ships the engine: run build_llama.py first")
+    extra_awzeal = awzeal_libs() if with_awzeal else []
     base = out / "base.apk"
     flat = out / "res.zip"
     run([tool(bt, "aapt2"), "compile", "--dir", str(HERE / "res"), "-o", str(flat)])
@@ -425,8 +609,13 @@ def build(
     )
     srcs = [str(p) for p in (HERE / "src").rglob("*.java")]
     srcs += [str(p) for p in (out / "rgen").rglob("*.java")]
-    if store:
-        srcs = store_sources(out, srcs)
+    srcs = flavor_sources(
+        out,
+        srcs,
+        store=store,
+        family_shield=family_shield,
+        with_awzeal=with_awzeal,
+    )
     run(
         [
             "javac",
@@ -465,7 +654,14 @@ def build(
         ]
     )
     if aab:
-        return bundle(out, out / "proto.apk", engine, keystore, storepass_file)
+        return bundle(
+            out,
+            out / "proto.apk",
+            engine,
+            keystore,
+            storepass_file,
+            extra_libs=extra_awzeal,
+        )
     with zipfile.ZipFile(base, "a", zipfile.ZIP_DEFLATED) as z:
         z.write(out / "dex" / "classes.dex", "classes.dex")
         # mesh-lend-on: the RPC server is exec'd from nativeLibraryDir (W^X forbids exec of a
@@ -487,6 +683,8 @@ def build(
                 "AI on this phone will say the engine is missing",
                 file=sys.stderr,
             )
+        for f, arc in extra_awzeal:
+            z.write(f, arc)
     return sign(bt, base, out / "aither.apk", keystore, storepass_file)
 
 
@@ -713,8 +911,14 @@ def release_from_secret(a: argparse.Namespace) -> int:
         cmd += ["--out", a.out]
     if a.install:
         cmd += ["--install", a.install]
-    for flag, on in (("--store", a.store), ("--aab", a.aab), ("--wear", a.wear),
-                     ("--watchface", a.watchface)):
+    for flag, on in (
+        ("--store", a.store),
+        ("--family-shield", a.family_shield),
+        ("--with-awzeal", a.with_awzeal),
+        ("--aab", a.aab),
+        ("--wear", a.wear),
+        ("--watchface", a.watchface),
+    ):
         if on:
             cmd.append(flag)
     return subprocess.run(cmd).returncode
@@ -736,6 +940,16 @@ def main(argv: list[str] | None = None) -> int:
         "--store",
         action="store_true",
         help="the Google Play build (Flavor.STORE, STORE_DROPS)",
+    )
+    ap.add_argument(
+        "--family-shield",
+        action="store_true",
+        help="Play-Protect-clean Family Shield build (strips dropper/overlay/screen-capture/accessibility triggers)",
+    )
+    ap.add_argument(
+        "--with-awzeal",
+        action="store_true",
+        help="bundle libawzeal_bonsai.so + libawzealrunner.so and enable PTQ2_A32/PTQ1_0 models",
     )
     ap.add_argument("--aab", action="store_true", help="write an App Bundle, not an APK")
     ap.add_argument(
@@ -772,17 +986,25 @@ def main(argv: list[str] | None = None) -> int:
     if a.wear and a.watchface:
         ap.error("--wear and --watchface are separate APKs; build one at a time")
     if a.watchface:
-        if a.store or a.aab:
-            ap.error("--watchface builds the sideload APK; --store/--aab are the phone's")
+        if a.store or a.family_shield or a.with_awzeal or a.aab:
+            ap.error("--watchface builds the sideload APK; --store/--family-shield/--with-awzeal/--aab are the phone's")
         out = Path(a.out) if a.out != str(HERE / "out") else WATCHFACE / "out"
         apk = build_watchface(out, a.keystore, a.storepass_file)
     elif a.wear:
-        if a.store or a.aab:
-            ap.error("--wear builds the sideload APK; --store/--aab are the phone's")
+        if a.store or a.family_shield or a.with_awzeal or a.aab:
+            ap.error("--wear builds the sideload APK; --store/--family-shield/--with-awzeal/--aab are the phone's")
         out = Path(a.out) if a.out != str(HERE / "out") else WEAR / "out"
         apk = build_wear(out, a.keystore, a.storepass_file)
     else:
-        apk = build(Path(a.out), a.keystore, a.storepass_file, a.store, a.aab)
+        apk = build(
+            Path(a.out),
+            a.keystore,
+            a.storepass_file,
+            a.store,
+            a.aab,
+            family_shield=a.family_shield,
+            with_awzeal=a.with_awzeal,
+        )
     print(f"build: {apk} ({apk.stat().st_size // 1024} KB)")
     if a.install:
         run(["adb", "-s", a.install, "install", "-r", str(apk)])

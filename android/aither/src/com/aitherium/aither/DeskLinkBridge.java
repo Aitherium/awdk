@@ -63,14 +63,54 @@ final class DeskLinkBridge {
         web = w;
     }
 
+    /** Result of signing X-Aither-Device-Hello with the phone's Ed25519 device key. */
+    static final class SignedHello {
+        final String header;
+        final String pubHex;
+        final String deviceId;
+
+        SignedHello(String header, String pubHex, String deviceId) {
+            this.header = header;
+            this.pubHex = pubHex;
+            this.deviceId = deviceId;
+        }
+    }
+
     /**
-     * Sign one X-Aither-Device-Hello header from any background Service or Activity
-     * (PhoneLinkService, DeskPairActivity) reusing the process-wide off-screen desk-link.html signer.
+     * Stable device identifier for local PC Link & Virtual Phone Twin:
+     * uses cloud NodeLink nodeId when enrolled, else sovereign family device id, else a
+     * persisted zero-account local id (`phone-<16-hex>`) so LAN QR pairing works offline.
      */
-    static String signForService(android.content.Context ctx, String targetDeskId) {
+    static String localDeviceId(android.content.Context appCtx) {
+        String node = new NodeLink(appCtx).nodeId();
+        if (node != null && !node.isEmpty()) return node;
+        Config cfg = new Config(appCtx);
+        String sov = cfg.sovereignDeviceId();
+        if (sov != null && !sov.isEmpty()) return sov;
+        android.content.SharedPreferences p = appCtx.getSharedPreferences("desklink", android.content.Context.MODE_PRIVATE);
+        String local = p.getString("local_device_id", "");
+        if (local == null || local.isEmpty()) {
+            byte[] b = new byte[8];
+            new java.security.SecureRandom().nextBytes(b);
+            StringBuilder sb = new StringBuilder("phone-");
+            for (byte x : b) sb.append(String.format(java.util.Locale.ROOT, "%02x", x & 0xff));
+            local = sb.toString();
+            p.edit().putString("local_device_id", local).apply();
+        }
+        return local;
+    }
+
+    /**
+     * Sign one X-Aither-Device-Hello header AND return the exact 64-hex Ed25519 public key
+     * that signed it. When {@code createKeyIfMissing} is true, creates a local non-extractable
+     * WebCrypto Ed25519 device keypair on demand so zero-account LAN QR pairing works without
+     * cloud Identity enrollment.
+     */
+    static SignedHello signWithPubForService(android.content.Context ctx, String targetDeskId,
+                                             boolean createKeyIfMissing) {
         if (ctx == null || !DeskLink.validDeskId(targetDeskId)) return null;
         android.content.Context appCtx = ctx.getApplicationContext();
-        String node = new NodeLink(appCtx).nodeId();
+        String node = localDeviceId(appCtx);
         if (node == null || node.isEmpty()) return null;
         try {
             MAIN.post(() -> startSignerForContext(appCtx));
@@ -80,11 +120,20 @@ final class DeskLinkBridge {
             BlockingQueue<String[]> q = new ArrayBlockingQueue<>(1);
             SIGNING.put(rid, q);
             try {
-                String js = "deskHello(" + JSONObject.quote(rid) + "," + JSONObject.quote(relay)
-                        + "," + JSONObject.quote(node) + ")";
+                String js = "deskHelloWithPub(" + JSONObject.quote(rid) + "," + JSONObject.quote(relay)
+                        + "," + JSONObject.quote(node) + "," + (createKeyIfMissing ? "true" : "false") + ")";
                 MAIN.post(() -> { if (signer != null) signer.evaluateJavascript(js, null); });
                 String[] r = q.poll(5, TimeUnit.SECONDS);
-                return (r != null && r[1] != null) ? DeskLink.helloHeader(r[1]) : null;
+                if (r == null || r[1] == null) return null;
+                JSONObject env = new JSONObject(r[1]);
+                JSONObject helloObj = env.optJSONObject("hello");
+                String pub = env.optString("pub", "").trim().toLowerCase(java.util.Locale.ROOT);
+                if (helloObj == null || !PhoneLinkProtocol.validPubHex(pub)) return null;
+                Config cfg = new Config(appCtx);
+                if (cfg.pubkey().isEmpty()) cfg.set("pubkey", pub);
+                return new SignedHello(DeskLink.helloHeader(helloObj.toString()), pub, node);
+            } catch (Exception e) {
+                return null;
             } finally {
                 SIGNING.remove(rid);
             }
@@ -92,6 +141,15 @@ final class DeskLinkBridge {
             Thread.currentThread().interrupt();
             return null;
         }
+    }
+
+    /**
+     * Sign one X-Aither-Device-Hello header from any background Service or Activity
+     * (PhoneLinkService, DeskPairActivity) reusing the process-wide off-screen desk-link.html signer.
+     */
+    static String signForService(android.content.Context ctx, String targetDeskId) {
+        SignedHello signed = signWithPubForService(ctx, targetDeskId, true);
+        return signed == null ? null : signed.header;
     }
 
     private boolean child() {

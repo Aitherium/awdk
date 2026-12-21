@@ -115,6 +115,163 @@ models:
     hf_url: "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5"
     compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
 
+  "aither-code-embed-0.6b":
+    display_name: "Aither Code Embed 0.6B (distilled Qwen3-Embedding-0.6B)"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+    license_flags:
+      commercial_ok: true
+      attribution_required: true
+      derivative_ok: true
+      redistribution_ok: true
+    provenance: "Aitherium fine-tune of Qwen3-Embedding-0.6B (Apache-2.0); student weights only"
+    hf_url: "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B"
+    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+
+  # ─── Aither 5-Family Local Models ─────────────────────────────────────────
+  "aitherbits-4b-v3-omni":
+    display_name: "AitherBits-4B v3 Omni (Hadamard-PTQ2_A32)"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+    license_flags:
+      commercial_ok: true
+      attribution_required: true
+      derivative_ok: true
+      redistribution_ok: true
+    provenance: "Aitherium"
+    hf_url: "https://huggingface.co/Aitherium/AitherBits-4B-v3-Omni"
+    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+
+  "aitherbits-4b-v2":
+    display_name: "AitherBits-4B v2 (PTQ1_0 Ternary)"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+    license_flags:
+      commercial_ok: true
+      attribution_required: true
+      derivative_ok: true
+      redistribution_ok: true
+    provenance: "Aitherium"
+    hf_url: "https://huggingface.co/Aitherium/AitherBits-4B-v2-PTQ1_0"
+    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+
+  "aitherbits-2b-molmoweb2":
+    display_name: "AitherBits-2B MolmoWeb2 (Hadamard-PTQ2_A32, local-only)"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+    license_flags:
+      commercial_ok: true
+      attribution_required: true
+      derivative_ok: true
+      redistribution_ok: true
+    provenance: "Aitherium (derived from allenai/molmoweb2_2B, Apache-2.0)"
+    hf_url: "https://huggingface.co/allenai/molmoweb2_2B"
+    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+
+  "aithercore-3b":
+    display_name: "AitherCore-3B (Hadamard-PTQ2_A32 / Mixed)"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+    license_flags:
+      commercial_ok: true
+      attribution_required: true
+      derivative_ok: true
+      redistribution_ok: true
+    provenance: "Aitherium"
+    hf_url: "https://huggingface.co/Aitherium/AitherCore-3B-Hadamard-PTQ2_A32"
+    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+
+  "aithercore-8b":
+    display_name: "AitherCore-8B (Hadamard-PTQ2_A32 / Mixed)"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+    license_flags:
+      commercial_ok: true
+      attribution_required: true
+      derivative_ok: true
+      redistribution_ok: true
+    provenance: "Aitherium"
+    hf_url: "https://huggingface.co/Aitherium/AitherCore-8B-Hadamard-PTQ2_A32"
+    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+
+  "aithercore-14b":
+    display_name: "AitherCore-14B (Hadamard-PTQ2_A32 / Mixed / Spine v2.1)"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+    license_flags:
+      commercial_ok: true
+      attribution_required: true
+      derivative_ok: true
+      redistribution_ok: true
+    provenance: "Aitherium (Ministral-3-14B-Instruct-2512 base, Apache-2.0)"
+    hf_url: "https://huggingface.co/Aitherium/AitherCore-14B-Hadamard-PTQ2_A32"
+    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+
+  "aitherzeal-35b":
+    display_name: "AitherZeal-35B v2 / v2.1 (256E Prime, 128E Edge, LB2, Split-Body)"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+    license_flags:
+      commercial_ok: true
+      attribution_required: true
+      derivative_ok: true
+      redistribution_ok: true
+    provenance: "Aitherium (Qwen4-35B-A3B base, Apache-2.0)"
+    hf_url: "https://huggingface.co/Aitherium/AitherZeal-35B-Orchestrator-v2-PTQ1_0-MoTE"
+    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+
+  "aithergale-95b":
+    display_name: "AitherGale-95B (Mistral 5 Nano 95B-A7B, PTQ1_0 / MixedV3)"
+    license: "mistral-5-ecosystem-open-weight-license"
+    license_url: "https://huggingface.co/Aitherium/AitherGale-95B-PTQ1_0/blob/main/LICENSE.md"
+    license_flags:
+      commercial_ok: false
+      attribution_required: true
+      derivative_ok: true
+      redistribution_ok: true
+    provenance: "Aitherium (Mistral 5 Nano 95B-A7B, 2026 - Mistral; sovereign local only)"
+    hf_url: "https://huggingface.co/Aitherium/AitherGale-95B-PTQ1_0"
+    compliance_tags: []
+
+  "aitherapex-mit":
+    display_name: "AitherApex-552B / 284B Pruned192 (DeepSeek-V4.1 PTQ1_0-MoTE)"
+    license: "MIT"
+    license_url: "https://opensource.org/licenses/MIT"
+    license_flags:
+      commercial_ok: true
+      attribution_required: false
+      derivative_ok: true
+      redistribution_ok: true
+    provenance: "Aitherium (DeepSeek-V4.1-Flash base, MIT)"
+    hf_url: "https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192"
+    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+
+  "loyal-6gb":
+    display_name: "Loyal 6GB (27B TQ1_0 Personal Assistant)"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+    license_flags:
+      commercial_ok: true
+      attribution_required: true
+      derivative_ok: true
+      redistribution_ok: true
+    provenance: "LoyalAI"
+    hf_url: "https://huggingface.co/LoyalAI/loyal-6gb"
+    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+
+  "aither-voice":
+    display_name: "Aither Voice v1 (Piper VITS, en-US)"
+    license: "MIT"
+    license_url: "https://opensource.org/licenses/MIT"
+    license_flags:
+      commercial_ok: true
+      attribution_required: true
+      derivative_ok: true
+      redistribution_ok: true
+    provenance: "Aitherium"
+    hf_url: ""
+    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+
   # ─── Vision Models ────────────────────────────────────────────────────────
   "llava:13b":
     display_name: "LLaVA 1.6 13B"
@@ -141,18 +298,4 @@ models:
       redistribution_ok: true
     provenance: "Hexgrad"
     hf_url: "https://huggingface.co/hexgrad/Kokoro-82M"
-    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
-
-  # ─── AitherBits / Aitherium Local Models ──────────────────────────────────
-  "aitherbits-4b-v3-omni":
-    display_name: "AitherBits-4B v3 Omni (Hadamard PTQ2_A32)"
-    license: "ORRL-1.0"
-    license_url: "https://huggingface.co/Aitherium/AitherBits-4B-v3-Omni/blob/main/LICENSE"
-    license_flags:
-      commercial_ok: true
-      attribution_required: true
-      derivative_ok: true
-      redistribution_ok: true
-    provenance: "Aitherium"
-    hf_url: "https://huggingface.co/Aitherium/AitherBits-4B-v3-Omni"
     compliance_tags: ["privileged_work_safe", "gdpr_compatible"]

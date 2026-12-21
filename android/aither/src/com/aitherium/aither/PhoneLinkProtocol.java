@@ -34,8 +34,199 @@ final class PhoneLinkProtocol {
     static final String PAIR_QR_PATH = "/link/pair-qr";
     static final int VIDEO_HEADER_BYTES = 13;
     static final int MAX_WS_FRAME_BYTES = 4 * 1024 * 1024;
+    static final int MAX_SYNC_APPS = 120;
+    static final int MAX_SYNC_FRAME_BYTES = 900 * 1024;
+    static final int APP_ICON_PX = 48;
+    static final int MAX_ICON_B64_CHARS = 12 * 1024;
 
     private PhoneLinkProtocol() {}
+
+    /** Valid Android package identifier matching phone-stream.cjs PKG_RE. */
+    static boolean validPackageName(String pkg) {
+        if (pkg == null || pkg.isEmpty() || pkg.length() > 160) return false;
+        char first = pkg.charAt(0);
+        if (!((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z'))) return false;
+        for (int i = 1; i < pkg.length(); i++) {
+            char c = pkg.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9') || c == '_' || c == '.';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    /** Valid 64-character hex Ed25519 raw public key matching phone-link.cjs PUB_HEX. */
+    static boolean validPubHex(String pub) {
+        if (pub == null) return false;
+        String s = pub.trim();
+        if (s.length() != 64) return false;
+        for (int i = 0; i < 64; i++) {
+            char c = s.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Build the JSON body for {@code POST /link/pair-qr}. Includes the phone's 64-hex Ed25519
+     * {@code pub} key alongside {@code code} and {@code model} so zero-account offline LAN QR
+     * pairing works without cloud Identity.
+     */
+    static String buildPairQrBody(String code, String model, String pubHex) {
+        String cleanModel = (model == null || model.trim().isEmpty()) ? "Android" : model.trim();
+        if (cleanModel.length() > 60) cleanModel = cleanModel.substring(0, 60);
+        StringBuilder sb = new StringBuilder(160);
+        sb.append("{\"code\":").append(jsonStr(code == null ? "" : code.trim()));
+        sb.append(",\"model\":").append(jsonStr(cleanModel));
+        if (validPubHex(pubHex)) {
+            sb.append(",\"pub\":").append(jsonStr(pubHex.trim().toLowerCase(java.util.Locale.ROOT)));
+        }
+        sb.append('}');
+        return sb.toString();
+    }
+
+    /** Map Android ApplicationInfo.CATEGORY_* integer constants to awdesk App Drawer categories. */
+    static String appCategoryName(int androidCategory) {
+        switch (androidCategory) {
+            case 0: return "game";
+            case 1: return "audio";
+            case 2: return "video";
+            case 3: return "image";
+            case 4: return "social";
+            case 5: return "news";
+            case 6: return "maps";
+            case 7: return "productivity";
+            case 8: return "accessibility";
+            default: return "other";
+        }
+    }
+
+    /** One installed launcher app entry for {@code apps.sync}. */
+    static final class AppEntry {
+        final String pkg;
+        final String label;
+        final String category;
+        final String iconB64;
+
+        AppEntry(String pkg, String label, String category, String iconB64) {
+            this.pkg = pkg == null ? "" : pkg.trim();
+            this.label = cleanLabel(label, this.pkg);
+            this.category = cleanCategory(category);
+            this.iconB64 = cleanIconB64(iconB64);
+        }
+
+        private static String cleanLabel(String raw, String fallbackPkg) {
+            String s = raw == null ? "" : raw;
+            StringBuilder sb = new StringBuilder();
+            boolean lastSpace = false;
+            for (int i = 0; i < s.length() && sb.length() < 80; i++) {
+                char c = s.charAt(i);
+                if (c < 0x20 || c == 0x7f) c = ' ';
+                if (Character.isWhitespace(c)) {
+                    if (sb.length() > 0 && !lastSpace) {
+                        sb.append(' ');
+                        lastSpace = true;
+                    }
+                } else {
+                    sb.append(c);
+                    lastSpace = false;
+                }
+            }
+            String out = sb.toString().trim();
+            if (!out.isEmpty()) return out;
+            int dot = fallbackPkg.lastIndexOf('.');
+            return dot >= 0 && dot + 1 < fallbackPkg.length() ? fallbackPkg.substring(dot + 1) : fallbackPkg;
+        }
+
+        private static String cleanCategory(String raw) {
+            if (raw == null || raw.isEmpty()) return "other";
+            StringBuilder sb = new StringBuilder();
+            String lower = raw.toLowerCase(java.util.Locale.ROOT);
+            for (int i = 0; i < lower.length() && sb.length() < 32; i++) {
+                char c = lower.charAt(i);
+                if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') sb.append(c);
+            }
+            return sb.length() == 0 ? "other" : sb.toString();
+        }
+
+        private static String cleanIconB64(String raw) {
+            if (raw == null || raw.isEmpty() || raw.length() > MAX_ICON_B64_CHARS) return "";
+            for (int i = 0; i < raw.length(); i++) {
+                char c = raw.charAt(i);
+                boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                        || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=';
+                if (!ok) return "";
+            }
+            return raw;
+        }
+    }
+
+    /**
+     * Build a bounded {@code {"kind":"apps.sync","apps":[...]}} frame matching phone-stream.cjs.
+     * Deduplicates by package, sorts case-insensitively by label, caps count to {@code maxApps},
+     * and guarantees total UTF-8 size stays at or below {@code maxBytes} (drops icons on later
+     * entries first before truncating the app list).
+     */
+    static String buildAppsSyncJson(List<AppEntry> rawApps, int maxApps, int maxBytes) {
+        int capApps = Math.max(0, maxApps);
+        int capBytes = Math.max(64, maxBytes);
+        Map<String, AppEntry> byPkg = new LinkedHashMap<>();
+        if (rawApps != null) {
+            for (AppEntry e : rawApps) {
+                if (e == null || !validPackageName(e.pkg)) continue;
+                if (!byPkg.containsKey(e.pkg)) byPkg.put(e.pkg, e);
+            }
+        }
+        List<AppEntry> sorted = new ArrayList<>(byPkg.values());
+        sorted.sort((a, b) -> {
+            int cmp = a.label.compareToIgnoreCase(b.label);
+            return cmp != 0 ? cmp : a.pkg.compareTo(b.pkg);
+        });
+        if (sorted.size() > capApps) {
+            sorted = sorted.subList(0, capApps);
+        }
+
+        String prefix = "{\"kind\":\"apps.sync\",\"apps\":[";
+        String suffix = "]}";
+        StringBuilder sb = new StringBuilder(Math.min(capBytes, 8192));
+        sb.append(prefix);
+        int usedBytes = prefix.length() + suffix.length();
+        boolean first = true;
+        for (AppEntry app : sorted) {
+            String fullItem = formatAppItem(app, app.iconB64);
+            int fullBytes = fullItem.getBytes(StandardCharsets.UTF_8).length + (first ? 0 : 1);
+            if (usedBytes + fullBytes <= capBytes) {
+                if (!first) sb.append(',');
+                sb.append(fullItem);
+                usedBytes += fullBytes;
+                first = false;
+                continue;
+            }
+            // Over byte budget with icon: retry without icon so the app remains searchable/launchable
+            if (!app.iconB64.isEmpty()) {
+                String bareItem = formatAppItem(app, "");
+                int bareBytes = bareItem.getBytes(StandardCharsets.UTF_8).length + (first ? 0 : 1);
+                if (usedBytes + bareBytes <= capBytes) {
+                    if (!first) sb.append(',');
+                    sb.append(bareItem);
+                    usedBytes += bareBytes;
+                    first = false;
+                    continue;
+                }
+            }
+            break;
+        }
+        sb.append(suffix);
+        return sb.toString();
+    }
+
+    private static String formatAppItem(AppEntry app, String iconB64) {
+        return "{\"pkg\":" + jsonStr(app.pkg)
+                + ",\"label\":" + jsonStr(app.label)
+                + ",\"category\":" + jsonStr(app.category)
+                + ",\"iconB64\":" + jsonStr(iconB64) + "}";
+    }
 
     /** Private RFC 1918 IPv4 address (10/8, 172.16/12, 192.168/16). Refuses public IPs. */
     static boolean validLanAddr(String a) {

@@ -10,7 +10,13 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.MediaCodec;
@@ -19,7 +25,9 @@ import android.media.MediaFormat;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.Surface;
 import android.webkit.CookieManager;
@@ -71,7 +79,9 @@ public class PhoneLinkService extends Service {
     private static volatile PhoneLinkService active;
 
     private final Object writeLock = new Object();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile boolean running;
+    private volatile boolean syncingApps;
     private volatile Socket wsSocket;
     private volatile OutputStream wsOut;
     private Thread netThread;
@@ -234,6 +244,7 @@ public class PhoneLinkService extends Service {
                 statusText = "Connected to " + name;
                 startForegroundSafe(streaming);
                 sendHello();
+                sendAppsSyncAsync();
                 PhoneNoticeBridgeService nb = PhoneNoticeBridgeService.instance();
                 if (nb != null) nb.syncAll();
 
@@ -390,7 +401,10 @@ public class PhoneLinkService extends Service {
                 if (msg.optInt("action", 0) == 0 && ctl != null) ctl.handleKey(msg.optInt("keycode", 0));
                 break;
             case "open-app":
-                if (ctl != null) ctl.openPackage(msg.optString("pkg", ""));
+                openApp(msg.optString("pkg", ""));
+                break;
+            case "apps.list":
+                sendAppsSyncAsync();
                 break;
             case "notify.cmd": {
                 PhoneNoticeBridgeService nb = PhoneNoticeBridgeService.instance();
@@ -409,6 +423,7 @@ public class PhoneLinkService extends Service {
             caps.put("screen", true);
             caps.put("control", PhoneControlService.isEnabled());
             caps.put("notifications", PhoneNoticeBridgeService.isEnabled());
+            caps.put("apps", true);
             JSONObject m = new JSONObject();
             m.put("kind", "hello");
             m.put("model", Build.MODEL == null ? "Android" : Build.MODEL);
@@ -417,6 +432,104 @@ public class PhoneLinkService extends Service {
             m.put("capabilities", caps);
             sendJson(m);
         } catch (Exception ignored) {}
+    }
+
+    /**
+     * Launch an installed phone app from awdesk Virtual Phone Twin.
+     * Uses PhoneControlService when Accessibility is enabled, and falls back directly to
+     * PackageManager.getLaunchIntentForPackage + FLAG_ACTIVITY_NEW_TASK so launching works
+     * even before Accessibility is turned on.
+     */
+    private void openApp(String pkg) {
+        if (!PhoneLinkProtocol.validPackageName(pkg)) return;
+        PhoneControlService ctl = PhoneControlService.instance();
+        if (ctl != null) {
+            ctl.openPackage(pkg);
+            return;
+        }
+        mainHandler.post(() -> {
+            try {
+                Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+                if (i != null) {
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                }
+            } catch (Exception ignored) {
+                // package unavailable or launch refused
+            }
+        });
+    }
+
+    /** Query launcher apps off the WebSocket reader thread and send one bounded apps.sync frame. */
+    private void sendAppsSyncAsync() {
+        if (!connected || syncingApps) return;
+        syncingApps = true;
+        Thread t = new Thread(() -> {
+            try {
+                String json = collectAppsSyncJson();
+                if (connected && json != null && !json.isEmpty()) {
+                    writeWsFrame(0x1, json.getBytes(StandardCharsets.UTF_8));
+                }
+            } catch (Exception ignored) {
+                // best-effort app drawer sync
+            } finally {
+                syncingApps = false;
+            }
+        }, "aither-apps-sync");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private String collectAppsSyncJson() {
+        PackageManager pm = getPackageManager();
+        if (pm == null) return "";
+        Intent query = new Intent(Intent.ACTION_MAIN);
+        query.addCategory(Intent.CATEGORY_LAUNCHER);
+        List<ResolveInfo> resolved = pm.queryIntentActivities(query, 0);
+        if (resolved == null) return PhoneLinkProtocol.buildAppsSyncJson(new ArrayList<>(),
+                PhoneLinkProtocol.MAX_SYNC_APPS, PhoneLinkProtocol.MAX_SYNC_FRAME_BYTES);
+        String selfPkg = getPackageName();
+        List<PhoneLinkProtocol.AppEntry> entries = new ArrayList<>(resolved.size());
+        for (ResolveInfo ri : resolved) {
+            if (ri == null || ri.activityInfo == null) continue;
+            String pkg = ri.activityInfo.packageName;
+            if (!PhoneLinkProtocol.validPackageName(pkg) || pkg.equals(selfPkg)) continue;
+            CharSequence rawLabel = ri.loadLabel(pm);
+            String label = rawLabel == null ? "" : rawLabel.toString();
+            ApplicationInfo ai = ri.activityInfo.applicationInfo;
+            String category = ai != null ? PhoneLinkProtocol.appCategoryName(ai.category) : "other";
+            String iconB64 = "";
+            if (entries.size() < PhoneLinkProtocol.MAX_SYNC_APPS) {
+                try {
+                    iconB64 = encodeIconPngBase64(ri.loadIcon(pm), PhoneLinkProtocol.APP_ICON_PX);
+                } catch (Throwable ignored) {
+                    iconB64 = "";
+                }
+            }
+            entries.add(new PhoneLinkProtocol.AppEntry(pkg, label, category, iconB64));
+        }
+        return PhoneLinkProtocol.buildAppsSyncJson(entries,
+                PhoneLinkProtocol.MAX_SYNC_APPS, PhoneLinkProtocol.MAX_SYNC_FRAME_BYTES);
+    }
+
+    private static String encodeIconPngBase64(Drawable drawable, int px) {
+        if (drawable == null || px <= 0) return "";
+        Bitmap bmp = null;
+        try {
+            bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bmp);
+            drawable.setBounds(0, 0, px, px);
+            drawable.draw(canvas);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(2048);
+            if (!bmp.compress(Bitmap.CompressFormat.PNG, 90, baos)) return "";
+            byte[] png = baos.toByteArray();
+            if (png.length == 0 || png.length > 8192) return "";
+            return Base64.getEncoder().encodeToString(png);
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            if (bmp != null) bmp.recycle();
+        }
     }
 
     private void sendScreenState(boolean live) {

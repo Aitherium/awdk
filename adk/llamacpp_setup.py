@@ -711,9 +711,8 @@ def _install_cudart(release: dict, accel: AccelInfo, server_asset: str, bin_dir:
 
 def install_llamacpp(accel: AccelInfo, dry_run: bool = False) -> Optional[Path]:
     """Download + extract llama.cpp; return path to llama-server binary."""
-    LLAMACPP_DIR.mkdir(parents=True, exist_ok=True)
     binary_name = "llama-server.exe" if accel.os_family == "windows" else "llama-server"
-    existing = list(LLAMACPP_DIR.rglob(binary_name))
+    existing = list(LLAMACPP_DIR.rglob(binary_name)) if LLAMACPP_DIR.exists() else []
     if existing:
         print(f"  Found existing llama-server: {existing[0]}")
         installed = _installed_release_tag()
@@ -729,6 +728,8 @@ def install_llamacpp(accel: AccelInfo, dry_run: bool = False) -> Optional[Path]:
         print(f"  [DRY] Would download llama.cpp {LLAMACPP_RELEASE_TAG} for "
               f"{accel.os_family}/{accel.kind}")
         return LLAMACPP_DIR / binary_name
+
+    LLAMACPP_DIR.mkdir(parents=True, exist_ok=True)
 
     pinned = LLAMACPP_RELEASE_TAG == LLAMACPP_PINNED_TAG
     print(f"  Fetching pinned llama.cpp release {LLAMACPP_RELEASE_TAG} "
@@ -847,7 +848,6 @@ def install_v18_model(quant: str, dry_run: bool = False) -> tuple:
         print(f"  NOTE: the v18 orchestrator ships Q8_0 and Q4_K_M only; "
               f"{quant} -> {actual}")
     entry = mirror.CATALOG[filename]
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
     dest = MODELS_DIR / filename
     if dest.exists() and dest.stat().st_size == entry.approx_size_bytes:
         print(f"  Found existing model: {dest} ({dest.stat().st_size / 1e9:.2f} GB)")
@@ -856,6 +856,7 @@ def install_v18_model(quant: str, dry_run: bool = False) -> tuple:
     if dry_run:
         print(f"  [DRY] Would download {url}")
         return dest, actual
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
     print(f"  Downloading {filename} ({entry.approx_size_bytes / 1e9:.2f} GB): {url}")
     # Unlimited rate: the mirror client's 256 KB/s default is for background
     # prefetch; at that pace the 8.7 GB Q8_0 would take ~9.5 hours to install.
@@ -961,7 +962,8 @@ def install_model(
             "'adk mesh serve kimi-k3' surface instead."
         )
 
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    if not dry_run:
+        MODELS_DIR.mkdir(parents=True, exist_ok=True)
     hf_token = os.environ.get("HF_TOKEN", "")
 
     # ASK, do not guess. The guessed-convention approach shipped three
@@ -1099,7 +1101,8 @@ def _systemd_available() -> bool:
 def install_service(binary: Path, model: Path, port: int, accel: AccelInfo,
                     dry_run: bool = False) -> bool:
     """Install background service for this OS."""
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    if not dry_run:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
     cmd = _build_server_cmd(binary, model, port, accel)
 
     if accel.os_family == "linux":

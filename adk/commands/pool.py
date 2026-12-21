@@ -44,7 +44,8 @@ GGUF_MAGIC = b"GGUF"
 
 DEFAULT_RPC_PORT = 50052
 DEFAULT_HUB_PORT = 8080
-DEFAULT_CTX = 4096
+DEFAULT_CTX = 131072
+DEFAULT_KV_QUANT = "tq2"
 
 
 @dataclass(frozen=True)
@@ -124,40 +125,81 @@ MODEL_CATALOG: Dict[str, PoolModelSpec] = {
     ),
     "aitherbits-4b-v3-omni": PoolModelSpec(
         id="aitherbits-4b-v3-omni",
-        label="AitherBits-4B v3 Hadamard Omni (1.40 GiB Base · Native Voice + Vision)",
+        label="AitherBits-4B v3 Hadamard Omni (1.91 GiB Native Voice + Vision)",
         filename="AitherBits-4B-v3-Hadamard-PTQ2_A32.gguf",
         url="https://huggingface.co/Aitherium/AitherBits-4B-v3-Omni/resolve/main/AitherBits-4B-v3-Hadamard-PTQ2_A32.gguf",
-        size_mb=1433,
+        size_mb=1956,
         min_ram_gb=4.0,
         runtime="awzeal-core",
         modalities=("text", "vision", "audio"),
         size_bytes=1502550848,
         sha256="475215361d12bd5661977426f3c5d2839916cee3aab791e8cc64036e645d3125",
-        notes="1.40 GiB Hadamard PTQ2_A32 base + 26 MiB WhisperBase AudioProj + 58 MiB AudioVision LoRA + vision mmproj.",
+        notes="1.40 GiB Hadamard base + 26 MiB WhisperBase AudioProj + 58 MiB AudioVision LoRA + vision mmproj.",
     ),
     "aithercore-3b-mixed": PoolModelSpec(
         id="aithercore-3b-mixed",
-        label="AitherCore-3B Hadamard Mixed (1.77 GiB Dense Edge)",
+        label="AitherCore-3B Hadamard Mixed (1.77 GiB, 262K YaRN + tq2 KV)",
         filename="AitherCore-3B-Hadamard-Mixed.gguf",
         url="https://huggingface.co/Aitherium/AitherCore-3B-Hadamard-PTQ2_A32/resolve/main/AitherCore-3B-Hadamard-Mixed.gguf",
-        size_mb=1812,
-        min_ram_gb=4.0,
+        size_mb=1810,
+        min_ram_gb=3.0,
         runtime="awzeal-core",
         modalities=("text", "tools"),
+        size_bytes=1897942592,
         sha256="df367e4b25dd40097839ec0be6e8077c6d4a2c165440201fafe8c62aef3c9a71",
-        notes="Mistral-3 Q8_0-Attn + H_128 PTQ2_A32 dense 3B model for CPU/Vulkan/CUDA edge nodes.",
+        notes="Q8_0-Attn + H_128 PTQ2_A32 (~103 tok/s b=1) with 131K+ context via aitherkvcache --kv-quant tq2.",
     ),
     "aithercore-8b-mixed": PoolModelSpec(
         id="aithercore-8b-mixed",
-        label="AitherCore-8B Hadamard Mixed (3.98 GiB Daily Driver)",
+        label="AitherCore-8B Hadamard Mixed (3.98 GiB, 262K YaRN + tq2 KV)",
         filename="AitherCore-8B-Hadamard-Mixed.gguf",
         url="https://huggingface.co/Aitherium/AitherCore-8B-Hadamard-PTQ2_A32/resolve/main/AitherCore-8B-Hadamard-Mixed.gguf",
-        size_mb=4076,
+        size_mb=4079,
         min_ram_gb=6.0,
         runtime="awzeal-core",
         modalities=("text", "tools"),
+        size_bytes=4276727616,
         sha256="6185f9e1a0775dcd8f537785f86a84616aad15f754429d560e81cdbf132f175c",
-        notes="Mistral-3 Q8_0-Attn + H_128 PTQ2_A32 dense 8B daily driver (0.6397 AitherBench).",
+        notes="Q8_0-Attn + H_128 PTQ2_A32 dense 8B with 131K+ context via aitherkvcache --kv-quant tq2.",
+    ),
+    "aithercore-14b-mixed": PoolModelSpec(
+        id="aithercore-14b-mixed",
+        label="AitherCore-14B Hadamard Mixed (6.04 GiB, 262K YaRN + tq2 KV)",
+        filename="AitherCore-14B-Hadamard-Mixed.gguf",
+        url="https://huggingface.co/Aitherium/AitherCore-14B-Hadamard-PTQ2_A32/resolve/main/AitherCore-14B-Hadamard-Mixed.gguf",
+        size_mb=6184,
+        min_ram_gb=9.0,
+        runtime="awzeal-core",
+        modalities=("text", "tools"),
+        size_bytes=6484511712,
+        sha256="4c8774d3fad7a75957283eec70d3f52ceed1a304aedc445adf854ebe7ecb34b6",
+        notes="Flagship dense 14B Hadamard-Mixed with 131K+ context via aitherkvcache --kv-quant tq2.",
+    ),
+    "aitherzeal-35b-v2": PoolModelSpec(
+        id="aitherzeal-35b-v2",
+        label="AitherZeal-35B v2 MoTE Orchestrator (21.9 GiB / 8.8 GiB PLE + 1M tq2 KV)",
+        filename="AitherZeal-35B-v2-PTQ1_0-MoTE.gguf",
+        url="https://huggingface.co/Aitherium/AitherZeal-35B-Orchestrator-v2-PTQ1_0-MoTE/resolve/main/AitherZeal-35B-v2-PTQ1_0-MoTE.gguf",
+        size_mb=22460,
+        min_ram_gb=15.0,
+        runtime="awzeal-core",
+        modalities=("text", "tools", "vision"),
+        size_bytes=23550832512,
+        sha256="100ba4d5f1bcc919d419416a03ae137d26d902785e11f52207d28cbfbf97c637",
+        notes="AitherZeal-35B Orchestrator-v2 MoTE with aitherkvcache --kv-quant tq2.",
+    ),
+    "aitherzeal-35b-v2.1": PoolModelSpec(
+        id="aitherzeal-35b-v2.1",
+        label="AitherZeal-35B v2.1 256E MoTE (21.9 GiB / 8.8 GiB PLE + 1M tq2 KV)",
+        filename="AitherZeal-35B-v2.1-PTQ1_0-MoTE.gguf",
+        url="https://huggingface.co/Aitherium/AitherZeal-35B-v2.1-PTQ1_0-MoTE/resolve/main/AitherZeal-35B-v2.1-PTQ1_0-MoTE.gguf",
+        size_mb=22460,
+        min_ram_gb=15.0,
+        runtime="awzeal-core",
+        modalities=("text", "tools", "vision"),
+        size_bytes=23550832512,
+        sha256="803c874467dad2fce052e506d6e9902158dabe9e75a5de6ba4dd8c20cf112d1d",
+        notes="AitherZeal-35B v2.1 256E MoTE with aitherkvcache --kv-quant tq2.",
     ),
 }
 
@@ -297,14 +339,24 @@ def probe_tcp(host: str, port: int, timeout_s: float = 2.0) -> Tuple[bool, float
 def recommend_model(total_ram_gb: float, prefer_rpc: bool = True) -> PoolModelSpec:
     if prefer_rpc:
         if total_ram_gb >= 15.0:
-            return MODEL_CATALOG["qwen3-30b-a3b-q2k"]
+            return MODEL_CATALOG["aitherzeal-35b-v2"]
+        if total_ram_gb >= 10.0:
+            return MODEL_CATALOG["aithercore-14b-mixed"]
         if total_ram_gb >= 6.5:
-            return MODEL_CATALOG["bonsai-8b"]
+            return MODEL_CATALOG["aithercore-8b-mixed"]
         if total_ram_gb >= 3.5:
-            return MODEL_CATALOG["bonsai-4b"]
+            return MODEL_CATALOG["aithercore-3b-mixed"]
+        if total_ram_gb >= 2.5:
+            return MODEL_CATALOG["aitherbits-4b-v3-omni"]
         return MODEL_CATALOG["bonsai-1.7b"]
-    if total_ram_gb >= 4.0:
+    if total_ram_gb >= 10.0:
+        return MODEL_CATALOG["aithercore-14b-mixed"]
+    if total_ram_gb >= 6.5:
+        return MODEL_CATALOG["aithercore-8b-mixed"]
+    if total_ram_gb >= 3.5:
         return MODEL_CATALOG["aitherbits-4b-v3-omni"]
+    if total_ram_gb >= 2.8:
+        return MODEL_CATALOG["aithercore-3b-mixed"]
     return MODEL_CATALOG["bonsai-1.7b"]
 
 
@@ -403,12 +455,20 @@ def ensure_llama_binaries(need_rpc: bool = True, dry_run: bool = False) -> Tuple
 
 
 def ensure_model_file(spec: PoolModelSpec, dry_run: bool = False) -> Path:
+    search_dirs = [
+        Path.home() / ".local" / "share" / "awnix" / "models",
+        Path.home() / ".aither" / "models",
+        Path("/models"),
+        _pool_home() / "models",
+    ]
+    for sdir in search_dirs:
+        cand = sdir / spec.filename
+        if cand.exists() and cand.stat().st_size > 1024:
+            with cand.open("rb") as fh:
+                if fh.read(4) == GGUF_MAGIC:
+                    return cand
     model_dir = _pool_home() / "models"
     dest = model_dir / spec.filename
-    if dest.exists() and dest.stat().st_size > 1024:
-        with dest.open("rb") as fh:
-            if fh.read(4) == GGUF_MAGIC:
-                return dest
     if dry_run:
         return dest
     model_dir.mkdir(parents=True, exist_ok=True)
@@ -547,14 +607,37 @@ def cmd_pool_hub(args: argparse.Namespace) -> int:
             return 2
         spec = MODEL_CATALOG[model_id]
 
+    kv_quant = str(getattr(args, "kv_quant", DEFAULT_KV_QUANT) or DEFAULT_KV_QUANT)
     if spec.runtime == "awzeal-core":
+        model_path = ensure_model_file(spec, dry_run=args.dry_run)
+        cmd = [
+            "awzeal-d",
+            "--model", str(model_path),
+            "--host", "127.0.0.1",
+            "--port", str(int(args.port)),
+            "--kv-quant", kv_quant,
+            "--max-ctx", str(int(args.ctx)),
+        ]
+        if args.dry_run:
+            print(json.dumps({
+                "ok": True,
+                "dry_run": True,
+                "role": "hub",
+                "model": asdict(spec),
+                "kv_quant": kv_quant,
+                "ctx": int(args.ctx),
+                "peers": peer_results,
+                "endpoint": f"http://127.0.0.1:{int(args.port)}/v1",
+                "command": cmd,
+            }, indent=2))
+            return 0
         print(
             f"[adk pool] {spec.label} requires awzeal-core (`awzeal-d`), not stock llama.cpp RPC.\n"
             f"Model URL: {spec.url}\n"
             "Runtime:   https://github.com/Aitherium/awzeal-core",
             file=sys.stderr,
         )
-        return 0 if args.dry_run else 2
+        return 2
 
     server_bin, _ = ensure_llama_binaries(need_rpc=False, dry_run=args.dry_run)
     if not server_bin:
@@ -580,6 +663,8 @@ def cmd_pool_hub(args: argparse.Namespace) -> int:
             "dry_run": True,
             "role": "hub",
             "model": asdict(spec),
+            "kv_quant": kv_quant,
+            "ctx": int(args.ctx),
             "peers": peer_results,
             "endpoint": f"http://127.0.0.1:{int(args.port)}/v1",
             "command": cmd,
@@ -662,6 +747,7 @@ def register_parser(subparsers: Any) -> None:
     h.add_argument("--model", default="auto", help=f"Model preset ({', '.join(MODEL_CATALOG)} or 'auto')")
     h.add_argument("--port", type=int, default=DEFAULT_HUB_PORT)
     h.add_argument("--ctx", type=int, default=DEFAULT_CTX)
+    h.add_argument("--kv-quant", default=DEFAULT_KV_QUANT, choices=["tq2", "tq3", "k16v3", "fp16"])
     h.add_argument("--local-only", action="store_true", help="Allow running with zero remote workers")
     h.add_argument("--dry-run", action="store_true")
 

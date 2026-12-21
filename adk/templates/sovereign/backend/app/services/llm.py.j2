@@ -62,9 +62,19 @@ async def _call_openai_compat(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
+    url = base_url.rstrip("/")
+    if url.endswith("/chat/completions"):
+        endpoint = url
+    elif url.endswith("/v1"):
+        endpoint = f"{url}/chat/completions"
+    elif url.endswith("/api/v1/inference"):
+        endpoint = f"{url[:-len('/api/v1/inference')]}/v1/chat/completions"
+    else:
+        endpoint = f"{url}/v1/chat/completions"
+
     async with httpx.AsyncClient(timeout=120, verify=tls_verify()) as c:
         r = await c.post(
-            f"{base_url.rstrip('/')}/v1/chat/completions",
+            endpoint,
             json={"model": model, "messages": messages, "max_tokens": max_tokens},
             headers=headers,
         )

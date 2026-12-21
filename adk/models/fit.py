@@ -20,8 +20,10 @@ Usage:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List, Optional
 from pathlib import Path
+from typing import Any, Iterable, List, Optional
+
+from . import catalogue
 
 
 @dataclass
@@ -51,6 +53,31 @@ class ModelFit:
 
     estimated_tokens_per_sec: Optional[float] = None
     """Rough speed estimate in tokens/sec for reference (None if unknown)"""
+
+    on_disk: bool = False
+    """True when a matching GGUF was auto-discovered on disk"""
+
+    local_path: Optional[str] = None
+    """Resolved path to local GGUF when present on disk"""
+
+    kv_quant: str = catalogue.DEFAULT_KV_QUANT
+    """aitherkvcache KV-cache quantization mode (default: tq2)"""
+
+    max_ctx: int = catalogue.DEFAULT_AITHER_CTX
+    """Recommended max context length under kv_quant"""
+
+
+def kv_cache_gb(
+    ctx_tokens: int = catalogue.DEFAULT_AITHER_CTX,
+    *,
+    kv_quant: str = catalogue.DEFAULT_KV_QUANT,
+    size_gb: float = 4.0,
+) -> float:
+    """Estimated KV-cache footprint in GiB for *ctx_tokens* under *kv_quant*."""
+    mb = catalogue.kv_cache_mb(
+        ctx_tokens, kv_quant=kv_quant, size_mb=max(1024, int(size_gb * 1024))
+    )
+    return round(mb / 1024.0, 3)
 
 
 def _get_free_disk_gb(target_path: Optional[Path] = None) -> float:
@@ -97,6 +124,10 @@ def fit_models(
     system_info,  # from hardware_probe.SystemInfo
     catalog,  # dict[str, WeightCatalogEntry] from mirror.CATALOG
     target_path: Optional[Path] = None,
+    *,
+    kv_quant: str = catalogue.DEFAULT_KV_QUANT,
+    ctx: int = catalogue.DEFAULT_AITHER_CTX,
+    dirs: Optional[Iterable[Path]] = None,
 ) -> List[ModelFit]:
     """
     Classify which models can run on this system, ranked by fit quality.
@@ -113,6 +144,9 @@ def fit_models(
         system_info: SystemInfo object from detect_system()
         catalog: Dict[filename -> WeightCatalogEntry] from mirror.CATALOG
         target_path: Where models would be downloaded (for disk check). Defaults to ~/.models.
+        kv_quant: aitherkvcache KV quantization mode (default ``tq2``).
+        ctx: Target context window for KV-cache sizing (default ``131072``).
+        dirs: Optional local model directories for GGUF auto-discovery.
 
     Returns:
         List of ModelFit objects, sorted from best fit to worst fit.
@@ -122,16 +156,23 @@ def fit_models(
     system_ram_gb = system_info.ram_gb
     free_disk_gb = _get_free_disk_gb(target_path)
 
+    local_by_name = {
+        str(g["filename"]).lower(): str(g["path"])
+        for g in catalogue.discover_local_ggufs(dirs=dirs)
+    }
+
     results: List[ModelFit] = []
 
     for filename, entry in catalog.items():
         model_size_gb = entry.approx_size_bytes / (1024**3)
         min_vram_needed = entry.min_vram_gb
+        local_path = local_by_name.get(str(filename).lower())
+        on_disk = local_path is not None
 
         # Determine if it can run at all, and how
         can_use_gpu = gpu_vram_gb >= min_vram_needed
         can_use_cpu = system_ram_gb >= model_size_gb
-        can_fit_on_disk = free_disk_gb >= model_size_gb
+        can_fit_on_disk = on_disk or (free_disk_gb >= model_size_gb)
 
         if can_use_gpu:
             # GPU path: check if comfortable or tight
@@ -159,6 +200,10 @@ def fit_models(
                         vram_needed_gb=float(min_vram_needed),
                         disk_needed_gb=model_size_gb,
                         can_run_on_cpu=False,
+                        on_disk=on_disk,
+                        local_path=local_path,
+                        kv_quant=kv_quant,
+                        max_ctx=ctx,
                     )
                 )
             else:
@@ -171,6 +216,10 @@ def fit_models(
                         vram_needed_gb=float(min_vram_needed),
                         disk_needed_gb=model_size_gb,
                         can_run_on_cpu=False,
+                        on_disk=on_disk,
+                        local_path=local_path,
+                        kv_quant=kv_quant,
+                        max_ctx=ctx,
                     )
                 )
 
@@ -194,6 +243,10 @@ def fit_models(
                         disk_needed_gb=model_size_gb,
                         can_run_on_cpu=True,
                         estimated_tokens_per_sec=0.1,
+                        on_disk=on_disk,
+                        local_path=local_path,
+                        kv_quant=kv_quant,
+                        max_ctx=ctx,
                     )
                 )
             else:
@@ -206,6 +259,10 @@ def fit_models(
                         vram_needed_gb=float(min_vram_needed),
                         disk_needed_gb=model_size_gb,
                         can_run_on_cpu=True,
+                        on_disk=on_disk,
+                        local_path=local_path,
+                        kv_quant=kv_quant,
+                        max_ctx=ctx,
                     )
                 )
 
@@ -226,15 +283,68 @@ def fit_models(
                     vram_needed_gb=float(min_vram_needed),
                     disk_needed_gb=model_size_gb,
                     can_run_on_cpu=False,
+                    on_disk=on_disk,
+                    local_path=local_path,
+                    kv_quant=kv_quant,
+                    max_ctx=ctx,
                 )
             )
 
     # Sort: runs_comfortably first, then runs_tight, then will_not_run.
-    # Within each tier, sort by model size (smaller first = faster to download/try).
+    # Within each tier, sort by on_disk first, then smaller disk size.
     order = {"runs_comfortably": 0, "runs_tight": 1, "will_not_run": 2}
-    results.sort(key=lambda r: (order[r.classification], r.disk_needed_gb))
+    results.sort(key=lambda r: (order[r.classification], not r.on_disk, r.disk_needed_gb))
 
     return results
+
+
+def fit_catalogue(
+    system_info: Any,
+    cat: Optional[dict[str, Any]] = None,
+    *,
+    preset: str = "flagship",
+    kv_quant: str = catalogue.DEFAULT_KV_QUANT,
+    dirs: Optional[Iterable[Path]] = None,
+) -> List[ModelFit]:
+    """Fit all 5-family models from ``models_catalogue.json`` with ``tq2`` KV sizing and disk scan."""
+    loaded = cat or catalogue.load()
+    vram_mb = int(getattr(system_info, "gpu_vram_mb", 0) or 0)
+    ram_mb = int(round(float(getattr(system_info, "ram_gb", 0.0) or 0.0) * 1024))
+    free_disk_mb = int(round(_get_free_disk_gb() * 1024))
+    mat = catalogue.fit_matrix(
+        loaded,
+        vram_mb=vram_mb,
+        ram_mb=ram_mb,
+        free_disk_mb=free_disk_mb,
+        preset=preset,
+        cpu_only=(vram_mb <= 0),
+        dirs=dirs,
+        kv_quant=kv_quant,
+    )
+    models = loaded.get("models") or {}
+    fit_map = {"perfect": "runs_comfortably", "tight": "runs_tight", "cpu_only": "runs_tight", "too_large": "will_not_run"}
+    out: List[ModelFit] = []
+    for row in mat["models"]:
+        mid = str(row["id"])
+        m = models.get(mid, {})
+        out.append(
+            ModelFit(
+                model_name=mid,
+                filename=str(m.get("file") or f"{mid}.gguf"),
+                classification=fit_map.get(str(row.get("fit")), "will_not_run"),
+                reason=str(row.get("reason") or ""),
+                vram_needed_gb=round(int(row.get("min_vram_mb") or 0) / 1024.0, 2),
+                disk_needed_gb=round(int(row.get("size_mb") or 0) / 1024.0, 2),
+                can_run_on_cpu=(row.get("mode") == "cpu"),
+                on_disk=bool(row.get("on_disk")),
+                local_path=row.get("local_path"),
+                kv_quant=str(row.get("kv_quant") or kv_quant),
+                max_ctx=int(row.get("recommended_ctx") or catalogue.DEFAULT_AITHER_CTX),
+            )
+        )
+    tier_order = {"runs_comfortably": 0, "runs_tight": 1, "will_not_run": 2}
+    out.sort(key=lambda r: (tier_order[r.classification], not r.on_disk, r.disk_needed_gb))
+    return out
 
 
 if __name__ == "__main__":

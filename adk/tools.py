@@ -346,24 +346,6 @@ def validate_tool_arguments(td: ToolDef, arguments: Any) -> tuple[dict, str | No
     else:
         return {}, f"SCHEMA_ERROR {td.name}: arguments must be an object, got {type(arguments).__name__}. Expected: {_sig()}"
 
-    # Remap unambiguous LLM parameter aliases (e.g. Claude/OpenAI-style file_path/old_string/
-    # new_string -> path/old/new) when the target parameter is declared and currently missing
-    # and the alias itself is not a distinct parameter of this tool.
-    _ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
-        "path": ("file_path", "filepath", "filename", "file"),
-        "file_path": ("path", "filepath", "filename"),
-        "old": ("old_string", "old_str", "old_text", "search", "find"),
-        "new": ("new_string", "new_str", "new_text", "replace", "replacement"),
-        "command": ("cmd",),
-        "cmd": ("command",),
-    }
-    for target, aliases in _ALIAS_GROUPS.items():
-        if target in props and (target not in args_dict or args_dict[target] is None):
-            for alias in aliases:
-                if alias not in props and alias in args_dict and args_dict[alias] is not None:
-                    args_dict[target] = args_dict.pop(alias)
-                    break
-
     missing: list[str] = []
     empty_req: list[str] = []
     for req in required:
