@@ -2008,12 +2008,15 @@ class AitherAgent:
         cache[key] = value
 
     def _static_reach_suffix(self) -> str:
+        tools = getattr(self, "_tools", None)
+        if tools is None:
+            return ""
         parts: list[str] = []
-        if self._tools.get("search_tools") is not None:
+        if tools.get("search_tools") is not None:
             parts.append(_PLATFORM_REACH_LINE.strip())
-            if self._tools.get("web_search") is not None:
+            if tools.get("web_search") is not None:
                 parts.append(_WEB_REACH_LINE.strip())
-        if self._tools.get("repl_run") is not None:
+        if tools.get("repl_run") is not None:
             parts.append(
                 "Installed instruments, callable by name: repl_run (persistent Python), "
                 "recurse_file (huge files), predict_engines / predict_conforms "
@@ -2046,11 +2049,12 @@ class AitherAgent:
         from adk.reasoning_doctrine import with_doctrine
 
         reach = self._static_reach_suffix() if getattr(self, "prefix_cache_stable", True) else ""
-        return (
-            with_doctrine(self.system_prompt or "")
-            + reach
-            + self._situation_suffix(system_additions, session_id=session_id)
+        sit = (
+            self._situation_suffix(system_additions, session_id=session_id)
+            if session_id is not None
+            else self._situation_suffix(system_additions)
         )
+        return with_doctrine(self.system_prompt or "") + reach + sit
 
     @property
     def system_prompt(self) -> str:
@@ -5205,6 +5209,7 @@ class AitherAgent:
             # Answered a question about the current state from memory alone.
             if (not _discovery_stall and not tools_made and not _live_nudged
                     and _step < max_steps - 1 and not _ACT.search(full)
+                    and bool(self._tools.list_tools())
                     and asks_live_state(message)):
                 _live_nudged = True
                 logger.info("[REACT-STREAM] Live-state question answered with no tool "

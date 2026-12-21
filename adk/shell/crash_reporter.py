@@ -45,8 +45,16 @@ def _detect_gpu() -> Optional[str]:
 
 def _build_report(exc: BaseException, source: str = "command") -> dict:
     """Build a structured crash report."""
-    import psutil
-    ram_gb = round(psutil.virtual_memory().total / (1024**3))
+    try:
+        import psutil
+        ram_gb: Optional[int] = round(psutil.virtual_memory().total / (1024**3))
+    except Exception:
+        try:
+            ram_gb = round(
+                os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / (1024**3)
+            )
+        except Exception:
+            ram_gb = None
     cpu_info = platform.processor() or "unknown"
 
     tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))

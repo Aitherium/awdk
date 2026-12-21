@@ -9425,7 +9425,7 @@ def _mesh_join_signed_in(args) -> int:
         if not os.getenv("AITHER_SKIP_MESH_SSH_SYNC"):
             try:
                 from adk.mesh_ssh import sync_mesh_ssh
-                ssh_rep = sync_mesh_ssh(verify=False)
+                ssh_rep = sync_mesh_ssh(verify_ssh=False)
                 if ssh_rep.get("ok"):
                     print(f"  Mesh SSH synced across {ssh_rep.get('reachable_count', 1)} endpoint(s)")
             except Exception:  # noqa: BLE001

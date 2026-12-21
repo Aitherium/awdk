@@ -610,13 +610,133 @@ def _spine_tls() -> Any:
     raise DriverError("AitherNet CA bundle not found (%s); set AITHER_CA_BUNDLE" % CA_BUNDLE)
 
 
+_TLS_MISMATCH_MARKERS = (
+    "wrong_version_number",
+    "wrong version number",
+    "packet length too long",
+    "http_request",
+    "http request",
+    "eof occurred in violation of protocol",
+    "unexpected_eof_while_reading",
+    "record layer failure",
+    "sslv3_alert",
+    "tlsv1_alert",
+    "bad status line",
+    "remote end closed connection",
+)
+_CERT_VERIFY_MARKERS = (
+    "certificate verify failed",
+    "certificate_verify_failed",
+    "hostname mismatch",
+    "self-signed certificate",
+    "self signed certificate",
+)
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _merge_system_content(first: Any, second: Any) -> Any:
+    if isinstance(first, list) or isinstance(second, list):
+        a = first if isinstance(first, list) else ([{"type": "text", "text": str(first)}] if first else [])
+        b = second if isinstance(second, list) else ([{"type": "text", "text": str(second)}] if second else [])
+        return [*a, *b]
+    a_s = str(first or "")
+    b_s = str(second or "")
+    return f"{a_s}\n\n{b_s}" if (a_s and b_s) else (a_s or b_s)
+
+
+def _normalize_system_messages(dicts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Stdlib-only equivalent of ``adk.llm.base.normalize_system_messages``."""
+    out: List[Dict[str, Any]] = []
+    started = False
+    for m in dicts:
+        if m.get("role") == "system":
+            if started:
+                out.append({**m, "role": "user"})
+            elif out:
+                out[-1] = {**out[-1], "content": _merge_system_content(out[-1].get("content", ""), m.get("content", ""))}
+            else:
+                out.append(dict(m))
+        else:
+            started = True
+            out.append(m)
+    return out
+
+
+def _is_loopback_host(url: str) -> bool:
+    """Stdlib-only loopback/CGNAT check matching ``adk._router_probe.is_loopback_host``."""
+    host = (urllib.parse.urlparse(url).hostname or "").strip().lower()
+    if not host:
+        return False
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return True
+    return isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET
+
+
+def _should_retry_alternate_scheme(url: str, exc: BaseException) -> bool:
+    """Stdlib-only HTTP<->HTTPS framing mismatch detector (never bypasses cert verify)."""
+    import errno
+    import ssl
+
+    chain: List[BaseException] = []
+    seen: set[int] = set()
+    stack: List[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        chain.append(cur)
+        reason = getattr(cur, "reason", None)
+        if isinstance(reason, BaseException):
+            stack.append(reason)
+        for attr in ("__cause__", "__context__"):
+            nxt = getattr(cur, attr, None)
+            if isinstance(nxt, BaseException):
+                stack.append(nxt)
+
+    for cur in chain:
+        if isinstance(cur, ssl.SSLCertVerificationError):
+            return False
+        if any(m in str(cur).lower() for m in _CERT_VERIFY_MARKERS):
+            return False
+        reason = getattr(cur, "reason", None)
+        if isinstance(reason, str) and any(m in reason.lower() for m in _CERT_VERIFY_MARKERS):
+            return False
+
+    for cur in chain:
+        if isinstance(cur, (ssl.SSLError, http.client.BadStatusLine, http.client.RemoteDisconnected)):
+            return True
+        if any(m in str(cur).lower() for m in _TLS_MISMATCH_MARKERS):
+            return True
+        reason = getattr(cur, "reason", None)
+        if isinstance(reason, str) and any(m in reason.lower() for m in _TLS_MISMATCH_MARKERS):
+            return True
+
+    parsed = urllib.parse.urlparse((url or "").strip())
+    if parsed.scheme.lower() == "http":
+        for cur in chain:
+            if isinstance(cur, (ConnectionResetError, BrokenPipeError, EOFError)):
+                return True
+            if isinstance(cur, OSError) and getattr(cur, "errno", None) in (errno.ECONNRESET, errno.EPIPE):
+                return True
+            if "connection reset by peer" in str(cur).lower() or "errno 104" in str(cur).lower():
+                return True
+        if parsed.port == 8150 or ":8150" in url:
+            for cur in chain:
+                if isinstance(cur, TimeoutError) or "timed out" in str(cur).lower():
+                    return True
+    return False
+
+
 def chat(cfg: Dict[str, Any], model: str, messages: List[Dict[str, Any]],
          tools: Optional[List[Dict[str, Any]]], max_tokens: int, timeout: float) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    try:
-        from adk.llm.base import normalize_system_messages
-        messages = normalize_system_messages(messages)
-    except ImportError:
-        pass
+    messages = _normalize_system_messages(messages)
     raw_spine = str(cfg["spine"])
     explicit_http = raw_spine.strip().lower().startswith("http://")
     scheme, host, port = spine_address(raw_spine)
@@ -629,7 +749,6 @@ def chat(cfg: Dict[str, Any], model: str, messages: List[Dict[str, Any]],
         body["tools"] = tools
         body["tool_choice"] = "auto"
     raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    from adk._router_probe import is_loopback_host, should_retry_alternate_scheme
 
     def _send_once(use_scheme: str) -> tuple[Any, bytes]:
         if use_scheme == "https":
@@ -649,7 +768,7 @@ def chat(cfg: Dict[str, Any], model: str, messages: List[Dict[str, Any]],
     try:
         resp, data = _send_once(scheme)
     except DriverError:
-        if scheme == "https" and (explicit_http or is_loopback_host(target_url)):
+        if scheme == "https" and (explicit_http or _is_loopback_host(target_url)):
             try:
                 resp, data = _send_once("http")
             except (OSError, http.client.HTTPException) as alt_exc:
@@ -657,7 +776,7 @@ def chat(cfg: Dict[str, Any], model: str, messages: List[Dict[str, Any]],
         else:
             raise
     except (OSError, http.client.HTTPException) as exc:
-        if should_retry_alternate_scheme(target_url, exc):
+        if _should_retry_alternate_scheme(target_url, exc):
             alt_scheme = "http" if scheme == "https" else "https"
             try:
                 resp, data = _send_once(alt_scheme)

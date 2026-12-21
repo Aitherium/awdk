@@ -508,7 +508,12 @@ def parse_license_text(text: str) -> dict[str, Any]:
     if not (isinstance(env, dict) and isinstance(env.get("payload"), str)
             and isinstance(env.get("signature"), str)):
         raise ValueError("license is missing its payload or signature")
-    return {"payload": env["payload"], "signature": env["signature"]}
+    out: dict[str, Any] = {"payload": env["payload"], "signature": env["signature"]}
+    if isinstance(env.get("signature_mldsa"), str) and env["signature_mldsa"].strip():
+        out["signature_mldsa"] = env["signature_mldsa"]
+    if isinstance(env.get("alg"), str) and env["alg"].strip():
+        out["alg"] = env["alg"]
+    return out
 
 
 def install_offline_license(envelope: dict[str, Any]) -> tuple[License, Path]:
@@ -523,9 +528,15 @@ def install_offline_license(envelope: dict[str, Any]) -> tuple[License, Path]:
     dest = licenses_dir() / f"{envelope_fingerprint(envelope)}.json"
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".tmp")
-    tmp.write_text(json.dumps({"payload": envelope["payload"],
-                               "signature": envelope["signature"]}, indent=2),
-                   encoding="utf-8")
+    saved: dict[str, Any] = {
+        "payload": envelope["payload"],
+        "signature": envelope["signature"],
+    }
+    if isinstance(envelope.get("signature_mldsa"), str) and envelope["signature_mldsa"].strip():
+        saved["signature_mldsa"] = envelope["signature_mldsa"]
+    if isinstance(envelope.get("alg"), str) and envelope["alg"].strip():
+        saved["alg"] = envelope["alg"]
+    tmp.write_text(json.dumps(saved, indent=2), encoding="utf-8")
     try:
         os.chmod(tmp, 0o600)
     except OSError:

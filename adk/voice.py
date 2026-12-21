@@ -952,6 +952,30 @@ class VoiceClient:
     async def transcribe(self, audio_path: str | bytes, language: str | None = None) -> TranscriptionResult:
         return await self._backend.transcribe(audio_path, language)
 
+    async def _call_backend_synthesize(
+        self,
+        text: str,
+        *,
+        voice: str,
+        output_path: str | None,
+        ear_qa: str | None = None,
+        max_rerolls: int | None = None,
+    ) -> SynthesisResult:
+        import inspect
+
+        fn = self._backend.synthesize
+        kwargs: dict[str, Any] = {"voice": voice, "output_path": output_path}
+        try:
+            params = inspect.signature(fn).parameters
+            accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            if accepts_var_kw or "ear_qa" in params:
+                kwargs["ear_qa"] = ear_qa
+            if accepts_var_kw or "max_rerolls" in params:
+                kwargs["max_rerolls"] = max_rerolls
+        except (TypeError, ValueError):
+            pass
+        return await fn(text, **kwargs)
+
     async def synthesize(
         self,
         text: str,
@@ -973,7 +997,7 @@ class VoiceClient:
                 if is_custom(voice) and self._backend.name != "mock":
                     res = await synthesize_custom(text, voice, output_path=output_path)
                 else:
-                    res = await self._backend.synthesize(
+                    res = await self._call_backend_synthesize(
                         text,
                         voice=voice,
                         output_path=output_path,
@@ -998,7 +1022,7 @@ class VoiceClient:
         if is_custom(voice) and self._backend.name != "mock":
             result = await synthesize_custom(text, voice, output_path=output_path)
         else:
-            result = await self._backend.synthesize(
+            result = await self._call_backend_synthesize(
                 text,
                 voice=voice,
                 output_path=output_path,

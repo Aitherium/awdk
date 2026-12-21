@@ -1087,7 +1087,7 @@ class OpenAIProvider(LLMProvider):
         self,
         base_url: str = "https://api.openai.com/v1",
         api_key: str = "",
-        default_model: str = "gpt-4o-mini",
+        default_model: str | None = None,
         timeout: float | None = None,
         ctk_by_model: dict[str, dict] | None = None,
         verify: "bool | str | None" = None,
@@ -1097,7 +1097,12 @@ class OpenAIProvider(LLMProvider):
     ):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
-        self.default_model = default_model
+        if default_model is None:
+            self.default_model = (
+                "gpt-4o-mini" if "api.openai.com" in self.base_url.lower() else "default"
+            )
+        else:
+            self.default_model = default_model
         self._timeout = _resolve_timeout(timeout)
         self._deadline_monotonic: float | None = None
         self._stream_chat = stream_chat

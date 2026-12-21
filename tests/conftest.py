@@ -45,6 +45,7 @@ _ISOLATION_VARS = [
     "AITHER_API_KEY",
     "AITHER_MCP_KEY",
     "MCP_SERVICE_TOKEN",
+    "AITHER_SESSION_BEARER",
     "AITHER_GATEWAY_URL",
     "AITHER_MCP_URL",
     "AITHERNET_RELAY_URL",
@@ -72,7 +73,7 @@ def _isolated_load_saved_config(config_path=None):
 
 
 @pytest.fixture(autouse=True)
-def _isolate_env(monkeypatch, tmp_path):
+def _isolate_env(monkeypatch, tmp_path, tmp_path_factory):
     """Strip AitherOS credentials from the environment for every test.
 
     Also patches load_saved_config so the default path (~/.aither/config.yaml)
@@ -98,10 +99,24 @@ def _isolate_env(monkeypatch, tmp_path):
     monkeypatch.setenv("AWNIX_AWSH_ROOT", str(tmp_path / "no_awnix"))
     # Prevent AitherPhoneHome._DiskQueue from falling back to a repo-local
     # phonehome directory when tests import AitherService, and ensure Paths.ROOT
-    # resolves inside tmp_path when imported.
-    aitherzero_root_dir = tmp_path / "aitherzero_root"
-    aitherzero_root_dir.mkdir(parents=True, exist_ok=True)
+    # resolves inside a dedicated temp dir (never polluting the test's own tmp_path).
+    aitherzero_root_dir = tmp_path_factory.mktemp("aitherzero_root")
     monkeypatch.setenv("AITHERZERO_ROOT", str(aitherzero_root_dir))
+    # Isolate the decision-card store and surprise bus per test so cards/events
+    # created by one test never leak into another test's /attention counts.
+    monkeypatch.setenv("AITHER_DECISIONS_DIR", str(tmp_path_factory.mktemp("adk_decisions")))
+    monkeypatch.setenv("AITHER_SURPRISE_BUS_DIR", str(tmp_path_factory.mktemp("adk_surprise_bus")))
+    try:
+        import adk.decisions.store as _ds
+        monkeypatch.setattr(_ds, "_STORE", None, raising=False)
+        monkeypatch.setattr(_ds, "_TEST_DECISIONS_DIR", None, raising=False)
+    except Exception:
+        pass
+    try:
+        from adk.harnesses import wm_hooks as _wmh
+        _wmh.clear_recent_wm_cards()
+    except Exception:
+        pass
     # create_app now binds a crystal for the agents it builds even with
     # ADK_CRYSTAL_SCOPE unset; with no DB named, that opened (and could write) the
     # developer's real ~/.aither/awm/memory.db from every create_app test.
@@ -111,6 +126,11 @@ def _isolate_env(monkeypatch, tmp_path):
     # file under ~/.aither. Without this every run of the suite writes into the
     # developer's real home (same class as 'tests wrote the owner's card store').
     monkeypatch.setenv("AITHER_MCP_KEY_FILE", str(tmp_path / ".aither" / "mcp-session-key"))
+    monkeypatch.setattr(
+        "adk.client._gateway_mcp.SESSION_BEARER_FILE",
+        str(tmp_path / ".aither" / "session-bearer"),
+        raising=False,
+    )
     # resolve_recipe reads a measured engine-tournament ranking from ~/.aither; a
     # tournament run on the dev machine must not reorder recipe resolution in tests.
     monkeypatch.setenv("AITHER_TOURNAMENT_FILE", str(tmp_path / ".aither" / "tournament.json"))

@@ -56,6 +56,14 @@ class DiscoveredSession:
     harness: str = "claude"
     #: Human-readable harness label.
     harness_label: str = "Claude Code"
+    #: Last user prompt seen on this session ("" when unknown).
+    last_prompt: str = ""
+    #: Model name reported by the session ("" when unknown).
+    model: str = ""
+    #: Window/LS address hint for desktop/IDE sessions ("" when unknown).
+    window_hint: str = ""
+    #: Last activity unix timestamp (0.0 when unknown).
+    last_activity_at: float = 0.0
 
 
 def _encode_cwd(cwd: str) -> str:
@@ -211,10 +219,11 @@ def discover_live_sessions(
         exclude_entrypoint = EXCLUDE_ENTRYPOINT_PATTERN
 
     sessions_path = Path(sessions_dir)
-    if not sessions_path.exists():
-        return []
-
     live_sessions: list[DiscoveredSession] = []
+    if not sessions_path.exists():
+        live_sessions.extend(discover_antigravity_sessions())
+        return live_sessions
+
     exclude_re = re.compile(exclude_entrypoint)
 
     try:
@@ -329,8 +338,10 @@ def discover_antigravity_sessions(
     import time as _time
 
     raw_dir = os.environ.get("AITHER_ANTIGRAVITY_SESSIONS_DIR", "").strip()
+    aither_home_env = os.environ.get("AITHER_HOME", "").strip()
+    default_home = Path(aither_home_env).expanduser() if aither_home_env else Path.home() / ".aither"
     base = sessions_dir or (
-        Path(raw_dir) if raw_dir else Path.home() / ".aither" / "antigravity_sessions"
+        Path(raw_dir) if raw_dir else default_home / "antigravity_sessions"
     )
     if not base.is_dir():
         return []
@@ -360,8 +371,13 @@ def discover_antigravity_sessions(
                     kind="interactive",
                     status=str(state.get("status") or "idle"),
                     transcript_path=str(state.get("transcriptPath") or ""),
+                    waiting_for=str(state.get("waitingFor") or ""),
                     harness="antigravity",
                     harness_label="Antigravity",
+                    last_prompt=str(state.get("lastPrompt") or ""),
+                    model=str(state.get("modelName") or ""),
+                    window_hint=str(state.get("lsAddress") or ""),
+                    last_activity_at=updated,
                 )
             )
     except OSError as exc:

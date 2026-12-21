@@ -2965,9 +2965,10 @@ _STORE_LOCK = threading.Lock()
 
 
 def get_store() -> DecisionStore:
-    """Process-wide store singleton."""
+    """Process-wide store singleton (rebinds automatically if AITHER_DECISIONS_DIR changes)."""
     global _STORE
+    target = decisions_dir()
     with _STORE_LOCK:
-        if _STORE is None:
-            _STORE = DecisionStore()
+        if _STORE is None or _STORE.path != target:
+            _STORE = DecisionStore(target)
         return _STORE

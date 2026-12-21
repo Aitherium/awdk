@@ -960,6 +960,86 @@ class BuiltinWorldModel:
             logger.debug("export_redacted_transitions() failed for %s: %s", self.agent_id, e)
             return []
 
+    def export_federation_stats(self, allowed_actions: Any = None) -> dict[str, dict[str, Any]]:
+        """Export per-action aggregate ``{count, sum_delta}`` for whitelisted actions.
+
+        Fail closed: empty or missing ``allowed_actions`` exports nothing. Any action
+        whose aggregate violates boundedness (``|sum_delta[i]| > count`` or non-finite)
+        is dropped whole rather than averaged into the shared model. Never raises.
+        """
+        try:
+            allowed = _parse_allowed(allowed_actions)
+            if not allowed:
+                return {}
+            out: dict[str, dict[str, Any]] = {}
+            for action, stats in list(self._action_stats.items()):
+                if action not in allowed:
+                    continue
+                count = stats.get("count")
+                sum_delta = stats.get("sum_delta")
+                if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+                    continue
+                if not isinstance(sum_delta, list) or len(sum_delta) != self._state_dim:
+                    continue
+                clean_sum: list[float] = []
+                valid = True
+                for v in sum_delta:
+                    if isinstance(v, bool) or not isinstance(v, (int, float)):
+                        valid = False
+                        break
+                    fv = float(v)
+                    if not math.isfinite(fv) or abs(fv) > float(count) + 1e-9:
+                        valid = False
+                        break
+                    clean_sum.append(fv)
+                if not valid:
+                    continue
+                out[action] = {"count": count, "sum_delta": clean_sum}
+            return out
+        except Exception as e:  # noqa: BLE001
+            logger.debug("export_federation_stats() failed for %s: %s", self.agent_id, e)
+            return {}
+
+    def apply_federated_bias(self, bias: Any) -> int:
+        """Adopt federated per-action bias priors where local experience is thin.
+
+        Never overwrites an action that already has first-hand local bias/experience
+        (count >= 3 or already fitted locally), and silently ignores malformed vectors.
+        Returns the number of adopted actions. Never raises.
+        """
+        try:
+            if not isinstance(bias, dict):
+                return 0
+            adopted = 0
+            for action, vec in bias.items():
+                if not isinstance(action, str) or not action.strip():
+                    continue
+                name = action.strip()
+                local_count = int((self._action_stats.get(name) or {}).get("count") or 0)
+                if local_count >= 3 or name in self._bias:
+                    continue
+                if not isinstance(vec, list) or len(vec) != self._state_dim:
+                    continue
+                clean_vec: list[float] = []
+                valid = True
+                for v in vec:
+                    if isinstance(v, bool) or not isinstance(v, (int, float)):
+                        valid = False
+                        break
+                    fv = float(v)
+                    if not math.isfinite(fv) or abs(fv) > 1.0 + 1e-9:
+                        valid = False
+                        break
+                    clean_vec.append(fv)
+                if not valid:
+                    continue
+                self._bias[name] = clean_vec
+                adopted += 1
+            return adopted
+        except Exception as e:  # noqa: BLE001
+            logger.debug("apply_federated_bias() failed for %s: %s", self.agent_id, e)
+            return 0
+
     def stats(self) -> dict:
         """Return statistics dict."""
         return {

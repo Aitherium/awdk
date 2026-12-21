@@ -276,6 +276,13 @@ class ToolRegistry:
                     "reason": "principal not authorized",
                 }), "forbidden"
 
+        # Coerce LLM-supplied args and remap standard cross-harness aliases
+        # (e.g. file_path -> path, old_string -> old, new_string -> new) BEFORE
+        # running the schema guard so valid aliased calls are accepted instead of
+        # rejected with SCHEMA_ERROR.
+        if isinstance(arguments, dict):
+            arguments = _coerce_arguments(td.fn, arguments)
+
         # Deterministic Tool-Arg Schema Guard: catch missing/empty required args
         # BEFORE execution and return a crisp 1-line schema correction without
         # polluting context with Python TypeError stack traces.
@@ -285,12 +292,6 @@ class ToolRegistry:
             return schema_err, "schema_error"
 
         try:
-            # Coerce LLM-supplied args toward each parameter's annotated type. Models
-            # routinely pass a scalar wrapped in a list/str (e.g. limit=["5"]) which
-            # would otherwise crash the tool (int() of a list). Conservative: only
-            # touches int/float/bool/str params.
-            if isinstance(arguments, dict):
-                arguments = _coerce_arguments(td.fn, arguments)
             if td.is_async:
                 result = await td.fn(**arguments)
             else:

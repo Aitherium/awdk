@@ -205,6 +205,9 @@ def _feed_stdin(proc: "subprocess.Popen[str]", prompt: str) -> None:
             stdin.close()
         except (OSError, ValueError) as exc:
             logging.getLogger(__name__).debug("closing the child's stdin: %s", exc)
+        # Clear proc.stdin so a subsequent proc.communicate() does not try to flush
+        # an already-closed pipe (ValueError on Python 3.12+).
+        proc.stdin = None
 
 
 def _write_prompt_file(directory: Path, turn: int, prompt: str) -> Path:

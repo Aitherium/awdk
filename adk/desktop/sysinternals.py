@@ -257,10 +257,21 @@ class Sysinternals:
     def exe(self, tool: str) -> Path:
         if self.home is None:
             raise SysinternalsError("Sysinternals not found (looked in C:/Sysinternals and PATH)")
-        for name in (f"{tool}64.exe", f"{tool}.exe"):
+        candidates = (f"{tool}64.exe", f"{tool}.exe")
+        for name in candidates:
             p = self.home / name
             if p.is_file():
                 return p
+        # Official Sysinternals bundles ship mixed-case names (e.g. PsService64.exe,
+        # Listdlls64.exe); match case-insensitively on POSIX filesystems too.
+        try:
+            by_lower = {child.name.lower(): child for child in self.home.iterdir() if child.is_file()}
+            for name in candidates:
+                hit = by_lower.get(name.lower())
+                if hit is not None:
+                    return hit
+        except OSError:
+            pass
         raise SysinternalsError(f"{tool} not found in {self.home}")
 
     def argv(self, tool: str, args: Sequence[str]) -> List[str]:

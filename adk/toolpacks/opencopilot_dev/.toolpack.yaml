@@ -1,0 +1,21 @@
+id: opencopilot_dev
+name: OpenCopilot Dev Environment
+version: 1.0.0
+description: >-
+  OpenCopilot developer environment tools for inspecting, configuring,
+  switching fusion presets, escalating tasks, and generating bootstrap plans
+  across awdk, awsh, awrouter, and local inference endpoints.
+category: tool_packs
+author: Aitherium
+icon: terminal
+tags: [opencopilot, dev, fusion, routing, bootstrap, presets]
+
+mcp_tools:
+  - "opencopilot_dev_*"
+
+# register() lives in this pack's __init__.py; the loader file-loads it by path.
+tool_modules: []
+
+entitlements: []
+
+skills: []

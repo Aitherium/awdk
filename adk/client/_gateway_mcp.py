@@ -154,6 +154,7 @@ class GatewayMCPClient:
         # MCP StreamableHTTP session. The server issues an Mcp-Session-Id on `initialize`
         # and rejects every later call without it ("400 Bad Request: Missing session ID").
         self._session_id: str = ""
+        self._last_init_error: Optional[dict] = None
 
     def _effective_hub_token(self) -> str:
         """Return the local aw-hub token when targeting a loopback HTTP hub without an API key."""
@@ -207,6 +208,7 @@ class GatewayMCPClient:
         """
         if self._session_id:
             return True
+        self._last_init_error = None
         try:
             async with httpx.AsyncClient(
                     verify=ssl_context(True),
@@ -251,11 +253,33 @@ class GatewayMCPClient:
                         "credential. Re-mint with: python AitherOS/dev/tools/mint_session_bearer.py",
                         resp.text[:160],
                     )
+                    self._last_init_error = {
+                        "error": "auth_failed",
+                        "message": "Invalid or expired token",
+                    }
+                    return False
+                if resp.status_code == 402:
+                    logger.warning("MCP initialize failed (402): insufficient balance")
+                    self._last_init_error = {
+                        "error": "insufficient_balance",
+                        "message": "No Aitherium tokens",
+                    }
+                    return False
+                if resp.status_code == 403:
+                    logger.warning("MCP initialize failed (403): access denied")
+                    self._last_init_error = {
+                        "error": "access_denied",
+                        "message": "Access denied",
+                    }
                     return False
                 if resp.status_code >= 400:
                     logger.warning(
                         "MCP initialize failed (%d): %s", resp.status_code, resp.text[:160]
                     )
+                    self._last_init_error = {
+                        "error": "gateway_error",
+                        "status": resp.status_code,
+                    }
                     return False
                 # The id arrives as a response header, not in the JSON body.
                 self._session_id = (
@@ -442,6 +466,11 @@ class GatewayMCPClient:
             return {"error": "no_api_key", "message": "API key not configured"}
         # Same StreamableHTTP rule as list_tools(): no session id -> "400 Missing session ID".
         if not await self._ensure_session():
+            if self._last_init_error:
+                err = dict(self._last_init_error)
+                if err.get("error") == "access_denied":
+                    err["message"] = f"Tool '{name}' not allowed"
+                return err
             return {"error": "gateway_unreachable", "message": "MCP initialize failed"}
 
         if timeout is None:

@@ -1104,6 +1104,7 @@ def sync_mesh_ssh(
     ensure_peer_keys: bool = True,
     write_config: bool = True,
     verify: bool = True,
+    verify_ssh: bool | None = None,
     dry_run: bool = False,
     port: int = 22,
     mesh_core_urls: list[str] | None = None,
@@ -1257,7 +1258,8 @@ def sync_mesh_ssh(
 
     # 4. Verify live N×N SSH matrix
     matrix: list[dict[str, Any]] = []
-    if verify and not dry_run and len(reachable) >= 2:
+    do_verify = verify if verify_ssh is None else verify_ssh
+    if do_verify and not dry_run and len(reachable) >= 2:
         for src in reachable:
             for dst in reachable:
                 if src.hostname == dst.hostname:

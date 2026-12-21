@@ -14,6 +14,7 @@ edits another program's settings in place -- the output says where to merge.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -104,8 +105,13 @@ def connect_harness(cfg: HomeConfig, root: Optional[Path] = None) -> Dict[str, A
                               api_key=key_ref)
         if cfg.model.model:
             text = text.replace("model: aitheros-default", f"model: {cfg.model.model}")
-            text = text.replace('default: "aither-orchestrator"',
-                                f'default: "{cfg.model.model}"')
+            text = re.sub(
+                r'^(\s*default:\s*)"[^"]*"',
+                rf'\1"{cfg.model.model}"',
+                text,
+                count=1,
+                flags=re.M,
+            )
         cfg_path = out_dir / f"{kind}.yaml"
         cfg_path.write_text(text, encoding="utf-8")
         prompt_path = out_dir / f"{kind}-system-prompt.md"

@@ -727,6 +727,17 @@ class A2AServer:
         if not isinstance(args, dict):
             return _jsonrpc_error(req_id, -32602, "args must be a dict")
 
+        # Built-in read-only mesh liveness skill (still gated by Control 1 trust above).
+        if skill_name == "health":
+            return _jsonrpc_success(req_id, {
+                "skill": "health",
+                "output": {
+                    "status": "ok",
+                    "server": self._server_name,
+                    "url": self._base_url,
+                },
+            })
+
         # Check if agent exists and has tools
         if not self._agent:
             logger.error("A2A skills/invoke: no agent configured")

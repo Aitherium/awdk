@@ -550,9 +550,11 @@ class GraphWorkerClient:
         """True when the worker exited on its own (idle, index rebuilt), not by failing."""
         return bool(self.idle_reason) and not self.alive
 
-    def _restart(self, ready_timeout: float) -> threading.Thread:
+    def _restart(self, ready_timeout: float) -> Optional[threading.Thread]:
         """Start a fresh worker once, however many queries arrive meanwhile."""
         with self._restart_lock:
+            if not self.idled:
+                return self._restarting
             t = self._restarting
             if t is None or not t.is_alive():
                 logger.info("graph worker: restarting after %s", self.idle_reason)
@@ -573,11 +575,14 @@ class GraphWorkerClient:
         retried once on the fresh worker.
         """
         deadline = time.monotonic() + timeout
+        restarted_before = self.idled or (
+            self._restarting is not None and self._restarting.is_alive()
+        )
         try:
             return self._query_once(text, k, timeout, ready_timeout)
         except RuntimeError:
             left = deadline - time.monotonic()
-            if not self.idled or left <= 0:
+            if restarted_before or not self.idled or left <= 0:
                 raise
             return self._query_once(text, k, left, ready_timeout)
 
@@ -586,7 +591,9 @@ class GraphWorkerClient:
         pending = self._restarting
         if self.idled or (pending is not None and pending.is_alive()):
             t0 = time.monotonic()
-            self._restart(ready_timeout).join(timeout)
+            rt = self._restart(ready_timeout)
+            if rt is not None:
+                rt.join(timeout)
             if self._restarting is not None and self._restarting.is_alive():
                 # "still loading" is the token the daemon's /v1/codegraph route maps to 503
                 # loading, so a host-shared caller waits instead of loading its own copy.

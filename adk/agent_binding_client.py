@@ -110,13 +110,19 @@ def _drop_empty(body: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in body.items() if v not in ("", None)}
 
 
-def _read_byok_key(args: Any, prompt: Callable[[str], str]) -> str:
+def _read_byok_key(
+    args: Any,
+    prompt: Callable[[str], str],
+    *,
+    explicit_prompt: bool = False,
+    label: str = "Anthropic",
+) -> str:
     env_name = (getattr(args, "from_env", "") or "").strip()
     if env_name:
         return (os.environ.get(env_name) or "").strip()
-    if not sys.stdin.isatty():
+    if not explicit_prompt and not sys.stdin.isatty():
         return (sys.stdin.readline() or "").strip()
-    return (prompt("Anthropic API key: ") or "").strip()
+    return (prompt(f"{label} API key: ") or "").strip()
 
 
 def build_request(args: Any, prompt: Optional[Callable[[str], str]] = None
@@ -160,13 +166,14 @@ def build_request(args: Any, prompt: Optional[Callable[[str], str]] = None
         return method, path, _drop_empty({"agent_id": agent_id, "model": args.model,
                                           "system_prompt": args.system_prompt}), None
     # managed.byok
+    explicit_prompt = prompt is not None
     if prompt is None:
         import getpass
         prompt = getpass.getpass
     provider = (getattr(args, "provider", "anthropic") or "anthropic").strip().lower()
-    api_key = _read_byok_key(args, prompt)
+    label = "Google" if provider == "google" else "Anthropic"
+    api_key = _read_byok_key(args, prompt, explicit_prompt=explicit_prompt, label=label)
     if not api_key:
-        label = "Google" if provider == "google" else "Anthropic"
         raise ValueError(f"no {label} key supplied (use --from-env VAR or the prompt)")
     if provider == "google":
         return method, path, _drop_empty({"provider": "google",

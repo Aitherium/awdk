@@ -285,7 +285,7 @@ class SpeculativeBackend:
         # (deterministic tie-break toward draft 0 on symmetric cycles).
         return wins.index(best_wins)
 
-    async def pairwise_vote(
+    async def _pairwise_vote(
         self,
         messages: list[Message],
         cand_a: str,
@@ -293,7 +293,7 @@ class SpeculativeBackend:
         *,
         max_tokens: int = 16,
     ) -> PairwiseOutcome:
-        """Convenience wrapper around :func:`pairwise_vote` using ``self.verifier``."""
+        """Internal convenience wrapper around :func:`pairwise_vote` using ``self.verifier``."""
         return await pairwise_vote(
             self.verifier, messages, cand_a, cand_b, max_tokens=max_tokens
         )
