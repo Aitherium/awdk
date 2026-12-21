@@ -56,7 +56,12 @@ def render_quadlet(manifest: Dict[str, Any]) -> str:
     image = manifest.get("image", "")
     port = manifest.get("default_port")
     desc = manifest.get("description", f"AitherOS addon {addon_id}").strip()
-    env = manifest.get("env_defaults", {}) or {}
+    env = dict(manifest.get("env_defaults", {}) or {})
+    if addon_id == "voice-cloner":
+        # Lazy-load Chatterbox-Turbo on demand and release idle VRAM quickly so
+        # 12 GB laptops (e.g. RTX 5070 running awzeal-35b) never OOM-loop at boot.
+        env.setdefault("VOICE_CLONER_PRELOAD", "0")
+        env.setdefault("VOICE_CLONER_GPU_IDLE_S", "60")
     volumes = manifest.get("volumes", []) or []
     hc = manifest.get("health_check", {}) or {}
     deps = manifest.get("dependencies", []) or []
@@ -93,7 +98,8 @@ def render_quadlet(manifest: Dict[str, Any]) -> str:
         if name and path:
             lines.append(f"Volume=%h/.local/share/aitheros/{addon_id}/{name}:{path}:Z")
     if port:
-        hpath = hc.get("path", "/health")
+        default_hpath = "/api/health" if addon_id == "remotion-renderer" else "/health"
+        hpath = hc.get("path", default_hpath)
         lines.append(f"HealthCmd=curl -sf http://localhost:{port}{hpath} || exit 1")
         lines.append("HealthInterval=30s")
         lines.append("HealthRetries=3")

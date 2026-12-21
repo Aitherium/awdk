@@ -41,5 +41,5 @@ skills/structured-inference.md
 
 ---
 
-sha256 `59e94a3bcb6bcbbda2fb86e02a51be8b11e13ed93a084c1aa2982555c04750d4`  
+sha256 `cb06f3d81076343c262203f3383f322b1b0b70703d000df9205e8cd7602742bf`  
 Built from `v4.2.9` (adk 4.2.9). [All packs](../packs.md)
