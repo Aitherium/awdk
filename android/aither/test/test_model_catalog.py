@@ -253,16 +253,3 @@ def test_awzeal_runner_and_bonsai_compile_cleanly_on_host_gcc(tmp_path: Path) ->
     r3 = subprocess.run([str(runner), "--help"], capture_output=True, text=True)
     assert r3.returncode == 0
     assert "--kv-quant" in r3.stderr and "tq2" in r3.stderr
-
-
-def test_aitherbits_4b_v3_omni_row_and_awzeal_builder() -> None:
-    assert 'OMNI_ID = "aitherbits-4b-v3-omni"' in SRC
-    assert 'OMNI_FILE = "AitherBits-4B-v3-Hadamard-PTQ2_A32.gguf"' in SRC
-    assert "OMNI_BYTES = 1502550848L" in SRC
-    assert "475215361d12bd5661977426f3c5d2839916cee3aab791e8cc64036e645d3125" in SRC
-    assert "static boolean offerable(String id, boolean hasAwzealEngine)" in SRC
-
-    builder = (HERE.parent / "build_awzeal.py").read_text(encoding="utf-8")
-    assert "-Wl,-z,max-page-size=16384" in builder
-    assert "libawzeal_bonsai.so" in builder
-    assert "libawzeal_vulkan.so" in builder

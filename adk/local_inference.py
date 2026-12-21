@@ -55,7 +55,6 @@ DEFAULT_AWZEAL_GGUF: str = "AitherZeal-35B-v2-PTQ1_0-MoTE.gguf"
 #   8124  awzeal-35b (DGX Spark / LAN tunnel: aitherzeal-35b-dgx)
 #   8125  awzeal-qwen4-v2 4-bit architect lane (qwen4-35b-q4-dgx)
 #   8098  awzeal-bonsai-c (Bonsai 2.5 27B vision/companion lane)
-#   10000 awnix unified awzeal-d posture port (AitherBits-4B-v3-Omni / AitherCore / AitherZeal-128E)
 #   8080  legacy llama-server (install-bonsai.sh / phone.sh)
 #   8090  `adk bonsai-local` (Docker), awnode gateway
 #   8092  legacy Bonsai llama.cpp container
@@ -67,7 +66,7 @@ DEFAULT_AWZEAL_GGUF: str = "AitherZeal-35B-v2-PTQ1_0-MoTE.gguf"
 #   8089  appliance llama-server fallback
 # Edit this tuple, not the callers.
 SELFHOST_PORTS: tuple[int, ...] = (
-    8126, 8124, 8125, 8098, 10000, 8080, 8090, 8092, 8889, 8081, 8000, 1234, 8199, 8089,
+    8126, 8124, 8125, 8098, 8080, 8090, 8092, 8889, 8081, 8000, 1234, 8199, 8089,
 )
 
 

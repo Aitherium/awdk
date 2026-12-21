@@ -173,19 +173,12 @@ final class NodeLink {
         if (!linked()) return true;
         try {
             String idp = cfg.identity().isEmpty() ? "https://idp.aitherium.com" : cfg.identity();
-            JSONArray availModels = new JSONArray();
-            if (cfg.localAiBlocked().isEmpty()) {
-                availModels.put(LlmService.MODEL_ID);
-                if (LlmService.hasAwzealEngine(ctx)) availModels.put(ModelCatalog.OMNI_ID);
-            }
-            String infKind = !cfg.llmEnabled() ? "none"
-                    : (LlmService.hasAwzealEngine(ctx) ? "awzeal" : "llama-server");
             JSONObject beat = new JSONObject()
                     .put("node_id", nodeId())
                     .put("inference_ready", modelReady())
-                    .put("available_models", availModels)
-                    .put("inference_kind", infKind)
-                    .put("os_stage", cfg.osStage())
+                    .put("available_models", cfg.localAiBlocked().isEmpty()
+                            ? new JSONArray().put(LlmService.MODEL_ID) : new JSONArray())
+                    .put("inference_kind", cfg.llmEnabled() ? "llama-server" : "none")
                     .put("reach_kind", "none")
                     // what this phone runs, so Identity's release auto-deploy can skip a
                     // device already on the newest release

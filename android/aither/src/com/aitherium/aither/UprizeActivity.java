@@ -77,9 +77,8 @@ public class UprizeActivity extends Activity {
             finish();
             return;
         }
-        OsEvolution.Profile lic = cfg.licenseProfile();
-        String savedSkin = getSharedPreferences("uprize_skin", MODE_PRIVATE).getString("skin", cfg.osStage());
-        activeSkin = UprizeLauncher.resolveSkin(UprizeLauncher.skinForId(savedSkin), lic);
+        activeSkin = UprizeLauncher.skinForId(
+                getSharedPreferences("uprize_skin", MODE_PRIVATE).getString("skin", UprizeLauncher.SKIN_AITHEROS));
         applyIntentParams(getIntent());
 
         LinearLayout screen = new LinearLayout(this);
@@ -216,18 +215,14 @@ public class UprizeActivity extends Activity {
     }
 
     private void applyIntentParams(Intent intent) {
-        OsEvolution.Profile lic = cfg.licenseProfile();
         Uri data = intent == null ? null : intent.getData();
         String explicitSkin = intent == null ? null : intent.getStringExtra("skin");
         if (explicitSkin != null && !explicitSkin.trim().isEmpty()) {
-            activeSkin = UprizeLauncher.resolveSkin(UprizeLauncher.skinForId(explicitSkin), lic);
+            activeSkin = UprizeLauncher.skinForId(explicitSkin);
             persistSkin(activeSkin);
         } else if (data != null) {
-            UprizeLauncher.SkinPreset wanted = UprizeLauncher.skinFromUri(data.toString(), activeSkin.id);
-            activeSkin = UprizeLauncher.resolveSkin(wanted, lic);
+            activeSkin = UprizeLauncher.skinFromUri(data.toString(), activeSkin.id);
             persistSkin(activeSkin);
-        } else {
-            activeSkin = UprizeLauncher.resolveSkin(activeSkin, lic);
         }
         if (data != null) {
             activeDomain = UprizeLauncher.domainIndex(UprizeLauncher.domainFromUri(data.toString()));
@@ -236,24 +231,14 @@ public class UprizeActivity extends Activity {
 
     private void persistSkin(UprizeLauncher.SkinPreset preset) {
         getSharedPreferences("uprize_skin", MODE_PRIVATE).edit().putString("skin", preset.id).apply();
-        cfg.setOsStage(UprizeLauncher.stageForSkin(preset));
     }
 
     private void cycleSkin() {
-        OsEvolution.Profile lic = cfg.licenseProfile();
-        UprizeLauncher.SkinPreset next = UprizeLauncher.nextAllowedSkin(activeSkin, lic);
-        if (next.id.equals(activeSkin.id)) {
-            Toast.makeText(this,
-                    activeSkin.shortName + " active (" + lic.tierLabel()
-                            + " license — upgrade tier to unlock additional OS evolutions)",
-                    Toast.LENGTH_LONG).show();
-            return;
-        }
-        activeSkin = next;
+        activeSkin = UprizeLauncher.nextSkin(activeSkin);
         persistSkin(activeSkin);
         applySkinUi();
         renderDomain();
-        Toast.makeText(this, "OS evolution: " + activeSkin.shortName + " (" + lic.tierLabel() + ")", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Skin preset: " + activeSkin.shortName, Toast.LENGTH_SHORT).show();
     }
 
     private void applySkinUi() {
@@ -371,7 +356,6 @@ public class UprizeActivity extends Activity {
         Toast.makeText(this, "Syncing AitherMesh, session & notification inbox…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             Session.check();
-            if (Session.licenseProfile != null) cfg.saveLicenseProfile(Session.licenseProfile);
             if (cfg.approvalsOnDuty()) {
                 DutyService.sync(this);
                 DutyService.wakeNow();
@@ -380,8 +364,6 @@ public class UprizeActivity extends Activity {
             refreshAllBlocking();
             main.post(() -> {
                 if (isDestroyed()) return;
-                activeSkin = UprizeLauncher.resolveSkin(activeSkin, cfg.licenseProfile());
-                applySkinUi();
                 renderHealth();
                 renderDomain();
                 Toast.makeText(this, "Mesh & alert sync complete.", Toast.LENGTH_SHORT).show();
@@ -394,8 +376,6 @@ public class UprizeActivity extends Activity {
             refreshAllBlocking();
             main.post(() -> {
                 if (isDestroyed()) return;
-                activeSkin = UprizeLauncher.resolveSkin(activeSkin, cfg.licenseProfile());
-                applySkinUi();
                 renderHealth();
                 renderDomain();
             });
@@ -408,9 +388,6 @@ public class UprizeActivity extends Activity {
         if (signedIn && Session.last != Session.State.IN) {
             Session.State st = Session.check();
             if (st == Session.State.OUT) signedIn = false;
-        }
-        if (signedIn && Session.licenseProfile != null) {
-            cfg.saveLicenseProfile(Session.licenseProfile);
         }
 
         // 1. Live AitherMesh nodes
@@ -644,17 +621,13 @@ public class UprizeActivity extends Activity {
                 card.addView(row);
             }
         }
-        HorizontalScrollView postureScroll = new HorizontalScrollView(this);
-        postureScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout postureRow = new LinearLayout(this);
         postureRow.setOrientation(LinearLayout.HORIZONTAL);
         postureRow.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 6));
-        postureRow.addView(pill("Auto", Ui.RAISED, Ui.ACCENT, v -> applyMeshPosture("auto")));
-        postureRow.addView(pill("4B Omni", Ui.RAISED, Ui.INK, v -> applyMeshPosture("skydive-4b-omni")));
-        postureRow.addView(pill("14B MoLoRA", Ui.RAISED, Ui.INK, v -> applyMeshPosture("aithercore-14b-molora")));
-        postureRow.addView(pill("Mesh Only", Ui.RAISED, Ui.DIM, v -> applyMeshPosture("mesh-only")));
-        postureScroll.addView(postureRow);
-        card.addView(postureScroll);
+        postureRow.addView(pill("Fleet Multi", Ui.RAISED, Ui.ACCENT, v -> applyMeshPosture("fleet-multi")));
+        postureRow.addView(pill("Heavy MoE", Ui.RAISED, Ui.INK, v -> applyMeshPosture("heavy-moe")));
+        postureRow.addView(pill("Quiet", Ui.RAISED, Ui.DIM, v -> applyMeshPosture("quiet")));
+        card.addView(postureRow);
         return card;
     }
 
@@ -662,7 +635,6 @@ public class UprizeActivity extends Activity {
         LinearLayout card = spacedCard();
         card.addView(cardTitle(activeSkin.identityLabel + " & SalesCompel CRM", 0xFF34D399));
         card.addView(Ui.note(this, "Identity: " + (signedIn ? (activeSkin.identityLabel + " active") : "Sign in to activate OIDC/passkeys")
-                + " · License: " + cfg.licenseProfile().summary()
                 + " · NodeLink: " + NodeLink.last));
         UprizeLauncher.SalesCompelSummary crm = crmSummary;
         String crmLine = "SalesCompel: " + crm.status + " · Open deals: " + crm.openDeals
@@ -727,7 +699,7 @@ public class UprizeActivity extends Activity {
         String prompt = input.getText().toString().trim();
         if (prompt.isEmpty()) return;
         input.setText("");
-        Toast.makeText(this, "Sending over " + activeSkin.meshLabel + "…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Sending over AitherMesh…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             MeshClient.ChatReply reply = mesh.chat(prompt, mesh.target(), false);
             if (reply.ok && threadSnap != null && !threadSnap.sessionId.isEmpty()) {
@@ -744,7 +716,8 @@ public class UprizeActivity extends Activity {
     }
 
     private void applyMeshPosture(String posture) {
-        String node = MeshRemote.resolvePostureTarget(mesh.target(), mesh.cachedPeerSummaries());
+        String target = mesh.target();
+        String node = "phone".equals(target) || "auto".equals(target) ? "dgx-spark" : target;
         Toast.makeText(this, "Applying " + posture + " on " + MeshRemote.nodeLabel(node) + "…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             MeshClient.PostureResult res = mesh.setPosture(posture, node);

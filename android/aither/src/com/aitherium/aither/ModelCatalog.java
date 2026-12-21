@@ -93,8 +93,6 @@ final class ModelCatalog {
         final Part[] parts;
         /** Optional multimodal companion assets (empty for text-only models). */
         final Companion[] companions;
-        final String engine;
-        final String[] modalities;
 
         Entry(String id, String label, String file, String quant, boolean zeroPle,
               boolean runnable, long bytes, String sha256, Part[] parts) {
@@ -116,14 +114,6 @@ final class ModelCatalog {
             this.sha256 = sha256;
             this.parts = parts;
             this.companions = companions == null ? NO_COMPANIONS : companions;
-            this.engine = requiresAwzeal ? "awzeal" : "llama-server";
-            this.modalities = OMNI_ID.equals(id)
-                    ? new String[] {"text", "vision", "audio"}
-                    : new String[] {"text"};
-        }
-
-        boolean requiresAwzeal() {
-            return requiresAwzeal;
         }
 
         /** The parts add up to the whole file and every hash/companion is well-formed. */
@@ -382,11 +372,5 @@ final class ModelCatalog {
         String lan = lanModelUrl(meshHost, c.file);
         if (lan.isEmpty()) return new String[] { c.url };
         return new String[] { lan, c.url };
-    }
-
-    /** Preferred on-device model id for this APK's packaged engines. */
-    static String bestOfferableId(boolean hasAwzealEngine) {
-        if (hasAwzealEngine && offerable(OMNI_ID, true)) return OMNI_ID;
-        return ACTIVE_ID;
     }
 }

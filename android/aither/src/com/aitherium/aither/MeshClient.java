@@ -29,19 +29,17 @@ import javax.net.ssl.X509TrustManager;
 
 /**
  * Direct AitherMesh client on the phone: talks to awnix-voice-remote over the owner's private
- * Tailscale mesh with the paired bearer token, or over Aitherium cloud relay / Identity node
- * discovery when off-LAN or when a direct hub is offline. Never active on a child's phone.
+ * Tailscale mesh (DGX Spark 100.64.0.38:9448, 5090 PC 100.64.0.46:9449, OptiPlex) with the
+ * paired bearer token. Never active on a child's phone.
  *
  * Self-signed HTTPS is accepted ONLY for private mesh/LAN hosts validated by
  * {@link MeshRemote#isPrivateMeshHost(String)}; public hosts are refused outright.
- * Unreachable direct hubs enter exponential cooldown so an offline machine never stalls turns.
  */
 final class MeshClient {
     static final String PREFS = "mesh_remote";
     static final String CLOUD_API = "https://api.aitherium.com/api/ecosystem/voice-remote";
     static final String CLOUD_THREAD_API = MeshThreadClient.CLOUD_THREAD_BASE;
     private static volatile SSLSocketFactory meshSsl;
-    private static volatile List<NodeInfo> lastNodes = new ArrayList<>();
     private volatile HttpURLConnection activeEventConn;
 
     static final class NodeInfo {
@@ -53,17 +51,12 @@ final class MeshClient {
         final String gpu;
         final double freeGib;
         final List<String> availablePostures;
-        final String hubUrl;
 
         NodeInfo(String id, String name, boolean online, String posture, String model, String gpu, double freeGib) {
-            this(id, name, online, posture, model, gpu, freeGib, new ArrayList<>(), "");
+            this(id, name, online, posture, model, gpu, freeGib, new ArrayList<>());
         }
 
         NodeInfo(String id, String name, boolean online, String posture, String model, String gpu, double freeGib, List<String> availablePostures) {
-            this(id, name, online, posture, model, gpu, freeGib, availablePostures, "");
-        }
-
-        NodeInfo(String id, String name, boolean online, String posture, String model, String gpu, double freeGib, List<String> availablePostures, String hubUrl) {
             this.id = id;
             this.name = name;
             this.online = online;
@@ -72,11 +65,6 @@ final class MeshClient {
             this.gpu = gpu;
             this.freeGib = freeGib;
             this.availablePostures = availablePostures != null ? availablePostures : new ArrayList<>();
-            this.hubUrl = hubUrl == null ? "" : hubUrl;
-        }
-
-        MeshRemote.PeerSummary toPeerSummary() {
-            return new MeshRemote.PeerSummary(id, name, online, posture, model, gpu, freeGib, availablePostures, hubUrl);
         }
 
         String summary() {
@@ -95,7 +83,6 @@ final class MeshClient {
         String node = "";
         String model = "";
         String error = "";
-        String rerouteNote = "";
         byte[] audio;
     }
 
@@ -120,11 +107,13 @@ final class MeshClient {
     }
 
     String primaryHub() {
-        return MeshRemote.normalizeHubUrl(p.getString("hub", MeshRemote.DEFAULT_PRIMARY_HUB));
+        String s = MeshRemote.normalizeHubUrl(p.getString("hub", MeshRemote.DEFAULT_PRIMARY_HUB));
+        return s.isEmpty() ? MeshRemote.DEFAULT_PRIMARY_HUB : s;
     }
 
     String fallbackHub() {
-        return MeshRemote.normalizeHubUrl(p.getString("fallback_hub", MeshRemote.DEFAULT_FALLBACK_HUB));
+        String s = MeshRemote.normalizeHubUrl(p.getString("fallback_hub", MeshRemote.DEFAULT_FALLBACK_HUB));
+        return s.isEmpty() ? MeshRemote.DEFAULT_FALLBACK_HUB : s;
     }
 
     String token() {
@@ -147,17 +136,11 @@ final class MeshClient {
         }
     }
 
-    /** AitherIdentity Bearer token for off-LAN cloud relay & Identity /v1/nodes discovery. */
+    /** AitherIdentity Bearer token for off-LAN https://app.aitherium.com/api/conversation/* fallback. */
     private String cloudBearer() {
         String stored = p.getString("cloud_token", "");
         if (stored != null && !stored.trim().isEmpty()) return stored.trim();
-        String fromCookie = MeshThreadClient.extractCookieToken(cloudCookie(), Session.COOKIE);
-        if (!fromCookie.isEmpty()) return fromCookie;
-        try {
-            return new NodeLink(ctx).bearer();
-        } catch (Throwable ignored) {
-            return "";
-        }
+        return MeshThreadClient.extractCookieToken(cloudCookie(), Session.COOKIE);
     }
 
     boolean cloudSignedIn() {
@@ -169,75 +152,27 @@ final class MeshClient {
         return directPaired() || cloudSignedIn();
     }
 
-    /** "phone" | "auto" | "cloud" | any valid discovered node id. */
+    /** "phone" | "auto" | "dgx-spark" | "pc" | "optiplex". */
     String target() {
         String t = p.getString("target", paired() ? "auto" : "phone");
-        if ("phone".equals(t) || "cloud".equals(t) || MeshRemote.validNode(t)) return t;
+        if ("phone".equals(t) || MeshRemote.validNode(t)) return t;
         return "phone";
     }
 
     void setTarget(String t) {
-        if ("phone".equals(t) || "cloud".equals(t) || MeshRemote.validNode(t)) {
+        if ("phone".equals(t) || MeshRemote.validNode(t)) {
             p.edit().putString("target", t).apply();
         }
-    }
-
-    List<NodeInfo> cachedNodes() {
-        return new ArrayList<>(lastNodes);
-    }
-
-    List<MeshRemote.PeerSummary> cachedPeerSummaries() {
-        List<MeshRemote.PeerSummary> out = new ArrayList<>();
-        for (NodeInfo n : lastNodes) out.add(n.toPeerSummary());
-        return out;
-    }
-
-    private static String hubKey(String hub) {
-        return Integer.toHexString(hub.hashCode());
-    }
-
-    boolean isHubCoolingDown(String hub) {
-        if (hub == null || hub.isEmpty()) return true;
-        long until = p.getLong("hub_cool_" + hubKey(hub), 0L);
-        return MeshRemote.isCoolingDown(until, System.currentTimeMillis());
-    }
-
-    private void markHubFailed(String hub) {
-        if (hub == null || hub.isEmpty()) return;
-        String k = hubKey(hub);
-        int fails = p.getInt("hub_fail_" + k, 0) + 1;
-        long until = System.currentTimeMillis() + MeshRemote.cooldownMs(fails);
-        p.edit().putInt("hub_fail_" + k, fails).putLong("hub_cool_" + k, until).apply();
-    }
-
-    private void markHubOk(String hub) {
-        if (hub == null || hub.isEmpty()) return;
-        String k = hubKey(hub);
-        if (p.getInt("hub_fail_" + k, 0) > 0 || p.getLong("hub_cool_" + k, 0L) > 0L) {
-            p.edit().remove("hub_fail_" + k).remove("hub_cool_" + k).apply();
-        }
-    }
-
-    void clearCooldowns() {
-        SharedPreferences.Editor e = p.edit();
-        for (String hub : configuredHubs()) {
-            String k = hubKey(hub);
-            e.remove("hub_fail_" + k).remove("hub_cool_" + k);
-        }
-        e.apply();
     }
 
     boolean saveConfig(String hub, String fallback, String tok) {
         String h1 = MeshRemote.normalizeHubUrl(hub);
         String h2 = fallback == null || fallback.trim().isEmpty() ? "" : MeshRemote.normalizeHubUrl(fallback);
         if (h1.isEmpty() || !MeshRemote.validToken(tok)) return false;
-        SharedPreferences.Editor e = p.edit()
-                .putString("hub", h1)
-                .putString("fallback_hub", h2)
-                .putString("token", tok.trim());
+        SharedPreferences.Editor e = p.edit().putString("hub", h1).putString("token", tok.trim());
+        if (!h2.isEmpty()) e.putString("fallback_hub", h2);
         if ("phone".equals(p.getString("target", "phone"))) e.putString("target", "auto");
         e.apply();
-        clearCooldowns();
         return true;
     }
 
@@ -251,42 +186,27 @@ final class MeshClient {
         if (!pair.node.isEmpty()) e.putString("target", pair.node);
         else if ("phone".equals(p.getString("target", "phone"))) e.putString("target", "auto");
         e.apply();
-        clearCooldowns();
         return true;
     }
 
     String statusSummary() {
         if (!allowed()) return "Not available on a child's phone";
-        String liveTarget = MeshRemote.resolveTarget(target(), "", cachedPeerSummaries()).target;
         if (directPaired()) {
-            List<String> liveHubs = activeHubs();
-            String hubNote = liveHubs.isEmpty()
-                    ? "direct hub cooling down · using cloud relay"
-                    : liveHubs.get(0).replaceFirst("^https://", "");
-            return "Paired · target: " + MeshRemote.nodeLabel(liveTarget) + " · " + hubNote;
+            return "Paired · target: " + MeshRemote.nodeLabel(target()) + " · " + primaryHub().replaceFirst("^https://", "");
         }
         if (cloudSignedIn()) {
-            return "Connected via Aitherium (zero-QR) · target: " + MeshRemote.nodeLabel(liveTarget);
+            return "Connected via Aitherium (zero-QR) · target: " + MeshRemote.nodeLabel(target());
         }
         return "Sign in to Aitherium or scan a mesh QR to connect your nodes";
     }
 
-    private List<String> configuredHubs() {
+    private List<String> hubs() {
         List<String> list = new ArrayList<>();
         String h1 = primaryHub();
         String h2 = fallbackHub();
         if (!h1.isEmpty()) list.add(h1);
         if (!h2.isEmpty() && !h2.equals(h1)) list.add(h2);
         return list;
-    }
-
-    /** Direct hubs that are configured AND not currently in dead-hub cooldown. */
-    private List<String> activeHubs() {
-        List<String> out = new ArrayList<>();
-        for (String h : configuredHubs()) {
-            if (!isHubCoolingDown(h)) out.add(h);
-        }
-        return out;
     }
 
     private static List<NodeInfo> parseNodes(String body) throws Exception {
@@ -304,76 +224,44 @@ final class MeshClient {
                     String pv = pa.optString(k, "").trim();
                     if (!pv.isEmpty()) avail.add(pv);
                 }
-                String rawId = o.optString("id", o.optString("node_id", ""));
-                if (rawId.isEmpty()) continue;
-                String status = o.optString("status", "").toLowerCase(java.util.Locale.ROOT);
-                boolean online = o.optBoolean("online", false)
-                        || "online".equals(status) || "ready".equals(status) || "active".equals(status);
-                String hubUrl = o.optString("voice_hub_url", o.optString("hub_url", ""));
-                if (hubUrl.isEmpty()) {
-                    String tsIp = o.optString("tailscale_ip", "");
-                    if (MeshRemote.isPrivateMeshHost(tsIp)) hubUrl = "https://" + tsIp + ":9448";
-                }
                 out.add(new NodeInfo(
-                        rawId,
-                        o.optString("name", o.optString("label", o.optString("hostname", rawId))),
-                        online,
-                        o.optString("posture", o.optString("model_posture", "")),
-                        o.optString("llm_model", o.optString("active_model", o.optString("model", ""))),
-                        o.optString("gpu", o.optString("gpu_name", "")),
+                        o.optString("id", ""),
+                        o.optString("name", o.optString("label", o.optString("id", ""))),
+                        o.optBoolean("online", false),
+                        o.optString("posture", ""),
+                        o.optString("llm_model", o.optString("model", "")),
+                        o.optString("gpu", ""),
                         o.optDouble("free_gib", o.optDouble("mem_avail_gib", 0)),
-                        avail,
-                        MeshRemote.normalizeHubUrl(hubUrl)));
+                        avail));
             }
         }
         return out;
     }
 
-    private void cacheAndHealTarget(List<NodeInfo> fresh) {
-        if (fresh == null) return;
-        lastNodes = new ArrayList<>(fresh);
-        String cur = target();
-        if (!"phone".equals(cur) && !"cloud".equals(cur) && !"auto".equals(cur)) {
-            MeshRemote.TargetResolution tr = MeshRemote.resolveTarget(cur, "", cachedPeerSummaries());
-            if (tr.rerouted) {
-                setTarget("auto");
-            }
-        }
-    }
-
-    /** Fetch all known AitherMesh nodes: active direct hubs -> cloud voice-remote -> Identity /v1/nodes. */
+    /** Fetch all known AitherMesh nodes: direct LAN/Tailscale hub first, then zero-QR Aitherium cloud relay. */
     List<NodeInfo> fetchNodes(String[] errOut) {
-        return fetchNodes(errOut, false);
-    }
-
-    List<NodeInfo> fetchNodes(String[] errOut, boolean forceProbe) {
         List<NodeInfo> out = new ArrayList<>();
         if (!paired()) {
             if (errOut != null && errOut.length > 0) errOut[0] = "Sign in to Aitherium or pair a mesh hub first.";
             return out;
         }
-        if (forceProbe) clearCooldowns();
         String lastErr = "No mesh hub answered.";
         if (directPaired()) {
-            for (String hub : activeHubs()) {
+            for (String hub : hubs()) {
                 try {
-                    Resp r = request("GET", hub + "/api/nodes", null, 3000, 6000);
+                    Resp r = request("GET", hub + "/api/nodes", null, 4000, 8000);
                     if (r.code == 401 || r.code == 403) {
                         lastErr = "Token refused by " + hub + " (" + r.code + ").";
                         continue;
                     }
                     if (r.code != 200) {
                         lastErr = hub + " answered " + r.code;
-                        markHubFailed(hub);
                         continue;
                     }
-                    markHubOk(hub);
                     out = parseNodes(r.body);
-                    cacheAndHealTarget(out);
                     if (errOut != null && errOut.length > 0) errOut[0] = "";
                     return out;
                 } catch (Exception e) {
-                    markHubFailed(hub);
                     lastErr = e.getClass().getSimpleName() + ": " + e.getMessage();
                 }
             }
@@ -383,69 +271,43 @@ final class MeshClient {
                 Resp r = cloudRequest("GET", CLOUD_API + "/nodes", null, 6000, 15000);
                 if (r.code == 200) {
                     out = parseNodes(r.body);
-                    if (!out.isEmpty()) {
-                        cacheAndHealTarget(out);
-                        if (errOut != null && errOut.length > 0) errOut[0] = "";
-                        return out;
-                    }
-                } else {
-                    lastErr = "Aitherium relay answered " + r.code;
-                }
-            } catch (Exception e) {
-                lastErr = e.getClass().getSimpleName() + ": " + e.getMessage();
-            }
-            // Fallback: Identity live node registry (/v1/nodes) so newly booted/online machines appear automatically.
-            try {
-                String idp = new Config(ctx).identity();
-                if (idp == null || idp.trim().isEmpty()) idp = "https://idp.aitherium.com";
-                Resp r = cloudRequest("GET", idp + "/v1/nodes", null, 6000, 12000);
-                if (r.code == 200 && r.body != null && !r.body.isEmpty()) {
-                    List<MeshRemote.PeerSummary> peers = MeshRemote.parseIdentityNodes(r.body);
-                    for (MeshRemote.PeerSummary ps : peers) {
-                        out.add(new NodeInfo(ps.id, ps.name, ps.online, ps.posture, ps.model, ps.gpu, ps.freeGib, ps.availablePostures, ps.hubUrl));
-                    }
-                    cacheAndHealTarget(out);
                     if (errOut != null && errOut.length > 0) errOut[0] = "";
                     return out;
                 }
-            } catch (Exception ignored) {
-                // Keep lastErr from relay above.
+                lastErr = "Aitherium relay answered " + r.code;
+            } catch (Exception e) {
+                lastErr = e.getClass().getSimpleName() + ": " + e.getMessage();
             }
         }
         if (errOut != null && errOut.length > 0) errOut[0] = lastErr;
         return out;
     }
 
-    /** Send a voice/text turn to a live AitherMesh node, auto-rerouting away from any offline node. */
+    /** Send a voice/text turn to the chosen AitherMesh node: direct mesh first, then zero-QR Aitherium cloud relay. */
     ChatReply chat(String text, String node, boolean speak) {
         ChatReply out = new ChatReply();
         if (!paired()) {
             out.error = "Sign in to Aitherium or pair AitherMesh in Settings.";
             return out;
         }
-        MeshRemote.TargetResolution tr = MeshRemote.resolveTarget(target(), node, cachedPeerSummaries());
-        String effectiveNode = tr.target;
-        if (tr.rerouted) out.rerouteNote = tr.reason;
-        String body = MeshRemote.chatBody(text, effectiveNode, speak);
+        String body = MeshRemote.chatBody(text, node, speak);
         String lastErr = "No mesh node answered.";
         if (directPaired()) {
-            for (String hub : activeHubs()) {
+            for (String hub : hubs()) {
                 try {
-                    Resp r = request("POST", hub + "/api/chat", body, 3500, 90000);
+                    Resp r = request("POST", hub + "/api/chat", body, 4000, 90000);
                     if (r.code == 401 || r.code == 403) {
                         lastErr = "Mesh token rejected (" + r.code + ").";
                         continue;
                     }
                     if (r.code != 200) {
                         lastErr = "Mesh node answered " + r.code;
-                        if (r.code >= 502) markHubFailed(hub);
                         continue;
                     }
-                    markHubOk(hub);
                     JSONObject j = new JSONObject(r.body);
                     out.ok = true;
                     out.reply = j.optString("reply", "").trim();
-                    out.node = j.optString("node", j.optString("target", effectiveNode));
+                    out.node = j.optString("node", j.optString("target", node));
                     out.model = j.optString("model", "");
                     String b64 = j.optString("audio_b64", j.optString("audio_wav_b64", ""));
                     if (!b64.isEmpty()) {
@@ -453,7 +315,6 @@ final class MeshClient {
                     }
                     return out;
                 } catch (Exception e) {
-                    markHubFailed(hub);
                     lastErr = e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
                 }
             }
@@ -465,7 +326,7 @@ final class MeshClient {
                     JSONObject j = new JSONObject(r.body);
                     out.ok = true;
                     out.reply = j.optString("reply", "").trim();
-                    out.node = j.optString("target", j.optString("node", effectiveNode));
+                    out.node = j.optString("target", j.optString("node", node));
                     out.model = j.optString("model", "");
                     String b64 = j.optString("audio_wav_b64", j.optString("audio_b64", ""));
                     if (!b64.isEmpty()) {
@@ -482,40 +343,35 @@ final class MeshClient {
         return out;
     }
 
-    /** Switch model posture on a live AitherMesh node: direct mesh first, then zero-QR Aitherium cloud relay. */
+    /** Switch model posture on an AitherMesh node: direct mesh first, then zero-QR Aitherium cloud relay. */
     PostureResult setPosture(String posture, String node) {
         PostureResult out = new PostureResult();
-        List<MeshRemote.PeerSummary> peers = cachedPeerSummaries();
-        String targetNode = MeshRemote.resolvePostureTarget(node, peers);
         out.posture = posture;
-        out.node = targetNode;
+        out.node = node;
         if (!paired()) {
             out.detail = "Sign in to Aitherium or pair AitherMesh first.";
             return out;
         }
-        String body = MeshRemote.postureBody(posture, targetNode, peers);
+        String body = MeshRemote.postureBody(posture, node);
         if (body.isEmpty()) {
             out.detail = "Unknown posture: " + posture;
             return out;
         }
         String lastErr = "No mesh hub answered.";
         if (directPaired()) {
-            for (String hub : activeHubs()) {
+            for (String hub : hubs()) {
                 try {
-                    Resp r = request("POST", hub + "/api/posture", body, 3500, 60000);
+                    Resp r = request("POST", hub + "/api/posture", body, 4000, 60000);
                     if (r.code == 200) {
-                        markHubOk(hub);
                         JSONObject j = new JSONObject(r.body);
                         out.ok = j.optBoolean("ok", true);
                         out.posture = j.optString("posture", posture);
-                        out.node = j.optString("node", targetNode);
+                        out.node = j.optString("node", node);
                         out.detail = j.optString("message", j.optString("detail", out.posture + " applied on " + out.node));
                         return out;
                     }
-                    if (r.code >= 502) markHubFailed(hub);
                     lastErr = "Mesh answered " + r.code + ": " + r.body;
                 } catch (Exception e) {
-                    markHubFailed(hub);
                     lastErr = e.getClass().getSimpleName() + ": " + e.getMessage();
                 }
             }
@@ -527,7 +383,7 @@ final class MeshClient {
                     JSONObject j = new JSONObject(r.body);
                     out.ok = j.optBoolean("ok", true);
                     out.posture = j.optString("posture", posture);
-                    out.node = j.optString("node", targetNode);
+                    out.node = j.optString("node", node);
                     out.detail = j.optString("message", j.optString("detail", out.posture + " applied on " + out.node));
                     return out;
                 }
@@ -635,18 +491,15 @@ final class MeshClient {
             throw new IOException("Pair a direct AitherMesh hub token first for Omni-Duplex.");
         }
         Exception last = null;
-        for (String hub : activeHubs()) {
+        for (String hub : hubs()) {
             try {
-                OmniDuplex.Session s = OmniDuplex.Session.open(hub, token(), privateMeshSsl(), 5000, listener);
-                markHubOk(hub);
-                return s;
+                return OmniDuplex.Session.open(hub, token(), privateMeshSsl(), 6000, listener);
             } catch (Exception e) {
-                markHubFailed(hub);
                 last = e;
             }
         }
         throw new IOException("No AitherMesh Omni-Duplex hub answered"
-                + (last != null && last.getMessage() != null ? ": " + last.getMessage() : " (direct hubs cooling down)"));
+                + (last != null && last.getMessage() != null ? ": " + last.getMessage() : ""));
     }
 
     /** Callback for live continuous mesh thread SSE events. */
@@ -666,23 +519,18 @@ final class MeshClient {
         return id;
     }
 
-    /** Fetch the canonical continuous thread snapshot (`primary-<uid>`): active mesh hub first, then off-LAN cloud. */
+    /** Fetch the canonical continuous thread snapshot (`primary-<uid>`): direct AitherMesh hub first, then off-LAN https://app.aitherium.com/api/conversation/primary. */
     MeshThreadClient.Snapshot fetchPrimaryThread(int limit) {
         if (!paired()) return null;
         if (directPaired()) {
-            for (String hub : activeHubs()) {
+            for (String hub : hubs()) {
                 try {
-                    Resp r = request("GET", hub + "/api/thread/primary?limit=" + limit, null, 3000, 6000);
+                    Resp r = request("GET", hub + "/api/thread/primary?limit=" + limit, null, 3500, 6000);
                     if (r.code == 200 && r.body != null && !r.body.isEmpty()) {
-                        markHubOk(hub);
                         MeshThreadClient.Snapshot s = MeshThreadClient.parsePrimarySnapshot(r.body);
                         if (!s.sessionId.isEmpty()) return s;
-                    } else if (r.code >= 502) {
-                        markHubFailed(hub);
                     }
-                } catch (Exception ignored) {
-                    markHubFailed(hub);
-                }
+                } catch (Exception ignored) {}
             }
         }
         if (cloudSignedIn()) {
@@ -704,16 +552,11 @@ final class MeshClient {
                 sessionId == null ? "" : sessionId,
                 deviceId(), "phone", android.os.Build.MODEL, focused, micLive, interacted);
         if (directPaired()) {
-            for (String hub : activeHubs()) {
+            for (String hub : hubs()) {
                 try {
                     Resp r = request("POST", hub + "/api/thread/presence", body, 2500, 4000);
-                    if (r.code == 200) {
-                        markHubOk(hub);
-                        return;
-                    }
-                } catch (Exception ignored) {
-                    markHubFailed(hub);
-                }
+                    if (r.code == 200) return;
+                } catch (Exception ignored) {}
             }
         }
         if (cloudSignedIn()) {
@@ -728,16 +571,11 @@ final class MeshClient {
         String body = MeshThreadClient.buildTurnAppendBody(
                 sessionId, userText, assistantText, modality, "phone", android.os.Build.MODEL, source);
         if (directPaired()) {
-            for (String hub : activeHubs()) {
+            for (String hub : hubs()) {
                 try {
                     Resp r = request("POST", hub + "/api/thread/append", body, 3000, 6000);
-                    if (r.code == 200) {
-                        markHubOk(hub);
-                        return;
-                    }
-                } catch (Exception ignored) {
-                    markHubFailed(hub);
-                }
+                    if (r.code == 200) return;
+                } catch (Exception ignored) {}
             }
         }
         if (cloudSignedIn()) {
@@ -746,26 +584,20 @@ final class MeshClient {
         }
     }
 
-    /** Detach an in-flight voice/chat task onto an online mesh node when hanging up or locking the phone. */
+    /** Detach an in-flight voice/chat task onto 5090/DGX Spark when hanging up or locking the phone, with off-LAN cloud fallback. */
     void detachErrand(String sessionId, String message, String targetNode, String modality) {
         if (!paired() || message == null || message.trim().isEmpty()) return;
-        String resolvedNode = MeshRemote.resolveTarget(target(), targetNode, cachedPeerSummaries()).target;
         String body = MeshThreadClient.buildErrandBody(
                 sessionId == null ? "" : sessionId,
                 message.trim(),
-                resolvedNode == null ? "" : resolvedNode,
+                targetNode == null ? "" : targetNode,
                 modality, true, deviceId(), "phone", android.os.Build.MODEL);
         if (directPaired()) {
-            for (String hub : activeHubs()) {
+            for (String hub : hubs()) {
                 try {
-                    Resp r = request("POST", hub + "/api/thread/errand", body, 3000, 8000);
-                    if (r.code == 200) {
-                        markHubOk(hub);
-                        return;
-                    }
-                } catch (Exception ignored) {
-                    markHubFailed(hub);
-                }
+                    Resp r = request("POST", hub + "/api/thread/errand", body, 3500, 8000);
+                    if (r.code == 200) return;
+                } catch (Exception ignored) {}
             }
         }
         if (cloudSignedIn()) {
@@ -783,14 +615,14 @@ final class MeshClient {
         }
     }
 
-    /** Stream live multi-device SSE events (turns, activity pills, alerts, presence): active mesh hub first, then off-LAN cloud. */
+    /** Stream live multi-device SSE events (turns, activity pills, alerts, presence): direct mesh first, then off-LAN https://app.aitherium.com/api/conversation/events. */
     void streamThreadEvents(String sessionId, long afterSeq, java.util.concurrent.atomic.AtomicBoolean running, ThreadEventListener listener) {
         if (!paired() || sessionId == null || sessionId.isEmpty() || listener == null) return;
         String devId = deviceId();
         String directQs = MeshThreadClient.directEventsQuery(sessionId, devId, afterSeq);
         List<String> urls = new ArrayList<>();
         if (directPaired()) {
-            for (String hub : activeHubs()) urls.add(hub + "/api/thread/events" + directQs);
+            for (String hub : hubs()) urls.add(hub + "/api/thread/events" + directQs);
         }
         if (cloudSignedIn()) {
             urls.add(MeshThreadClient.cloudEventsUrl(sessionId, devId, afterSeq));
@@ -798,9 +630,8 @@ final class MeshClient {
         for (String urlStr : urls) {
             if (!running.get()) return;
             HttpURLConnection c = null;
-            boolean isPrivate = urlStr.contains("/api/thread/events");
-            String hubOrigin = isPrivate ? urlStr.substring(0, urlStr.indexOf("/api/thread/events")) : "";
             try {
+                boolean isPrivate = urlStr.contains("/api/thread/events");
                 if (isPrivate && !MeshRemote.isPrivateMeshHost(new URL(urlStr).getHost())) continue;
                 c = (HttpURLConnection) new URL(urlStr).openConnection();
                 activeEventConn = c;
@@ -819,14 +650,10 @@ final class MeshClient {
                 }
                 if (afterSeq > 0) c.setRequestProperty("Last-Event-ID", String.valueOf(afterSeq));
                 c.setRequestMethod("GET");
-                c.setConnectTimeout(4000);
+                c.setConnectTimeout(4500);
                 c.setReadTimeout(65000);
                 c.setRequestProperty("Accept", "text/event-stream");
-                if (c.getResponseCode() != 200) {
-                    if (isPrivate) markHubFailed(hubOrigin);
-                    continue;
-                }
-                if (isPrivate) markHubOk(hubOrigin);
+                if (c.getResponseCode() != 200) continue;
                 try (java.io.BufferedReader br = new java.io.BufferedReader(
                         new java.io.InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
                     String evName = "";
@@ -856,7 +683,6 @@ final class MeshClient {
                 }
                 return;
             } catch (Exception ignored) {
-                if (isPrivate) markHubFailed(hubOrigin);
             } finally {
                 if (activeEventConn == c) activeEventConn = null;
                 if (c != null) {

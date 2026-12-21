@@ -36,42 +36,6 @@ final class Config {
     }
     /** The signed-in account is the platform owner (Session.owner): owner-only Home apps. */
     boolean platformOwner() { return p.getBoolean("platform_owner", false); }
-    /** Owner's synced license tier ("community" | "starter" | "builder" | "professional" | "enterprise" | "sovereign" | "internal"). */
-    String licenseTier() { return p.getString("license_tier", "community"); }
-    /** Owner's synced pack SKUs (comma-separated). */
-    java.util.List<String> licensePacks() { return OsEvolution.splitPacks(p.getString("license_packs", "")); }
-    /** Explicit OS stages carried by the signed license envelope, if any. */
-    java.util.List<String> licenseStages() { return OsEvolution.splitPacks(p.getString("license_os_stages", "")); }
-    String licenseDefaultStage() { return p.getString("license_default_stage", ""); }
-
-    /** Resolved fail-closed OS evolution profile matching whatever license the owner holds. */
-    OsEvolution.Profile licenseProfile() {
-        return OsEvolution.fromTierAndPacks(
-                licenseTier(), licensePacks(), licenseStages(), licenseDefaultStage(), platformOwner());
-    }
-
-    void saveLicenseProfile(OsEvolution.Profile prof) {
-        if (prof == null) return;
-        p.edit()
-                .putString("license_tier", prof.tier)
-                .putString("license_packs", OsEvolution.joinPacks(prof.packs))
-                .putString("license_os_stages", OsEvolution.joinPacks(prof.allowedStages))
-                .putString("license_default_stage", prof.defaultStage)
-                .putBoolean("platform_owner", prof.platformOwner || platformOwner())
-                .apply();
-    }
-
-    /** Active OS evolution stage ("hearth" | "aitheros" | "uprizeos"), clamped to owner's license. */
-    String osStage() {
-        OsEvolution.Profile prof = licenseProfile();
-        return OsEvolution.resolveStage(p.getString("os_stage", prof.defaultStage), prof);
-    }
-
-    void setOsStage(String stage) {
-        OsEvolution.Profile prof = licenseProfile();
-        String resolved = OsEvolution.resolveStage(stage, prof);
-        p.edit().putString("os_stage", resolved).apply();
-    }
     /**
      * Answer the household's Family AI Pool with this phone's model. The household's own
      * flag (compute_share on this device's row) is the switch: the owner or a guardian sets it

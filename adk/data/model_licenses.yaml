@@ -299,17 +299,3 @@ models:
     provenance: "Hexgrad"
     hf_url: "https://huggingface.co/hexgrad/Kokoro-82M"
     compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
-
-  # ─── AitherBits / Aitherium Local Models ──────────────────────────────────
-  "aitherbits-4b-v3-omni":
-    display_name: "AitherBits-4B v3 Omni (Hadamard PTQ2_A32)"
-    license: "ORRL-1.0"
-    license_url: "https://huggingface.co/Aitherium/AitherBits-4B-v3-Omni/blob/main/LICENSE"
-    license_flags:
-      commercial_ok: true
-      attribution_required: true
-      derivative_ok: true
-      redistribution_ok: true
-    provenance: "Aitherium"
-    hf_url: "https://huggingface.co/Aitherium/AitherBits-4B-v3-Omni"
-    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]

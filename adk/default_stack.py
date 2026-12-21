@@ -109,13 +109,6 @@ DEFAULT_INFERENCE_ENDPOINTS: tuple[InferenceEndpointSpec, ...] = (
         kind="openai",
     ),
     InferenceEndpointSpec(
-        id="awzeal-awnix",
-        label="awzeal awnix posture lane (:10000)",
-        base_url="http://127.0.0.1:10000",
-        port=10000,
-        kind="openai",
-    ),
-    InferenceEndpointSpec(
         id="local-openai",
         label="awzeal / vLLM OpenAI (:8000)",
         base_url="http://127.0.0.1:8000",

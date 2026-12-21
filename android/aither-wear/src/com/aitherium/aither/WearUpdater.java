@@ -54,7 +54,7 @@ import java.util.List;
  */
 final class WearUpdater {
     /** SHA-256 of the release signing certificate (the phone's Updater.RELEASE_CERT; build.py pins both). */
-    static final String RELEASE_CERT = "a55fdd95f14cfabe194caa78a298769561dc4ac5fe5e8dbb9e73472774e81d56";
+    static final String RELEASE_CERT = "891d845337b0e6a158b92a100a4228a0f8adeab560e2ecbb4f91cd44b98b4453";
     static final String UA = "AitherWear-Updater";
     static volatile String last = "not checked yet";
     /** A confirmation Android asked for (the watch face); opened by the next visible screen. */

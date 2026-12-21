@@ -49,34 +49,6 @@ final class MeshBridge {
     }
 
     @JavascriptInterface
-    public String osEvolution() {
-        if (!available() || !ourPage()) return "{}";
-        try {
-            Config cfg = new Config(act);
-            OsEvolution.Profile prof = cfg.licenseProfile();
-            JSONArray allowed = new JSONArray();
-            for (String st : prof.allowedStages) allowed.put(st);
-            return new JSONObject()
-                    .put("tier", prof.tier)
-                    .put("active_stage", cfg.osStage())
-                    .put("default_stage", prof.defaultStage)
-                    .put("allowed_stages", allowed)
-                    .put("summary", prof.summary())
-                    .toString();
-        } catch (Exception e) {
-            return "{}";
-        }
-    }
-
-    @JavascriptInterface
-    public String setOsStage(String stage) {
-        if (!available() || !ourPage()) return OsEvolution.STAGE_HOMEOS;
-        Config cfg = new Config(act);
-        cfg.setOsStage(stage);
-        return cfg.osStage();
-    }
-
-    @JavascriptInterface
     public void nodes(String id) {
         if (id == null || !available()) return;
         new Thread(() -> {
@@ -86,12 +58,9 @@ final class MeshBridge {
             try {
                 JSONArray arr = new JSONArray();
                 for (MeshClient.NodeInfo n : list) {
-                    JSONArray avail = new JSONArray();
-                    for (String p : n.availablePostures) avail.put(p);
                     arr.put(new JSONObject().put("id", n.id).put("name", n.name)
                             .put("online", n.online).put("posture", n.posture)
-                            .put("model", n.model).put("gpu", n.gpu).put("free_gib", n.freeGib)
-                            .put("available_postures", avail));
+                            .put("model", n.model).put("gpu", n.gpu).put("free_gib", n.freeGib));
                 }
                 JSONObject out = new JSONObject().put("nodes", arr).put("error", err[0]);
                 deliver(id, err[0].isEmpty(), out.toString());

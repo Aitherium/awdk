@@ -915,68 +915,6 @@ TIERS: Dict[str, Dict[str, Any]] = {
         "size_gib": 4.57,
         "summary": "4.57 GiB · pure H_128 PTQ2_A32",
     },
-    "aitherbits-4b-omni": {
-        "preset": "aitherbits-4b-omni",
-        "alias": "aitherbits-4b-v3-omni",
-        "gguf": "AitherBits-4B-v3-Hadamard-PTQ2_A32.gguf",
-        "min_vram_gib": 0.0,
-        "size_gib": 1.40,
-        "summary": "1.40 GiB · AitherBits-4B-v3-Omni Hadamard PTQ2_A32 (native voice + vision)",
-    },
-    "aitherbits-4b": {
-        "preset": "aitherbits-4b",
-        "alias": "aitherbits-4b-v2",
-        "gguf": "AitherBits-4B-v2-Qwen35-PTQ1_0.gguf",
-        "min_vram_gib": 0.0,
-        "size_gib": 2.39,
-        "summary": "2.39 GiB · AitherBits-4B-v2 Qwen3.5 Ternary PTQ1_0",
-    },
-    "aitherzeal-35b-lb2": {
-        "preset": "aitherzeal-35b-lb2",
-        "alias": "aitherzeal-35b-lb2",
-        "gguf": "AitherZeal-35B-v2-LB2-v2.gguf",
-        "min_vram_gib": 8.0,
-        "size_gib": 5.21,
-        "summary": "5.21 GiB · AitherZeal-35B LB2 sub-1-bit MoE (8 GB+ GPU)",
-    },
-    "aitherzeal-35b-128e": {
-        "preset": "aitherzeal-35b-128e",
-        "alias": "aitherzeal-35b-128e",
-        "gguf": "AitherZeal-35B-v2-128E-PTQ1_0-MoTE.gguf",
-        "min_vram_gib": 12.0,
-        "size_gib": 18.61,
-        "summary": "~5.5 GiB VRAM via PLE · AitherZeal-35B 128E MoTE (12 GB+ GPU)",
-    },
-    "aitherzeal-35b": {
-        "preset": "aitherzeal-35b",
-        "alias": "aitherzeal-35b-v2.1",
-        "gguf": "AitherZeal-35B-v2.1-PTQ1_0-MoTE.gguf",
-        "min_vram_gib": 16.0,
-        "size_gib": 21.93,
-        "summary": "~8.8 GiB VRAM via PLE · AitherZeal-35B v2.1 256E MoTE (16 GB+ GPU)",
-    },
-    "aitherzeal-35b-engineer": {
-        "preset": "aitherzeal-35b-engineer",
-        "alias": "aitherzeal-35b-engineer",
-        "gguf": "AitherZeal-35B-Engineer-v1-Mixed.gguf",
-        "min_vram_gib": 24.0,
-        "size_gib": 27.43,
-        "summary": "~14.3 GiB VRAM body · AitherZeal-35B Engineer v1 Mixed (24 GB+ GPU)",
-    },
-}
-
-PRESET_ALIASES: Dict[str, str] = {
-    "aithercore-3b": "3b",
-    "aithercore-8b": "8b",
-    "aithercore-14b": "14b",
-    "bits": "aitherbits-4b-omni",
-    "aither-bits-omni": "aitherbits-4b-omni",
-    "aitherbits-4b-v3-omni": "aitherbits-4b-omni",
-    "skydive-4b-omni": "aitherbits-4b-omni",
-    "zeal": "aitherzeal-35b",
-    "zeal-lb2": "aitherzeal-35b-lb2",
-    "zeal-128e": "aitherzeal-35b-128e",
-    "zeal-engineer": "aitherzeal-35b-engineer",
 }
 
 
@@ -1021,7 +959,6 @@ def detect_nvidia_vram_gib() -> float:
 def select_aithercore_tier(vram_gib: float, requested: str = "auto", *, force_cpu: bool = False) -> Dict[str, Any]:
     """Select the best AitherCore preset for local VRAM or validate an explicit preset."""
     req = (requested or "auto").strip().lower()
-    req = PRESET_ALIASES.get(req, req)
     if req != "auto":
         if req not in TIERS:
             valid = ", ".join(sorted(TIERS.keys()))

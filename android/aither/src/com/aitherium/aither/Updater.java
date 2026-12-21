@@ -37,7 +37,7 @@ final class Updater {
     static final String RELEASES = "https://api.github.com/repos/Aitherium/awdk/releases?per_page=30";
     static final String TAG = "aither-android-v";
     /** SHA-256 of the release signing certificate (awdk/docs/KVHOLDER.md; build.py pins it too). */
-    static final String RELEASE_CERT = "a55fdd95f14cfabe194caa78a298769561dc4ac5fe5e8dbb9e73472774e81d56";
+    static final String RELEASE_CERT = "891d845337b0e6a158b92a100a4228a0f8adeab560e2ecbb4f91cd44b98b4453";
     static final long CHECK_EVERY_MS = 6L * 3600 * 1000;
     static volatile String last = "not checked yet";
     static final String PREFS = "update";

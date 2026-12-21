@@ -677,11 +677,10 @@ public class WearActivity extends Activity {
             });
         }
         label("Switch posture");
-        String posNode = MeshRemote.resolvePostureTarget(cur, mesh.cachedPeerSummaries());
-        TextView posState = line(mesh.paired()
-                ? ("Applies to " + MeshRemote.nodeLabel(posNode) + ".")
+        TextView posState = line(mesh.paired() ? "Applies to selected node (default DGX Spark)."
                 : "Pair mesh token below to switch postures directly.", 11, th.dim);
-        for (String[] p : MeshRemote.QUICK_POSTURES) {
+        String posNode = ("cloud".equals(cur) || "auto".equals(cur)) ? "dgx-spark" : cur;
+        for (String[] p : MeshRemote.POSTURES) {
             button(p[1], false, v -> {
                 posState.setText("Applying " + p[0] + " on " + MeshRemote.nodeLabel(posNode) + "…");
                 work(() -> {

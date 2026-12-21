@@ -28,17 +28,15 @@ final class UprizeLauncher {
     static final String DOMAIN_SHADOWBROKER = "shadowbroker";
     static final String DOMAIN_ENTERPRISE = "enterprise";
 
-    static final String SKIN_HOMEOS = "hearth";
     static final String SKIN_AITHEROS = "aitheros";
     static final String SKIN_UPRIZEOS = "uprizeos";
     static final String SKIN_GARGBOT = "gargbot";
 
     /**
      * Brand skin preset over the shared native Radial/Voice OS core:
-     * - hearth:   HomeOS stage (warm household AI & Family Shield)
-     * - aitheros: AitherOS stage (operator OS, element cyan)
-     * - uprizeos: UprizeOS stage (spatial radial OS, zero Aitherium strings)
-     * - gargbot:  GargBot prod ring (zero Aitherium strings)
+     * - aitheros: dev ring (AitherOS branding, element cyan)
+     * - uprizeos: upstream/staging ring (reskinned UprizeOS branding, zero Aither/Aitherium strings)
+     * - gargbot:  polished prod ring (GargBot branding, zero Aither/Aitherium strings)
      */
     static final class SkinPreset {
         final String id;
@@ -65,11 +63,6 @@ final class UprizeLauncher {
             this.accentArgb = accentArgb;
         }
     }
-
-    static final SkinPreset HOMEOS = new SkinPreset(
-            SKIN_HOMEOS, "HomeOS", "HomeOS · Hearth", "Ask Home",
-            "Home Mesh", "Home ID", "Home AI",
-            "Message HomeOS / Mesh…", 0xFFF4A261);
 
     static final SkinPreset AITHEROS = new SkinPreset(
             SKIN_AITHEROS, "AitherOS", "AitherOS · Native", "Ask Aither",
@@ -193,7 +186,7 @@ final class UprizeLauncher {
     /** Four concentric inner-ring domains (90-degree sectors starting at top). */
     static final DomainSpec[] DOMAINS = {
         new DomainSpec(DOMAIN_BASICS, "OS Basics", "Basics",
-                "Live mesh nodes, device control, PC Link, Vision & BLE enroll", 0xFF00E5FF),
+                "Mesh nodes, device control, PC Link, Vision & BLE enroll", 0xFF00E5FF),
         new DomainSpec(DOMAIN_AGENTS, "Agents & BeadSpace", "Agents",
                 "1-tap voice, live decisions, fleet sessions & continuous threads", 0xFF38BDF8),
         new DomainSpec(DOMAIN_SHADOWBROKER, "ShadowBroker", "Broker",
@@ -210,7 +203,7 @@ final class UprizeLauncher {
         new WedgeSpec("shadowbroker", "Threat SOC", DOMAIN_SHADOWBROKER, "ShadowBroker live feed"),
         new WedgeSpec("zeroauthy", "ZeroAuthy", DOMAIN_ENTERPRISE, "OIDC device & QR approve"),
         new WedgeSpec("salescompel", "SalesCompel", DOMAIN_ENTERPRISE, "Native CRM pipeline"),
-        new WedgeSpec("mesh", "Mesh Nodes", DOMAIN_BASICS, "Live nodes & model postures"),
+        new WedgeSpec("mesh", "Mesh Nodes", DOMAIN_BASICS, "DGX Spark / 5090 / postures"),
         new WedgeSpec("desk", "PC Link", DOMAIN_BASICS, "Desktop & Fairy bridge"),
     };
 
@@ -219,57 +212,9 @@ final class UprizeLauncher {
     static SkinPreset skinForId(String id) {
         if (id == null) return AITHEROS;
         String s = id.trim().toLowerCase(Locale.ROOT);
-        if (SKIN_HOMEOS.equals(s) || "homeos".equals(s) || "home".equals(s)) return HOMEOS;
         if (SKIN_UPRIZEOS.equals(s) || "uprize".equals(s)) return UPRIZEOS;
         if (SKIN_GARGBOT.equals(s) || "garg".equals(s)) return GARGBOT;
         return AITHEROS;
-    }
-
-    static SkinPreset skinForStage(String stage) {
-        String s = OsEvolution.normalizeStage(stage);
-        if (OsEvolution.STAGE_AITHEROS.equals(s)) return AITHEROS;
-        if (OsEvolution.STAGE_UPRIZEOS.equals(s)) return UPRIZEOS;
-        return HOMEOS;
-    }
-
-    static String stageForSkin(SkinPreset skin) {
-        if (skin == null) return OsEvolution.STAGE_HOMEOS;
-        if (SKIN_HOMEOS.equals(skin.id)) return OsEvolution.STAGE_HOMEOS;
-        if (SKIN_AITHEROS.equals(skin.id)) return OsEvolution.STAGE_AITHEROS;
-        return OsEvolution.STAGE_UPRIZEOS;
-    }
-
-    /** Return all OS evolution skins unlocked by the owner's license profile in progression order. */
-    static List<SkinPreset> allowedSkins(OsEvolution.Profile profile) {
-        OsEvolution.Profile p = profile != null ? profile : OsEvolution.communityDefault();
-        List<SkinPreset> out = new ArrayList<>();
-        for (String stage : p.allowedStages) {
-            out.add(skinForStage(stage));
-        }
-        return out;
-    }
-
-    /** Clamp a requested skin preset to what the owner's license entitles (fail-closed). */
-    static SkinPreset resolveSkin(SkinPreset requested, OsEvolution.Profile profile) {
-        OsEvolution.Profile p = profile != null ? profile : OsEvolution.communityDefault();
-        if (requested != null) {
-            if (SKIN_GARGBOT.equals(requested.id) && p.canUse(OsEvolution.STAGE_UPRIZEOS)) {
-                return GARGBOT;
-            }
-            String reqStage = stageForSkin(requested);
-            if (p.canUse(reqStage)) {
-                return requested;
-            }
-        }
-        return skinForStage(p.defaultStage);
-    }
-
-    /** Advance strictly through the OS evolution skins unlocked by the owner's license. */
-    static SkinPreset nextAllowedSkin(SkinPreset cur, OsEvolution.Profile profile) {
-        OsEvolution.Profile p = profile != null ? profile : OsEvolution.communityDefault();
-        String curStage = cur != null ? stageForSkin(cur) : p.defaultStage;
-        String nextStage = OsEvolution.nextAllowedStage(curStage, p);
-        return skinForStage(nextStage);
     }
 
     static SkinPreset nextSkin(SkinPreset cur) {
@@ -292,7 +237,7 @@ final class UprizeLauncher {
                 out[i] = new WedgeSpec(w.id, p.voiceLabel, w.domain, w.subtitle);
             } else if ("mesh".equals(w.id)) {
                 out[i] = new WedgeSpec(w.id, p.meshLabel, w.domain, w.subtitle);
-            } else if ("zeroauthy".equals(w.id) && (SKIN_GARGBOT.equals(p.id) || SKIN_HOMEOS.equals(p.id))) {
+            } else if ("zeroauthy".equals(w.id) && SKIN_GARGBOT.equals(p.id)) {
                 out[i] = new WedgeSpec(w.id, p.identityLabel, w.domain, w.subtitle);
             } else {
                 out[i] = w;
@@ -311,9 +256,9 @@ final class UprizeLauncher {
         CardSpec[] all = {
             // OS Basics
             new CardSpec("mesh", DOMAIN_BASICS, p.meshLabel + " Nodes & Postures",
-                    "Probe live online mesh nodes, switch hardware-adaptive postures and voice target", "NATIVE"),
+                    "Probe DGX Spark, 5090 PC & OptiPlex, switch model postures and voice target", "NATIVE"),
             new CardSpec("settings", DOMAIN_BASICS, "Fleet & Device Control",
-                    "Instant alerts, KV memory lending, on-device AI & updates", "NATIVE"),
+                    "Instant alerts, KV memory lending, on-device Bonsai 1.7B AI & updates", "NATIVE"),
             new CardSpec("desk", DOMAIN_BASICS, "PC Link & Desktop Fairies",
                     "Zero-ADB pairing with desktop, virtual phone mirror & notification bridge", "NATIVE"),
             new CardSpec("ble-join", DOMAIN_BASICS, "Enroll Nearby via Bluetooth",
@@ -324,7 +269,7 @@ final class UprizeLauncher {
                     "Discover and enroll a Pixel Watch or nearby phone over BLE SAS", "BLE"),
             // Agents & BeadSpace
             new CardSpec("ask", DOMAIN_AGENTS, p.voiceLabel + " (Voice & Mesh)",
-                    "1-tap on-device + live mesh voice, Nitrous Rant & local AI", "VOICE"),
+                    "1-tap on-device + mesh voice, Nitrous Rant & local Bonsai 1.7B", "VOICE"),
             new CardSpec("decisions", DOMAIN_AGENTS, "Live Decisions & Sessions",
                     "Answer waiting agent cards and steer active agent / fleet runs", "LIVE"),
             new CardSpec("beadspace", DOMAIN_AGENTS, "BeadSpace Mesh Thread",
@@ -335,7 +280,7 @@ final class UprizeLauncher {
             new CardSpec("shadowbroker", DOMAIN_SHADOWBROKER, "ShadowBroker Threat Feed",
                     "Live autonomous SOC advisories, OSINT signals & urgent triage", "SOC"),
             new CardSpec("posture-guard", DOMAIN_SHADOWBROKER, "Mesh Posture Guard",
-                    "Switch online nodes between adaptive 4B Omni, 14B MoLoRA, 35B MoE & Mesh Only", "MESH"),
+                    "Switch DGX Spark / 5090 between Fleet Multi, Heavy MoE & Quiet mode", "MESH"),
             new CardSpec("health-sync", DOMAIN_SHADOWBROKER, "Mesh & Alerts Health Check",
                     "Force background check-in, DutyService reconnect & inbox sync now", "HEALTH"),
             // ZeroAuthy & SalesCompel
