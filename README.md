@@ -104,7 +104,7 @@ $s = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
 >
 > **Planned, not built:** One umbrella installer package that installs every composed brick together under the `awharness` name. Nothing by that package name is published yet.
 >
-> The other 14 composed bricks: `awsh` `awskills` `awm` `awgraph` `awrun` `awrise` `awgit` `awpermit` `awrelay` `awnode` `awneuron` `awrepl` `awrecurse` `awpatch`. All 104 bricks, in layers: https://aitherium.github.io/#map
+> The other 14 composed bricks: `awsh` `awskills` `awm` `awgraph` `awrun` `awrise` `awgit` `awpermit` `awrelay` `awnode` `awneuron` `awrepl` `awrecurse` `awpatch`. All 106 bricks, in layers: https://aitherium.github.io/#map
 <!-- aither-harness:end -->
 
 A bare agent loop is a model, a prompt and a `while` over tool calls. This is what

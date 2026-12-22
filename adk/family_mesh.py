@@ -29,7 +29,11 @@ if _AITHEROS_DIR.is_dir() and str(_AITHEROS_DIR) not in sys.path:
     sys.path.insert(0, str(_AITHEROS_DIR))
 
 from adk.term_qr import print_qr  # noqa: E402
-from lib.hearth import sovereign_family_mesh as sfm  # noqa: E402
+
+try:
+    from lib.hearth import sovereign_family_mesh as sfm  # noqa: E402
+except ImportError:  # off-monorepo pip install; required only when invoking CLI commands
+    sfm = None  # type: ignore[assignment]
 
 
 def _parse_csv(values: Optional[List[str]]) -> List[str]:
@@ -76,7 +80,12 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("create", help="Bootstrap a new local zero-account sovereign household mesh")
     c.add_argument("--name", default="My Family", help="Household display name")
     c.add_argument("--host-url", default=None, help="Reachable LAN host URL (default http://<lan-ip>:8350)")
-    c.add_argument("--port", type=int, default=sfm.DEFAULT_PORT, help="Default LAN port if --host-url omitted")
+    c.add_argument(
+        "--port",
+        type=int,
+        default=getattr(sfm, "DEFAULT_PORT", 8350),
+        help="Default LAN port if --host-url omitted",
+    )
     c.add_argument("--guardian-name", default="Household Guardian", help="Root guardian display name")
     c.add_argument("--require-human-gate", action="store_true", help="Enable optional awnest gate on admission")
     _add_common_args(c)
@@ -86,7 +95,12 @@ def build_parser() -> argparse.ArgumentParser:
     inv.add_argument("--role", required=True, choices=("adult", "child"), help="Member role")
     inv.add_argument("--label", default="", help="Friendly label (e.g. \"Maya's Phone\")")
     inv.add_argument("--uses", type=int, default=1, help="Max uses (default 1)")
-    inv.add_argument("--ttl", type=float, default=sfm.DEFAULT_INVITE_TTL_S, help="TTL in seconds")
+    inv.add_argument(
+        "--ttl",
+        type=float,
+        default=getattr(sfm, "DEFAULT_INVITE_TTL_S", 900.0),
+        help="TTL in seconds",
+    )
     inv.add_argument("--guardian", action="store_true", help="Grant co-guardian rights (adult role only)")
     inv.add_argument("--host-url", default=None, help="Override LAN host URL in QR/PWA links")
     inv.add_argument("--as", dest="addressee", default=None, help="Explicit invite addressee")
@@ -149,7 +163,12 @@ def build_parser() -> argparse.ArgumentParser:
     # serve
     srv = sub.add_parser("serve", help="Serve Family Room, PWA join, DoH Shield, and LAN model pull")
     srv.add_argument("--host", default="0.0.0.0", help="Bind host (default 0.0.0.0)")
-    srv.add_argument("--port", type=int, default=sfm.DEFAULT_PORT, help="Bind port (default 8350)")
+    srv.add_argument(
+        "--port",
+        type=int,
+        default=getattr(sfm, "DEFAULT_PORT", 8350),
+        help="Bind port (default 8350)",
+    )
     srv.add_argument("--auto-create", action="store_true", help="Auto-bootstrap mesh if state dir is empty")
     srv.add_argument("--name", default="My Family", help="Household name if --auto-create is set")
     _add_common_args(srv)
@@ -160,6 +179,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if sfm is None:
+        print(
+            "error: adk.family_mesh requires AitherOS (lib.hearth.sovereign_family_mesh)",
+            file=sys.stderr,
+        )
+        return 2
 
     try:
         if args.cmd == "create":

@@ -136,8 +136,8 @@ and lends memory from a hidden WebGPU window when it is on AC power and idle
 A machine enrolled with `adk enroll` joins the same way, with its own device key:
 `adk kvholder serve --connect wss://kv.aitherium.com/holder --device`.
 
-**The Android app** is "Aither" (`awdk/android/aither`; `python awdk/android/aither/build_llama.py`
-once, then `python awdk/android/aither/build.py --install <serial>`). It is AitherOS itself
+**The Android app** is "Aither" (`awmobile/aither`; `python awmobile/aither/build_llama.py`
+once, then `python awmobile/aither/build.py --install <serial>`). It is AitherOS itself
 in a native frame (bottom tabs by role, a Home grid of apps, Settings one tap away; layouts in
 [APP-SHELL.md](APP-SHELL.md)) plus this phone's extras: the model on the phone (llama.cpp
 `llama-server` with Bonsai 1.7B behind `127.0.0.1:8486`, token- and origin-locked, never on a

@@ -1,7 +1,7 @@
 {
  "schema": "aither-family/1",
  "generated_by": "gen_ecosystem.py --emit (from ecosystem.yaml); do not edit",
- "count": 104,
+ "count": 106,
  "bricks": [
   {
    "id": "awdk",
@@ -229,6 +229,23 @@
     "awtunnel",
     "awvision",
     "awvoice"
+   ],
+   "harness_surfaces": []
+  },
+  {
+   "id": "awmobile",
+   "status": "unpublished",
+   "kind": "runtime",
+   "tagline": "Native Android phone, Android XR glasses, and Wear OS companion apps built straight from the Android SDK — zero Gradle, zero AndroidX.",
+   "install": "see the repo -- build APKs directly with the Android SDK (python3 awmobile/aither/build.py)",
+   "module": null,
+   "pairs_with": [
+    "awdesk",
+    "awdk",
+    "awnix",
+    "awnode",
+    "awvoice",
+    "awxr"
    ],
    "harness_surfaces": []
   },
@@ -1148,6 +1165,36 @@
     "awvision"
    ],
    "harness_surfaces": []
+  },
+  {
+   "id": "awxr",
+   "status": "unpublished",
+   "kind": "tool",
+   "tagline": "Spatial AR glasses computer-use engine — OLED-black see-through display mode, native Wayland pointer, $1 Air-Runes, 4-bank Stratagems, head IMU, and stdio MCP.",
+   "install": null,
+   "module": "awxr",
+   "pairs_with": [
+    "awdk",
+    "awmobile",
+    "awnix",
+    "awscreen",
+    "awvision",
+    "awvoice"
+   ],
+   "harness_surfaces": [
+    {
+     "harness": "claude-code",
+     "kind": "mcp",
+     "run": "awxr mcp",
+     "state": "live"
+    },
+    {
+     "harness": "awsh",
+     "kind": "command",
+     "run": "awxr doctor",
+     "state": "live"
+    }
+   ]
   },
   {
    "id": "awforge",

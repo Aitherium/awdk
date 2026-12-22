@@ -616,7 +616,7 @@ def _is_local_url(url: str) -> bool:
                 return True
         except ValueError:
             pass
-        # Podman / Docker internal container hostnames (no dots: aither-awzeal-35b, aitheros-microscheduler, etc.)
+        # Podman / Docker internal container hostnames (single-label service names without dots)
         if "." not in host and host.startswith(("aither-", "aitheros-", "awzeal-", "ollama", "vllm")):
             return True
     return any(

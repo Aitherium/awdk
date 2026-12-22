@@ -25,9 +25,9 @@ Use this ladder **before** designing or creating any new app, UI surface, script
 ## 2. Where Shipped Surfaces Live
 | Surface | Location | Notes |
 | --- | --- | --- |
-| Native Android phone app | `awdk/android/aither/` | Full Aither shell + `AssistActivity`, `SettingsActivity`, `DeskLink`, `MeshActivity`, `Updater.java` |
-| Native Wear OS watch app | `awdk/android/aither-wear/` | Standalone watch app (`WearActivity`, `WearApi`, `WearVoice`, `WearTile`, `WearUpdater`) |
-| Wear OS watch face | `awdk/android/aither-watchface/` | Watch Face Format v2 (resources only, no dex) |
+| Native Android phone app | `awmobile/aither/` | Full Aither shell + `AssistActivity`, `SettingsActivity`, `DeskLink`, `MeshActivity`, `Updater.java` |
+| Native Wear OS watch app | `awmobile/aither-wear/` | Standalone watch app (`WearActivity`, `WearApi`, `WearVoice`, `WearTile`, `WearUpdater`) |
+| Wear OS watch face | `awmobile/aither-watchface/` | Watch Face Format v2 (resources only, no dex) |
 | Web OS / Portal (Veil) | `<web-portal-root>/` | Living OS desktop/phone web UI, blog, `/app` download manifest (`public/aither-android.json`) |
 | Core Services | `<services-root>/` | Genesis, Security Core / Identity, MicroScheduler, Comet, Pulse, Flux |
 | `aw*` Bricks & Packages | `<packages-root>/` & `awdk/` | `awpool`, `awgit`, `awrise`, `awstorage`, `awvoice`, `adk`, etc. |

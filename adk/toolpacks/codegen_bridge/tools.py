@@ -455,9 +455,9 @@ def _codegen_diagnostic_strategies() -> list:
             hyp(claim="Bonsai actually came back healthy -- this is a "
                       "restore-VERIFY timing false-negative, not a real "
                       "outage", score=0.55,
-                falsifier="probe aither-llamacpp-bonsai's health in-network "
+                falsifier="probe the Bonsai caller container's health in-network "
                           "right now (podman exec any peer container: "
-                          "curl https://aither-llamacpp-bonsai:8090/health) "
+                          "curl https://<caller-host>:8090/health) "
                           "-- live-measured 2026-08-24: this was exactly "
                           "what happened, Bonsai was healthy 2 minutes after "
                           "the tool reported this status",
@@ -467,8 +467,8 @@ def _codegen_diagnostic_strategies() -> list:
             hyp(claim="Bonsai's systemctl unit genuinely failed to restart "
                       "(crash-looping, OOM, GPU held by another process)",
                 score=0.3,
-                falsifier="`systemctl status aither-llamacpp-bonsai` and "
-                          "`journalctl -u aither-llamacpp-bonsai -n 50` -- if "
+                falsifier="`systemctl status <caller-unit>` and "
+                          "`journalctl -u <caller-unit> -n 50` -- if "
                           "it shows failed/activating (not active/running), "
                           "this is the real cause, not the timing one above"),
             hyp(claim="The restore-verify probe itself is broken (wrong "

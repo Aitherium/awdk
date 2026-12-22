@@ -116,18 +116,30 @@ def _discover_aither_skill_dirs(home: Path) -> list[str]:
         or (len(str(home)) >= 2 and str(home)[1] == ":")
     )
     candidates: list[tuple[Path, str]] = []
+    env_roots = [
+        os.environ.get("AITHER_SKILLS_DIR", "").strip(),
+        os.environ.get("AITHEROS_ROOT", "").strip(),
+    ]
+    for raw in env_roots:
+        if not raw:
+            continue
+        p = Path(raw).expanduser()
+        target = p if p.name == "skills" else (p / ".claude" / "skills")
+        candidates.append((target, str(target)))
+    repo_skills = Path(__file__).resolve().parents[4] / ".claude" / "skills"
     if is_win_target:
-        for probe, emit in (
-            (Path("/var/mnt/c/AitherOS-Fresh/.claude/skills"), r"C:\AitherOS-Fresh\.claude\skills"),
-            (Path(r"C:\AitherOS-Fresh\.claude\skills"), r"C:\AitherOS-Fresh\.claude\skills"),
+        for probe in (
+            home / ".aither" / "skills",
+            home / ".claude" / "skills",
+            repo_skills,
         ):
-            candidates.append((probe, emit))
+            candidates.append((probe, str(probe)))
     else:
         for probe in (
             Path.home() / ".aither" / "skills",
-            Path("/var/mnt/c/AitherOS-Fresh/.claude/skills"),
-            Path("/root/.gemini/config/skills"),
-            Path("/root/.gemini/config/plugins/aitheros/skills"),
+            repo_skills,
+            Path.home() / ".gemini" / "config" / "skills",
+            Path.home() / ".gemini" / "config" / "plugins" / "aitheros" / "skills",
             Path.home() / ".claude" / "skills",
         ):
             candidates.append((probe, str(probe)))

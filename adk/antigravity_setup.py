@@ -249,7 +249,7 @@ def _default_rules_markdown() -> str:
         "UI, helper, or release step, run a fast discovery pass (`aither-local` `recall` / "
         "`research`, `awkno -k <topic>`, and scoped `find`/`rg` across `awdk/`, "
         "and the AitherOS apps, packages and dev-tools trees). Always extend "
-        "the real shipped surface (e.g., native `awdk/android/aither` + `aither-wear`, "
+        "the real shipped surface (e.g., native `awmobile/aither` + `aither-wear`, "
         "`AitherVeil`, `aw*` bricks) and its declared `dev/tools/` or GitHub Actions lane "
         "rather than creating a parallel tool or hand-rolling a publish.\n"
         "- **Zero hand-rolled scripts — build real platform features with settings "

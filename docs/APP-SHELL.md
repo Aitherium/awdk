@@ -2,7 +2,7 @@
 
 The Android app used to be one full-screen WebView of the website: it opened on whatever the
 web root showed, back walked the browser history, and the phone's own settings had no button.
-It is now an app with a native frame around AitherOS. Source: `awdk/android/aither/src/...`
+It is now an app with a native frame around AitherOS. Source: `awmobile/aither/src/...`
 `AppTabs.java` (pure rules), `Shell.java` (views), `Ui.java` (brand tokens),
 `MainActivity.java` (WebView setup, links), `SettingsActivity.java` (this phone).
 

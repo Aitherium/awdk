@@ -185,7 +185,9 @@ async def serve(args: Any) -> None:
 
     Usage: adk volunteer serve [--model MODEL] [--device auto|cpu|gpu]
     """
-    model = getattr(args, "model", "aither-code-embed-0.6b")
+    model = getattr(  # embedder-direct-ok: CLI label for volunteer embedder
+        args, "model", "aither-code-embed"
+    )
     device = getattr(args, "device", "auto")
 
     try:

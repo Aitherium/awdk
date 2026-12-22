@@ -103,7 +103,7 @@ agents = await ely.discover_agents(capability="code")
 >
 > **Planned, not built:** One umbrella installer package that installs every composed brick together under the `awharness` name. Nothing by that package name is published yet.
 >
-> The other 14 composed bricks: `awsh` `awskills` `awm` `awgraph` `awrun` `awrise` `awgit` `awpermit` `awrelay` `awnode` `awneuron` `awrepl` `awrecurse` `awpatch`. All 104 bricks, in layers: https://aitherium.github.io/#map
+> The other 14 composed bricks: `awsh` `awskills` `awm` `awgraph` `awrun` `awrise` `awgit` `awpermit` `awrelay` `awnode` `awneuron` `awrepl` `awrecurse` `awpatch`. All 106 bricks, in layers: https://aitherium.github.io/#map
 <!-- aither-harness:end -->
 
 What the harness adds to a bare agent loop, with the command that shows it:

@@ -2,20 +2,20 @@
 name: aither-android-release
 description: >-
   Develop, test, sign, and publish OTA updates for the native Aither Android phone app
-  (awdk/android/aither), Wear OS watch app (awdk/android/aither-wear), and watch face
-  (awdk/android/aither-watchface). Use whenever editing awdk/android/, bumping Android
+  (awmobile/aither), Wear OS watch app (awmobile/aither-wear), and watch face
+  (awmobile/aither-watchface). Use whenever editing awmobile/, bumping Android
   versions, building APKs from WSL2, or shipping aither-android-v* OTA releases.
 ---
 
 # Aither Android & Wear OS — Build, Test & OTA Release
 
 ## 1. Non-Negotiable Architecture & Invariants
-- **No Gradle, no AndroidX, no Play Services:** Plain Android Views compiled directly by `awdk/android/aither/build.py` against `platforms;android-36` and `build-tools;36.0.0` with `javac -source 11 -target 11`.
-- **Shared phone/watch sources:** Pure-Java files shared between phone and watch live in `awdk/android/aither/src/com/aitherium/aither/` and MUST be listed in `WEAR_SHARED` inside `awdk/android/aither/build.py`.
+- **No Gradle, no AndroidX, no Play Services:** Plain Android Views compiled directly by `awmobile/aither/build.py` against `platforms;android-36` and `build-tools;36.0.0` with `javac -source 11 -target 11`.
+- **Shared phone/watch sources:** Pure-Java files shared between phone and watch live in `awmobile/aither/src/com/aitherium/aither/` and MUST be listed in `WEAR_SHARED` inside `awmobile/aither/build.py`.
 - **Strict Aither-only voice rule (NO FALLBACKS):** Never import or call Android `TextToSpeech` (`android.speech.tts`) or Google's cloud `createSpeechRecognizer` in either app. Only Aither's voice (`AitherSay` / `WearVoice` / `local:aither` audio) and on-device or Aither STT (`/api/voice/hear`).
 - **Component declarations (`ACM001–ACM003`):** Every new `Activity`, `Service`, `JobService`, `BroadcastReceiver`, or `ContentProvider` MUST be declared in `AndroidManifest.xml` (verified by `check_android_components.py`).
 - **Version parity (`build.py pins()`):**
-  - Phone `awdk/android/aither/AndroidManifest.xml` `android:versionName` == `Config.java` `VERSION` == Watch `awdk/android/aither-wear/AndroidManifest.xml` `android:versionName`.
+  - Phone `awmobile/aither/AndroidManifest.xml` `android:versionName` == `Config.java` `VERSION` == Watch `awmobile/aither-wear/AndroidManifest.xml` `android:versionName`.
   - Increment `android:versionCode` independently on phone and watch (they track separate sequences).
   - Keep the version pin in the Android app-shell test suite (`test_android_app_shell.py`) in sync.
 
@@ -38,7 +38,7 @@ description: >-
    ```bash
    python3 -m pytest <dev-tests>/test_android_app_shell.py \
      <dev-tests>/test_android_components.py \
-     awdk/android/aither/test/test_build_release.py -q
+     awmobile/aither/test/test_build_release.py -q
    /usr/bin/python3.11 -m pytest <dev-tests>/test_release_aither_android.py -q
    ```
 
@@ -88,4 +88,4 @@ gh release view aither-android-v<v> --repo Aitherium/awdk --json tagName,assets 
 
 - **Keep `cleartextTrafficPermitted="false"` intact**: Never relax `res/xml/network_security_config.xml` to allow arbitrary cleartext HTTP. Direct LAN (`10/8`, `172.16/12`, `192.168/16`) and Tailscale (`100.64.0.0/10`) calls to `awdesk` (`:47938`) must validate the target via `PhoneLinkProtocol.validDirectHost()` and use raw `java.net.Socket` (`httpPostDirect` / RFC 6455 WS); remote traffic uses `https://` / `wss://tunnel.aitherium.com` with Cloudflare Access cookies.
 - **Zero-ADB pairing & control stack**: Pair via standard camera `aither://pair` intent (`DeskPairActivity`), stream video via `MediaProjection` + `MediaCodec` (`PhoneLinkService`), inject input via `AccessibilityService` (`PhoneControlService`), and bridge notifications/direct-reply via `NotificationListenerService` (`PhoneNoticeBridgeService`) — reusing the process-wide off-screen Ed25519 signer (`DeskLinkBridge.signForService`).
-- **Concurrent worktree safety**: If another agent or `/teamwork` run is actively verifying the main checkout, develop and compile Android changes in an isolated sparse worktree (`awgit wt new <name> --sparse awdk/android/aither awdk/android/aither-wear awdk/adk/webui/kvholder`).
+- **Concurrent worktree safety**: If another agent or `/teamwork` run is actively verifying the main checkout, develop and compile Android changes in an isolated sparse worktree (`awgit wt new <name> --sparse awmobile/aither awmobile/aither-wear awdk/adk/webui/kvholder`).
