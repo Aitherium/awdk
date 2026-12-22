@@ -17348,6 +17348,10 @@ def _register_commands(sub):
     from adk.copilot_workflows import add_copilot_parser as _add_copilot_parser
     _add_copilot_parser(sub)
 
+    # adk business — non-technical Business Desk flavor, AitherOne, local models & twins
+    from adk.business_flavor import add_business_parser as _add_business_parser
+    _add_business_parser(sub)
+
     # adk fusion — AitherOS Fusion presets, policy, configure, usage & task runs (:8150 / :8362 fallback)
     _fusion_preset_choices = [
         "sovereign",
@@ -22920,6 +22924,9 @@ def main():
     elif args.command == "copilot":
         from adk.copilot_workflows import cmd_copilot
         sys.exit(cmd_copilot(args))
+    elif args.command == "business":
+        from adk.business_flavor import cmd_business
+        sys.exit(cmd_business(args))
     elif args.command == "fusion":
         sys.exit(cmd_fusion(args))
     elif args.command == "bench":
