@@ -1,84 +1,106 @@
 ---
 name: aithermesh
 description: >-
-  Stand up a private mesh and onboard nodes + agents to it. AitherMesh is a private overlay network (WireGuard, 10.77.0.0/16) that lets machines you own — anywhere, behind any NAT or firewall — reach each other as if they were on one LAN, and lets your agents run *across* them. This skill uses [AitherZero](aitherzero.md)'s automation-scripts to do the whole thing: create the control plane, join nodes to the overlay, and deploy mesh-native agents onto them — idempotent, one playbook, or step by step.
+  Stand up a private AitherMesh (Headscale + WireGuard 100.64.0.0/10 + outbound NodeLink) and onboard machines, agents, and cross-device awsh Remote Control. Covers both hosted and 100% self-hosted control planes using public `adk mesh` and `adk rc` commands — zero private-only scripts required.
 ---
 <!-- Generated from the awskills pack (skills/aithermesh.md, github.com/Aitherium/awskills). Edit the pack, never this copy. -->
 
-# aithermesh — stand up a private mesh and onboard nodes + agents to it
+# aithermesh — stand up a private mesh and connect devices + agents
 
-AitherMesh is a private overlay network (WireGuard, `10.77.0.0/16`) that lets machines you own —
-anywhere, behind any NAT or firewall — reach each other as if they were on one LAN, and lets your
-agents run *across* them. This skill uses [AitherZero](aitherzero.md)'s automation-scripts to do the
-whole thing: create the control plane, join nodes to the overlay, and deploy mesh-native agents onto
-them — idempotent, one playbook, or step by step.
+AitherMesh connects every machine you own — laptops, desktops, GPU servers, and phones — into one private fabric:
 
-**Requires:** an AitherZero install that carries the mesh automation scripts and the
-`deploy-mesh-agent` playbook. The public AitherZero repository does not ship them (of the
-scripts below, only `3214` is public), so this runbook needs the full AitherOS distribution.
+1. **WireGuard overlay (`100.64.0.0/10` via Headscale):** encrypted machine-to-machine networking behind any NAT or firewall (`adk mesh`).
+2. **Outbound `NodeLink` (`adk rc` / `AITHER_AUTOLINK=1`):** reverse WebSocket from each machine's `awsh` harness daemon (`127.0.0.1:8362`) to `AitherTunnel` (`:8310`), so phones (`Aither Mobile`) and browsers (`app.aitherium.com/code/<node_id>`) can list, stream, steer, and spawn remote sessions without WireGuard on the phone.
 
-## Set up the mesh (one command)
+## Quickstart (public `adk` CLI — works anywhere)
 
-With the AitherZero environment loaded — clone
-[AitherZero](https://github.com/Aitherium/AitherZero), run `./build.ps1` (it generates the
-manifest; there is no committed one), then `Import-Module ./AitherZero.psd1 -Force`. Full setup in
-the [`aitherzero`](aitherzero.md) skill:
+```bash
+# 1. Install awdk and sign in (RFC 8628 device flow)
+pip install awdk
+adk login
+
+# 2. Create your isolated mesh (once, on your first machine)
+adk mesh create --name my-mesh
+
+# 3. Join this machine (and each additional laptop / desktop / server)
+adk mesh join --node-class laptop     # laptop | desktop | spark | sovereign
+
+# 4. Sync ~/.ssh/config for all mesh peers
+adk mesh ssh-sync
+
+# 5. Inspect live peers and A2A agent roster
+adk mesh status
+adk mesh ls
+adk mesh roster
+```
+
+### Self-hosted Headscale control plane
+
+Point `adk mesh join` at your own Headscale instance (`v0.29.8+`):
+
+```bash
+adk mesh join --headscale-url https://hs.yourdomain.com --node-class desktop
+```
+
+## Enable cross-device `awsh` Remote Control (mobile + web + desktop)
+
+```bash
+# Foreground remote-control link (prints app.aitherium.com/code/<node_id>)
+adk rc
+
+# Or one-shot enroll + background link
+adk rc --once
+adk rc status --json
+```
+
+For unattended Linux nodes, enable persistent `AITHER_AUTOLINK=1` on the user harness unit:
+
+```ini
+# ~/.config/systemd/user/awsh-harness.service.d/70-autolink.conf
+[Service]
+UnsetEnvironment=AITHER_OFFLINE
+Environment=AITHER_AUTOLINK=1
+Environment=AITHER_TUNNEL_URL=https://tunnel.aitherium.com
+```
+
+```bash
+systemctl --user daemon-reload && systemctl --user restart awsh-harness.service
+```
+
+## Pool compute across your mesh
+
+```bash
+# Serve a small tailnet-only worker model
+adk mesh worker on --model bonsai-4b --parallel 2
+adk mesh worker status --json
+
+# Lend spare RAM to pooled RPC inference
+adk mesh lend --gb 32
+adk mesh lend --status
+```
+
+## Verify live (every check must pass)
+
+```bash
+# 1. Overlay up
+adk mesh status && tailscale status
+
+# 2. Harness daemon healthy + NodeLink attached (connected == true)
+curl -sf http://127.0.0.1:8362/health | python3 -c \
+  'import json,sys; d=json.load(sys.stdin); print("ok:", d["ok"], "node_link:", d.get("node_link"))'
+
+# 3. Sessions & peer roster live
+adk harness list
+adk mesh ls && adk mesh roster --json
+```
+
+## Optional: Full-distribution AitherZero fleet playbooks
+
+Operators running the full AitherOS distribution with [AitherZero](aitherzero.md) can also provision multi-node fleets declaratively from `config/nodes.yaml`:
 
 ```powershell
-# End-to-end: ensure the control plane, join every node in your fleet, deploy agents, verify.
-Invoke-AitherPlaybook deploy-mesh-agent
-
-# Preview first (no changes made):
 Invoke-AitherPlaybook deploy-mesh-agent -Variables @{ DryRun = $true }
+Invoke-AitherPlaybook deploy-mesh-agent
 ```
-
-`deploy-mesh-agent` runs the full sequence: **ensure control plane (Headscale) reachable → join the
-overlay (Linux + WSL2 nodes) → deploy the mesh agents → verify agents registered on the mesh.**
-
-## Or do it step by step
-
-Each stage is its own numbered automation-script, runnable with `az <number>`:
-
-```powershell
-az 3225   # Ensure-MeshControlPlane   — create/ensure the control plane, reachable by remote nodes
-az 3218   # Join-AitherNet-Overlay    — onboard a remote node to the overlay (10.77 WireGuard)
-az 3201   # Join-Mesh                 — join this node to the mesh and configure replication
-az 3229   # Deploy-AdkMeshAgent       — deploy a mesh-native agent onto a remote node (over SSH)
-az 3217   # Onboard-AdkAgent          — expose a locally self-hosted agent to the control plane
-az 3231   # Register-MeshEndpoint     — register/upsert a node's mesh endpoint
-```
-
-Node-type-specific joins (pick the one matching the target):
-
-```powershell
-az 3224   # Join-Headscale-LinuxNode  — a native Linux node (e.g. a server / DGX)
-az 3220   # Join-Headscale-WSL2Node   — a WSL2-hosted Docker node (Windows box)
-az 3214   # Onboard-ClusterNode       — onboard this machine as a secure cluster node
-az 3215   # Onboard-WindowsCpuNode     — onboard a remote Windows CPU-offload node
-```
-
-## Define your fleet once
-
-The nodes you onboard come from a single editable file, `config/nodes.yaml` — one entry per machine
-(host, SSH user, shell, credential reference). The playbook and the join scripts read it, so adding
-a machine to the mesh is: add a row, re-run the playbook (it's idempotent).
-
-## Manage + verify
-
-```powershell
-az 3103   # Manage-NodeFleet    — inspect and manage the fleet of onboarded nodes
-az 3102   # Watch-MeshFailover  — watch the mesh for node failover
-```
-
-The playbook's final step verifies agents are registered on the mesh; a healthy run ends with the
-nodes reachable over `10.77.x.x` and the agents discoverable to each other.
-
-## Part of one substrate
-
-The mesh is the fabric the rest ride on: [Awconnect](awconnect.md) is the per-machine seam
-onto it (`adk mesh onboard`), an [awnode](aithernode.md) is a machine made useful on it,
-[awdk](awdk.md) is the agent runtime that spans it, [AitherZero](aitherzero.md) provides
-the automation-scripts this skill drives, and [OmniNode](omninode-node.md) pools the nodes into one
-compute fabric over it. One motion, not five.
 
 MIT-licensed, like everything in `awskills`.
