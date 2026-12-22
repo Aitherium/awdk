@@ -97,6 +97,36 @@ def test_the_route_answers_the_link_token_and_is_not_a_session_id(client):
     assert client.get("/sessions/startable").status_code == 401
 
 
+def test_sessions_profiles_and_agents_answer_the_link_token(client, monkeypatch):
+    import adk.harnesses.daemon as daemon
+
+    monkeypatch.setattr(
+        daemon,
+        "list_profiles",
+        lambda: {
+            "local-zeal": {
+                "description": "Local AitherZeal",
+                "transport": "http",
+                "context_window": 131072,
+                "model": "aitherzeal-35b",
+            }
+        },
+    )
+    monkeypatch.setattr(daemon, "local_profile_availability", lambda rows: rows)
+
+    r_profiles = client.get("/sessions/profiles", headers={"Authorization": f"Bearer {LINK_TOKEN}"})
+    assert r_profiles.status_code == 200, r_profiles.text
+    profiles = r_profiles.json().get("profiles")
+    assert isinstance(profiles, list) and [p["id"] for p in profiles] == ["local-zeal"]
+    assert client.get("/sessions/profiles").status_code == 401
+
+    r_agents = client.get("/sessions/agents", headers={"Authorization": f"Bearer {LINK_TOKEN}"})
+    assert r_agents.status_code == 200, r_agents.text
+    agents = r_agents.json().get("agents")
+    assert isinstance(agents, list) and any(a.get("id") == "aither" for a in agents)
+    assert client.get("/sessions/agents").status_code == 401
+
+
 def test_the_relay_probe_is_cached_and_a_refusal_is_false(monkeypatch):
     import adk.harnesses.daemon as daemon
 

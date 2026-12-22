@@ -3492,6 +3492,31 @@ def create_app(
             ),
         }
 
+    @app.get("/sessions/profiles", dependencies=[Depends(auth)])
+    def sessions_profiles() -> dict[str, Any]:
+        """Read-only model profiles under ``/sessions`` for scoped remote links.
+
+        Registered before ``/sessions/{session_id}`` so the static path wins and
+        remote clients (``SCOPED_LINK_PATHS``) can populate per-session model
+        selectors without widening the remote allowlist."""
+        try:
+            return profiles()
+        except HTTPException as exc:
+            if exc.status_code == 503:
+                return {"profiles": [], "unavailable_reason": str(exc.detail)}
+            raise
+
+    @app.get("/sessions/agents", dependencies=[Depends(auth)])
+    def sessions_agents() -> dict[str, Any]:
+        """Read-only sovereign agent roster under ``/sessions`` for scoped remote links.
+
+        Registered before ``/sessions/{session_id}`` so the static path wins and
+        remote clients can populate Aither / Group session pickers without
+        widening the remote allowlist."""
+        from adk.harnesses.agents import AGENT_ROSTER
+
+        return {"agents": AGENT_ROSTER}
+
     @app.get("/sessions/unified/stream", dependencies=[Depends(auth)])
     async def unified_stream(
         interval: float = Query(default=2.0, ge=0.25, le=60.0),
