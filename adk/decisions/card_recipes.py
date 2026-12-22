@@ -712,8 +712,8 @@ def _apply_ring_promote(safe: dict[str, str], card: DecisionCard) -> tuple[bool,
         body = ""
         try:
             body = exc.read().decode("utf-8", errors="replace")[:200]
-        except OSError:
-            pass
+        except OSError as read_exc:
+            body = f"(unreadable body: {read_exc})"
         return False, f"promote-apply HTTP {exc.code}: {body}"
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return False, f"promote-apply error: {exc}"

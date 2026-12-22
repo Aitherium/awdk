@@ -477,7 +477,8 @@ def _build_9_kind_repo(tmp_path: Path, priv_hex: str) -> Path:
 
 
 def test_9_kinds_hardware_gating_5070_5090_spark(tmp_path: Path):
-    assert len(VALID_KINDS) == 11
+    assert len(VALID_KINDS) == 12
+    assert "bundle" in VALID_KINDS
     priv_hex, pub_hex = generate_signing_keypair()
     index_path = _build_9_kind_repo(tmp_path, priv_hex)
 

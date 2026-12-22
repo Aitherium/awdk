@@ -1616,8 +1616,19 @@ class AitherAgent:
                 env_packs = os.environ.get("AITHER_TOOL_PACKS", "")
                 if env_packs:
                     config_packs = [p.strip() for p in env_packs.split(",") if p.strip()]
-            # Creator mode: the agent can author, load and unload its own packs.
-            if os.environ.get("AITHER_CREATOR_MODE", "").strip() == "1":
+            # Creator mode: standard interactive agents (builtin_tools=True) have
+            # creator mode ON by default when AITHER_CREATOR_MODE is unset;
+            # aw_pack_on and aw_pack_publish remain strictly approval-gated.
+            # Set AITHER_CREATOR_MODE=0/false/off to disable explicitly.
+            # Bare agents (builtin_tools=False) stay opt-in via AITHER_CREATOR_MODE=1.
+            _creator_env = os.environ.get("AITHER_CREATOR_MODE", "").strip().lower()
+            if _creator_env in ("1", "true", "yes", "on"):
+                _creator_on = True
+            elif _creator_env in ("0", "false", "no", "off"):
+                _creator_on = False
+            else:
+                _creator_on = bool(builtin_tools)
+            if _creator_on:
                 from adk.creator import enable_creator
                 enable_creator(self)
 

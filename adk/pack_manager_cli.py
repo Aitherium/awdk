@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 from .pack_manager import (
+    DEFAULT_COMMUNITY_REPO_ID,
+    DEFAULT_COMMUNITY_REPO_URL,
     VALID_AUTO_APPLY,
     VALID_CHANNELS,
     VALID_KINDS,
@@ -50,7 +52,8 @@ def build_parser(prog: str = "awpack") -> argparse.ArgumentParser:
         prog=prog,
         description=(
             "AitherOS unified package manager "
-            "(os-image, kernel, engine, model, service, brick, ui, toolpack, skillpack, agent, stack)"
+            "(os-image, kernel, engine, model, service, brick, ui, "
+            "toolpack, skillpack, agent, stack, bundle)"
         ),
     )
     p.add_argument("--config", type=Path, default=None, help="Override awpack.yaml path")
@@ -69,6 +72,34 @@ def build_parser(prog: str = "awpack") -> argparse.ArgumentParser:
     ra.add_argument("--public-key", required=True, help="Trusted 64-hex Ed25519 public key")
     ra.add_argument("--priority", type=int, default=100, help="Repository priority (higher wins)")
     ra.add_argument("--disabled", action="store_true", help="Add repository in disabled state")
+    ra.add_argument("--auth", default="", help="Optional repo auth mode (e.g. 'aither')")
+    ra.add_argument(
+        "--auth-header", default="", help="Optional auth header name (or 'Header: value')"
+    )
+
+    rac = repo_sub.add_parser(
+        "add-community",
+        help="Add the authenticated Aitherium Community AWPACK repository",
+    )
+    rac.add_argument(
+        "--repo-id",
+        default=DEFAULT_COMMUNITY_REPO_ID,
+        help=f"Repository id (default: {DEFAULT_COMMUNITY_REPO_ID})",
+    )
+    rac.add_argument(
+        "--url",
+        default=DEFAULT_COMMUNITY_REPO_URL,
+        help=f"Community repo-index.json URL (default: {DEFAULT_COMMUNITY_REPO_URL})",
+    )
+    rac.add_argument(
+        "--public-key",
+        default="",
+        help="Trusted 64-hex Ed25519 public key (fetches sibling /pubkey if omitted)",
+    )
+    rac.add_argument("--auth", default="aither", help="Auth mode (default: aither)")
+    rac.add_argument("--auth-header", default="", help="Optional custom auth header")
+    rac.add_argument("--priority", type=int, default=90, help="Repository priority (default: 90)")
+    rac.add_argument("--disabled", action="store_true", help="Add repository in disabled state")
 
     repo_sub.add_parser("list", help="List configured repositories")
 
@@ -128,7 +159,11 @@ def build_parser(prog: str = "awpack") -> argparse.ArgumentParser:
     pub_p.add_argument("--kind", choices=VALID_KINDS, required=True)
     pub_p.add_argument("--version", required=True)
     pub_p.add_argument("--channel", choices=VALID_CHANNELS, default="stable")
-    pub_p.add_argument("--artifact", required=True, help="OCI ref, URL, or local artifact path")
+    pub_p.add_argument(
+        "--artifact",
+        default="",
+        help="OCI ref, URL, or local path (optional when --yank updates an entry)",
+    )
     pub_p.add_argument("--sha256", default="", help="Artifact sha256 (auto-computed if --artifact-file is given)")
     pub_p.add_argument("--artifact-file", type=Path, default=None, help="Optional local file to hash")
     pub_p.add_argument("--summary", default="")
@@ -139,6 +174,21 @@ def build_parser(prog: str = "awpack") -> argparse.ArgumentParser:
     pub_p.add_argument("--min-vram-gb", type=float, default=None, help="Minimum VRAM GB constraint")
     pub_p.add_argument("--os-family", action="append", default=[], help="Required OS family constraint (repeatable)")
     pub_p.add_argument("--metadata-json", default="", help="Optional JSON object merged into package metadata")
+    pub_p.add_argument(
+        "--requires-entitlement",
+        action="store_true",
+        help="Mark entry as requiring purchase/entitlement auth",
+    )
+    pub_p.add_argument(
+        "--yank",
+        action="store_true",
+        help="Mark this package version as yanked/revoked in the signed index",
+    )
+    pub_p.add_argument(
+        "--yank-reason",
+        default="",
+        help="Human-readable revocation reason when --yank is set",
+    )
     pub_p.add_argument("--key-file", type=Path, default=None, help="File containing 64-hex Ed25519 private seed")
     pub_p.add_argument("--key-hex", default="", help="64-hex Ed25519 private seed")
 
@@ -164,6 +214,24 @@ def build_parser(prog: str = "awpack") -> argparse.ArgumentParser:
     return p
 
 
+def _emit_security_warnings(rows: Any, *, as_json: bool) -> None:
+    if as_json:
+        return
+    if isinstance(rows, dict):
+        items = rows.get("results", [])
+    elif isinstance(rows, list):
+        items = rows
+    else:
+        items = []
+    seen: set[str] = set()
+    for row in items:
+        if isinstance(row, dict):
+            warn = str(row.get("security_warning") or "").strip()
+            if warn and warn not in seen:
+                seen.add(warn)
+                print(warn, file=sys.stderr)
+
+
 def _emit(obj: Any, *, as_json: bool) -> None:
     if as_json:
         print(json.dumps(obj, indent=2, sort_keys=True))
@@ -173,12 +241,15 @@ def _emit(obj: Any, *, as_json: bool) -> None:
             return
         for row in obj:
             if isinstance(row, dict):
-                parts = [f"{k}={v}" for k, v in row.items() if k not in ("metadata", "artifact", "sha256")]
+                _skip_cols = ("metadata", "artifact", "sha256", "security_warning")
+                parts = [f"{k}={v}" for k, v in row.items() if k not in _skip_cols]
                 print("  " + "  ".join(parts))
             else:
                 print(row)
+        _emit_security_warnings(obj, as_json=False)
     elif isinstance(obj, dict):
         print(json.dumps(obj, indent=2, sort_keys=True))
+        _emit_security_warnings(obj, as_json=False)
     else:
         print(obj)
 
@@ -202,8 +273,22 @@ def main(argv: Optional[List[str]] = None, *, prog: str = "awpack") -> int:
                     args.public_key,
                     enabled=not args.disabled,
                     priority=args.priority,
+                    auth=args.auth,
+                    auth_header=args.auth_header,
                 )
-                _emit(entry.to_dict(), as_json=args.as_json)
+                _emit(entry.to_public_dict(), as_json=args.as_json)
+                return 0
+            if args.repo_cmd == "add-community":
+                entry = mgr.repo_add_community(
+                    repo_id=args.repo_id,
+                    url=args.url,
+                    public_key=args.public_key,
+                    auth=args.auth,
+                    auth_header=args.auth_header,
+                    enabled=not args.disabled,
+                    priority=args.priority,
+                )
+                _emit(entry.to_public_dict(), as_json=args.as_json)
                 return 0
             if args.repo_cmd == "list":
                 _emit(mgr.repo_list(), as_json=args.as_json)
@@ -358,14 +443,25 @@ def main(argv: Optional[List[str]] = None, *, prog: str = "awpack") -> int:
                 mirrors=list(args.mirror),
                 constraints=constraints,
                 metadata=metadata,
+                requires_entitlement=bool(args.requires_entitlement),
+                yanked=bool(args.yank),
+                yank_reason=str(args.yank_reason or "").strip(),
             )
-            signed = publish_package(args.index, pkg, key_hex, repo_id=args.repo_id)
+            signed = publish_package(
+                args.index,
+                pkg,
+                key_hex,
+                repo_id=args.repo_id,
+                yanked=True if args.yank else None,
+                yank_reason=args.yank_reason if args.yank_reason else None,
+            )
             _emit(
                 {
                     "index": str(args.index),
                     "repo_id": signed["repo_id"],
                     "public_key": signed["public_key"],
                     "packages": len(signed["packages"]),
+                    "yanked": bool(args.yank),
                 },
                 as_json=args.as_json,
             )

@@ -203,20 +203,23 @@ def _urgency(card: Any) -> str:
     return str(getattr(card, "urgency", "normal") or "normal").strip().lower()
 
 
-def push(card: Any, store: Any = None) -> DeliveryResult:
+def push(card: Any, store: Any = None, *, popup: bool = False) -> DeliveryResult:
     """Tell the owner about ``card``, and say whether a real push landed.
 
-    The same path a session-raised card uses -- ``notify()`` (desk, card window,
-    toast, webhook, relay) -- plus one guarantee: for a high/critical card, a
-    delivery in which only the desk INBOX was filed does not count, and the
-    relay is re-posted explicitly. Never raises.
+    The same path a session-raised card uses -- ``notify()`` (desk, toast,
+    webhook, relay, and opt-in card window when ``popup=True``) -- plus one
+    guarantee: for a high/critical card, a delivery in which only the desk INBOX
+    was filed does not count, and the relay is re-posted explicitly. Never raises.
     """
     # Module attribute lookup, not a bound import: tests and surfaces replace
     # ``adk.decisions.notify.notify`` and the replacement must be what runs.
     from adk.decisions import notify as notify_mod
 
     try:
-        result = notify_mod.notify(card, store)
+        result = (
+            notify_mod.notify(card, store, popup=True)
+            if popup else notify_mod.notify(card, store)
+        )
     except Exception as exc:  # noqa: BLE001 - a notifier must never fail a raise
         return DeliveryResult([], [], [f"{type(exc).__name__}: {exc}"], False)
 
@@ -242,7 +245,7 @@ def push(card: Any, store: Any = None) -> DeliveryResult:
 ALWAYS_RECORD_KINDS = frozenset({"credential", "blocked"})
 
 
-def deliver_on_raise(card: Any, store: Any = None) -> DeliveryResult:
+def deliver_on_raise(card: Any, store: Any = None, *, popup: bool = False) -> DeliveryResult:
     """Deliver a newly-raised card and RECORD the outcome.
 
     This is the call every raise door should use in place of bare ``notify()``:
@@ -252,7 +255,7 @@ def deliver_on_raise(card: Any, store: Any = None) -> DeliveryResult:
     so the sweep and ATT005 can see an undelivered one; other cards record only
     a success.
     """
-    result = push(card, store)
+    result = push(card, store, popup=popup)
     kind = str(getattr(card, "kind", "") or "").strip().lower()
     if _urgency(card) in HIGH_URGENCY or kind in ALWAYS_RECORD_KINDS or result.ok:
         record_attempt(getattr(card, "id", "") or "", ok=result.ok,

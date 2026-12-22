@@ -161,23 +161,140 @@ def clear_cache() -> None:
 # ── sources ─────────────────────────────────────────────────────────────────────────
 
 
-def _awpack_list() -> "tuple[list[Addon], str]":
-    rc, out, err = _brick("awpack", ["list", "--json"], timeout=60)
-    obj = _json_out(out)
-    if rc != 0 or not obj.get("ok"):
-        return [], (obj.get("detail") or err.strip() or f"awpack list exited {rc}")
-    from adk.addon_lock import lookup
-    rows = []
-    for p in obj.get("packs") or []:
-        pid = str(p.get("id") or "")
+def _signed_awpack_manager():
+    """Return an ``AwpackManager`` bound to the current env/home signed repos."""
+    from adk.pack_manager import AwpackManager
+
+    return AwpackManager(
+        user_config=Path.home() / ".config" / "aither" / "awpack.yaml",
+        state_dir=(
+            Path(os.environ["AWPACK_STATE_DIR"])
+            if os.environ.get("AWPACK_STATE_DIR", "").strip()
+            else Path.home() / ".local" / "state" / "aither" / "awpack"
+        ),
+    )
+
+
+def _signed_awpack_trust(row: dict) -> str:
+    """Resolve fail-closed trust tier for a signed ``pack_manager`` entry.
+
+    ``community`` provenance (or community repo / marketplace listing) ALWAYS
+    yields ``"community"`` so agent approval gates and ``--allow-community``
+    are enforced.
+    """
+    meta = row.get("metadata") or {}
+    prov = str(meta.get("provenance") or "").strip().lower()
+    repo_id = str(row.get("repo_id") or "").strip().lower()
+    if prov == "community" or "community" in repo_id or meta.get("marketplace_listing_id"):
+        return "community"
+    if prov in ("first-party", "official") or repo_id in ("aitherium-official", "official"):
+        return "official"
+    return "community"
+
+
+def _signed_awpack_list() -> "list[Addon]":
+    """Discover cryptographically verified packages from synced ``adk.pack_manager`` repos."""
+    try:
+        from adk.addon_lock import lookup
+        from adk.pack_manager import _version_key
+
+        mgr = _signed_awpack_manager()
+        raw_rows = mgr.list_packages()
+    except Exception as exc:  # noqa: BLE001 -- never break legacy brick discovery
+        logger.debug("signed awpack repo listing skipped: %s", exc)
+        return []
+
+    if not raw_rows:
+        return []
+
+    # Group by package name: prefer highest non-yanked version; if all versions are
+    # yanked, retain the highest yanked entry so resolve/install refuses explicitly.
+    best_clean: "dict[str, dict]" = {}
+    best_any: "dict[str, dict]" = {}
+    for row in raw_rows:
+        pid = str(row.get("name") or "").strip()
         if not pid:
             continue
-        rows.append(Addon(kind="awpack", id=pid, version=str(p.get("version") or ""),
-                          summary=str(p.get("summary") or ""),
-                          trust=_TRUST_FROM_PROVENANCE.get(str(p.get("provenance")), "local"),
-                          source="awpack", installed=lookup(pid, "awpack") is not None,
-                          extra={"provenance": p.get("provenance")}))
-    return rows, ""
+        ver = str(row.get("version") or "")
+        prev_any = best_any.get(pid)
+        if prev_any is None or _version_key(ver) > _version_key(str(prev_any.get("version") or "")):
+            best_any[pid] = row
+        if not row.get("yanked"):
+            prev_clean = best_clean.get(pid)
+            prev_ver = str(prev_clean.get("version") or "") if prev_clean is not None else ""
+            if prev_clean is None or _version_key(ver) > _version_key(prev_ver):
+                best_clean[pid] = row
+
+    addons_out: "list[Addon]" = []
+    for pid in sorted(best_any.keys()):
+        row = best_clean.get(pid) or best_any[pid]
+        meta = dict(row.get("metadata") or {})
+        trust = _signed_awpack_trust(row)
+        default_prov = "first-party" if trust == "official" else "community"
+        prov = str(meta.get("provenance") or default_prov)
+        repo_id = str(row.get("repo_id") or "signed")
+        addons_out.append(
+            Addon(
+                kind="awpack",
+                id=pid,
+                version=str(row.get("version") or ""),
+                summary=str(row.get("summary") or ""),
+                trust=trust,
+                source=f"awpack-repo:{repo_id}",
+                installed=bool(row.get("installed_version")) or (lookup(pid, "awpack") is not None),
+                extra={
+                    "backend": "pack_manager",
+                    "repo_id": repo_id,
+                    "pack_kind": str(row.get("kind") or ""),
+                    "provenance": prov,
+                    "sha256": str(row.get("sha256") or ""),
+                    "artifact": str(row.get("artifact") or ""),
+                    "requires_entitlement": bool(row.get("requires_entitlement", False)),
+                    "yanked": bool(row.get("yanked", False)),
+                    "yank_reason": str(row.get("yank_reason") or ""),
+                    "tags": list(meta.get("tags") or []),
+                    "metadata": meta,
+                },
+            )
+        )
+    return addons_out
+
+
+def _awpack_list() -> "tuple[list[Addon], str]":
+    signed_rows = _signed_awpack_list()
+    rc, out, err = _brick("awpack", ["list", "--json"], timeout=60)
+    obj = _json_out(out)
+    legacy_rows: "list[Addon]" = []
+    why = ""
+    if rc != 0 or not obj.get("ok"):
+        why = obj.get("detail") or err.strip() or f"awpack list exited {rc}"
+    else:
+        from adk.addon_lock import lookup
+
+        for p in obj.get("packs") or []:
+            pid = str(p.get("id") or "")
+            if not pid:
+                continue
+            legacy_rows.append(
+                Addon(
+                    kind="awpack",
+                    id=pid,
+                    version=str(p.get("version") or ""),
+                    summary=str(p.get("summary") or ""),
+                    trust=_TRUST_FROM_PROVENANCE.get(str(p.get("provenance")), "local"),
+                    source="awpack",
+                    installed=lookup(pid, "awpack") is not None,
+                    extra={"provenance": p.get("provenance")},
+                )
+            )
+
+    if signed_rows:
+        seen = {a.id for a in signed_rows}
+        merged = list(signed_rows) + [a for a in legacy_rows if a.id not in seen]
+        return merged, ""
+    if legacy_rows:
+        return legacy_rows, ""
+    return [], why
 
 
 def _library_list() -> "tuple[list[Addon], str]":
@@ -314,7 +431,7 @@ def search(
             rows, why = _source(kind)
         if why and not rows:
             down[kind] = why
-        hits.extend(a for a in rows if not q or _matches(a, q))
+        hits.extend(a for a in rows if not a.extra.get("yanked") and (not q or _matches(a, q)))
     if "registry" not in kinds and "library" in kinds:
         reg_rows, reg_why = _registry_list(url=registry_url, public_key_hex=public_key_hex)
         if reg_rows:
@@ -379,7 +496,112 @@ def trust_of(ref: str) -> str:
 # ── install / remove per kind ───────────────────────────────────────────────────────
 
 
+def _install_awpack_signed(a: Addon, *, replace: bool, allow_community: bool) -> Result:
+    """Install a package from a cryptographically verified ``adk.pack_manager`` repository."""
+    from adk.addon_lock import record_install
+    from adk.pack_manager import AwpackError, EntitlementError
+
+    if a.extra.get("yanked"):
+        reason = a.extra.get("yank_reason") or "revoked"
+        return Result(
+            False,
+            "awpack",
+            a.id,
+            f"refusing to install yanked package {a.id}@{a.version} ({reason})",
+        )
+
+    if a.trust != "official" and not allow_community:
+        return Result(
+            False,
+            "awpack",
+            a.id,
+            f"{a.id} is a community package "
+            f"(provenance={a.extra.get('provenance') or 'community'}); "
+            "pass --allow-community (or approve) to install",
+            next=f"adk pack install {a.id} --allow-community",
+        )
+
+    mgr = _signed_awpack_manager()
+    meta = a.extra.get("metadata") or {}
+    listing_id = str(meta.get("marketplace_listing_id") or a.id)
+    try:
+        up = mgr.upgrade(
+            package=a.id,
+            force_apply=True,
+            use_executors=True,
+            allow_unsubscribed=True,
+            force_reinstall=replace,
+        )
+    except EntitlementError as exc:
+        return Result(
+            False,
+            "awpack",
+            a.id,
+            str(exc),
+            next=f"adk pack buy {exc.listing_id or listing_id}",
+        )
+    except AwpackError as exc:
+        return Result(False, "awpack", a.id, str(exc))
+
+    results = up.get("results") or []
+    item = next((r for r in results if r.get("name") == a.id), results[-1] if results else None)
+    if not item:
+        return Result(False, "awpack", a.id, f"{a.id} not found in synced signed repositories")
+
+    outcome = str(item.get("outcome") or "")
+    if outcome in ("yanked", "incompatible_hardware", "held", "error", "skipped"):
+        return Result(
+            False,
+            "awpack",
+            a.id,
+            str(item.get("error") or item.get("reason") or f"awpack upgrade outcome: {outcome}"),
+        )
+
+    exec_info = item.get("exec") or {}
+    sha = str(exec_info.get("sha256") or item.get("sha256") or a.extra.get("sha256") or "")
+    dest = str(
+        exec_info.get("dest")
+        or exec_info.get("bundle_path")
+        or exec_info.get("artifact_path")
+        or ""
+    )
+    if not sha and dest and Path(dest).is_dir():
+        sha = _tree_sha256(Path(dest))
+    if not sha:
+        sha_seed = f"{a.id}:{item.get('target_version') or a.version}".encode("utf-8")
+        sha = hashlib.sha256(sha_seed).hexdigest()
+
+    repo_id = str(item.get("repo_id") or a.extra.get("repo_id") or "signed")
+    version = str(item.get("target_version") or a.version or "unknown")
+    row = record_install(
+        "awpack",
+        a.id,
+        version=version,
+        source=f"awpack-repo:{repo_id}",
+        sha256=sha,
+        trust=a.trust,
+        hash_of="tarball" if exec_info.get("artifact_path") else "content",
+        signature="verified",
+        dest=dest,
+        extra={
+            "repo_id": repo_id,
+            "pack_kind": str(item.get("kind") or a.extra.get("pack_kind") or ""),
+            "provenance": str(a.extra.get("provenance") or a.trust),
+            "facets": exec_info.get("facets") or {},
+        },
+    )
+    detail = (
+        f"already installed ({a.id}@{version})"
+        if outcome == "up-to-date"
+        else f"installed {a.id}@{version} from signed repo {repo_id}"
+        + (f" to {dest}" if dest else "")
+    )
+    return Result(True, "awpack", a.id, detail, row)
+
+
 def _install_awpack(a: Addon, *, replace: bool, allow_community: bool) -> Result:
+    if a.extra.get("backend") == "pack_manager":
+        return _install_awpack_signed(a, replace=replace, allow_community=allow_community)
     from adk.addon_lock import record_install
     argv = ["install", a.id, "--json"]
     if replace:
@@ -628,10 +850,16 @@ def remove(ref: str) -> Result:
     row = lookup(aid, kind)
     k = (row or {}).get("kind") or kind or "library"
     if k == "awpack":
-        rc, out, err = _brick("awpack", ["remove", aid, "--json"])
-        obj = _json_out(out)
-        if rc != 0 or not obj.get("ok"):
-            return Result(False, k, aid, obj.get("detail") or err.strip() or f"exit {rc}")
+        if str((row or {}).get("source") or "").startswith("awpack-repo:"):
+            try:
+                _signed_awpack_manager().rollback(aid, use_executors=True)
+            except Exception as exc:  # noqa: BLE001 -- best-effort rollback on remove
+                logger.debug("signed awpack rollback during remove skipped for %s: %s", aid, exc)
+        else:
+            rc, out, err = _brick("awpack", ["remove", aid, "--json"])
+            obj = _json_out(out)
+            if rc != 0 or not obj.get("ok"):
+                return Result(False, k, aid, obj.get("detail") or err.strip() or f"exit {rc}")
     elif k == "awnode-ext":
         _brick("awnode", ["ext", "stop", aid], timeout=120)  # no `ext remove` verb yet
     else:

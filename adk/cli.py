@@ -15491,6 +15491,78 @@ def _cmd_skills(args) -> int:
     import json as _json
 
     sub = getattr(args, "skills_command", None)
+    if sub == "new":
+        from adk.skills import scaffold_skill
+
+        try:
+            path = scaffold_skill(
+                args.name,
+                getattr(args, "dest", ".") or ".",
+                author=getattr(args, "author", "") or "",
+            )
+        except (ValueError, FileExistsError) as exc:
+            print(f"error: {exc}")
+            return 1
+        print(f"created {path}")
+        print(f"  next: adk skills validate {path}  &&  adk skills publish {path}")
+        return 0
+
+    if sub == "validate":
+        from adk.skills import validate_skill
+
+        rep = validate_skill(
+            args.skill_dir,
+            community=not getattr(args, "first_party", False),
+        )
+        for f in rep.findings:
+            print(f"  {f}")
+        if rep.ok:
+            print(f"OK {rep.manifest.get('id')} {rep.manifest.get('version')}: "
+                  "skill manifest, frontmatter, files, secrets -- all clean")
+        elif not rep.judged:
+            print("NOT JUDGED")
+        return rep.exit_code
+
+    if sub == "publish":
+        from adk.community_publish import CommunityError
+        from adk.skills import publish_skill
+
+        headers = _community_headers()
+        dry_run = bool(getattr(args, "dry_run", False))
+        if not headers and not dry_run:
+            print("Not signed in: run `adk register` / set AITHER_API_KEY first.")
+            return 1
+        try:
+            res = publish_skill(
+                args.skill_dir,
+                genesis_url=_get_genesis_url(),
+                headers=headers,
+                summary=getattr(args, "summary", None) or "",
+                one_time_cents=int(getattr(args, "one_time_cents", 0) or 0),
+                subscription_cents=int(getattr(args, "subscription_cents", 0) or 0),
+                output=getattr(args, "output", None),
+                dry_run=dry_run,
+            )
+        except ValueError as exc:
+            print(f"error: {exc}")
+            return 1
+        except CommunityError as exc:
+            print(f"NOT published: {exc.message}")
+            if exc.status == 403:
+                print("Publishing needs an approved publisher account "
+                      "(POST /v1/marketplace/community/publisher/apply).")
+            return 1
+        except Exception as exc:  # noqa: BLE001
+            print(f"NOT published: {exc}")
+            return 1
+        print(f"built {res['tarball']} (sha256 {res['sha256']})")
+        if res.get("dry_run"):
+            print("dry run: nothing submitted")
+            return 0
+        print(f"submitted skill listing {res['listing_id']} (status {res['status']}, "
+              f"scan {res['scan_decision']}, signed {'yes' if res['signed'] else 'no'})")
+        return 0
+
     try:
         from adk.skills import SkillStore
     except ImportError:
@@ -15757,8 +15829,185 @@ def _cmd_soul(args) -> int:
 def _community_headers() -> dict:
     """Auth for the community plane: the account's own key, nothing else."""
     cfg = load_saved_config()
-    api_key = cfg.get("api_key") or os.environ.get("AITHER_API_KEY", "")
+    api_key = cfg.get("api_key") or cfg.get("access_token") or os.environ.get("AITHER_API_KEY", "")
     return {"Authorization": f"Bearer {api_key}"} if api_key else {}
+
+
+def _cmd_creator(args) -> int:
+    """Handle ``adk creator {status,onboard,earnings}`` against Genesis community endpoints."""
+    sub = getattr(args, "creator_command", None)
+    as_json = bool(getattr(args, "json_output", False))
+    if sub not in ("status", "onboard", "earnings"):
+        print("Usage: adk creator [status|onboard|earnings] [--json]")
+        return 1
+
+    headers = _community_headers()
+    if not headers:
+        msg = "Not signed in: run `adk register` / `adk login` or set AITHER_API_KEY first."
+        if as_json:
+            print(json.dumps({"ok": False, "error": "not_authenticated", "message": msg}, indent=2))
+        else:
+            print(msg)
+        return 1
+
+    genesis_url = _get_genesis_url().rstrip("/")
+    try:
+        import httpx
+    except ImportError:
+        msg = "httpx is required for `adk creator`: pip install httpx"
+        if as_json:
+            print(json.dumps({"ok": False, "error": "missing_httpx", "message": msg}, indent=2))
+        else:
+            print(msg)
+        return 1
+
+    def _safe_json(resp: Any) -> dict[str, Any]:
+        try:
+            body = resp.json()
+            return body if isinstance(body, dict) else {"data": body}
+        except Exception:  # noqa: BLE001
+            return {"detail": (resp.text or "")[:300]}
+
+    try:
+        with httpx.Client(timeout=30.0) as client:
+            if sub == "status":
+                pub_resp = client.get(
+                    f"{genesis_url}/v1/marketplace/community/publisher/me",
+                    headers=dict(headers),
+                )
+                pub_body = _safe_json(pub_resp)
+                if pub_resp.status_code < 200 or pub_resp.status_code >= 300:
+                    err = {"ok": False, "status_code": pub_resp.status_code,
+                           "error": pub_body.get("detail") or pub_body}
+                    if as_json:
+                        print(json.dumps(err, indent=2))
+                    else:
+                        print(f"Error ({pub_resp.status_code}): {err['error']}")
+                    return 1
+
+                payout_resp = client.get(
+                    f"{genesis_url}/v1/marketplace/community/payout/connect/status",
+                    headers=dict(headers),
+                )
+                payout_body = _safe_json(payout_resp)
+                payout_ok = 200 <= payout_resp.status_code < 300
+                payload = {
+                    "ok": True,
+                    "publisher": pub_body,
+                    "status": pub_body.get("status", "none"),
+                    "can_publish": bool(pub_body.get("can_publish", False)),
+                    "is_moderator": bool(pub_body.get("is_moderator", False)),
+                    "referral_code": pub_body.get("referral_code"),
+                    "payout": (
+                        payout_body
+                        if payout_ok
+                        else {
+                            "connected": False,
+                            "error": payout_body.get("detail", payout_body),
+                        }
+                    ),
+                    "payout_connected": (
+                        bool(payout_body.get("connected", False)) if payout_ok else False
+                    ),
+                    "payouts_enabled": (
+                        bool(payout_body.get("payouts_enabled", False)) if payout_ok else False
+                    ),
+                }
+                if as_json:
+                    print(json.dumps(payload, indent=2))
+                else:
+                    can_pub = "yes" if payload["can_publish"] else "no"
+                    print(f"Publisher status:  {payload['status']} (can_publish={can_pub})")
+                    if payload["referral_code"]:
+                        print(f"Referral code:     {payload['referral_code']}")
+                    if payload["payout_connected"]:
+                        en_str = "yes" if payload["payouts_enabled"] else "no"
+                        acct_id = payload["payout"].get("account_id", "?")
+                        print(
+                            f"Stripe Connect:    connected (payouts_enabled={en_str}, "
+                            f"account={acct_id})"
+                        )
+                    else:
+                        print(
+                            "Stripe Connect:    not connected "
+                            "(run `adk creator onboard` to enable 80% payouts)"
+                        )
+                return 0
+
+            if sub == "onboard":
+                body: dict[str, Any] = {"country": getattr(args, "country", "US") or "US"}
+                if getattr(args, "email", None):
+                    body["email"] = args.email
+                if getattr(args, "return_url", None):
+                    body["return_url"] = args.return_url
+                resp = client.post(
+                    f"{genesis_url}/v1/marketplace/community/payout/connect",
+                    json=body,
+                    headers={**dict(headers), "Content-Type": "application/json"},
+                )
+                data = _safe_json(resp)
+                if resp.status_code < 200 or resp.status_code >= 300:
+                    err = {"ok": False, "status_code": resp.status_code,
+                           "error": data.get("detail") or data}
+                    if as_json:
+                        print(json.dumps(err, indent=2))
+                    else:
+                        print(f"Error ({resp.status_code}): {err['error']}")
+                    return 1
+                url = str(data.get("url") or data.get("onboarding_url") or "")
+                if getattr(args, "open_browser", False) and url:
+                    try:
+                        webbrowser.open(url)
+                    except Exception as exc:  # noqa: BLE001
+                        print(f"Could not open browser: {exc}", file=sys.stderr)
+                if as_json:
+                    print(json.dumps({"ok": True, **data}, indent=2))
+                else:
+                    print(f"Stripe Connect account: {data.get('account_id', '?')}")
+                    print(f"Onboarding URL:         {url}")
+                    print("Open the URL above to complete KYC and enable 80% creator payouts.")
+                return 0
+
+            # earnings
+            resp = client.get(
+                f"{genesis_url}/v1/marketplace/community/my/earnings",
+                headers=dict(headers),
+            )
+            data = _safe_json(resp)
+            if resp.status_code < 200 or resp.status_code >= 300:
+                err = {"ok": False, "status_code": resp.status_code,
+                       "error": data.get("detail") or data}
+                if as_json:
+                    print(json.dumps(err, indent=2))
+                else:
+                    print(f"Error ({resp.status_code}): {err['error']}")
+                return 1
+            if as_json:
+                print(json.dumps({"ok": True, **data}, indent=2))
+            else:
+                share_pct = int(round(float(data.get("publisher_share", 0.80)) * 100))
+                earned = int(data.get("total_earned_cents", 0)) / 100.0
+                pending = int(data.get("pending_cents", 0)) / 100.0
+                paid = int(data.get("paid_cents", 0)) / 100.0
+                min_pay = int(data.get("min_payout_cents", 1000)) / 100.0
+                print(f"Creator earnings ({share_pct}% revenue share):")
+                print(f"  Sales:        {int(data.get('sales_count', 0))}")
+                print(f"  Total earned: ${earned:.2f}")
+                print(f"  Pending:      ${pending:.2f} (minimum payout ${min_pay:.2f})")
+                print(f"  Paid out:     ${paid:.2f}")
+                payouts = data.get("payouts") or []
+                if payouts:
+                    print(f"  Payouts ({len(payouts)}):")
+                    for p in payouts[:10]:
+                        amt = int(p.get("amount_cents", 0)) / 100.0
+                        print(f"    - {p.get('id', '?')}: ${amt:.2f} [{p.get('status', '?')}]")
+            return 0
+    except Exception as exc:  # noqa: BLE001
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+        else:
+            print(f"Creator API request failed: {exc}")
+        return 1
 
 
 def _cmd_pack_publish(args, genesis_url: str) -> int:
@@ -15818,9 +16067,12 @@ def _cmd_pack_publish(args, genesis_url: str) -> int:
         import httpx
 
         with httpx.Client(timeout=120.0) as client:
+            detected_kind = pack_author.marketplace_kind_for(
+                pack_author.detect_pack_kind(args.pack_dir)
+            )
             res = publish_bundle(
                 client, genesis_url, headers,
-                bundle=built.tarball, kind=getattr(args, "kind", None) or "tool",
+                bundle=built.tarball, kind=getattr(args, "kind", None) or detected_kind,
                 name=name, summary=summary,
                 description=str(manifest.get("description") or ""),
                 version=str(manifest.get("version") or "0.1.0"),
@@ -19076,6 +19328,30 @@ def _register_commands(sub):
                              help="claude = ~/.claude/skills (Claude Code and awsh), "
                                   "project = ./.claude/skills, adk = ~/.aither/skills")
 
+    # adk skills new|validate|publish (delegating to pack_author + community_publish)
+    skills_new_p = skills_sub.add_parser(
+        "new", help="Scaffold a new community skill pack (pack.yaml + SKILL.md + test)")
+    skills_new_p.add_argument("name", help="Skill pack id, e.g. yourname.code-audit")
+    skills_new_p.add_argument("--dest", default=".", help="Parent directory (default: .)")
+    skills_new_p.add_argument("--author", default="", help="Author shown in pack.yaml")
+    skills_val_p = skills_sub.add_parser(
+        "validate", help="Static checks on a skill directory -- imports nothing")
+    skills_val_p.add_argument("skill_dir", help="Skill pack directory")
+    skills_val_p.add_argument("--first-party", action="store_true",
+                              help="Allow reserved namespaces")
+    skills_pub_p = skills_sub.add_parser(
+        "publish", help="Validate, build, and publish a skill pack to the community marketplace")
+    skills_pub_p.add_argument("skill_dir", help="Skill pack directory")
+    skills_pub_p.add_argument(
+        "--summary", default=None, help="One-line summary (default: manifest)"
+    )
+    skills_pub_p.add_argument("--one-time-cents", type=int, default=0,
+                              help="One-time price in cents (default 0 = free)")
+    skills_pub_p.add_argument("--subscription-cents", type=int, default=0,
+                              help="Monthly price in cents (default 0)")
+    skills_pub_p.add_argument("-o", "--output", default=None, help="Build output directory")
+    skills_pub_p.add_argument("--dry-run", action="store_true", help="Build only; submit nothing")
+
     # adk addon — self-hosted addon management
     # `component`/`components` are ALIASES, not a second implementation: an addon
     # manifest IS the component declaration every host reads (2026-09-06).
@@ -19274,8 +19550,14 @@ def _register_commands(sub):
 
     # adk pack new|validate|dev|build -- the AUTHOR half (adk/pack_author.py)
     pack_new_p = pack_sub.add_parser(
-        "new", help="Scaffold a working tool pack (manifest, tool, test, README)")
+        "new", help="Scaffold a working pack (toolpack, skillpack, agent, app, or bundle)")
     pack_new_p.add_argument("pack_id", help="Namespaced id, e.g. yourname.weather")
+    pack_new_p.add_argument(
+        "--kind",
+        default="toolpack",
+        choices=["toolpack", "skillpack", "agent", "app", "bundle"],
+        help="Pack kind: toolpack (default), skillpack, agent, app, or bundle",
+    )
     pack_new_p.add_argument("--dest", default=".", help="Parent directory (default: .)")
     pack_new_p.add_argument("--author", default="", help="Author shown in the manifest")
     pack_val_p = pack_sub.add_parser(
@@ -19310,9 +19592,9 @@ def _register_commands(sub):
     pack_pub_p = pack_sub.add_parser(
         "publish", help="Build, submit and upload a pack to the community marketplace")
     pack_pub_p.add_argument("pack_dir", help="Pack directory")
-    pack_pub_p.add_argument("--kind", default="tool",
-                            help="Listing kind: tool, skill, mcp, agent, plugin, ... "
-                                 "(default tool)")
+    pack_pub_p.add_argument("--kind", default=None,
+                            help="Listing kind: tool, skill, mcp, agent, app, plugin, bundle "
+                                 "(default: auto-detected from pack.yaml/.toolpack.yaml)")
     pack_pub_p.add_argument("--summary", default=None, help="One-line summary (default: manifest)")
     pack_pub_p.add_argument("--one-time-cents", type=int, default=0,
                             help="One-time price in cents (default 0 = free)")
@@ -19329,6 +19611,31 @@ def _register_commands(sub):
     pack_pub_p.add_argument("--key", default=None,
                             help="awseal Ed25519 private key path for --registry-out")
     pack_pub_p.add_argument("--dry-run", action="store_true", help="Build only; submit nothing")
+
+    # adk creator — publisher status, Stripe Connect payout onboarding, and earnings
+    creator_p = sub.add_parser(
+        "creator", help="Creator account status, Stripe Connect payout onboarding, and earnings")
+    creator_sub = creator_p.add_subparsers(dest="creator_command")
+    creator_status_p = creator_sub.add_parser(
+        "status", help="Show publisher approval status and Stripe Connect payout readiness")
+    creator_status_p.add_argument("--json", dest="json_output", action="store_true",
+                                  help="One JSON object on stdout")
+    creator_onboard_p = creator_sub.add_parser(
+        "onboard", help="Start or resume Stripe Connect Express payout onboarding")
+    creator_onboard_p.add_argument("--email", default=None, help="Contact email for onboarding")
+    creator_onboard_p.add_argument(
+        "--country", default="US", help="Two-letter country code (default: US)"
+    )
+    creator_onboard_p.add_argument("--return-url", dest="return_url", default=None,
+                                   help="Redirect URL after onboarding completes")
+    creator_onboard_p.add_argument("--open", dest="open_browser", action="store_true",
+                                   help="Open onboarding URL in default browser")
+    creator_onboard_p.add_argument("--json", dest="json_output", action="store_true",
+                                   help="One JSON object on stdout")
+    creator_earnings_p = creator_sub.add_parser(
+        "earnings", help="Show creator sales, 80%% revenue share, and payout history")
+    creator_earnings_p.add_argument("--json", dest="json_output", action="store_true",
+                                    help="One JSON object on stdout")
 
     # adk fleet — create & manage agents across runtimes (local | managed | hosted | cloud-run)
     fleet_p = sub.add_parser("fleet", help="Create & manage a fleet of agents (local | managed | hosted | cloud-run)")
@@ -22451,6 +22758,8 @@ def main():
         sys.exit(_cmd_instance(args))
     elif args.command == "skills":
         sys.exit(_cmd_skills(args))
+    elif args.command == "creator":
+        sys.exit(_cmd_creator(args))
     elif args.command == "soul":
         sys.exit(_cmd_soul(args))
     elif args.command == "doc":

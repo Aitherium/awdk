@@ -30,8 +30,9 @@ def _isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("DESK_CAST_FILE", str(tmp_path / "cast.json"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
-    for name in ("AITHER_QUIET", "AITHER_DECISIONS_POPUP", "AITHER_DECISIONS_WEBHOOK",
-                 "AITHER_DECISIONS_IGNORE_PRESENCE", "AITHER_DECISIONS_TOAST"):
+    for name in ("AITHER_QUIET", "AITHER_DECISION_POPUP", "AITHER_DECISIONS_POPUP",
+                 "AITHER_DECISIONS_WEBHOOK", "AITHER_DECISIONS_IGNORE_PRESENCE",
+                 "AITHER_DECISIONS_TOAST"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(quiet_mod, "_busy", lambda: (False, ""))
     return tmp_path
@@ -66,6 +67,7 @@ def test_popup_and_toast_are_held_and_the_card_stays_open(tmp_path, monkeypatch)
     from adk.decisions import notify
 
     monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("AITHER_DECISION_POPUP", "1")
     monkeypatch.setenv("AITHER_QUIET", "0")
     assert notify.popup_enabled() is True
     monkeypatch.setenv("AITHER_QUIET", "1")

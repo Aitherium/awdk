@@ -24,23 +24,20 @@ bitten this repo:
 The Windows toast channel is REMOVED (2026-08-31, owner decision): card toasts
 presented under the PowerShell app id ("{1AC14E77-...}\\WindowsPowerShell\\...")
 and their clicks led nowhere — the launch URL had no registered handler
-(DTOAST001, measured 2026-08-30). The card WINDOW is the channel; the tray
-badge, the desk deck and the Discord fanout are the bells. DTOAST001 asserts
-both twin copies stay free of Windows toast code.
+(DTOAST001, measured 2026-08-30). DTOAST001 asserts both twin copies stay free
+of Windows toast code.
 
-The 2026-10-05 rule that the WINDOW yields to the desk is REVERSED (owner,
-2026-11-07): the desk files a card in its inbox and badge, which is not in front
-of him, so a live desk no longer suppresses the card window -- the raise always
-delivers to the desk AND spawns the window. The old behaviour is one file away,
-not one code change: ``~/.aither/decisions/.desk-only`` restores it.
-
-The in-front surface is now the desk FAIRY when it claims attention (owner,
-2026-11-08: "cards keep popping up and I can't even move them; these need to
-live in the fairy"). While the desk's fresh heartbeat carries
-``"attention": "fairy"`` (:func:`desk_attention_claim`) the fairy is on screen
-running its nudge and escalation engine, so the card IS in front of him and the
-Tk window is not spawned beside it. No claim, a stale heartbeat or an unreadable
-one all fall back to the window.
+Desktop routing (owner ruling, 2026-12-22):
+* Decisions route through ``awdesk`` (``127.0.0.1:47931`` / configured bridge
+  and ``~/.aither/decisions/`` store), the Decisions inbox (waybar/desk/copilot),
+  and compact non-focus-stealing desktop notifications (``notify-send`` on
+  Linux) — NEVER auto-spawning giant legacy ``adk.decisions.popup`` Tk windows
+  that hijack half the screen.
+* Legacy ``adk.decisions.popup`` is strictly opt-in behind
+  ``AITHER_DECISION_POPUP=1`` (or explicit ``--popup`` on ``adk decide ask``)
+  for bare headless fallback only. Even when opted in, a ``.desk-only`` kill
+  file, a live desk fairy claim (``"attention": "fairy"``), or quiet mode still
+  suppresses the Tk popup.
 """
 
 from __future__ import annotations
@@ -236,31 +233,70 @@ def _macos_toast(title: str, body: str, **_: object) -> Optional[str]:
     return None if proc.returncode == 0 else (proc.stderr or "").strip()[:300]
 
 
+#: Canonical opt-in env var for the legacy Tk decision popup window.
+#: Never auto-spawns on AitherOS/awdesk or desktops with notifications.
+POPUP_OPT_IN_ENV = "AITHER_DECISION_POPUP"
+#: Legacy plural spelling still honoured for explicit opt-in / opt-out.
+LEGACY_POPUP_ENV = "AITHER_DECISIONS_POPUP"
+_FALSY_ENV_VALUES = frozenset({"0", "false", "no", "off"})
+
+
 def _linux_toast(title: str, body: str, *, urgency: str = "normal") -> Optional[str]:
-    level = {"critical": "critical", "high": "critical"}.get(urgency, "normal")
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("AITHER_NO_GUI_PROMPT"):
+        return "desktop notification suppressed under test"
+    # Keep "high" at normal urgency so Wayland notification daemons (mako/dunst)
+    # auto-dismiss cleanly rather than pinning a sticky critical banner; reserve
+    # critical urgency strictly for critical cards.
+    level = {"critical": "critical", "low": "low"}.get(urgency, "normal")
     try:
         proc = subprocess.run(
-            ["notify-send", "-u", level, "-a", "AitherShell", title, body],
-            capture_output=True, text=True, timeout=20,
+            [
+                "notify-send",
+                "-u", level,
+                "-a", "AitherOS Decisions",
+                "-i", "dialog-question",
+                title[:110],
+                body[:280],
+            ],
+            capture_output=True, text=True, timeout=5,
             encoding="utf-8", errors="replace",
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
         return f"notify-send unavailable: {exc}"
     return None if proc.returncode == 0 else (proc.stderr or "").strip()[:300]
+
+
+def desktop_notifications_available() -> bool:
+    """True when a compact, non-focus-stealing desktop notification channel exists.
+
+    Windows stays excluded (DTOAST001: Windows toast channel removed 2026-08-31).
+    On Linux, requires ``notify-send`` plus an active graphical/D-Bus session.
+    """
+    if sys.platform.startswith("win"):
+        return False
+    if sys.platform == "darwin":
+        return bool(shutil.which("osascript"))
+    if not shutil.which("notify-send"):
+        return False
+    return bool(
+        os.getenv("DISPLAY")
+        or os.getenv("WAYLAND_DISPLAY")
+        or os.getenv("DBUS_SESSION_BUS_ADDRESS")
+    )
 
 
 def native_toast(title: str, body: str, *, urgency: str = "normal") -> Optional[str]:
     """Platform-appropriate native notification. Returns an error string or None.
 
-    Windows is REMOVED from this channel (2026-08-31, owner decision) — the
-    card window, tray badge, deck and Discord fanout carry the push there, and
-    DTOAST001 asserts the twin copies stay free of Windows toast code. The
-    remaining macOS/Linux toasts are OFF by default — see ``toast_enabled``.
+    Windows is REMOVED from this channel (2026-08-31, owner decision) — DTOAST001
+    asserts the twin copies stay free of Windows toast code. On Linux, compact
+    ``notify-send`` notifications are enabled by default when a desktop session
+    is available so decisions never hijack the screen with a Tk popup.
     """
     if sys.platform.startswith("win"):
         return "windows toast channel removed 2026-08-31 (owner decision)"
     if not toast_enabled():
-        return "off by default (set AITHER_DECISIONS_TOAST=1 to enable)"
+        return "disabled or desktop notifications unavailable"
     # Quiet (Do-not-disturb, or a full-screen app): the card stays in the store
     # and the badge; only the interruption is held.
     quiet, why = is_quiet()
@@ -272,98 +308,156 @@ def native_toast(title: str, body: str, *, urgency: str = "normal") -> Optional[
 
 
 def toast_enabled() -> bool:
-    """Native toasts are OPT-IN, and that is a considered default, not an oversight.
+    """Compact desktop notifications (Linux ``notify-send`` on by default).
 
-    Measured against the owner's actual workflow, a toast fails as the channel for
-    this: it is a two-line strip that queues in the same tray as mail and chat, so
-    it is triaged as noise; it carries no room for the facts, the options or their
-    consequences, so the content that makes a card decidable never reaches the
-    screen; it does not interrupt; and clicking it does nothing, because a toast
-    cannot host controls. Every one of those is fatal for "you are the bottleneck".
-
-    The card WINDOW is the channel. The toast stays available for the one case the
-    window cannot serve — a headless or SSH-only box with no display. (Windows is
-    excluded outright since 2026-08-31: see ``native_toast``.)
+    Windows is excluded outright since 2026-08-31 (DTOAST001). Set
+    ``AITHER_DECISIONS_TOAST=0`` to disable explicitly, or ``=1`` to opt in on
+    macOS.
     """
     if sys.platform.startswith("win"):
         return False
     flag = os.getenv("AITHER_DECISIONS_TOAST", "").strip().lower()
-    return flag in ("1", "true", "yes", "on")
+    if flag in _FALSY_ENV_VALUES:
+        return False
+    if flag in ("1", "true", "yes", "on"):
+        return True
+    if sys.platform == "darwin":
+        return False
+    return desktop_notifications_available()
 
 
-def popup_enabled() -> bool:
-    """The card window, unless explicitly disabled or there is no display.
+def popup_opted_in(*, explicit: bool = False, env: Optional[dict] = None) -> bool:
+    """True ONLY when the caller explicitly opted into legacy ``adk.decisions.popup``.
 
-    Two switches, OR-ed off: the ``AITHER_DECISIONS_POPUP`` env var (process
-    scope — only NEW processes see it) and the kill-switch FILE
-    ``~/.aither/decisions/.popup-off`` (read at call time — RUNNING processes
-    honor it on their next raise, no restart). The file exists because the
-    owner's background-first preference must be enforceable against sessions
-    that started before the env was set — measured 2026-08-29: 18 long-lived
-    sessions could not see the env var, and each card raise still popped a
-    focus-stealing topmost window on the desktop.
+    Opt-in sources:
+    * ``explicit=True`` (CLI ``--popup`` flag)
+    * ``AITHER_DECISION_POPUP=1`` (canonical)
+    * ``AITHER_DECISIONS_POPUP=1`` (legacy plural spelling)
 
-    A third, automatic one: QUIET (``adk.decisions.quiet`` -- Do-not-disturb, or a
-    full-screen game/app/presentation in front). Owner, 2026-09-23: cards kept
-    popping up over a game. A held card is not dropped -- it stays open in the
-    store and the badge -- and because this answers False the at-desk DM
-    suppression in ``channels`` no longer applies, so the DM carries it.
+    When unset, returns ``False`` — legacy Tk popups NEVER auto-spawn.
     """
-    flag = os.getenv("AITHER_DECISIONS_POPUP", "").strip().lower()
-    if flag in ("0", "false", "no", "off"):
+    if explicit:
+        return True
+    env_map = os.environ if env is None else env
+    primary = (env_map.get(POPUP_OPT_IN_ENV) or "").strip().lower()
+    if primary:
+        return primary in _TRUTHY_ENV_VALUES
+    legacy = (env_map.get(LEGACY_POPUP_ENV) or "").strip().lower()
+    if legacy:
+        return legacy in _TRUTHY_ENV_VALUES
+    return False
+
+
+def popup_enabled(*, explicit: bool = False) -> bool:
+    """Whether the legacy Tk card window is allowed to spawn.
+
+    Strictly opt-in (owner ruling 2026-12-22): requires ``explicit=True``
+    (``--popup``) or ``AITHER_DECISION_POPUP=1`` (or legacy
+    ``AITHER_DECISIONS_POPUP=1``), AND honours quiet mode, ``.popup-off``
+    kill-switch, and graphical display availability on Linux.
+    """
+    if not explicit:
+        primary = os.getenv(POPUP_OPT_IN_ENV, "").strip().lower()
+        legacy = os.getenv(LEGACY_POPUP_ENV, "").strip().lower()
+        if primary in _FALSY_ENV_VALUES or (not primary and legacy in _FALSY_ENV_VALUES):
+            return False
+    if not popup_opted_in(explicit=explicit):
         return False
     if is_quiet()[0]:
         return False
-    try:
-        if (Path.home() / ".aither" / "decisions" / ".popup-off").is_file():
+    if not explicit:
+        try:
+            if (Path.home() / ".aither" / "decisions" / ".popup-off").is_file():
+                return False
+        except OSError:
             return False
-    except OSError:
-        # An unreadable home is not a reason to start popping windows.
-        return True
     if not sys.platform.startswith("win") and sys.platform != "darwin":
-        # An X-less Linux box would raise a window nobody can see; fall back to
-        # the toast path rather than spawning a process that cannot draw.
+        # An X-less Linux box would raise a window nobody can see.
         return bool(os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))
     return True
 
 
+def _bridge_probe_allowed(store_dir: Optional[Path] = None) -> bool:
+    """Whether probing the live local awdesk HTTP bridge is appropriate here.
+
+    In pytest runs, never accidentally detect the host desktop's live ``awdesk``
+    on ``:47931`` unless an explicit ``AWDESK_URL`` / ``AITHERSHELL_AWDESK_URL``
+    was configured for the test. Similarly, a scratch ``store_dir`` outside the
+    default ``~/.aither/decisions`` is not watched by the default host desk.
+    """
+    if _env_desk_bridge_url():
+        return True
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("AITHER_NO_GUI_PROMPT"):
+        return False
+    if store_dir is not None:
+        try:
+            default_dir = (Path.home() / ".aither" / "decisions").resolve()
+            if Path(store_dir).resolve() != default_dir:
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def desk_bridge_alive(store_dir: Optional[Path] = None, *, timeout: float = 0.3) -> bool:
+    """Is the ``awdesk`` loopback HTTP bridge (``:47931`` / ``AWDESK_URL``) healthy?"""
+    if not _bridge_probe_allowed(store_dir):
+        return False
+    candidates: list[str] = []
+    explicit = _env_desk_bridge_url()
+    if explicit:
+        candidates.append(explicit)
+    for port in (desk_bridge_port(DESK_BRIDGE_DEFAULT_PORT), DESK_BRIDGE_DEFAULT_PORT):
+        url = f"http://127.0.0.1:{port}"
+        if url not in candidates:
+            candidates.append(url)
+    return any(_bridge_answers(url, timeout=timeout) for url in candidates)
+
+
+def notify_desk_bridge(card: DecisionCard, *, store_dir: Optional[Path] = None,
+                       timeout: float = 0.6) -> Optional[str]:
+    """Refresh ``awdesk``'s decision queue over its live HTTP bridge without stealing focus.
+
+    ``awdesk`` watches ``~/.aither/decisions/`` via ``fs.watch`` and serves the
+    live queue on ``GET /decisions`` (default ``http://127.0.0.1:47931/decisions``).
+    Calling ``GET /decisions`` forces an immediate queue read without raising
+    the Console window or stealing keyboard focus. Returns ``None`` on HTTP 2xx,
+    else a short reason string. Never raises.
+    """
+    import urllib.error
+    import urllib.request
+
+    if not _bridge_probe_allowed(store_dir):
+        return "bridge probe skipped (non-default store or test)"
+    base = desk_bridge_url(probe=True)
+    req = urllib.request.Request(f"{base}/decisions", method="GET")
+    req.add_header("Accept", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            status = int(getattr(resp, "status", 200) or 0)
+            if 200 <= status < 300:
+                return None
+            return f"desk bridge HTTP {status}"
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return f"desk bridge unreachable: {exc}"
+
+
 def desk_alive(store_dir: Optional[Path] = None) -> bool:
-    """Is awdesk running with its card watcher up, on THIS card store?
+    """Is awdesk running on THIS card store (fresh ``.desk-alive`` OR healthy HTTP bridge)?
 
-    The desk writes ``<store>/.desk-alive`` every 20 s (``startHeartbeat`` in
-    awdesk's ``decision-cards.cjs``); the file's mtime is the
-    liveness signal, and its CONTENT (``{"pid":…,"at":…}``) is informational —
-    a killed app leaves the file behind, so existence alone proves nothing and a
-    heartbeat older than :data:`DESK_ALIVE_STALE_SECONDS` reads as dead. The one
-    content field that steers a raise is the attention claim, read by
-    :func:`desk_attention_claim` under this same staleness rule.
-
-    Why this exists, in the owner's words (2026-10-05): the awask notifications
-    and decisions "need to actually come up in awdesk … not a separate thing".
-    The desk is always on screen and watches this directory, so while it is up a
-    raised card is ALREADY on the owner's surface — spawning the standalone Tk
-    window as well is the second, rival dialogue. This is deliberately checked
-    at RAISE time and not cached: the desk can start or die between two raises,
-    and every failure mode here must fall toward the window (an extra window
-    beats an invisible card), which is what a missing/unreadable/stale file
-    returning False gives.
-
-    Kills the window ONLY — every explicit door stays open: ``awask window``
-    (and the desk's own "Pop out") still spawns the Tk window unconditionally,
-    and the kill-switches (``AITHER_DECISIONS_POPUP``, the ``.popup-off``
-    kill-file, quiet) are what they were.
+    Checks the fast ``<store>/.desk-alive`` heartbeat file first (written every
+    20 s by awdesk's ``decision-cards.cjs``), then falls back to probing the
+    configured ``awdesk`` HTTP bridge (``GET /health`` on ``127.0.0.1:47931`` /
+    ``AWDESK_URL``) so a live desk is detected even before its first heartbeat.
     """
     try:
         beat = (Path(store_dir) if store_dir is not None else decisions_dir())
         age = time.time() - (beat / DESK_ALIVE_FILENAME).stat().st_mtime
+        if age < DESK_ALIVE_STALE_SECONDS:
+            return True
     except OSError:
-        # Absent, unreadable, or an unreadable decisions dir: not alive. A
-        # heartbeat the desk never wrote is exactly the pre-2026-10-05 world,
-        # and the window must keep working there.
-        return False
-    # No lower bound on `age`: a heartbeat with an mtime slightly in the future
-    # (same-machine clock jitter) is a desk that JUST wrote it, not a dead one.
-    return age < DESK_ALIVE_STALE_SECONDS
+        pass
+    return desk_bridge_alive(store_dir=store_dir)
 
 
 def desk_attention_claim(store_dir: Optional[Path] = None) -> str:
@@ -1078,12 +1172,13 @@ def kick_desk(*, state: Optional[dict] = None, spawn=None, now: Optional[float] 
 
 
 def window_will_show() -> bool:
-    """Will a raise put the card WINDOW on screen right now?
+    """Will a raise put the legacy Tk card WINDOW on screen right now?
 
-    False while the desk fairy claims the card or ``.desk-only`` holds: those spawn
-    no window, so "the popup already has him" is not true and the at-desk DM
-    suppression in ``channels`` must not apply (2026-11-19: the claim held, the fairy
-    was silent, the DM was suppressed, and nothing reached the owner).
+    False by default (legacy Tk popups are strictly opt-in behind
+    ``AITHER_DECISION_POPUP=1``), and also False while the desk fairy claims the
+    card or ``.desk-only`` holds: those spawn no window, so "the popup already
+    has him" is not true and the at-desk DM suppression in ``channels`` must not
+    apply.
     """
     if not popup_enabled():
         return False
@@ -1092,21 +1187,46 @@ def window_will_show() -> bool:
     return True
 
 
+def _call_desk_alive(store_path: Optional[Path]) -> bool:
+    try:
+        return bool(desk_alive(store_path))
+    except TypeError:
+        return bool(desk_alive())
+
+
+def _call_popup_enabled(explicit: bool) -> bool:
+    if explicit:
+        try:
+            return bool(popup_enabled(explicit=True))
+        except TypeError:
+            return bool(popup_enabled())
+    return bool(popup_enabled())
+
+
 # ── the entry point ─────────────────────────────────────────────────────────────
 
 
-def notify(card: DecisionCard, store: Optional[DecisionStore] = None) -> NotifyResult:
+def notify(card: DecisionCard, store: Optional[DecisionStore] = None,
+           *, popup: bool = False) -> NotifyResult:
     """Push a newly-raised card to every available channel.
 
     Never raises. A notification failure must not fail the raise — the card is
     already durable by the time this runs, so the worst case is a card the owner
     finds later rather than a card that was lost.
+
+    Routing policy (owner ruling 2026-12-22):
+    * Deliver to ``awdesk`` (shared decisions store + live ``:47931`` bridge
+      refresh without stealing focus) and compact desktop notifications
+      (``notify-send`` on Linux with summary + ``Open in Decisions`` hint).
+    * NEVER auto-spawn legacy ``adk.decisions.popup`` Tk windows. Legacy popups
+      require explicit opt-in via ``AITHER_DECISION_POPUP=1`` (or ``--popup``).
     """
     delivered: list[str] = []
     skipped: list[str] = []
     errors: list[str] = []
 
     store = store or DecisionStore()
+    store_path = getattr(store, "path", None)
     try:
         open_cards = store.list(status=STATUS_OPEN)
     except OSError as exc:
@@ -1129,15 +1249,17 @@ def notify(card: DecisionCard, store: Optional[DecisionStore] = None) -> NotifyR
 
     state = _read_state()
     last = float(state.get("last_toast_at") or 0.0)
+    last_window = float(state.get("last_window_at") or 0.0)
     now = time.time()
     # Only decisions count toward "N decisions waiting": an open info digest is
     # context and must not inflate the number or turn a toast into a summary.
     waiting = decisions_waiting(open_cards)
     coalesced = (now - last) < QUIET_WINDOW_SECONDS and len(waiting) > 1
+    window_coalesced = (now - last_window) < QUIET_WINDOW_SECONDS and len(waiting) > 1
 
     if coalesced:
         title = f"{len(waiting)} decisions waiting"
-        body = render_summary(open_cards)
+        body = render_summary(open_cards) + "  ·  Open in Decisions"
     else:
         prefix = {"blocked": "Blocked on you", "info": "You should know"}.get(
             card.kind, "Decision needed"
@@ -1147,33 +1269,16 @@ def notify(card: DecisionCard, store: Optional[DecisionStore] = None) -> NotifyR
         hint = f"  ·  recommended: {recommended}" if recommended else ""
         left = card.seconds_left
         when = f"  ·  default in {human_age(left)}" if left is not None else ""
-        body = (card.summary or card.detail or "Open AitherShell to answer.")[:180] + hint + when
+        summary_text = (card.summary or card.detail or "Answer in Decisions inbox.")[:160]
+        card_tag = f" ({card.id})" if card.id else ""
+        body = f"{summary_text}{hint}{when}\nOpen in Decisions{card_tag}"
 
-    # The card WINDOW is the primary channel. It is the only one that shows the
-    # facts and the options, and the only one where clicking answers anything.
-    #
-    # Owner, 2026-11-07, overriding the 2026-10-05 "one surface" rule: decision
-    # cards must be IN FRONT of him while he uses the desktop. The desk files a
-    # card in its inbox and badge, which is not in front (measured: desk alive,
-    # card in the store, nothing on screen). So a live desk no longer suppresses
-    # the window; the ``.desk-only`` kill-file restores the old behaviour without
-    # a code change. The desk branch still runs FIRST so its delivery is recorded
-    # and popup_enabled()/quiet cannot turn it into a lie about what happened.
-    #
-    # Owner, 2026-11-08: the in-front surface is now the desk FAIRY when it
-    # claims attention ("these need to live in the fairy"; the Tk window could not
-    # even be moved). While the fresh heartbeat says ``"attention": "fairy"`` the
-    # fairy carries the card -- nudges, then escalation -- and the window is not
-    # spawned. Only a live claim suppresses it: a stale, absent or unreadable
-    # claim falls TOWARD the window, which is the 2026-11-07 behaviour.
-    #
-    # Inside the quiet window we do NOT spawn a second one: a window already open
-    # walks the queue itself when it is answered, so a burst of eight cards
-    # produces one window showing eight in turn, not eight stacked windows
-    # fighting for the same corner of the screen.
-    desk_up = desk_alive()
-    fairy = desk_up and desk_attention_claim() == DESK_ATTENTION_FAIRY
+    desk_up = _call_desk_alive(store_path)
+    fairy = desk_up and desk_attention_claim(store_path) == DESK_ATTENTION_FAIRY
     if desk_up:
+        # Refresh live awdesk HTTP bridge (:47931/decisions) without raising any
+        # window or stealing focus; best-effort alongside fs.watch on the store.
+        notify_desk_bridge(card, store_dir=store_path)
         delivered.append("awdesk")
     else:
         kick_error = kick_desk(state=state)
@@ -1184,26 +1289,42 @@ def notify(card: DecisionCard, store: Optional[DecisionStore] = None) -> NotifyR
             skipped.append(f"awdesk (down; not started: {kick_error})")
     if fairy:
         delivered.append("awdesk fairy")
+
+    explicit_popup = popup_opted_in(explicit=popup)
     if desk_up and desk_only():
         skipped.append("card window (desk-only: ~/.aither/decisions/.desk-only)")
     elif fairy:
         skipped.append("card window (the desk fairy carries it: nudges and escalation)")
-    elif not popup_enabled():
+    elif not explicit_popup:
+        if desk_up:
+            skipped.append(
+                "card window (routed to awdesk — set AITHER_DECISION_POPUP=1 to force popup)"
+            )
+        elif desktop_notifications_available():
+            skipped.append(
+                "card window (routed to desktop notifications — "
+                "set AITHER_DECISION_POPUP=1 to force popup)"
+            )
+        else:
+            skipped.append(
+                "card window (opt-in only — set AITHER_DECISION_POPUP=1 or pass --popup)"
+            )
+    elif not _call_popup_enabled(popup):
         held = quiet_reason()
         skipped.append(f"card window (held while quiet: {held})" if held
                        else "card window (disabled or no display)")
     elif not card.options:
         # A window with nothing to click is not a decision surface, it is an
         # interruption. Optionless cards (a bare "waiting for input") stay in the
-        # store for the cockpit to show and never raise a window — that combination
-        # was measured in real use and it is pure noise.
+        # store for the cockpit to show and never raise a window.
         skipped.append("card window (no options — nothing to click)")
-    elif coalesced:
+    elif window_coalesced and not popup:
         skipped.append(f"card window (one is already open · {len(waiting)} queued)")
     else:
         window_error = open_card_window(card.id)
         if window_error is None:
             delivered.append("card window")
+            state["last_window_at"] = now
             state["last_toast_at"] = now
             state["last_card_id"] = card.id
             _write_state(state)

@@ -237,7 +237,10 @@ def _cmd_ask_card_recipe(args: argparse.Namespace, store: DecisionStore) -> int:
     deduped = created is not card
     describe = ""
     if not deduped:
-        describe = notify(created, store).describe()
+        want_popup = bool(getattr(args, "popup", False))
+        describe = (
+            notify(created, store, popup=True) if want_popup else notify(created, store)
+        ).describe()
     if args.json:
         print(json.dumps({
             "id": created.id,
@@ -386,7 +389,8 @@ def cmd_ask(args: argparse.Namespace, store: DecisionStore) -> int:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
 
-    result = notify(card, store)
+    want_popup = bool(getattr(args, "popup", False))
+    result = notify(card, store, popup=True) if want_popup else notify(card, store)
 
     # ONE command, ONE surface, and never a Python window. The desk Inbox hosts
     # the masked field (its CredentialRow pipes the value through the host
@@ -1075,6 +1079,9 @@ def build_parser() -> argparse.ArgumentParser:
                           "exclusive with --option/--credential/--recipe")
     ask.add_argument("--var", action="append", metavar="NAME=VALUE",
                      help="repeatable; a variable for --card-recipe")
+    ask.add_argument("--popup", action="store_true",
+                     help="explicitly open the legacy Tk decision popup window "
+                          "(default routes to awdesk / Decisions inbox / desktop notification)")
     ask.add_argument("--json", action="store_true")
     ask.add_argument("--quiet", action="store_true", help="suppress the notify report")
 

@@ -405,3 +405,139 @@ class SkillExtractor:
             if keyword in blob:
                 tags.add(tag)
         return sorted(tags)
+
+
+# ---------------------------------------------------------------------------
+# Skill pack authoring helpers (delegating to adk.pack_author + community_publish)
+# ---------------------------------------------------------------------------
+
+
+def scaffold_skill(
+    name: str,
+    dest: str | Path = ".",
+    *,
+    author: str = "",
+) -> Path:
+    """Scaffold a new community skill pack (``pack.yaml`` + ``SKILL.md`` + test)."""
+    from adk import pack_author
+
+    return pack_author.scaffold(name, dest, author=author, kind="skillpack")
+
+
+def validate_skill(
+    skill_dir: str | Path,
+    *,
+    community: bool = True,
+):
+    """Statically validate a skill pack directory (imports nothing, executes nothing).
+
+    Delegates to :func:`adk.pack_author.validate` when ``pack.yaml`` or
+    ``.toolpack.yaml`` is present; also supports validating a standalone
+    ``SKILL.md`` directory cleanly.
+    """
+    from adk import pack_author
+
+    path = Path(skill_dir)
+    if (
+        (path / pack_author.PACK_V2_MANIFEST).is_file()
+        or (path / pack_author.MANIFEST).is_file()
+        or not path.is_dir()
+    ):
+        return pack_author.validate(path, community=community)
+
+    rep = pack_author.Report(pack_dir=path)
+    skill_md = path / "SKILL.md"
+    if not skill_md.is_file():
+        rep.add("PKA001", f"neither {pack_author.PACK_V2_MANIFEST} nor SKILL.md found in {path}")
+        return rep
+    fm = pack_author.validate_skill_md(skill_md, rep, rel_label="SKILL.md")
+    if fm:
+        rep.manifest = {
+            "id": fm.get("name", path.name),
+            "name": fm.get("name", path.name),
+            "description": fm.get("description", ""),
+            "version": str(fm.get("version") or "0.1.0"),
+            "kind": "skillpack",
+        }
+    pack_author.validate_pack_hygiene(path, rep)
+    return rep
+
+
+def publish_skill(
+    skill_dir: str | Path,
+    *,
+    genesis_url: str,
+    headers: dict[str, str],
+    client: Any = None,
+    summary: str = "",
+    one_time_cents: int = 0,
+    subscription_cents: int = 0,
+    output: str | Path | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Validate, build, and publish a skill pack via ``community_publish`` with ``kind='skill'``."""
+    from adk import pack_author
+    from adk.community_publish import publish_bundle
+
+    path = Path(skill_dir)
+    rep = pack_author.validate(path)
+    if not rep.ok:
+        raise ValueError("skill pack does not validate:\n  " + "\n  ".join(map(str, rep.findings)))
+    built = pack_author.build(path, output)
+    manifest = rep.manifest or {}
+    pid = str(manifest.get("id") or path.name)
+    name = str(manifest.get("name") or pid)
+    desc = str(manifest.get("description") or "")
+    eff_summary = (summary or desc or f"Skill pack {pid}").strip()[:300]
+    version = str(manifest.get("version") or "0.1.0")
+    tags = list(manifest.get("tags") or [])
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "kind": "skill",
+            "pack_id": pid,
+            "name": name,
+            "version": version,
+            "summary": eff_summary,
+            "tarball": str(built.tarball),
+            "sha256": built.sha256,
+            "files": built.files,
+            "one_time_cents": int(one_time_cents or 0),
+            "subscription_cents": int(subscription_cents or 0),
+            "tags": tags,
+        }
+
+    def _run(c: Any) -> dict[str, Any]:
+        res = publish_bundle(
+            c,
+            genesis_url,
+            headers,
+            bundle=built.tarball,
+            kind="skill",
+            name=name,
+            summary=eff_summary,
+            description=desc,
+            version=version,
+            one_time_cents=int(one_time_cents or 0),
+            subscription_cents=int(subscription_cents or 0),
+            tags=tags,
+        )
+        return {
+            "ok": True,
+            "dry_run": False,
+            "kind": "skill",
+            "listing_id": res.listing_id,
+            "sha256": res.sha256,
+            "signed": res.signed,
+            "scan_decision": res.scan_decision,
+            "status": res.status,
+            "tarball": str(built.tarball),
+        }
+
+    if client is not None:
+        return _run(client)
+    import httpx
+
+    with httpx.Client(timeout=120.0) as c:
+        return _run(c)

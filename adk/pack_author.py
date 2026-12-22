@@ -30,6 +30,7 @@ import ast
 import gzip
 import hashlib
 import io
+import json
 import os
 import re
 import tarfile
@@ -37,6 +38,27 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 MANIFEST = ".toolpack.yaml"
+PACK_V2_MANIFEST = "pack.yaml"
+PACK_V2_SCHEMA = "aither.pack/v2"
+SCAFFOLD_KINDS = ("toolpack", "skillpack", "agent", "app", "bundle")
+VALID_PACK_V2_KINDS = ("toolpack", "tools", "skillpack", "agent", "ui", "app", "bundle")
+
+VALID_EXTENSION_ROLES = ("app", "utility", "hud", "panel", "service")
+VALID_EXTENSION_RUNTIMES = ("web", "web-host", "electron-pane", "gtk4", "binary", "webapp")
+EXT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,48}$")
+SAFE_APP_ID_RE = re.compile(r"^[A-Za-z0-9._:@/-]{2,128}$")
+SAFE_CAP_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,63}$")
+_BARE_LOCALHOST_APP_RE = re.compile(
+    r"^chrome-(?:127\.0\.0\.1|localhost|\[::1\]|::1|0\.0\.0\.0)(?:_[0-9]+)?__?(?:-default)?$",
+    re.IGNORECASE,
+)
+_FORBIDDEN_GENERIC_APP_IDS = frozenset({
+    "chromium", "chromium-browser", "google-chrome", "brave-browser",
+    "firefox", "desk", "electron", "kitty", "alacritty", "foot", "ghostty", "*", ".*",
+})
+_DANGEROUS_URL_SCHEMES = frozenset({"javascript", "data", "vbscript", "file", "about", "blob"})
+_SHELL_INJECTION_TOKENS = (";", "&&", "||", "|", "`", "$(", "\n", "\r", "\x00")
+_FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---(?:\s*\n|\s*\Z)", re.S)
 
 #: Lowercase, starts with a letter, 3-64 chars of [a-z0-9._-].
 ID_RE = re.compile(r"^[a-z][a-z0-9._-]{2,63}$")
@@ -138,14 +160,312 @@ def iter_pack_files(pack_dir: Path):
     return sorted(out, key=lambda p: p.as_posix())
 
 
-def validate(pack_dir: str | Path, *, community: bool = True) -> Report:
-    """Static validation. Imports nothing, executes nothing.
+def _safe_rel_path(pack_dir: Path, rel: str) -> Path | None:
+    """Resolve *rel* strictly inside *pack_dir*, or None on traversal / absolute paths."""
+    raw = str(rel or "").strip().replace("\\", "/")
+    if not raw or raw.startswith(("/", "~")) or "\x00" in raw:
+        return None
+    parts = raw.split("/")
+    if any(p in ("", "..") for p in parts):
+        return None
+    root = pack_dir.resolve()
+    cand = (root / raw).resolve()
+    try:
+        cand.relative_to(root)
+    except ValueError:
+        return None
+    return cand
 
-    PKA001 manifest present and parses        PKA006 ui/persona files exist
-    PKA002 id shape                          PKA007 no symlinks
-    PKA003 id not in a reserved namespace    PKA008 no secret-shaped strings
-    PKA004 version is semver, name+desc set  PKA009 tier is a known tier
-    PKA005 an entry point that exposes register()
+
+def detect_pack_kind(pack_dir: str | Path) -> str:
+    """Return canonical pack kind (toolpack|skillpack|agent|ui|bundle) without running code."""
+    d = Path(pack_dir)
+    pf = d / PACK_V2_MANIFEST
+    if pf.is_file():
+        try:
+            data = _load_yaml(pf)
+            k = str(data.get("kind") or "").strip().lower()
+            if k == "app":
+                return "ui"
+            if k == "tools":
+                return "toolpack"
+            if k:
+                return k
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("could not read %s: %s", pf, exc)
+    if (d / MANIFEST).is_file():
+        return "toolpack"
+    if (d / "extension.json").is_file():
+        return "ui"
+    if (d / "agent.yaml").is_file():
+        return "agent"
+    if (d / "SKILL.md").is_file():
+        return "skillpack"
+    return "toolpack"
+
+
+def marketplace_kind_for(pack_kind: str) -> str:
+    """Map an author/AWPACK kind to a Genesis community marketplace listing kind."""
+    mapping = {
+        "toolpack": "tool",
+        "tools": "tool",
+        "tool": "tool",
+        "skillpack": "skill",
+        "skill": "skill",
+        "agent": "agent",
+        "ui": "app",
+        "app": "app",
+        "bundle": "bundle",
+    }
+    return mapping.get(str(pack_kind or "").strip().lower(), "tool")
+
+
+def validate_skill_md(path: Path, rep: Report, *, rel_label: str = "SKILL.md") -> dict:
+    """Statically validate SKILL.md YAML frontmatter (requires name and description)."""
+    if not path.is_file():
+        rep.add("PKA011", f"skill file {rel_label!r} does not exist")
+        return {}
+    try:
+        text = path.read_text("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        rep.add("PKA011", f"skill file {rel_label!r} is unreadable: {exc}")
+        return {}
+    m = _FRONTMATTER_RE.match(text)
+    if not m:
+        rep.add("PKA011", f"{rel_label} must start with YAML frontmatter (--- ... ---)")
+        return {}
+    try:
+        import yaml
+
+        fm = yaml.safe_load(m.group(1))
+    except ImportError:
+        rep.judged = False
+        rep.add("PKA000", "PyYAML is not installed; cannot parse skill frontmatter")
+        return {}
+    except Exception as exc:  # noqa: BLE001
+        rep.add("PKA011", f"{rel_label} frontmatter does not parse: {type(exc).__name__}: {exc}")
+        return {}
+    if not isinstance(fm, dict):
+        rep.add("PKA011", f"{rel_label} frontmatter must be a YAML mapping")
+        return {}
+    for key in ("name", "description"):
+        if not str(fm.get(key) or "").strip():
+            rep.add("PKA011", f"{rel_label} frontmatter missing required `{key}`")
+    return fm
+
+
+def validate_agent_yaml(
+    path: Path,
+    rep: Report,
+    *,
+    pack_dir: Path,
+    rel_label: str = "agent.yaml",
+    require_soul: bool = False,
+) -> dict:
+    """Statically validate an ``agent.yaml`` manifest + referenced soul/brain_pack files."""
+    if not path.is_file():
+        rep.add("PKA012", f"agent manifest {rel_label!r} does not exist")
+        return {}
+    try:
+        data = _load_yaml(path)
+    except ImportError:
+        rep.judged = False
+        rep.add("PKA000", "PyYAML is not installed; cannot read agent.yaml")
+        return {}
+    except Exception as exc:  # noqa: BLE001
+        rep.add("PKA012", f"{rel_label} does not parse: {type(exc).__name__}: {exc}")
+        return {}
+    for key in ("name", "description"):
+        if not str(data.get(key) or "").strip():
+            rep.add("PKA012", f"{rel_label} missing required `{key}`")
+    ver = str(data.get("version") or "").strip()
+    if not ver or not SEMVER_RE.match(ver):
+        rep.add("PKA012", f"{rel_label} version {ver!r} must be semver (e.g. 0.1.0)")
+
+    soul_ref = str(data.get("soul") or ("SOUL.md" if require_soul else "")).strip()
+    if soul_ref:
+        soul_path = _safe_rel_path(pack_dir, soul_ref)
+        if soul_path is None or not soul_path.is_file():
+            rep.add("PKA012", f"{rel_label} references missing soul file {soul_ref!r}")
+        elif not soul_path.read_text("utf-8", errors="replace").strip():
+            rep.add("PKA012", f"soul file {soul_ref!r} is empty")
+
+    bp_ref = str(data.get("brain_pack") or "").strip()
+    bp_path = None
+    if bp_ref and bp_ref.endswith((".yaml", ".yml")):
+        bp_path = _safe_rel_path(pack_dir, bp_ref)
+        if bp_path is None or not bp_path.is_file():
+            rep.add("PKA012", f"{rel_label} references missing brain_pack {bp_ref!r}")
+            bp_path = None
+    elif (pack_dir / "brain_pack.yaml").is_file():
+        bp_path = pack_dir / "brain_pack.yaml"
+    if bp_path is not None:
+        try:
+            _load_yaml(bp_path)
+        except Exception as exc:  # noqa: BLE001
+            rep.add("PKA012", f"{bp_path.name} does not parse: {type(exc).__name__}: {exc}")
+    return data
+
+
+def validate_extension_json(
+    path: Path,
+    rep: Report,
+    *,
+    pack_dir: Path,
+    rel_label: str = "extension.json",
+) -> dict:
+    """Statically validate an AitherOS schema v1 ``extension.json`` manifest."""
+    if not path.is_file():
+        rep.add("PKA013", f"extension manifest {rel_label!r} does not exist")
+        return {}
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        rep.add("PKA013", f"{rel_label} is not valid JSON: {exc}")
+        return {}
+    if not isinstance(data, dict):
+        rep.add("PKA013", f"{rel_label} must be a JSON object")
+        return {}
+
+    schema = data.get("schema")
+    if not isinstance(schema, int) or isinstance(schema, bool) or schema != 1:
+        rep.add("PKA013", f"{rel_label} `schema` must be integer 1")
+
+    ext_id = data.get("id")
+    if not isinstance(ext_id, str) or not EXT_ID_RE.match(ext_id):
+        rep.add("PKA013", f"{rel_label} `id` {ext_id!r} must match {EXT_ID_RE.pattern}")
+
+    name = data.get("name")
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or len(name.strip()) > 120
+        or any(ch in name for ch in ("\n", "\r", "\x00"))
+    ):
+        rep.add(
+            "PKA013",
+            f"{rel_label} `name` must be a non-empty single-line string (<= 120 chars)",
+        )
+
+    role = data.get("role")
+    if not isinstance(role, str) or role not in VALID_EXTENSION_ROLES:
+        rep.add("PKA013", f"{rel_label} `role` must be one of {', '.join(VALID_EXTENSION_ROLES)}")
+
+    runtime = data.get("runtime")
+    if not isinstance(runtime, str) or runtime not in VALID_EXTENSION_RUNTIMES:
+        rep.add(
+            "PKA013",
+            f"{rel_label} `runtime` must be one of {', '.join(VALID_EXTENSION_RUNTIMES)}",
+        )
+
+    entry = data.get("entry")
+    if not isinstance(entry, str) or not entry.strip():
+        rep.add("PKA013", f"{rel_label} `entry` must be a non-empty string")
+    else:
+        ev = entry.strip()
+        if any(tok in ev for tok in _SHELL_INJECTION_TOKENS):
+            rep.add("PKA013", f"{rel_label} `entry` contains disallowed shell/control characters")
+        elif "://" in ev:
+            scheme = ev.split("://", 1)[0].lower()
+            if scheme in _DANGEROUS_URL_SCHEMES or scheme not in ("http", "https"):
+                rep.add("PKA013", f"{rel_label} `entry` URL has disallowed scheme {scheme!r}")
+        elif (
+            ":" in ev
+            and not ev.startswith(("/", "~", "./"))
+            and ev.split(":", 1)[0].lower() in _DANGEROUS_URL_SCHEMES
+        ):
+            rep.add("PKA013", f"{rel_label} `entry` has disallowed URI scheme")
+        elif ".." in ev.replace("\\", "/").split("/"):
+            rep.add("PKA013", f"{rel_label} `entry` contains unsafe path traversal ('..')")
+        elif runtime in ("web", "web-host") and not ev.startswith(("/", "~")):
+            target = _safe_rel_path(pack_dir, ev)
+            if target is None or not target.exists():
+                rep.add("PKA013", f"{rel_label} `entry` {ev!r} does not exist in pack")
+
+    app_id = data.get("app_id")
+    if not isinstance(app_id, str) or not app_id.strip():
+        rep.add("PKA013", f"{rel_label} `app_id` must be a non-empty string")
+    else:
+        aid = app_id.strip()
+        if _BARE_LOCALHOST_APP_RE.match(aid):
+            rep.add("PKA013", f"{rel_label} `app_id` {aid!r} collides with bare localhost class")
+        elif aid.lower() in _FORBIDDEN_GENERIC_APP_IDS:
+            rep.add("PKA013", f"{rel_label} `app_id` {aid!r} is a reserved generic window class")
+        elif ".." in aid or not SAFE_APP_ID_RE.match(aid):
+            rep.add("PKA013", f"{rel_label} `app_id` {aid!r} contains invalid characters")
+
+    caps = data.get("capabilities")
+    if not isinstance(caps, list):
+        rep.add("PKA013", f"{rel_label} `capabilities` must be a list of strings")
+    else:
+        for idx, cap in enumerate(caps):
+            if not isinstance(cap, str) or not SAFE_CAP_RE.match(cap.strip()):
+                rep.add(
+                    "PKA013",
+                    f"{rel_label} `capabilities[{idx}]` is not a valid capability token",
+                )
+
+    return data
+
+
+def _validate_toolpack_facet(pack_dir: Path, data: dict, rep: Report) -> None:
+    """Validate toolpack-specific entry points (PKA005) and asset refs (PKA006)."""
+    modules = data.get("tool_modules") or []
+    mcp_server = data.get("mcp_server") or {}
+    init = pack_dir / "__init__.py"
+    if not modules:
+        if init.is_file():
+            if not _defines_register(init):
+                rep.add("PKA005", "__init__.py does not define register(registry) -> int")
+        elif not mcp_server:
+            rep.add("PKA005", "no entry point: add __init__.py with register(registry), "
+                              "list tool_modules, or declare an mcp_server")
+
+    for key in ("persona_fragments",):
+        for rel in data.get(key) or []:
+            rel = str(rel)
+            if rel.endswith((".md", ".txt")) and not (pack_dir / rel).is_file():
+                rep.add("PKA006", f"{key} names {rel!r}, which does not exist")
+    ui = data.get("ui") or {}
+    if isinstance(ui, dict) and ui.get("assets_dir"):
+        if not (pack_dir / str(ui["assets_dir"])).is_dir():
+            rep.add("PKA006", f"ui.assets_dir {ui['assets_dir']!r} does not exist")
+
+
+def validate_pack_hygiene(pack_dir: Path, rep: Report) -> None:
+    """Check symlink prohibition (PKA007) and secret-shaped strings (PKA008)."""
+    for root, dirs, files in os.walk(pack_dir):
+        dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS]
+        for name in dirs + files:
+            p = Path(root, name)
+            if p.is_symlink():
+                rep.add("PKA007", f"symlink not allowed in a pack: {p.relative_to(pack_dir)}")
+
+    for rel in iter_pack_files(pack_dir):
+        p = pack_dir / rel
+        if p.is_symlink():
+            continue
+        try:
+            text = p.read_text("utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if any(r.search(line) for r in SECRET_RES):
+                rep.add("PKA008", f"secret-shaped string at {rel.as_posix()}:{lineno} "
+                                  f"(value not shown) -- move it to the vault or env")
+
+
+def validate(pack_dir: str | Path, *, community: bool = True) -> Report:
+    """Static validation for all 5 pack kinds. Imports nothing, executes nothing.
+
+    PKA001 manifest present and parses        PKA009 tier is a known tier
+    PKA002 id shape                           PKA010 pack.yaml schema/kind valid
+    PKA003 id not in a reserved namespace     PKA011 SKILL.md frontmatter valid
+    PKA004 version is semver, name+desc set   PKA012 agent.yaml + SOUL.md valid
+    PKA005 entry point exposes register()     PKA013 extension.json schema v1 valid
+    PKA006 ui/persona files exist             PKA014 bundle provides facets valid
+    PKA007 no symlinks
+    PKA008 no secret-shaped strings
     """
     pack_dir = Path(pack_dir)
     rep = Report(pack_dir=pack_dir)
@@ -154,9 +474,13 @@ def validate(pack_dir: str | Path, *, community: bool = True) -> Report:
         rep.add("PKA000", f"not a directory: {pack_dir}")
         return rep
 
-    mf = pack_dir / MANIFEST
+    pack_mf = pack_dir / PACK_V2_MANIFEST
+    tool_mf = pack_dir / MANIFEST
+    is_v2 = pack_mf.is_file()
+    mf = pack_mf if is_v2 else tool_mf
+
     if not mf.is_file():
-        rep.add("PKA001", f"{MANIFEST} not found in {pack_dir}")
+        rep.add("PKA001", f"{MANIFEST} (or {PACK_V2_MANIFEST}) not found in {pack_dir}")
         return rep
     try:
         data = _load_yaml(mf)
@@ -165,9 +489,28 @@ def validate(pack_dir: str | Path, *, community: bool = True) -> Report:
         rep.add("PKA000", "PyYAML is not installed; cannot read the manifest")
         return rep
     except Exception as exc:  # noqa: BLE001 -- any parse failure is the finding
-        rep.add("PKA001", f"{MANIFEST} does not parse: {type(exc).__name__}: {exc}")
+        rep.add("PKA001", f"{mf.name} does not parse: {type(exc).__name__}: {exc}")
         return rep
     rep.manifest = data
+
+    kind = "toolpack"
+    if is_v2:
+        schema = str(data.get("schema") or data.get("apiVersion") or "").strip()
+        if schema != PACK_V2_SCHEMA:
+            rep.add(
+                "PKA010",
+                f"{PACK_V2_MANIFEST} `schema` must be {PACK_V2_SCHEMA!r}, got {schema!r}",
+            )
+        raw_kind = str(data.get("kind") or "").strip().lower()
+        if raw_kind not in VALID_PACK_V2_KINDS:
+            rep.add(
+                "PKA010",
+                f"{PACK_V2_MANIFEST} `kind` {raw_kind!r} must be one of "
+                f"{', '.join(VALID_PACK_V2_KINDS)}",
+            )
+            kind = raw_kind
+        else:
+            kind = "toolpack" if raw_kind == "tools" else ("ui" if raw_kind == "app" else raw_kind)
 
     pid = str(data.get("id") or "").strip()
     if not pid:
@@ -190,48 +533,124 @@ def validate(pack_dir: str | Path, *, community: bool = True) -> Report:
     if tier not in KNOWN_TIERS:
         rep.add("PKA009", f"tier {tier!r} is not one of {', '.join(KNOWN_TIERS)}")
 
-    # Entry point: the loader file-loads __init__.py when tool_modules is empty, or
-    # imports the dotted module(s). Either way something must expose register().
-    modules = data.get("tool_modules") or []
-    mcp_server = data.get("mcp_server") or {}
-    init = pack_dir / "__init__.py"
-    if not modules:
-        if init.is_file():
-            if not _defines_register(init):
-                rep.add("PKA005", "__init__.py does not define register(registry) -> int")
-        elif not mcp_server:
-            rep.add("PKA005", "no entry point: add __init__.py with register(registry), "
-                              "list tool_modules, or declare an mcp_server")
+    provides = data.get("provides") if isinstance(data.get("provides"), dict) else {}
 
-    for key in ("persona_fragments",):
-        for rel in data.get(key) or []:
-            rel = str(rel)
-            if rel.endswith((".md", ".txt")) and not (pack_dir / rel).is_file():
-                rep.add("PKA006", f"{key} names {rel!r}, which does not exist")
-    ui = data.get("ui") or {}
-    if isinstance(ui, dict) and ui.get("assets_dir"):
-        if not (pack_dir / str(ui["assets_dir"])).is_dir():
-            rep.add("PKA006", f"ui.assets_dir {ui['assets_dir']!r} does not exist")
+    if kind == "toolpack":
+        _validate_toolpack_facet(pack_dir, data, rep)
+    elif kind == "skillpack":
+        raw_skills = provides.get("skills")
+        skill_refs = raw_skills if isinstance(raw_skills, list) and raw_skills else ["SKILL.md"]
+        for rel in skill_refs:
+            rel_s = str(rel or "").strip()
+            target = _safe_rel_path(pack_dir, rel_s)
+            if target is None:
+                rep.add("PKA011", f"unsafe skill path in provides.skills: {rel_s!r}")
+                continue
+            validate_skill_md(target, rep, rel_label=rel_s)
+    elif kind == "agent":
+        raw_agents = provides.get("agents")
+        agent_refs = (
+            raw_agents if isinstance(raw_agents, list) and raw_agents else ["agent.yaml"]
+        )
+        for rel in agent_refs:
+            rel_s = str(rel or "").strip()
+            target = _safe_rel_path(pack_dir, rel_s)
+            if target is None:
+                rep.add("PKA012", f"unsafe agent manifest path: {rel_s!r}")
+                continue
+            validate_agent_yaml(target, rep, pack_dir=pack_dir, rel_label=rel_s, require_soul=True)
+        # Validate any bundled skills inside skills/
+        skills_dir = pack_dir / "skills"
+        if skills_dir.is_dir():
+            for sk in sorted(skills_dir.rglob("SKILL.md")):
+                validate_skill_md(sk, rep, rel_label=sk.relative_to(pack_dir).as_posix())
+    elif kind == "ui":
+        raw_exts = provides.get("ui_extensions")
+        ext_refs = (
+            raw_exts if isinstance(raw_exts, list) and raw_exts else ["extension.json"]
+        )
+        for rel in ext_refs:
+            rel_s = str(rel or "").strip()
+            target = _safe_rel_path(pack_dir, rel_s)
+            if target is None:
+                rep.add("PKA013", f"unsafe extension manifest path: {rel_s!r}")
+                continue
+            validate_extension_json(target, rep, pack_dir=pack_dir, rel_label=rel_s)
+    elif kind == "bundle":
+        if not isinstance(data.get("provides"), dict) or not any(
+            bool(data["provides"].get(k)) for k in ("tools", "skills", "agents", "ui_extensions")
+        ):
+            rep.add(
+                "PKA014",
+                "bundle `provides` must declare at least one of "
+                "tools, skills, agents, ui_extensions",
+            )
+        else:
+            tool_refs = provides.get("tools") or []
+            if isinstance(tool_refs, list) and tool_refs:
+                if tool_mf.is_file():
+                    try:
+                        tp_data = _load_yaml(tool_mf)
+                        _validate_toolpack_facet(pack_dir, tp_data, rep)
+                    except Exception as exc:  # noqa: BLE001
+                        rep.add("PKA001", f"{MANIFEST} does not parse: {type(exc).__name__}: {exc}")
+                else:
+                    rep.add(
+                        "PKA014",
+                        "bundle declares provides.tools but .toolpack.yaml is missing",
+                    )
+            elif tool_mf.is_file():
+                try:
+                    _validate_toolpack_facet(pack_dir, _load_yaml(tool_mf), rep)
+                except Exception as exc:  # noqa: BLE001
+                    rep.add("PKA001", f"{MANIFEST} does not parse: {type(exc).__name__}: {exc}")
 
-    for root, dirs, files in os.walk(pack_dir):
-        dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS]
-        for name in dirs + files:
-            p = Path(root, name)
-            if p.is_symlink():
-                rep.add("PKA007", f"symlink not allowed in a pack: {p.relative_to(pack_dir)}")
+            skill_refs = provides.get("skills") or []
+            if isinstance(skill_refs, list):
+                for rel in skill_refs:
+                    rel_s = str(rel or "").strip()
+                    target = _safe_rel_path(pack_dir, rel_s)
+                    if target is None:
+                        rep.add("PKA011", f"unsafe skill path in provides.skills: {rel_s!r}")
+                    else:
+                        validate_skill_md(target, rep, rel_label=rel_s)
+            elif (pack_dir / "SKILL.md").is_file():
+                validate_skill_md(pack_dir / "SKILL.md", rep, rel_label="SKILL.md")
 
-    for rel in iter_pack_files(pack_dir):
-        p = pack_dir / rel
-        if p.is_symlink():
-            continue
-        try:
-            text = p.read_text("utf-8")
-        except (UnicodeDecodeError, OSError):
-            continue
-        for lineno, line in enumerate(text.splitlines(), 1):
-            if any(r.search(line) for r in SECRET_RES):
-                rep.add("PKA008", f"secret-shaped string at {rel.as_posix()}:{lineno} "
-                                  f"(value not shown) -- move it to the vault or env")
+            agent_refs = provides.get("agents") or []
+            if isinstance(agent_refs, list):
+                for rel in agent_refs:
+                    rel_s = str(rel or "").strip()
+                    target = _safe_rel_path(pack_dir, rel_s)
+                    if target is None:
+                        rep.add("PKA012", f"unsafe agent path in provides.agents: {rel_s!r}")
+                    else:
+                        validate_agent_yaml(
+                            target, rep, pack_dir=pack_dir, rel_label=rel_s, require_soul=True
+                        )
+            elif (pack_dir / "agent.yaml").is_file():
+                validate_agent_yaml(
+                    pack_dir / "agent.yaml", rep, pack_dir=pack_dir, require_soul=True
+                )
+
+            ext_refs = provides.get("ui_extensions") or []
+            if isinstance(ext_refs, list):
+                for rel in ext_refs:
+                    rel_s = str(rel or "").strip()
+                    target = _safe_rel_path(pack_dir, rel_s)
+                    if target is None:
+                        rep.add("PKA013", f"unsafe ui_extension path: {rel_s!r}")
+                    else:
+                        validate_extension_json(target, rep, pack_dir=pack_dir, rel_label=rel_s)
+            elif (pack_dir / "extension.json").is_file():
+                validate_extension_json(pack_dir / "extension.json", rep, pack_dir=pack_dir)
+
+    # Defense-in-depth: if an extra extension.json is shipped inside any non-UI/non-bundle
+    # pack, statically validate it too so no malformed/traversal extension.json passes.
+    if kind not in ("ui", "bundle") and (pack_dir / "extension.json").is_file():
+        validate_extension_json(pack_dir / "extension.json", rep, pack_dir=pack_dir)
+
+    validate_pack_hygiene(pack_dir, rep)
     return rep
 
 
@@ -331,8 +750,301 @@ License: Apache-2.0 (change it if you prefer).
 """
 
 
-def scaffold(pack_id: str, dest: str | Path = ".", *, author: str = "") -> Path:
-    """Write a working pack to ``dest/<pack_id>``. Refuses to overwrite."""
+_SKILL_PACK_YAML_TMPL = """\
+schema: aither.pack/v2
+kind: skillpack
+id: {pid}
+name: {title}
+version: 0.1.0
+description: >-
+  {title} -- a community skill pack for awdk agents.
+tier: community
+author: {author}
+tags: [community, skill]
+provides:
+  skills:
+    - SKILL.md
+"""
+
+_SKILL_MD_TMPL = """\
+---
+name: {slug}
+description: {title} -- reusable workflow guidance for awdk agents.
+---
+
+# {title}
+
+Use this skill when performing tasks related to {title}.
+
+## Steps
+1. Inspect the workspace and gather required inputs.
+2. Execute the workflow carefully and verify all outputs.
+"""
+
+_SKILL_TEST_TMPL = '''\
+"""Static validation test for skill pack {pid}."""
+from pathlib import Path
+
+from adk.pack_author import validate
+
+
+def test_skill_pack_validates():
+    root = Path(__file__).resolve().parent.parent
+    rep = validate(root)
+    assert rep.ok, rep.findings
+    text = (root / "SKILL.md").read_text(encoding="utf-8")
+    assert "name:" in text and "description:" in text
+'''
+
+_AGENT_PACK_YAML_TMPL = """\
+schema: aither.pack/v2
+kind: agent
+id: {pid}
+name: {title}
+version: 0.1.0
+description: >-
+  {title} -- a community agent persona and capability pack for awdk.
+tier: community
+author: {author}
+tags: [community, agent]
+provides:
+  agents:
+    - agent.yaml
+  skills:
+    - skills/{slug}/SKILL.md
+"""
+
+_AGENT_YAML_TMPL = """\
+id: {pid}
+name: {slug}
+identity: {slug}
+version: "0.1.0"
+description: "{title} -- specialist community agent pack."
+brain_pack: brain_pack.yaml
+soul: SOUL.md
+capabilities:
+  - LLM_INFERENCE
+  - FILE_IO
+skills:
+  - {slug}
+"""
+
+_SOUL_MD_TMPL = """\
+# {title}
+
+## Identity
+You are {title} (`{pid}`), a focused specialist agent.
+
+## Principles
+- Verify workspace state before making changes.
+- Keep answers concise, accurate, and reproducible.
+"""
+
+_BRAIN_PACK_YAML_TMPL = """\
+app_name: {title}
+identity: {slug}
+system_prompt: |
+  You are {title}, a focused specialist agent.
+welcome_message: "{title} is online."
+tools: []
+"""
+
+_AGENT_TEST_TMPL = '''\
+"""Static validation test for agent pack {pid}."""
+from pathlib import Path
+import yaml
+
+from adk.pack_author import validate
+
+
+def test_agent_pack_validates():
+    root = Path(__file__).resolve().parent.parent
+    rep = validate(root)
+    assert rep.ok, rep.findings
+    agent_cfg = yaml.safe_load((root / "agent.yaml").read_text(encoding="utf-8"))
+    assert agent_cfg["name"] and agent_cfg["version"]
+    assert (root / "SOUL.md").is_file()
+    assert (root / "brain_pack.yaml").is_file()
+'''
+
+_APP_PACK_YAML_TMPL = """\
+schema: aither.pack/v2
+kind: ui
+id: {pid}
+name: {title}
+version: 0.1.0
+description: >-
+  {title} -- a community AitherOS UI extension app.
+tier: community
+author: {author}
+tags: [community, ui, app]
+provides:
+  ui_extensions:
+    - extension.json
+"""
+
+_UI_HTML_TMPL = """\
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{title}</title>
+  <style>
+    body {{
+      margin: 0;
+      font-family: system-ui, sans-serif;
+      background: #0b0d12;
+      color: #f1f5f9;
+      display: grid;
+      place-items: center;
+      min-height: 100vh;
+    }}
+    main {{
+      background: #141821;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 12px;
+      padding: 24px 28px;
+      max-width: 520px;
+    }}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>{title}</h1>
+    <p>AitherOS UI Extension (<code>{slug}</code>)</p>
+  </main>
+</body>
+</html>
+"""
+
+_APP_TEST_TMPL = '''\
+"""Static validation test for UI extension pack {pid}."""
+import json
+from pathlib import Path
+
+from adk.pack_author import validate
+
+
+def test_app_pack_validates():
+    root = Path(__file__).resolve().parent.parent
+    rep = validate(root)
+    assert rep.ok, rep.findings
+    ext = json.loads((root / "extension.json").read_text(encoding="utf-8"))
+    assert ext["schema"] == 1
+    assert ext["runtime"] == "web"
+    assert (root / ext["entry"]).is_file()
+'''
+
+_BUNDLE_PACK_YAML_TMPL = """\
+schema: aither.pack/v2
+kind: bundle
+id: {pid}
+name: {title}
+version: 0.1.0
+description: >-
+  {title} -- composite bundle providing tools, skills, agent persona, and UI extension.
+tier: community
+author: {author}
+tags: [community, bundle]
+provides:
+  tools:
+    - .toolpack.yaml
+  skills:
+    - SKILL.md
+  agents:
+    - agent.yaml
+  ui_extensions:
+    - extension.json
+"""
+
+_BUNDLE_TOOLPACK_TMPL = """\
+id: {pid}
+name: {title}
+version: 0.1.0
+description: >-
+  {title} -- tool facet of composite bundle {pid}.
+category: tool_packs
+tier: community
+author: {author}
+tags: [community, bundle]
+tool_modules: []
+skills:
+  - SKILL.md
+entitlements: []
+"""
+
+_BUNDLE_TEST_TMPL = '''\
+"""End-to-end validation test for composite bundle {pid}."""
+import json
+from pathlib import Path
+
+from adk.pack_author import dev_load, validate
+
+
+def test_bundle_validates_and_loads_tools():
+    root = Path(__file__).resolve().parent.parent
+    rep = validate(root)
+    assert rep.ok, rep.findings
+    res = dev_load(root)
+    assert res.ok, res.error
+    assert "{fn}" in res.tool_names
+    ext = json.loads((root / "extension.json").read_text(encoding="utf-8"))
+    assert ext["schema"] == 1
+    assert (root / "SKILL.md").is_file()
+    assert (root / "agent.yaml").is_file()
+    assert (root / "SOUL.md").is_file()
+'''
+
+_GENERIC_README_TMPL = """\
+# {title}
+
+A community `{kind}` pack for [awdk](https://pypi.org/project/awdk/) and AitherOS.
+
+```bash
+adk pack validate .     # static checks -- imports nothing
+adk pack build .        # {pid}-0.1.0.tar.gz + .sha256
+```
+
+License: Apache-2.0 (change it if you prefer).
+"""
+
+
+def _ext_slug(pack_id: str) -> str:
+    slug = re.sub(r"[^a-z0-9-]+", "-", pack_id.lower()).strip("-")
+    if not slug or not slug[0].isalnum():
+        slug = "ext-" + slug
+    if len(slug) < 2:
+        slug = f"{slug}-app"
+    return slug[:48].rstrip("-") or "ext-app"
+
+
+def _extension_json_text(slug: str, title: str) -> str:
+    payload = {
+        "schema": 1,
+        "id": slug,
+        "name": title,
+        "role": "app",
+        "runtime": "web",
+        "entry": "ui/index.html",
+        "app_id": f"chrome-127.0.0.1__ext_{slug}-Default",
+        "capabilities": ["theme", "notify"],
+    }
+    return json.dumps(payload, indent=2) + "\n"
+
+
+def scaffold(
+    pack_id: str, dest: str | Path = ".", *, author: str = "", kind: str = "toolpack"
+) -> Path:
+    """Write a working pack to ``dest/<pack_id>``. Refuses to overwrite.
+
+    Supports 5 kinds: ``toolpack`` (default, backward-compatible), ``skillpack``,
+    ``agent``, ``app`` (alias ``ui``), and ``bundle``.
+    """
+    norm_kind = str(kind or "toolpack").strip().lower()
+    if norm_kind == "ui":
+        norm_kind = "app"
+    if norm_kind not in SCAFFOLD_KINDS:
+        raise ValueError(f"unknown pack kind {kind!r}; expected one of {', '.join(SCAFFOLD_KINDS)}")
     if not ID_RE.match(pack_id):
         raise ValueError(f"pack id {pack_id!r} must match {ID_RE.pattern}")
     if pack_id.split(".")[0].split("-")[0] in RESERVED_PREFIXES:
@@ -341,20 +1053,72 @@ def scaffold(pack_id: str, dest: str | Path = ".", *, author: str = "") -> Path:
     if target.exists():
         raise FileExistsError(f"{target} already exists")
     short = re.sub(r"[^a-z0-9]+", "_", pack_id.split(".")[-1]).strip("_") or "pack"
+    slug = _ext_slug(pack_id)
     fn = f"{short}_echo"
     title = pack_id.split(".")[-1].replace("-", " ").replace("_", " ").title()
     author = author or os.environ.get("USER") or os.environ.get("USERNAME") or "you"
-    ctx = {"pid": pack_id, "title": title, "fn": fn, "author": author}
-    (target / "tests").mkdir(parents=True)
-    files = {
-        MANIFEST: _MANIFEST_TMPL,
-        "__init__.py": _INIT_TMPL,
-        "tools.py": _TOOLS_TMPL,
-        "tests/test_pack.py": _TEST_TMPL,
-        "README.md": _README_TMPL,
+    ctx = {
+        "pid": pack_id,
+        "title": title,
+        "fn": fn,
+        "author": author,
+        "slug": slug,
+        "kind": norm_kind,
     }
-    for rel, tmpl in files.items():
-        (target / rel).write_text(tmpl.format(**ctx), encoding="utf-8", newline="\n")
+
+    if norm_kind == "toolpack":
+        files: dict[str, str] = {
+            MANIFEST: _MANIFEST_TMPL.format(**ctx),
+            "__init__.py": _INIT_TMPL.format(**ctx),
+            "tools.py": _TOOLS_TMPL.format(**ctx),
+            "tests/test_pack.py": _TEST_TMPL.format(**ctx),
+            "README.md": _README_TMPL.format(**ctx),
+        }
+    elif norm_kind == "skillpack":
+        files = {
+            PACK_V2_MANIFEST: _SKILL_PACK_YAML_TMPL.format(**ctx),
+            "SKILL.md": _SKILL_MD_TMPL.format(**ctx),
+            "tests/test_skill.py": _SKILL_TEST_TMPL.format(**ctx),
+            "README.md": _GENERIC_README_TMPL.format(**ctx),
+        }
+    elif norm_kind == "agent":
+        files = {
+            PACK_V2_MANIFEST: _AGENT_PACK_YAML_TMPL.format(**ctx),
+            "agent.yaml": _AGENT_YAML_TMPL.format(**ctx),
+            "SOUL.md": _SOUL_MD_TMPL.format(**ctx),
+            "brain_pack.yaml": _BRAIN_PACK_YAML_TMPL.format(**ctx),
+            f"skills/{slug}/SKILL.md": _SKILL_MD_TMPL.format(**ctx),
+            "tests/test_agent.py": _AGENT_TEST_TMPL.format(**ctx),
+            "README.md": _GENERIC_README_TMPL.format(**ctx),
+        }
+    elif norm_kind == "app":
+        files = {
+            PACK_V2_MANIFEST: _APP_PACK_YAML_TMPL.format(**ctx),
+            "extension.json": _extension_json_text(slug, title),
+            "ui/index.html": _UI_HTML_TMPL.format(**ctx),
+            "tests/test_app.py": _APP_TEST_TMPL.format(**ctx),
+            "README.md": _GENERIC_README_TMPL.format(**ctx),
+        }
+    else:  # bundle
+        files = {
+            PACK_V2_MANIFEST: _BUNDLE_PACK_YAML_TMPL.format(**ctx),
+            MANIFEST: _BUNDLE_TOOLPACK_TMPL.format(**ctx),
+            "__init__.py": _INIT_TMPL.format(**ctx),
+            "tools.py": _TOOLS_TMPL.format(**ctx),
+            "SKILL.md": _SKILL_MD_TMPL.format(**ctx),
+            "agent.yaml": _AGENT_YAML_TMPL.format(**ctx),
+            "SOUL.md": _SOUL_MD_TMPL.format(**ctx),
+            "brain_pack.yaml": _BRAIN_PACK_YAML_TMPL.format(**ctx),
+            "extension.json": _extension_json_text(slug, title),
+            "ui/index.html": _UI_HTML_TMPL.format(**ctx),
+            "tests/test_bundle.py": _BUNDLE_TEST_TMPL.format(**ctx),
+            "README.md": _GENERIC_README_TMPL.format(**ctx),
+        }
+
+    for rel, content in files.items():
+        out_path = target / rel
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(content, encoding="utf-8", newline="\n")
     return target
 
 
@@ -694,10 +1458,14 @@ def cli(sub: str, args) -> int:
     """Dispatch ``adk pack new|validate|dev|build``. Returns an exit code."""
     try:
         if sub == "new":
+            kind = getattr(args, "kind", "toolpack") or "toolpack"
             path = scaffold(args.pack_id, getattr(args, "dest", ".") or ".",
-                            author=getattr(args, "author", "") or "")
-            print(f"created {path}")
-            print(f"  next: adk pack validate {path}  &&  adk pack dev {path}")
+                            author=getattr(args, "author", "") or "", kind=kind)
+            print(f"created {path} (kind={kind})")
+            if kind in ("toolpack", "bundle"):
+                print(f"  next: adk pack validate {path}  &&  adk pack dev {path}")
+            else:
+                print(f"  next: adk pack validate {path}  &&  adk pack build {path}")
             return 0
         if sub == "validate":
             rep = validate(args.pack_dir, community=not getattr(args, "first_party", False))

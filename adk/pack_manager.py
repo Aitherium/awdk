@@ -15,16 +15,20 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,6 +40,8 @@ except ImportError:  # pragma: no cover - Windows
     pwd = None  # type: ignore[assignment]
 
 import yaml
+
+logger = logging.getLogger("adk.pack_manager")
 
 SCHEMA_VERSION = 1
 VALID_KINDS = (
@@ -50,6 +56,7 @@ VALID_KINDS = (
     "skillpack",
     "agent",
     "stack",
+    "bundle",
 )
 ATOMIC_SYMLINK_KINDS = ("model", "skillpack", "agent")
 VALID_CHANNELS = ("stable", "beta", "canary", "pinned")
@@ -59,6 +66,16 @@ DEFAULT_SYSTEM_CONFIG = Path("/etc/aither/awpack.yaml")
 DEFAULT_USER_CONFIG = Path.home() / ".config" / "aither" / "awpack.yaml"
 DEFAULT_SYSTEM_STATE_DIR = Path("/var/lib/aither/awpack")
 DEFAULT_USER_STATE_DIR = Path.home() / ".local" / "state" / "aither" / "awpack"
+DEFAULT_COMMUNITY_REPO_ID = "aitherium-community"
+DEFAULT_COMMUNITY_REPO_URL = "https://api.aitherium.com/v1/marketplace/community/awpack/repo-index.json"
+
+
+def _default_user_config() -> Path:
+    return Path.home() / ".config" / "aither" / "awpack.yaml"
+
+
+def _default_user_state_dir() -> Path:
+    return Path.home() / ".local" / "state" / "aither" / "awpack"
 
 
 class AwpackError(RuntimeError):
@@ -71,6 +88,15 @@ class SignatureVerificationError(AwpackError):
 
 class DependencyError(AwpackError):
     """Raised when package dependency resolution fails (missing dep or cycle)."""
+
+
+class EntitlementError(AwpackError):
+    """Raised when downloading a paid/entitled artifact fails with HTTP 402/403."""
+
+    def __init__(self, message: str, *, status_code: int = 403, listing_id: str = "") -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.listing_id = listing_id
 
 
 def _utc_now() -> str:
@@ -195,15 +221,30 @@ class RepoEntry:
     public_key: str = ""
     enabled: bool = True
     priority: int = 100
+    auth: str = ""
+    auth_header: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             "id": self.id,
             "url": self.url,
             "public_key": self.public_key,
             "enabled": bool(self.enabled),
             "priority": int(self.priority),
         }
+        if self.auth:
+            out["auth"] = self.auth
+        if self.auth_header:
+            out["auth_header"] = self.auth_header
+        return out
+
+    def to_public_dict(self) -> Dict[str, Any]:
+        """Serialize for display/logging, redacting any inline header credential."""
+        out = self.to_dict()
+        if "auth_header" in out and ":" in out["auth_header"]:
+            hdr_name = out["auth_header"].split(":", 1)[0].strip()
+            out["auth_header"] = f"{hdr_name}: <redacted>"
+        return out
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "RepoEntry":
@@ -213,6 +254,8 @@ class RepoEntry:
             public_key=str(data.get("public_key") or "").strip(),
             enabled=bool(data.get("enabled", True)),
             priority=int(data.get("priority", 100)),
+            auth=str(data.get("auth") or "").strip(),
+            auth_header=str(data.get("auth_header") or "").strip(),
         )
 
 
@@ -437,11 +480,135 @@ def _normalize_sha256(value: str) -> str:
     return s
 
 
+def _resolve_aither_bearer_token() -> str:
+    """Resolve an Aitherium bearer token from env or ``~/.aither/auth.json``.
+
+    Never logs or returns tokens into persisted state.
+    """
+    for env_name in ("AITHER_API_KEY", "AITHERIUM_API_KEY"):
+        val = os.environ.get(env_name, "").strip()
+        if val:
+            return val
+
+    auth_file = Path.home() / ".aither" / "auth.json"
+    if not auth_file.is_file():
+        return ""
+    try:
+        raw = json.loads(auth_file.read_text(encoding="utf-8"))
+    except Exception:
+        return ""
+    if not isinstance(raw, dict):
+        return ""
+
+    # Standard AuthStore schema: {"version": 1, "active_profile": "...", "profiles": {...}}
+    profiles = raw.get("profiles")
+    if isinstance(profiles, dict):
+        active = str(raw.get("active_profile") or "").strip()
+        order: List[str] = []
+        if active and active in profiles:
+            order.append(active)
+        for pname in profiles:
+            if pname not in order:
+                order.append(pname)
+        for pname in order:
+            prof = profiles.get(pname)
+            if not isinstance(prof, dict):
+                continue
+            for key in ("access_token", "token", "api_key"):
+                tok = str(prof.get(key) or "").strip()
+                if tok:
+                    return tok
+
+    # Flat fallback schema: {"access_token": "..."} / {"token": "..."} / {"api_key": "..."}
+    for key in ("access_token", "token", "api_key"):
+        tok = str(raw.get(key) or "").strip()
+        if tok:
+            return tok
+    return ""
+
+
+def _build_request_headers(
+    url: str,
+    *,
+    auth: str = "",
+    auth_header: str = "",
+    requires_entitlement: bool = False,
+) -> Dict[str, str]:
+    """Build HTTP request headers for a repo index or artifact fetch.
+
+    Enforces HTTPS (or loopback HTTP for local tests) before attaching credentials,
+    and never logs credential values.
+    """
+    headers: Dict[str, str] = {"User-Agent": "awpack/1.0"}
+    auth_mode = str(auth or "").strip()
+    hdr_cfg = str(auth_header or "").strip()
+    needs_auth = bool(auth_mode or hdr_cfg or requires_entitlement)
+    if not needs_auth:
+        return headers
+
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return headers
+
+    host = (parsed.hostname or "").lower()
+    is_loopback = host in ("127.0.0.1", "localhost", "::1")
+    if parsed.scheme == "http" and not is_loopback:
+        raise AwpackError(
+            f"refusing to send authentication credentials over non-HTTPS URL: "
+            f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+        )
+
+    if hdr_cfg:
+        if ":" in hdr_cfg:
+            h_name, h_val = hdr_cfg.split(":", 1)
+            h_name = h_name.strip()
+            h_val = h_val.strip()
+            if h_name and h_val:
+                headers[h_name] = h_val
+            return headers
+        tok = _resolve_aither_bearer_token()
+        if tok:
+            headers[hdr_cfg] = f"Bearer {tok}" if hdr_cfg.lower() == "authorization" else tok
+        return headers
+
+    if auth_mode.lower() in ("aither", "bearer") or requires_entitlement:
+        tok = _resolve_aither_bearer_token()
+        if tok:
+            headers["Authorization"] = f"Bearer {tok}"
+    return headers
+
+
+def _raise_http_fetch_error(exc: urllib.error.HTTPError, *, url: str, listing_id: str = "") -> None:
+    """Translate HTTP 401/402/403 into actionable errors without ever leaking tokens."""
+    code = int(getattr(exc, "code", 0) or 0)
+    parsed = urllib.parse.urlparse(url)
+    safe_url = f"{parsed.scheme}://{parsed.netloc}{parsed.path}" if parsed.scheme else url
+    target_id = str(listing_id or "").strip() or "<listing-id>"
+    if code in (402, 403):
+        raise EntitlementError(
+            f"entitlement required (HTTP {code}) for {target_id}: "
+            f"purchase access with `adk pack buy {target_id}` "
+            f"(or sign in with `adk login` / set AITHER_API_KEY).",
+            status_code=code,
+            listing_id=str(listing_id or "").strip(),
+        ) from None
+    if code == 401:
+        raise AwpackError(
+            f"authentication required (HTTP 401) for {safe_url}: "
+            f"sign in with `adk login` or set AITHER_API_KEY."
+        ) from None
+
+
 def _download_and_verify(
     urls: Sequence[str],
     expected_sha256: str,
     dest_file: Path,
     timeout: float = 120.0,
+    *,
+    auth: str = "",
+    auth_header: str = "",
+    requires_entitlement: bool = False,
+    listing_id: str = "",
 ) -> Tuple[Path, str, str]:
     """Download an artifact from the first reachable URL in ``urls`` and verify SHA-256 fail-closed."""
     expected = _normalize_sha256(expected_sha256)
@@ -467,14 +634,28 @@ def _download_and_verify(
                         hasher.update(chunk)
                         fout.write(chunk)
             elif parsed.scheme in ("http", "https"):
-                req = urllib.request.Request(url, headers={"User-Agent": "awpack/1.0"})
-                with urllib.request.urlopen(req, timeout=timeout) as resp, tmp_file.open("wb") as fout:
-                    while True:
-                        chunk = resp.read(65536)
-                        if not chunk:
-                            break
-                        hasher.update(chunk)
-                        fout.write(chunk)
+                headers = _build_request_headers(
+                    url,
+                    auth=auth,
+                    auth_header=auth_header,
+                    requires_entitlement=requires_entitlement,
+                )
+                req = urllib.request.Request(url, headers=headers)
+                try:
+                    with (
+                        urllib.request.urlopen(req, timeout=timeout) as resp,
+                        tmp_file.open("wb") as fout,
+                    ):
+                        while True:
+                            chunk = resp.read(65536)
+                            if not chunk:
+                                break
+                            hasher.update(chunk)
+                            fout.write(chunk)
+                except urllib.error.HTTPError as http_exc:
+                    tmp_file.unlink(missing_ok=True)
+                    _raise_http_fetch_error(http_exc, url=url, listing_id=listing_id)
+                    raise
             else:
                 src = Path(url)
                 if not src.is_file():
@@ -673,6 +854,8 @@ def _safe_extract_tar(archive_path: Path, dest_dir: Path) -> None:
                 raise AwpackError(f"refusing symlink/hardlink in archive: {member.name}")
             if member.isdev() or member.isfifo():
                 raise AwpackError(f"refusing special device entry in archive: {member.name}")
+            if "\\" in member.name:
+                raise AwpackError(f"refusing unsafe path in archive: {member.name}")
             norm = Path(member.name)
             if norm.is_absolute() or ".." in norm.parts:
                 raise AwpackError(f"refusing unsafe path in archive: {member.name}")
@@ -687,6 +870,40 @@ def _safe_extract_tar(archive_path: Path, dest_dir: Path) -> None:
                 if src is None:
                     raise AwpackError(f"unreadable file in archive: {member.name}")
                 target.write_bytes(src.read())
+
+
+def _safe_extract_zip(archive_path: Path, dest_dir: Path) -> None:
+    """Fail-closed zip extraction refusing symlinks and path traversal."""
+    dest_resolved = dest_dir.resolve()
+    with zipfile.ZipFile(archive_path, mode="r") as zf:
+        for info in zf.infolist():
+            mode = info.external_attr >> 16
+            if stat.S_ISLNK(mode):
+                raise AwpackError(f"refusing symlink in zip archive: {info.filename}")
+            if "\\" in info.filename:
+                raise AwpackError(f"refusing unsafe path in archive: {info.filename}")
+            norm = Path(info.filename)
+            if norm.is_absolute() or ".." in norm.parts:
+                raise AwpackError(f"refusing unsafe path in archive: {info.filename}")
+            target = (dest_resolved / norm).resolve()
+            if target != dest_resolved and dest_resolved not in target.parents:
+                raise AwpackError(f"archive member escapes destination: {info.filename}")
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(zf.read(info.filename))
+
+
+def _safe_extract_archive(archive_path: Path, dest_dir: Path) -> None:
+    """Safely extract a tar/tgz/awpack or zip archive into ``dest_dir``."""
+    if tarfile.is_tarfile(archive_path):
+        _safe_extract_tar(archive_path, dest_dir)
+        return
+    if zipfile.is_zipfile(archive_path):
+        _safe_extract_zip(archive_path, dest_dir)
+        return
+    raise AwpackError(f"unsupported archive format: {archive_path.name}")
 
 
 def _atomic_write_owned(
@@ -1153,10 +1370,12 @@ def _exec_ui(
     filename = Path(urllib.parse.urlparse(urls[0]).path).name or f"{name}-{version}.tar.gz"
     dest_file = version_dir / filename
 
+    auth_kw = _item_auth_kwargs(item)
     downloaded, actual_sha, used_url = _download_and_verify(
         urls,
         str(item.get("sha256") or ""),
         dest_file,
+        **auth_kw,
     )
 
     out: Dict[str, Any] = {
@@ -1173,12 +1392,23 @@ def _exec_ui(
     if extract_root.exists():
         shutil.rmtree(extract_root, ignore_errors=True)
     extract_root.mkdir(parents=True, exist_ok=True)
-    _safe_extract_tar(downloaded, extract_root)
+    _safe_extract_archive(downloaded, extract_root)
 
-    entries = [p for p in extract_root.iterdir() if p.is_dir()]
-    bundle_root = entries[0] if len(entries) == 1 else extract_root
+    bundle_root = _unwrap_archive_root(extract_root)
     manifest_file = bundle_root / UI_BUNDLE_MANIFEST
     if not manifest_file.is_file():
+        if _dir_has_pack_manifests(bundle_root):
+            return _install_multifacet_from_extracted(
+                item,
+                bundle_root=bundle_root,
+                version_dir=version_dir,
+                downloaded=downloaded,
+                actual_sha=actual_sha,
+                used_url=used_url,
+                state_dir=state_dir,
+                cmd_runner=cmd_runner,
+                post_verify=post_verify,
+            )
         return _exec_bundle(
             item,
             mode,
@@ -1359,6 +1589,995 @@ def _exec_ui(
 
 
 _AWPATCH_POLICY_DIR = Path("/etc/aither/microsec-rules")
+_MULTIFACET_ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar", ".awpack", ".zip")
+_SAFE_COMPONENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+_FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.S)
+
+
+def _item_auth_kwargs(item: Dict[str, Any]) -> Dict[str, Any]:
+    meta = item.get("metadata") or {}
+    listing_id = str(
+        meta.get("marketplace_listing_id")
+        or meta.get("listing_id")
+        or item.get("name")
+        or ""
+    ).strip()
+    return {
+        "auth": str(item.get("repo_auth") or "").strip(),
+        "auth_header": str(item.get("repo_auth_header") or "").strip(),
+        "requires_entitlement": bool(item.get("requires_entitlement", False)),
+        "listing_id": listing_id,
+    }
+
+
+def _safe_pack_component(raw: Any) -> Optional[str]:
+    s = str(raw or "").strip()
+    if not s or s in (".", "..") or s.startswith(".") or "/" in s or "\\" in s:
+        return None
+    if not _SAFE_COMPONENT_RE.match(s):
+        return None
+    return s
+
+
+def _is_archive_path(path: Path) -> bool:
+    low = path.name.lower()
+    if low.endswith(_MULTIFACET_ARCHIVE_SUFFIXES):
+        return True
+    try:
+        return tarfile.is_tarfile(path) or zipfile.is_zipfile(path)
+    except Exception:
+        return False
+
+
+def _unwrap_archive_root(extract_root: Path) -> Path:
+    children = [p for p in extract_root.iterdir() if p.name != "__MACOSX"]
+    if len(children) == 1 and children[0].is_dir():
+        return children[0]
+    return extract_root
+
+
+def _dir_has_pack_manifests(root: Path) -> bool:
+    return any(
+        (root / fname).is_file()
+        for fname in (
+            "pack.yaml",
+            ".toolpack.yaml",
+            "SKILL.md",
+            "agent.yaml",
+            "SOUL.md",
+            "brain_pack.yaml",
+            "extension.json",
+        )
+    ) or (root / "skills").is_dir() or (root / "extensions").is_dir()
+
+
+def _archive_has_pack_manifests(archive_path: Path) -> bool:
+    if not _is_archive_path(archive_path):
+        return False
+    marker_names = {
+        "pack.yaml",
+        ".toolpack.yaml",
+        "SKILL.md",
+        "agent.yaml",
+        "SOUL.md",
+        "brain_pack.yaml",
+        "extension.json",
+    }
+    try:
+        if tarfile.is_tarfile(archive_path):
+            with tarfile.open(archive_path, mode="r:*") as tf:
+                for m in tf.getmembers():
+                    parts = Path(m.name).parts
+                    if parts and parts[-1] in marker_names:
+                        return True
+        elif zipfile.is_zipfile(archive_path):
+            with zipfile.ZipFile(archive_path, mode="r") as zf:
+                for name in zf.namelist():
+                    parts = Path(name).parts
+                    if parts and parts[-1] in marker_names:
+                        return True
+    except Exception:
+        return False
+    return False
+
+
+def _parse_frontmatter_name(md_path: Path) -> str:
+    try:
+        text = md_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    m = _FRONTMATTER_RE.match(text)
+    if not m:
+        return ""
+    try:
+        doc = yaml.safe_load(m.group(1)) or {}
+        if isinstance(doc, dict):
+            return str(doc.get("name") or "").strip()
+    except Exception:
+        return ""
+    return ""
+
+
+def _resolve_inside(root: Path, rel: str) -> Optional[Path]:
+    s = str(rel or "").strip()
+    if not s or "\\" in s:
+        return None
+    p = Path(s)
+    if p.is_absolute() or ".." in p.parts:
+        return None
+    root_res = root.resolve()
+    cand = (root_res / p).resolve()
+    if cand != root_res and root_res not in cand.parents:
+        return None
+    return cand
+
+
+def _active_harness_skill_dirs(home: Path, meta: Dict[str, Any]) -> List[Path]:
+    dirs: List[Path] = []
+    explicit = meta.get("harness_skills_dirs")
+    if isinstance(explicit, (list, tuple)):
+        for raw in explicit:
+            p = Path(str(raw)).expanduser()
+            if p not in dirs:
+                dirs.append(p)
+    for parent_rel, sub_rel in (
+        (".claude", ".claude/skills"),
+        (".codex", ".codex/skills"),
+        (".gemini/antigravity", ".gemini/antigravity/skills"),
+    ):
+        if (home / parent_rel).is_dir():
+            cand = home / sub_rel
+            if cand not in dirs:
+                dirs.append(cand)
+    return dirs
+
+
+def _maybe_compile_awnix_ext_rules(
+    cmd_runner: CommandRunner,
+    *,
+    extensions_dir: Path,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """Best-effort ``awnix-ext compile-rules`` on Linux hosts with awnix-ext installed."""
+    if not force and not sys.platform.startswith("linux"):
+        return {"attempted": False, "ok": True, "reason": f"non-linux ({sys.platform})"}
+    skip_ext = os.environ.get("AWPACK_SKIP_EXT_COMPILE", "").strip().lower()
+    if not force and skip_ext in ("1", "true", "yes"):
+        return {"attempted": False, "ok": True, "reason": "skipped by AWPACK_SKIP_EXT_COMPILE"}
+    using_default = cmd_runner is _default_cmd_runner
+    if using_default and not force:
+        if "PYTEST_CURRENT_TEST" in os.environ:
+            return {"attempted": False, "ok": True, "reason": "skipped in isolated test run"}
+        real_ext_dir = (Path.home() / ".local" / "share" / "awnix" / "extensions").resolve()
+        try:
+            if extensions_dir.resolve() != real_ext_dir:
+                return {"attempted": False, "ok": True, "reason": "isolated extensions_dir"}
+        except OSError:
+            return {"attempted": False, "ok": True, "reason": "unresolvable extensions_dir"}
+        if not shutil.which("awnix-ext"):
+            return {"attempted": False, "ok": True, "reason": "awnix-ext not installed"}
+    elif (
+        not force
+        and not shutil.which("awnix-ext")
+        and os.environ.get("AWPACK_FORCE_EXT_COMPILE", "") != "1"
+    ):
+        # With an injected cmd_runner in unit tests, still allow invoking compile-rules
+        # when Linux host has awnix-ext OR caller passed a non-default runner.
+        pass
+    try:
+        rc, output = cmd_runner(["awnix-ext", "compile-rules"])
+        return {
+            "attempted": True,
+            "ok": rc == 0,
+            "rc": rc,
+            "output": (output or "").strip()[:300],
+        }
+    except Exception as exc:
+        return {"attempted": True, "ok": False, "error": str(exc)}
+
+
+def _copy_tree_no_symlinks(src: Path, dst: Path) -> None:
+    """Copy a directory tree into ``dst`` while refusing symlinks."""
+    dst.mkdir(parents=True, exist_ok=True)
+    for root, dirs, files in os.walk(src):
+        root_p = Path(root)
+        rel_root = root_p.relative_to(src)
+        dirs[:] = sorted(d for d in dirs if d not in ("__pycache__", ".git", ".pytest_cache"))
+        for d in dirs:
+            dp = root_p / d
+            if dp.is_symlink():
+                raise AwpackError(f"refusing symlink in bundle: {dp}")
+            (dst / rel_root / d).mkdir(parents=True, exist_ok=True)
+        for f in sorted(files):
+            fp = root_p / f
+            if fp.is_symlink():
+                raise AwpackError(f"refusing symlink in bundle: {fp}")
+            if f.endswith((".pyc", ".pyo")):
+                continue
+            out_f = dst / rel_root / f
+            out_f.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(fp, out_f)
+
+
+def _atomic_install_dir(
+    dst: Path,
+    populate: Callable[[Path], None],
+    *,
+    base_dir: Path,
+    snapshot_dir: Path,
+    op_index: int,
+    facet: str,
+) -> Dict[str, Any]:
+    """Snapshot any existing ``dst`` directory, then atomically swap in the staged directory."""
+    base_res = base_dir.resolve()
+    dst_res = dst.resolve()
+    if dst_res.parent != base_res:
+        raise AwpackError(f"refusing to install {facet} outside {base_res}: {dst}")
+
+    created_parents: List[str] = []
+    cur = dst.parent
+    while not cur.exists() and cur != cur.parent:
+        created_parents.append(str(cur))
+        cur = cur.parent
+    dst.parent.mkdir(parents=True, exist_ok=True)
+
+    existed = dst.exists() or dst.is_symlink()
+    backup_rel = ""
+    if existed:
+        backup_rel = f"backups/{op_index}_{facet}_{dst.name}"
+        backup_dst = snapshot_dir / backup_rel
+        backup_dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.is_dir() and not dst.is_symlink():
+            shutil.copytree(dst, backup_dst, symlinks=False)
+        elif dst.is_file():
+            shutil.copy2(dst, backup_dst)
+
+    stage_dir = Path(tempfile.mkdtemp(prefix=f".{dst.name}.stage.", dir=str(dst.parent)))
+    try:
+        populate(stage_dir)
+        if dst.is_symlink() or dst.is_file():
+            dst.unlink()
+        elif dst.is_dir():
+            shutil.rmtree(dst)
+        os.replace(stage_dir, dst)
+    except Exception:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+        raise
+
+    return {
+        "facet": facet,
+        "target": str(dst),
+        "is_dir": True,
+        "existed": existed,
+        "backup_rel": backup_rel,
+        "created_parents": created_parents,
+    }
+
+
+def _atomic_install_file(
+    dst: Path,
+    data: bytes,
+    *,
+    base_dir: Path,
+    snapshot_dir: Path,
+    op_index: int,
+    facet: str,
+    mode: int = 0o644,
+) -> Dict[str, Any]:
+    """Snapshot any existing ``dst`` file, then atomically write ``data``."""
+    base_res = base_dir.resolve()
+    dst_res = dst.resolve()
+    if base_res not in dst_res.parents:
+        raise AwpackError(f"refusing to install {facet} outside {base_res}: {dst}")
+
+    created_parents: List[str] = []
+    cur = dst.parent
+    while not cur.exists() and cur != cur.parent:
+        created_parents.append(str(cur))
+        cur = cur.parent
+    dst.parent.mkdir(parents=True, exist_ok=True)
+
+    existed = dst.is_file()
+    backup_rel = ""
+    old_mode = mode
+    if existed:
+        backup_rel = f"backups/{op_index}_{facet}_{dst.parent.name}_{dst.name}"
+        backup_dst = snapshot_dir / backup_rel
+        backup_dst.parent.mkdir(parents=True, exist_ok=True)
+        backup_dst.write_bytes(dst.read_bytes())
+        old_mode = dst.stat().st_mode & 0o777
+
+    _atomic_write_owned(dst, data, mode)
+    return {
+        "facet": facet,
+        "target": str(dst),
+        "is_dir": False,
+        "existed": existed,
+        "backup_rel": backup_rel,
+        "mode": old_mode,
+        "created_parents": created_parents,
+    }
+
+
+def _rollback_multifacet_snapshot(
+    snapshot_dir: Path,
+    *,
+    cmd_runner: CommandRunner = _default_cmd_runner,
+) -> Dict[str, Any]:
+    """Revert every facet recorded in ``snapshot_dir/multifacet-rollback.json``."""
+    meta_file = snapshot_dir / "multifacet-rollback.json"
+    if not meta_file.is_file():
+        return {"restored": [], "removed": [], "facets_reverted": 0}
+    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    restored: List[str] = []
+    removed: List[str] = []
+    touched_ui_ext = False
+    ext_base_dir: Optional[Path] = None
+
+    for op in reversed(list(meta.get("ops") or [])):
+        target = Path(op["target"])
+        is_dir = bool(op.get("is_dir"))
+        existed = bool(op.get("existed"))
+        backup_rel = str(op.get("backup_rel") or "")
+        if op.get("facet") == "ui_extensions":
+            touched_ui_ext = True
+            ext_base_dir = target.parent
+
+        if existed and backup_rel:
+            backup_src = snapshot_dir / backup_rel
+            if is_dir and backup_src.is_dir():
+                if target.is_symlink() or target.is_file():
+                    target.unlink(missing_ok=True)
+                elif target.is_dir():
+                    shutil.rmtree(target)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(backup_src, target, symlinks=False)
+                restored.append(str(target))
+            elif not is_dir and backup_src.is_file():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write_owned(target, backup_src.read_bytes(), int(op.get("mode", 0o644)))
+                restored.append(str(target))
+        else:
+            if is_dir:
+                if target.is_dir() and not target.is_symlink():
+                    shutil.rmtree(target, ignore_errors=True)
+                    removed.append(str(target))
+                elif target.is_symlink() or target.is_file():
+                    target.unlink(missing_ok=True)
+                    removed.append(str(target))
+            else:
+                if target.is_file() or target.is_symlink():
+                    target.unlink(missing_ok=True)
+                    removed.append(str(target))
+            for parent_str in op.get("created_parents") or []:
+                p = Path(parent_str)
+                try:
+                    if p.is_dir() and not any(p.iterdir()):
+                        p.rmdir()
+                except OSError as exc:
+                    logger.debug("could not prune empty dir %s: %s", p, exc)
+
+    compile_res: Dict[str, Any] = {"attempted": False, "ok": True}
+    if touched_ui_ext and ext_base_dir is not None:
+        compile_res = _maybe_compile_awnix_ext_rules(cmd_runner, extensions_dir=ext_base_dir)
+
+    return {
+        "restored": restored,
+        "removed": removed,
+        "facets_reverted": len(restored) + len(removed),
+        "compile_rules": compile_res,
+    }
+
+
+def _collect_skill_sources(
+    bundle_root: Path,
+    provides_skills: Any,
+    default_pack_id: str,
+) -> List[Tuple[str, Path]]:
+    """Return deduplicated ``(skill_id, src_md_path)`` pairs from a pack tree."""
+    found: List[Tuple[str, Path]] = []
+    seen_paths: set[Path] = set()
+
+    def _add(src: Path, explicit_id: str = "") -> None:
+        if not src.is_file():
+            return
+        res = src.resolve()
+        if res in seen_paths:
+            return
+        seen_paths.add(res)
+        fm_name = _parse_frontmatter_name(src)
+        fallback = default_pack_id if src.parent.resolve() == bundle_root.resolve() else (
+            src.parent.name if src.name.upper() == "SKILL.MD" else src.stem
+        )
+        sid = (
+            _safe_pack_component(explicit_id)
+            or _safe_pack_component(fm_name)
+            or _safe_pack_component(fallback)
+            or default_pack_id
+        )
+        found.append((sid, src))
+
+    # 1. Explicit provides.skills entries
+    items = (
+        provides_skills
+        if isinstance(provides_skills, list)
+        else ([provides_skills] if provides_skills else [])
+    )
+    for entry in items:
+        if isinstance(entry, str):
+            cand = _resolve_inside(bundle_root, entry)
+            if cand is None:
+                raise AwpackError(f"unsafe path in pack.yaml provides.skills: {entry!r}")
+            if cand.is_file():
+                _add(cand)
+            elif cand.is_dir():
+                if (cand / "SKILL.md").is_file():
+                    _add(cand / "SKILL.md")
+                for sub in sorted(cand.glob("*.md")):
+                    if sub.name.lower() != "readme.md":
+                        _add(sub)
+        elif isinstance(entry, dict):
+            eid = str(entry.get("id") or entry.get("name") or "").strip()
+            epath = str(entry.get("path") or entry.get("file") or entry.get("entry") or "").strip()
+            if epath:
+                cand = _resolve_inside(bundle_root, epath)
+                if cand is None:
+                    raise AwpackError(f"unsafe path in pack.yaml provides.skills: {epath!r}")
+                if cand.is_file():
+                    _add(cand, explicit_id=eid)
+
+    # 2. Auto-discovered top-level SKILL.md and skills/ directory
+    top_skill = bundle_root / "SKILL.md"
+    if top_skill.is_file():
+        _add(top_skill)
+    skills_sub = bundle_root / "skills"
+    if skills_sub.is_dir():
+        for child in sorted(skills_sub.iterdir(), key=lambda p: p.name):
+            if (
+                child.is_file()
+                and child.suffix.lower() == ".md"
+                and child.name.lower() != "readme.md"
+            ):
+                _add(child)
+            elif child.is_dir() and (child / "SKILL.md").is_file():
+                _add(child / "SKILL.md")
+
+    return found
+
+
+def _collect_agent_sources(
+    bundle_root: Path,
+    provides_agents: Any,
+    default_pack_id: str,
+) -> List[Tuple[str, Path, bool]]:
+    """Return ``(agent_id, source_root, is_subdir)`` specs for agent facets."""
+    found: List[Tuple[str, Path, bool]] = []
+    seen_ids: set[str] = set()
+
+    def _agent_id_for(root: Path, explicit_id: str = "") -> str:
+        if explicit_id:
+            s = _safe_pack_component(explicit_id)
+            if s:
+                return s
+        ay = root / "agent.yaml"
+        if ay.is_file():
+            try:
+                doc = yaml.safe_load(ay.read_text(encoding="utf-8")) or {}
+                if isinstance(doc, dict):
+                    for k in ("id", "name"):
+                        s = _safe_pack_component(doc.get(k))
+                        if s:
+                            return s
+            except Exception as exc:
+                logger.debug("could not read agent manifest %s: %s", mf, exc)
+        return _safe_pack_component(root.name) if root != bundle_root else default_pack_id
+
+    # Explicit provides.agents
+    items = (
+        provides_agents
+        if isinstance(provides_agents, list)
+        else ([provides_agents] if provides_agents else [])
+    )
+    for entry in items:
+        if isinstance(entry, str):
+            cand = _resolve_inside(bundle_root, entry)
+            if cand is None:
+                raise AwpackError(f"unsafe path in pack.yaml provides.agents: {entry!r}")
+            src_dir = cand.parent if cand.is_file() else cand
+            aid = _agent_id_for(src_dir)
+            if aid not in seen_ids:
+                seen_ids.add(aid)
+                found.append((aid, src_dir, src_dir.resolve() != bundle_root.resolve()))
+        elif isinstance(entry, dict):
+            eid = str(entry.get("id") or entry.get("name") or "").strip()
+            epath = str(
+                entry.get("path") or entry.get("manifest") or entry.get("dir") or ""
+            ).strip()
+            if epath:
+                cand = _resolve_inside(bundle_root, epath)
+                if cand is None:
+                    raise AwpackError(f"unsafe path in pack.yaml provides.agents: {epath!r}")
+            else:
+                cand = bundle_root
+            src_dir = cand.parent if cand.is_file() else cand
+            aid = _agent_id_for(src_dir, explicit_id=eid)
+            if aid not in seen_ids:
+                seen_ids.add(aid)
+                found.append((aid, src_dir, src_dir.resolve() != bundle_root.resolve()))
+
+    # Root-level agent files
+    has_root_agent = any(
+        (bundle_root / fn).is_file() for fn in ("agent.yaml", "SOUL.md", "brain_pack.yaml")
+    )
+    if has_root_agent:
+        aid = _agent_id_for(bundle_root)
+        if aid not in seen_ids:
+            seen_ids.add(aid)
+            found.append((aid, bundle_root, False))
+
+    # Nested agents/<id>/ directories
+    agents_sub = bundle_root / "agents"
+    if agents_sub.is_dir():
+        for child in sorted(agents_sub.iterdir(), key=lambda p: p.name):
+            if child.is_dir() and any(
+                (child / fn).is_file() for fn in ("agent.yaml", "SOUL.md", "brain_pack.yaml")
+            ):
+                aid = _agent_id_for(child)
+                if aid not in seen_ids:
+                    seen_ids.add(aid)
+                    found.append((aid, child, True))
+
+    return found
+
+
+def _collect_ui_extension_sources(
+    bundle_root: Path,
+    provides_ext: Any,
+    default_pack_id: str,
+) -> List[Tuple[str, Path, Dict[str, Any]]]:
+    """Return ``(ext_id, extension_json_path, parsed_manifest)`` specs."""
+    found: List[Tuple[str, Path, Dict[str, Any]]] = []
+    seen_paths: set[Path] = set()
+
+    def _add(ext_json: Path, explicit_id: str = "") -> None:
+        if not ext_json.is_file():
+            return
+        res = ext_json.resolve()
+        if res in seen_paths:
+            return
+        seen_paths.add(res)
+        try:
+            doc = json.loads(ext_json.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise AwpackError(f"invalid extension.json ({ext_json.name}): {exc}") from exc
+        if not isinstance(doc, dict):
+            raise AwpackError(f"extension.json must be a JSON object: {ext_json.name}")
+        raw_doc_id = doc.get("id")
+        if (
+            raw_doc_id is not None
+            and str(raw_doc_id).strip()
+            and _safe_pack_component(raw_doc_id) is None
+        ):
+            raise AwpackError(f"unsafe extension id in extension.json: {raw_doc_id!r}")
+        if explicit_id and _safe_pack_component(explicit_id) is None:
+            raise AwpackError(f"unsafe extension id in pack.yaml: {explicit_id!r}")
+        eid = (
+            _safe_pack_component(explicit_id)
+            or _safe_pack_component(raw_doc_id)
+            or default_pack_id
+        )
+        found.append((eid, ext_json, doc))
+
+    items = (
+        provides_ext
+        if isinstance(provides_ext, list)
+        else ([provides_ext] if provides_ext else [])
+    )
+    for entry in items:
+        if isinstance(entry, str):
+            cand = _resolve_inside(bundle_root, entry)
+            if cand is None:
+                raise AwpackError(f"unsafe path in pack.yaml provides.ui_extensions: {entry!r}")
+            if cand.is_file() and cand.name == "extension.json":
+                _add(cand)
+            elif cand.is_dir() and (cand / "extension.json").is_file():
+                _add(cand / "extension.json")
+        elif isinstance(entry, dict):
+            eid = str(entry.get("id") or "").strip()
+            epath = str(entry.get("manifest") or entry.get("path") or "extension.json").strip()
+            cand = _resolve_inside(bundle_root, epath)
+            if cand is None:
+                raise AwpackError(f"unsafe path in pack.yaml provides.ui_extensions: {epath!r}")
+            if cand.is_file():
+                _add(cand, explicit_id=eid)
+            elif cand.is_dir() and (cand / "extension.json").is_file():
+                _add(cand / "extension.json", explicit_id=eid)
+
+    for rel in ("extension.json", "ui/extension.json"):
+        cand = bundle_root / rel
+        if cand.is_file():
+            _add(cand)
+
+    ext_sub = bundle_root / "extensions"
+    if ext_sub.is_dir():
+        for child in sorted(ext_sub.iterdir(), key=lambda p: p.name):
+            if child.is_dir() and (child / "extension.json").is_file():
+                _add(child / "extension.json")
+
+    return found
+
+
+def _populate_agent_dir(src_root: Path, dst_dir: Path, *, is_subdir: bool) -> None:
+    if is_subdir:
+        _copy_tree_no_symlinks(src_root, dst_dir)
+        return
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for fname in ("agent.yaml", "SOUL.md", "brain_pack.yaml", "pack.yaml", "README.md"):
+        fp = src_root / fname
+        if fp.is_file() and not fp.is_symlink():
+            shutil.copy2(fp, dst_dir / fname)
+    for dname in ("skills", "prompts", "identities", "config"):
+        dp = src_root / dname
+        if dp.is_dir() and not dp.is_symlink():
+            _copy_tree_no_symlinks(dp, dst_dir / dname)
+
+
+def _populate_ui_extension_dir(
+    ext_json_path: Path,
+    ext_doc: Dict[str, Any],
+    bundle_root: Path,
+    dst_dir: Path,
+) -> None:
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    ext_parent = ext_json_path.parent
+    shutil.copy2(ext_json_path, dst_dir / "extension.json")
+
+    copied_any_dir = False
+    for dname in ("ui", "assets", "icons", "static", "dist", "public"):
+        cand = ext_parent / dname
+        if cand.is_dir() and not cand.is_symlink():
+            _copy_tree_no_symlinks(cand, dst_dir / dname)
+            copied_any_dir = True
+
+    # If extension.json sits inside a subfolder (e.g. extensions/<id>/), copy sibling files
+    if ext_parent.resolve() != bundle_root.resolve():
+        for child in sorted(ext_parent.iterdir(), key=lambda p: p.name):
+            if child.name == "extension.json" or child.name.startswith("."):
+                continue
+            if child.is_symlink():
+                raise AwpackError(f"refusing symlink in UI extension: {child.name}")
+            out_child = dst_dir / child.name
+            if child.is_file() and not out_child.exists():
+                shutil.copy2(child, out_child)
+            elif child.is_dir() and not out_child.exists():
+                _copy_tree_no_symlinks(child, out_child)
+
+    # Ensure relative `entry` asset referenced by extension.json is copied if present
+    entry_raw = str(ext_doc.get("entry") or "").strip()
+    if entry_raw and not entry_raw.startswith(("http://", "https://", "/")):
+        src_entry = _resolve_inside(ext_parent, entry_raw)
+        if src_entry is not None and src_entry.is_file():
+            rel_entry = src_entry.relative_to(ext_parent.resolve())
+            out_entry = dst_dir / rel_entry
+            if not out_entry.exists():
+                out_entry.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_entry, out_entry)
+        elif not copied_any_dir and (bundle_root / "ui").is_dir():
+            _copy_tree_no_symlinks(bundle_root / "ui", dst_dir / "ui")
+
+
+def _install_multifacet_from_extracted(
+    item: Dict[str, Any],
+    *,
+    bundle_root: Path,
+    version_dir: Path,
+    downloaded: Path,
+    actual_sha: str,
+    used_url: str,
+    state_dir: Path,
+    cmd_runner: CommandRunner,
+    post_verify: Optional[Callable[[Dict[str, Any], Path], bool]] = None,
+) -> Dict[str, Any]:
+    """Atomically wire all facets in an extracted aither.pack/v2 or .toolpack.yaml tree."""
+    name = str(item["name"])
+    kind = str(item.get("kind") or "bundle")
+    version = str(item.get("target_version") or "0.0.0")
+    meta = item.get("metadata") or {}
+
+    pack_doc: Dict[str, Any] = {}
+    pack_yaml = bundle_root / "pack.yaml"
+    if pack_yaml.is_file():
+        try:
+            loaded = yaml.safe_load(pack_yaml.read_text(encoding="utf-8")) or {}
+            if isinstance(loaded, dict):
+                pack_doc = loaded
+        except Exception as exc:
+            raise AwpackError(f"invalid pack.yaml in {name}@{version}: {exc}") from exc
+
+    tp_doc: Dict[str, Any] = {}
+    tp_yaml = bundle_root / ".toolpack.yaml"
+    if tp_yaml.is_file():
+        try:
+            loaded = yaml.safe_load(tp_yaml.read_text(encoding="utf-8")) or {}
+            if isinstance(loaded, dict):
+                tp_doc = loaded
+        except Exception as exc:
+            raise AwpackError(f"invalid .toolpack.yaml in {name}@{version}: {exc}") from exc
+
+    pack_id = (
+        _safe_pack_component(pack_doc.get("id"))
+        or _safe_pack_component(tp_doc.get("id"))
+        or _safe_pack_component(name)
+    )
+    if not pack_id:
+        raise AwpackError(f"cannot determine safe pack id for {name!r}")
+
+    provides = pack_doc.get("provides") if isinstance(pack_doc.get("provides"), dict) else {}
+
+    home = Path(meta.get("target_home") or Path.home()).expanduser()
+    packs_dir = Path(meta.get("packs_dir") or (home / ".aitheros" / "packs")).expanduser()
+    skills_dir = Path(meta.get("skills_dir") or (home / ".aither" / "skills")).expanduser()
+    agents_dir = Path(meta.get("agents_dir") or (home / ".aither" / "agents")).expanduser()
+    extensions_dir = Path(
+        meta.get("extensions_dir") or (home / ".local" / "share" / "awnix" / "extensions")
+    ).expanduser()
+
+    skill_sources = _collect_skill_sources(bundle_root, provides.get("skills"), pack_id)
+    agent_sources = _collect_agent_sources(bundle_root, provides.get("agents"), pack_id)
+    ui_ext_sources = _collect_ui_extension_sources(
+        bundle_root, provides.get("ui_extensions"), pack_id
+    )
+    has_tools = bool(
+        tp_yaml.is_file()
+        or (bundle_root / "tools.py").is_file()
+        or provides.get("tools")
+        or (kind == "toolpack" and not skill_sources and not agent_sources and not ui_ext_sources)
+    )
+
+    snapshot_dir = state_dir / "snapshots" / "multifacet" / name / version
+    if snapshot_dir.exists():
+        shutil.rmtree(snapshot_dir, ignore_errors=True)
+    snapshot_dir.mkdir(parents=True, exist_ok=True)
+
+    ops: List[Dict[str, Any]] = []
+    facets_installed: Dict[str, List[str]] = {
+        "tools": [],
+        "skills": [],
+        "agents": [],
+        "ui_extensions": [],
+    }
+    compile_rules: Dict[str, Any] = {"attempted": False, "ok": True}
+
+    def _write_snapshot_meta() -> None:
+        (snapshot_dir / "multifacet-rollback.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "name": name,
+                    "kind": kind,
+                    "version": version,
+                    "pack_id": pack_id,
+                    "created_at": _utc_now(),
+                    "ops": ops,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    rolled_back = False
+    try:
+        # 1. Tools facet -> ~/.aitheros/packs/<id>
+        if has_tools:
+            tool_dst = packs_dir / pack_id
+            op = _atomic_install_dir(
+                tool_dst,
+                lambda st: _copy_tree_no_symlinks(bundle_root, st),
+                base_dir=packs_dir,
+                snapshot_dir=snapshot_dir,
+                op_index=len(ops),
+                facet="tools",
+            )
+            ops.append(op)
+            facets_installed["tools"].append(str(tool_dst))
+            _write_snapshot_meta()
+
+        # 2. Skills facet -> ~/.aither/skills/<id>/SKILL.md + active harness skill targets
+        if skill_sources:
+            harness_dirs = _active_harness_skill_dirs(home, meta)
+            all_skill_bases: List[Path] = [skills_dir]
+            for hd in harness_dirs:
+                if hd.resolve() != skills_dir.resolve() and hd not in all_skill_bases:
+                    all_skill_bases.append(hd)
+            for skill_id, src_md in skill_sources:
+                raw_md = src_md.read_bytes()
+                for sbase in all_skill_bases:
+                    skill_dst = sbase / skill_id / "SKILL.md"
+                    op = _atomic_install_file(
+                        skill_dst,
+                        raw_md,
+                        base_dir=sbase,
+                        snapshot_dir=snapshot_dir,
+                        op_index=len(ops),
+                        facet="skills",
+                    )
+                    ops.append(op)
+                    facets_installed["skills"].append(str(skill_dst))
+                    _write_snapshot_meta()
+
+        # 3. Agents facet -> ~/.aither/agents/<id>
+        for agent_id, src_agent_root, is_subdir in agent_sources:
+            agent_dst = agents_dir / agent_id
+            op = _atomic_install_dir(
+                agent_dst,
+                lambda st, sr=src_agent_root, sd=is_subdir: _populate_agent_dir(
+                    sr, st, is_subdir=sd
+                ),
+                base_dir=agents_dir,
+                snapshot_dir=snapshot_dir,
+                op_index=len(ops),
+                facet="agents",
+            )
+            ops.append(op)
+            facets_installed["agents"].append(str(agent_dst))
+            _write_snapshot_meta()
+
+        # 4. UI extensions facet -> ~/.local/share/awnix/extensions/<ext_id>/
+        for ext_id, ext_json_path, ext_doc in ui_ext_sources:
+            ext_dst = extensions_dir / ext_id
+            op = _atomic_install_dir(
+                ext_dst,
+                lambda st, ej=ext_json_path, ed=ext_doc: _populate_ui_extension_dir(
+                    ej, ed, bundle_root, st
+                ),
+                base_dir=extensions_dir,
+                snapshot_dir=snapshot_dir,
+                op_index=len(ops),
+                facet="ui_extensions",
+            )
+            ops.append(op)
+            facets_installed["ui_extensions"].append(str(ext_dst))
+            _write_snapshot_meta()
+
+        if ui_ext_sources:
+            compile_rules = _maybe_compile_awnix_ext_rules(
+                cmd_runner, extensions_dir=extensions_dir
+            )
+
+        _write_snapshot_meta()
+
+        verify_ok = True
+        if post_verify is not None:
+            try:
+                verify_ok = bool(post_verify(item, bundle_root))
+            except Exception:
+                verify_ok = False
+        elif meta.get("verify_cmd"):
+            vcmd = meta["verify_cmd"]
+            vargv = vcmd if isinstance(vcmd, list) else str(vcmd).split()
+            rc, _ = cmd_runner(vargv)
+            verify_ok = rc == 0
+
+        if not verify_ok:
+            _rollback_multifacet_snapshot(snapshot_dir, cmd_runner=cmd_runner)
+            rolled_back = True
+            raise AwpackError(
+                f"post-install verification failed for {kind}:{name}@{version}; rolled back"
+            )
+    except AwpackError:
+        if not rolled_back and (snapshot_dir / "multifacet-rollback.json").is_file() and ops:
+            _rollback_multifacet_snapshot(snapshot_dir, cmd_runner=cmd_runner)
+        raise
+    except Exception as exc:
+        if not rolled_back and (snapshot_dir / "multifacet-rollback.json").is_file() and ops:
+            _rollback_multifacet_snapshot(snapshot_dir, cmd_runner=cmd_runner)
+        raise AwpackError(f"failed to install multi-facet {kind}:{name}@{version}: {exc}") from exc
+
+    installed_paths = [p for plist in facets_installed.values() for p in plist]
+    primary_dest = (
+        (facets_installed["tools"][0] if facets_installed["tools"] else "")
+        or (facets_installed["agents"][0] if facets_installed["agents"] else "")
+        or (facets_installed["skills"][0] if facets_installed["skills"] else "")
+        or (facets_installed["ui_extensions"][0] if facets_installed["ui_extensions"] else "")
+        or str(version_dir)
+    )
+    return {
+        "executor": "multifacet",
+        "pack_id": pack_id,
+        "kind": kind,
+        "dest": primary_dest,
+        "bundle_path": str(version_dir),
+        "artifact_path": str(downloaded),
+        "sha256": actual_sha,
+        "source_url": used_url,
+        "snapshot_dir": str(snapshot_dir),
+        "facets": facets_installed,
+        "installed_paths": installed_paths,
+        "compile_rules": compile_rules,
+    }
+
+
+def _install_multifacet_archive(
+    item: Dict[str, Any],
+    *,
+    downloaded: Path,
+    version_dir: Path,
+    actual_sha: str,
+    used_url: str,
+    state_dir: Path,
+    cmd_runner: CommandRunner,
+    post_verify: Optional[Callable[[Dict[str, Any], Path], bool]] = None,
+) -> Dict[str, Any]:
+    extract_root = version_dir / "extracted"
+    if extract_root.exists():
+        shutil.rmtree(extract_root, ignore_errors=True)
+    extract_root.mkdir(parents=True, exist_ok=True)
+    _safe_extract_archive(downloaded, extract_root)
+    bundle_root = _unwrap_archive_root(extract_root)
+    return _install_multifacet_from_extracted(
+        item,
+        bundle_root=bundle_root,
+        version_dir=version_dir,
+        downloaded=downloaded,
+        actual_sha=actual_sha,
+        used_url=used_url,
+        state_dir=state_dir,
+        cmd_runner=cmd_runner,
+        post_verify=post_verify,
+    )
+
+
+def _exec_multifacet(
+    item: Dict[str, Any],
+    mode: str,
+    *,
+    state_dir: Path,
+    cmd_runner: CommandRunner,
+    post_verify: Optional[Callable[[Dict[str, Any], Path], bool]] = None,
+) -> Dict[str, Any]:
+    """Download, SHA-256 verify, and atomically wire a multi-facet ``aither.pack/v2`` bundle."""
+    kind = str(item.get("kind") or "bundle")
+    name = str(item["name"])
+    version = str(item.get("target_version") or "0.0.0")
+    urls = list(item.get("preferred_urls") or [])
+    if not urls and item.get("artifact"):
+        urls = [str(item["artifact"])]
+    if not urls:
+        raise AwpackError(f"{kind}:{name}@{version} has no artifact URL")
+
+    version_dir = state_dir / "bundles" / kind / name / version
+    filename = Path(urllib.parse.urlparse(urls[0]).path).name or f"{name}-{version}.tar.gz"
+    dest_file = version_dir / filename
+
+    downloaded, actual_sha, used_url = _download_and_verify(
+        urls,
+        str(item.get("sha256") or ""),
+        dest_file,
+        **_item_auth_kwargs(item),
+    )
+
+    if mode != "apply":
+        return {
+            "executor": "multifacet",
+            "kind": kind,
+            "bundle_path": str(version_dir),
+            "artifact_path": str(downloaded),
+            "sha256": actual_sha,
+            "source_url": used_url,
+        }
+
+    return _install_multifacet_archive(
+        item,
+        downloaded=downloaded,
+        version_dir=version_dir,
+        actual_sha=actual_sha,
+        used_url=used_url,
+        state_dir=state_dir,
+        cmd_runner=cmd_runner,
+        post_verify=post_verify,
+    )
 
 
 def _awpatch_mode_candidates(policy_dir: Path = _AWPATCH_POLICY_DIR) -> Tuple[Path, ...]:
@@ -1387,7 +2606,7 @@ def _exec_toolpack(
     downloaded_path: Optional[Path] = None
 
     parsed = urllib.parse.urlparse(target)
-    if parsed.scheme in ("http", "https", "file") or target.endswith(UI_ARCHIVE_SUFFIXES):
+    if parsed.scheme in ("http", "https", "file") or target.endswith(_MULTIFACET_ARCHIVE_SUFFIXES):
         urls = list(item.get("preferred_urls") or [])
         if not urls:
             urls = [target]
@@ -1397,6 +2616,7 @@ def _exec_toolpack(
             urls,
             str(item.get("sha256") or ""),
             version_dir / filename,
+            **_item_auth_kwargs(item),
         )
         target = str(downloaded_path)
     else:
@@ -1448,6 +2668,22 @@ def _exec_toolpack(
             "commands": cmds,
         }
 
+    if (
+        mode == "apply"
+        and downloaded_path is not None
+        and _archive_has_pack_manifests(downloaded_path)
+    ):
+        return _install_multifacet_archive(
+            item,
+            downloaded=downloaded_path,
+            version_dir=downloaded_path.parent,
+            actual_sha=actual_sha,
+            used_url=used_url,
+            state_dir=state_dir,
+            cmd_runner=cmd_runner,
+            post_verify=post_verify,
+        )
+
     if mode == "apply":
         cmds.append(_run_checked(cmd_runner, ["adk", "pack", "install", target]))
     out_tp: Dict[str, Any] = {"executor": "toolpack", "commands": cmds}
@@ -1466,7 +2702,7 @@ def _exec_bundle(
     cmd_runner: CommandRunner,
     post_verify: Optional[Callable[[Dict[str, Any], Path], bool]] = None,
 ) -> Dict[str, Any]:
-    """Download, SHA-256 verify, atomic-symlink swap, and auto-rollback for model/engine/skillpack/agent/ui."""
+    """Download, SHA-256 verify, atomic-symlink swap (or multi-facet wire), and auto-rollback."""
     kind = str(item["kind"])
     name = str(item["name"])
     version = str(item["target_version"])
@@ -1497,7 +2733,25 @@ def _exec_bundle(
         urls,
         str(item.get("sha256") or ""),
         dest_file,
+        **_item_auth_kwargs(item),
     )
+
+    if (
+        mode == "apply"
+        and target_path is None
+        and kind in ("skillpack", "agent", "bundle", "ui")
+        and _archive_has_pack_manifests(downloaded)
+    ):
+        return _install_multifacet_archive(
+            item,
+            downloaded=downloaded,
+            version_dir=version_dir,
+            actual_sha=actual_sha,
+            used_url=used_url,
+            state_dir=state_dir,
+            cmd_runner=cmd_runner,
+            post_verify=post_verify,
+        )
 
     out: Dict[str, Any] = {
         "executor": kind,
@@ -1567,6 +2821,7 @@ EXECUTORS: Dict[str, Callable[..., Dict[str, Any]]] = {
     "skillpack": _exec_bundle,
     "agent": _exec_bundle,
     "stack": _exec_stack,
+    "bundle": _exec_multifacet,
 }
 
 
@@ -1615,6 +2870,10 @@ class PackageEntry:
     constraints: Dict[str, Any] = field(default_factory=dict)
     metadata: Dict[str, Any] = field(default_factory=dict)
     repo_id: str = ""
+    requires_entitlement: bool = False
+    yanked: bool = False
+    yank_reason: str = ""
+    yanked_at: str = ""
 
     def preferred_urls(self) -> List[str]:
         urls: List[str] = []
@@ -1640,6 +2899,14 @@ class PackageEntry:
             "constraints": dict(self.constraints),
             "metadata": dict(self.metadata),
         }
+        if self.requires_entitlement:
+            out["requires_entitlement"] = True
+        if self.yanked:
+            out["yanked"] = True
+            if self.yank_reason:
+                out["yank_reason"] = self.yank_reason
+            if self.yanked_at:
+                out["yanked_at"] = self.yanked_at
         if include_repo and self.repo_id:
             out["repo_id"] = self.repo_id
         return out
@@ -1648,6 +2915,17 @@ class PackageEntry:
     def from_dict(cls, data: Dict[str, Any], *, repo_id: str = "") -> "PackageEntry":
         kind = str(data.get("kind") or "").strip()
         channel = str(data.get("channel") or "stable").strip()
+        meta = dict(data.get("metadata") or {})
+        for extra_key in (
+            "provenance",
+            "marketplace_listing_id",
+            "publisher_id",
+            "one_time_cents",
+            "subscription_cents",
+        ):
+            if extra_key in data and extra_key not in meta:
+                meta[extra_key] = data[extra_key]
+        req_ent = bool(data.get("requires_entitlement", meta.get("requires_entitlement", False)))
         return cls(
             name=str(data.get("name") or "").strip(),
             kind=kind,
@@ -1661,8 +2939,12 @@ class PackageEntry:
             requires=[str(r) for r in (data.get("requires") or [])],
             mirrors=[str(m) for m in (data.get("mirrors") or []) if str(m).strip()],
             constraints=dict(data.get("constraints") or {}),
-            metadata=dict(data.get("metadata") or {}),
+            metadata=meta,
             repo_id=repo_id or str(data.get("repo_id") or "").strip(),
+            requires_entitlement=req_ent,
+            yanked=bool(data.get("yanked", False)),
+            yank_reason=str(data.get("yank_reason") or "").strip(),
+            yanked_at=str(data.get("yanked_at") or "").strip(),
         )
 
 
@@ -1776,16 +3058,17 @@ def load_config(
     *,
     config_path: Optional[Path] = None,
     system_path: Path = DEFAULT_SYSTEM_CONFIG,
-    user_path: Path = DEFAULT_USER_CONFIG,
+    user_path: Optional[Path] = None,
 ) -> AwpackConfig:
     """Load merged awpack.yaml config (explicit/env path, or system + user overlay)."""
     env_cfg = os.environ.get("AWPACK_CONFIG", "").strip()
+    resolved_user = Path(user_path) if user_path is not None else _default_user_config()
     if config_path is not None:
         paths = [Path(config_path)]
     elif env_cfg:
         paths = [Path(env_cfg)]
     else:
-        paths = [system_path, user_path]
+        paths = [system_path, resolved_user]
 
     merged: Dict[str, Any] = {}
     for p in paths:
@@ -1857,19 +3140,30 @@ def _resolve_state_dir(state_dir: Optional[Path] = None) -> Path:
     env_dir = os.environ.get("AWPACK_STATE_DIR", "").strip()
     if env_dir:
         return Path(env_dir)
-    if os.geteuid() == 0:
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
         return DEFAULT_SYSTEM_STATE_DIR
-    return DEFAULT_USER_STATE_DIR
+    return _default_user_state_dir()
 
 
-def _fetch_url_bytes(url: str, timeout: float = 15.0) -> bytes:
+def _fetch_url_bytes(
+    url: str,
+    timeout: float = 15.0,
+    *,
+    auth: str = "",
+    auth_header: str = "",
+) -> bytes:
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme in ("", "file"):
         p = Path(urllib.request.url2pathname(parsed.path)) if parsed.scheme == "file" else Path(url)
         return p.read_bytes()
-    req = urllib.request.Request(url, method="GET", headers={"User-Agent": "awpack/1"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+    headers = _build_request_headers(url, auth=auth, auth_header=auth_header)
+    req = urllib.request.Request(url, method="GET", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as http_exc:
+        _raise_http_fetch_error(http_exc, url=url)
+        raise
 
 
 def sha256_file(path: Path) -> str:
@@ -1889,14 +3183,20 @@ class AwpackManager:
         config_path: Optional[Path] = None,
         state_dir: Optional[Path] = None,
         system_config: Path = DEFAULT_SYSTEM_CONFIG,
-        user_config: Path = DEFAULT_USER_CONFIG,
+        user_config: Optional[Path] = None,
     ) -> None:
         self.config_path = Path(config_path) if config_path is not None else None
         self.system_config = system_config
-        self.user_config = user_config
+        self._explicit_user_config = Path(user_config) if user_config is not None else None
         self.state_dir = _resolve_state_dir(state_dir)
         self.cache_dir = self.state_dir / "cache"
         self.state_file = self.state_dir / "state.json"
+
+    @property
+    def user_config(self) -> Path:
+        if self._explicit_user_config is not None:
+            return self._explicit_user_config
+        return _default_user_config()
 
     def _writable_config_path(self) -> Path:
         if self.config_path is not None:
@@ -1904,7 +3204,7 @@ class AwpackManager:
         env_cfg = os.environ.get("AWPACK_CONFIG", "").strip()
         if env_cfg:
             return Path(env_cfg)
-        if os.geteuid() == 0:
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
             return self.system_config
         return self.user_config
 
@@ -1949,6 +3249,8 @@ class AwpackManager:
         *,
         enabled: bool = True,
         priority: int = 100,
+        auth: str = "",
+        auth_header: str = "",
     ) -> RepoEntry:
         if not repo_id.strip() or not url.strip():
             raise AwpackError("repo_id and url are required")
@@ -1961,17 +3263,64 @@ class AwpackManager:
             public_key=public_key.strip().lower(),
             enabled=enabled,
             priority=priority,
+            auth=str(auth or "").strip(),
+            auth_header=str(auth_header or "").strip(),
         )
         cfg.repos = [r for r in cfg.repos if r.id != entry.id] + [entry]
         self.save_config(cfg)
         return entry
+
+    def repo_add_community(
+        self,
+        *,
+        repo_id: str = DEFAULT_COMMUNITY_REPO_ID,
+        url: str = DEFAULT_COMMUNITY_REPO_URL,
+        public_key: str = "",
+        auth: str = "aither",
+        auth_header: str = "",
+        enabled: bool = True,
+        priority: int = 90,
+    ) -> RepoEntry:
+        """Add or update the Aitherium Community AWPACK repository (Ed25519-verified)."""
+        env_key = os.environ.get("AITHER_COMMUNITY_AWPACK_PUBLIC_KEY", "").strip()
+        key = str(public_key or "").strip() or env_key
+        if not key:
+            # Attempt to fetch sibling /pubkey endpoint for the community repo
+            pubkey_url = ""
+            if url.endswith("/repo-index.json"):
+                pubkey_url = url[: -len("/repo-index.json")] + "/pubkey"
+            if pubkey_url:
+                try:
+                    raw = _fetch_url_bytes(pubkey_url, auth=auth, auth_header=auth_header)
+                    doc = json.loads(raw.decode("utf-8"))
+                    if isinstance(doc, dict):
+                        key = str(doc.get("public_key_hex") or doc.get("public_key") or "").strip()
+                except Exception as exc:
+                    raise AwpackError(
+                        f"could not fetch community public key from {pubkey_url}: {exc}; "
+                        "pass --public-key explicitly"
+                    ) from exc
+        if not key:
+            raise AwpackError(
+                "public_key is required for community repo "
+                "(pass --public-key or set AITHER_COMMUNITY_AWPACK_PUBLIC_KEY)"
+            )
+        return self.repo_add(
+            repo_id,
+            url,
+            key,
+            enabled=enabled,
+            priority=priority,
+            auth=auth,
+            auth_header=auth_header,
+        )
 
     def repo_list(self) -> List[Dict[str, Any]]:
         cfg = self.load_config()
         out = []
         for r in sorted(cfg.repos, key=lambda x: (-x.priority, x.id)):
             cached = self.cache_dir / f"{r.id}.json"
-            d = r.to_dict()
+            d = r.to_public_dict()
             d["synced"] = cached.is_file()
             out.append(d)
         return out
@@ -1987,7 +3336,11 @@ class AwpackManager:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         results: List[Dict[str, Any]] = []
         for repo in targets:
-            raw_bytes = _fetch_url_bytes(repo.url)
+            raw_bytes = _fetch_url_bytes(
+                repo.url,
+                auth=repo.auth,
+                auth_header=repo.auth_header,
+            )
             try:
                 index_dict = json.loads(raw_bytes.decode("utf-8"))
             except Exception as exc:
@@ -2104,8 +3457,16 @@ class AwpackManager:
         state = self.load_state()
         installed = state.get("installed") or {}
         staged = state.get("staged") or {}
+        all_pkgs = self._load_verified_packages(cfg)
+
+        # Map (name, version) -> yank_reason for quick installed-yank warnings
+        yanked_map: Dict[Tuple[str, str], str] = {}
+        for p in all_pkgs:
+            if p.yanked:
+                yanked_map[(p.name, p.version)] = p.yank_reason or "revoked"
+
         rows: List[Dict[str, Any]] = []
-        for pkg in self._load_verified_packages(cfg):
+        for pkg in all_pkgs:
             if kind and pkg.kind != kind:
                 continue
             sub_ok, sub_reason = is_subscribed(pkg, cfg)
@@ -2113,6 +3474,14 @@ class AwpackManager:
                 continue
             inst = installed.get(pkg.name) or {}
             stg = staged.get(pkg.name) or {}
+            inst_ver = inst.get("version")
+            inst_yank_reason = yanked_map.get((pkg.name, str(inst_ver))) if inst_ver else None
+            security_warning = ""
+            if inst_yank_reason is not None:
+                security_warning = (
+                    f"SECURITY WARNING: installed {pkg.name}@{inst_ver} has been yanked "
+                    f"({inst_yank_reason}); run `awpack rollback {pkg.name}` to revert."
+                )
             rows.append({
                 "name": pkg.name,
                 "kind": pkg.kind,
@@ -2123,11 +3492,17 @@ class AwpackManager:
                 "subscription_reason": sub_reason,
                 "auto_apply": effective_auto_apply(pkg, cfg),
                 "held": pkg.name in cfg.holds,
-                "installed_version": inst.get("version"),
+                "installed_version": inst_ver,
                 "staged_version": stg.get("version"),
+                "requires_entitlement": pkg.requires_entitlement,
+                "yanked": pkg.yanked,
+                "yank_reason": pkg.yank_reason,
+                "installed_yanked": inst_yank_reason is not None,
+                "security_warning": security_warning,
                 "artifact": pkg.artifact,
                 "sha256": pkg.sha256,
                 "summary": pkg.summary,
+                "metadata": dict(pkg.metadata),
             })
         return rows
 
@@ -2137,51 +3512,109 @@ class AwpackManager:
         package: Optional[str] = None,
         kind: Optional[str] = None,
         hardware: Optional[HostHardware] = None,
+        allow_unsubscribed: bool = False,
+        force_reinstall: bool = False,
     ) -> List[Dict[str, Any]]:
         cfg = self.load_config()
         state = self.load_state()
         installed = state.get("installed") or {}
         hw = hardware if hardware is not None else detect_host_hardware()
+        repo_by_id = {r.id: r for r in cfg.repos}
+        all_pkgs = self._load_verified_packages(cfg)
 
-        # Build full channel-matched catalog (for resolving transitive `requires`)
-        # and the subscribed root set.
-        best_catalog: Dict[str, PackageEntry] = {}
-        best_roots: Dict[str, PackageEntry] = {}
-        for pkg in self._load_verified_packages(cfg):
+        # Track yanked versions for installed security warnings & best-version filtering
+        yanked_by_ver: Dict[Tuple[str, str], PackageEntry] = {}
+        best_clean_catalog: Dict[str, PackageEntry] = {}
+        best_any_catalog: Dict[str, PackageEntry] = {}
+        best_clean_roots: Dict[str, PackageEntry] = {}
+        best_any_roots: Dict[str, PackageEntry] = {}
+
+        for pkg in all_pkgs:
+            if pkg.yanked:
+                yanked_by_ver[(pkg.name, pkg.version)] = pkg
+
             want_ch = effective_channel(pkg, cfg)
-            if pkg.channel == want_ch:
-                prev_all = best_catalog.get(pkg.name)
-                if prev_all is None or _version_key(pkg.version) > _version_key(prev_all.version):
-                    best_catalog[pkg.name] = pkg
+            if pkg.channel == want_ch or (allow_unsubscribed and package and pkg.name == package):
+                prev_any = best_any_catalog.get(pkg.name)
+                if prev_any is None or _version_key(pkg.version) > _version_key(prev_any.version):
+                    best_any_catalog[pkg.name] = pkg
+                if not pkg.yanked:
+                    prev_clean = best_clean_catalog.get(pkg.name)
+                    if (
+                        prev_clean is None
+                        or _version_key(pkg.version) > _version_key(prev_clean.version)
+                    ):
+                        best_clean_catalog[pkg.name] = pkg
 
             if package and pkg.name != package:
                 continue
             if kind and pkg.kind != kind:
                 continue
             sub_ok, _ = is_subscribed(pkg, cfg)
-            if not sub_ok:
+            if not sub_ok and not allow_unsubscribed:
                 continue
-            prev = best_roots.get(pkg.name)
-            if prev is None or _version_key(pkg.version) > _version_key(prev.version):
-                best_roots[pkg.name] = pkg
+            prev_r_any = best_any_roots.get(pkg.name)
+            if prev_r_any is None or _version_key(pkg.version) > _version_key(prev_r_any.version):
+                best_any_roots[pkg.name] = pkg
+            if not pkg.yanked:
+                prev_r_clean = best_clean_roots.get(pkg.name)
+                if (
+                    prev_r_clean is None
+                    or _version_key(pkg.version) > _version_key(prev_r_clean.version)
+                ):
+                    best_clean_roots[pkg.name] = pkg
+
+        # Build effective catalog and root selection (prefer highest non-yanked; fall back
+        # to yanked entry when only yanked versions exist or when the only newer release is yanked).
+        best_catalog: Dict[str, PackageEntry] = {}
+        for pname, any_pkg in best_any_catalog.items():
+            best_catalog[pname] = best_clean_catalog.get(pname) or any_pkg
+
+        best_roots: Dict[str, PackageEntry] = {}
+        for pname, any_pkg in best_any_roots.items():
+            clean_pkg = best_clean_roots.get(pname)
+            cur_ver = (installed.get(pname) or {}).get("version")
+            if clean_pkg is None:
+                best_roots[pname] = any_pkg
+            elif (
+                any_pkg.yanked
+                and cur_ver
+                and _version_key(clean_pkg.version) <= _version_key(cur_ver)
+                and _version_key(any_pkg.version) > _version_key(cur_ver)
+            ):
+                # The only newer release than installed is yanked -> surface refusal explicitly
+                best_roots[pname] = any_pkg
+            else:
+                best_roots[pname] = clean_pkg
 
         # Deterministic root order before topological sort
         ordered_roots = [best_roots[n] for n in sorted(best_roots.keys())]
         resolved = resolve_dependencies(ordered_roots, best_catalog)
 
-        # Evaluate hardware compatibility (propagating incompatibility to dependents)
+        # Evaluate hardware compatibility & yanked status (propagating to dependents)
         hw_status: Dict[str, Tuple[bool, str]] = {}
+        yank_dep_reason: Dict[str, str] = {}
         for pkg in resolved:
             ok_hw, hw_reason = check_hardware_compatibility(pkg, hw)
-            if ok_hw:
-                for req in pkg.requires:
-                    _, dep_name = _parse_req(req)
+            dep_yank = ""
+            for req in pkg.requires:
+                _, dep_name = _parse_req(req)
+                if ok_hw:
                     dep_ok, dep_reason = hw_status.get(dep_name, (True, ""))
                     if not dep_ok:
                         ok_hw = False
                         hw_reason = f"dependency {dep_name!r} incompatible: {dep_reason}"
-                        break
+                if not dep_yank:
+                    dep_pkg = best_catalog.get(dep_name)
+                    if dep_pkg is not None and dep_pkg.yanked:
+                        dep_yank = f"dependency {dep_name!r}@{dep_pkg.version} is yanked" + (
+                            f": {dep_pkg.yank_reason}" if dep_pkg.yank_reason else ""
+                        )
+                    elif yank_dep_reason.get(dep_name):
+                        dep_yank = f"dependency {dep_name!r} blocked: {yank_dep_reason[dep_name]}"
             hw_status[pkg.name] = (ok_hw, hw_reason)
+            if dep_yank:
+                yank_dep_reason[pkg.name] = dep_yank
 
         plan: List[Dict[str, Any]] = []
         for pkg in resolved:
@@ -2192,16 +3625,52 @@ class AwpackManager:
             held_pin = cfg.holds.get(name)
             ok_hw, hw_reason = hw_status[name]
             is_dep_pulled = name not in best_roots
+            repo = repo_by_id.get(pkg.repo_id)
 
-            if not ok_hw:
+            inst_yank_entry = yanked_by_ver.get((name, str(cur_ver))) if cur_ver else None
+            installed_yanked = inst_yank_entry is not None
+            installed_yank_reason = (
+                (inst_yank_entry.yank_reason or "revoked") if inst_yank_entry else ""
+            )
+            security_warning = ""
+            if installed_yanked:
+                security_warning = (
+                    f"SECURITY WARNING: installed {name}@{cur_ver} has been yanked "
+                    f"({installed_yank_reason}); run `awpack rollback {name}` to revert."
+                )
+
+            if pkg.yanked:
+                action = "yanked"
+                y_detail = pkg.yank_reason or "revoked"
+                if installed_yanked and cur_ver == pkg.version:
+                    reason = security_warning
+                elif cur_ver:
+                    reason = (
+                        f"refusing upgrade to yanked version {pkg.version} ({y_detail}); "
+                        f"keep {cur_ver} or run `awpack rollback {name}`"
+                    )
+                else:
+                    reason = f"refusing yanked version {pkg.version} ({y_detail})"
+            elif name in yank_dep_reason:
+                action = "yanked"
+                reason = f"refusing install: {yank_dep_reason[name]}"
+            elif not ok_hw:
                 action = "incompatible_hardware"
                 reason = hw_reason
             elif held_pin is not None:
                 action = "held"
                 reason = f"pinned/held ({held_pin})"
-            elif cur_ver and _version_key(pkg.version) <= _version_key(cur_ver):
-                action = "up-to-date"
-                reason = f"installed {cur_ver} >= {pkg.version}"
+            elif (
+                cur_ver
+                and _version_key(pkg.version) <= _version_key(cur_ver)
+                and not force_reinstall
+            ):
+                if installed_yanked:
+                    action = "yanked"
+                    reason = security_warning
+                else:
+                    action = "up-to-date"
+                    reason = f"installed {cur_ver} >= {pkg.version}"
             else:
                 if policy == "apply":
                     action = "upgrade" if cur_ver else "install"
@@ -2232,6 +3701,13 @@ class AwpackManager:
                 "preferred_urls": pkg.preferred_urls(),
                 "constraints": dict(pkg.constraints),
                 "atomic_symlink": bool(pkg.metadata.get("atomic_symlink", pkg.kind in ATOMIC_SYMLINK_KINDS)),
+                "requires_entitlement": pkg.requires_entitlement,
+                "repo_auth": repo.auth if repo is not None else "",
+                "yanked": pkg.yanked or (name in yank_dep_reason),
+                "yank_reason": pkg.yank_reason or yank_dep_reason.get(name, ""),
+                "installed_yanked": installed_yanked,
+                "installed_yank_reason": installed_yank_reason,
+                "security_warning": security_warning,
                 "reason": reason,
                 "artifact": pkg.artifact,
                 "sha256": pkg.sha256,
@@ -2253,6 +3729,8 @@ class AwpackManager:
         post_verify: Optional[Callable[[Dict[str, Any], Path], bool]] = None,
         continue_on_error: bool = False,
         only_apply: bool = False,
+        allow_unsubscribed: bool = False,
+        force_reinstall: bool = False,
     ) -> Dict[str, Any]:
         if executor is None and (use_executors or cmd_runner is not None or post_verify is not None):
             executor = make_kind_executor(
@@ -2260,7 +3738,15 @@ class AwpackManager:
                 cmd_runner=cmd_runner,
                 post_verify=post_verify,
             )
-        plan = self.check(package=package, kind=kind, hardware=hardware)
+        cfg = self.load_config()
+        repo_by_id = {r.id: r for r in cfg.repos}
+        plan = self.check(
+            package=package,
+            kind=kind,
+            hardware=hardware,
+            allow_unsubscribed=allow_unsubscribed,
+            force_reinstall=force_reinstall,
+        )
         state = self.load_state()
         installed = state.setdefault("installed", {})
         staged = state.setdefault("staged", {})
@@ -2272,7 +3758,7 @@ class AwpackManager:
         for item in plan:
             act = item["action"]
             name = item["name"]
-            if act in ("up-to-date", "held", "incompatible_hardware"):
+            if act in ("up-to-date", "held", "incompatible_hardware", "yanked"):
                 results.append({**item, "executed": False, "outcome": act})
                 continue
 
@@ -2305,8 +3791,13 @@ class AwpackManager:
 
             exec_info: Dict[str, Any] = {}
             if executor is not None:
+                repo = repo_by_id.get(item.get("repo_id", ""))
+                exec_item = item
+                if repo is not None and repo.auth_header:
+                    # Pass transient auth_header only to the live executor, never into results/state
+                    exec_item = {**item, "repo_auth_header": repo.auth_header}
                 try:
-                    exec_info = executor(item, effective_mode) or {}
+                    exec_info = executor(exec_item, effective_mode) or {}
                 except AwpackError as exc:
                     if not continue_on_error:
                         raise
@@ -2348,6 +3839,8 @@ class AwpackManager:
             symlink_path_str = str(exec_info.get("symlink_path") or item["metadata"].get("symlink_path") or "").strip()
             bundle_path_str = str(exec_info.get("bundle_path") or item["metadata"].get("bundle_path") or "").strip()
             snapshot_dir_str = str(exec_info.get("snapshot_dir") or "").strip()
+            raw_facets = exec_info.get("facets")
+            facets_record = dict(raw_facets) if isinstance(raw_facets, dict) else {}
             if item.get("atomic_symlink") and symlink_path_str and bundle_path_str:
                 atomic_symlink_swap(Path(symlink_path_str).expanduser(), Path(bundle_path_str).expanduser())
 
@@ -2366,6 +3859,7 @@ class AwpackManager:
                     "symlink_path": prev.get("symlink_path", ""),
                     "bundle_path": prev.get("bundle_path", ""),
                     "snapshot_dir": prev.get("snapshot_dir", ""),
+                    "facets": dict(prev.get("facets") or {}),
                     "metadata": dict(prev.get("metadata") or {}),
                 })
             installed[name] = {
@@ -2380,6 +3874,7 @@ class AwpackManager:
                 "symlink_path": symlink_path_str,
                 "bundle_path": bundle_path_str,
                 "snapshot_dir": snapshot_dir_str,
+                "facets": facets_record,
                 "metadata": item["metadata"],
                 "history": history[-10:],
             }
@@ -2412,20 +3907,25 @@ class AwpackManager:
         if not cur:
             raise AwpackError(f"package {pkg_name!r} is not installed")
         history = list(cur.get("history") or [])
-        if not history:
+        snap_str = str(cur.get("snapshot_dir") or "").strip()
+        snap_path = Path(snap_str).expanduser() if snap_str else None
+        has_multifacet_snap = bool(snap_path and (snap_path / "multifacet-rollback.json").is_file())
+
+        if not history and not has_multifacet_snap:
             raise AwpackError(f"package {pkg_name!r} has no previous version to roll back to")
 
-        target = history[-1]
+        target = history[-1] if history else None
         out = {
             "name": pkg_name,
-            "kind": target.get("kind", cur.get("kind", "")),
+            "kind": (target or cur).get("kind", cur.get("kind", "")),
             "from_version": cur.get("version"),
-            "to_version": target.get("version"),
-            "artifact": target.get("artifact", ""),
-            "sha256": target.get("sha256", ""),
-            "symlink_path": target.get("symlink_path", ""),
-            "bundle_path": target.get("bundle_path", ""),
-            "snapshot_dir": cur.get("snapshot_dir", ""),
+            "to_version": target.get("version") if target else None,
+            "artifact": target.get("artifact", "") if target else "",
+            "sha256": target.get("sha256", "") if target else "",
+            "symlink_path": target.get("symlink_path", "") if target else "",
+            "bundle_path": target.get("bundle_path", "") if target else "",
+            "snapshot_dir": snap_str,
+            "facets": dict(cur.get("facets") or {}),
             "dry_run": dry_run,
         }
         if dry_run:
@@ -2434,21 +3934,27 @@ class AwpackManager:
         exec_info: Dict[str, Any] = {}
         if executor is not None:
             exec_info = executor(out, "rollback") or {}
-        elif use_executors and out["kind"] == "ui" and out["snapshot_dir"]:
-            snap = Path(out["snapshot_dir"]).expanduser()
-            if snap.is_dir():
-                exec_info = _rollback_ui_snapshot(
-                    snap,
-                    cmd_runner=cmd_runner or _default_cmd_runner,
-                )
+        elif has_multifacet_snap and snap_path is not None:
+            exec_info = _rollback_multifacet_snapshot(
+                snap_path,
+                cmd_runner=cmd_runner or _default_cmd_runner,
+            )
+        elif use_executors and out["kind"] == "ui" and snap_path is not None and snap_path.is_dir():
+            exec_info = _rollback_ui_snapshot(
+                snap_path,
+                cmd_runner=cmd_runner or _default_cmd_runner,
+            )
 
         if out["symlink_path"] and out["bundle_path"]:
             atomic_symlink_swap(Path(out["symlink_path"]).expanduser(), Path(out["bundle_path"]).expanduser())
 
-        restored = dict(target)
-        restored["history"] = history[:-1]
-        restored["rolled_back_at"] = _utc_now()
-        installed[pkg_name] = restored
+        if target is not None:
+            restored = dict(target)
+            restored["history"] = history[:-1]
+            restored["rolled_back_at"] = _utc_now()
+            installed[pkg_name] = restored
+        else:
+            installed.pop(pkg_name, None)
         self.save_state(state)
         out["exec"] = exec_info
         return out
@@ -2460,16 +3966,26 @@ def publish_package(
     private_key_hex: str,
     *,
     repo_id: str = "aitherium-official",
+    yanked: Optional[bool] = None,
+    yank_reason: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Upsert a package entry into a repo-index.json and sign it with Ed25519."""
+    """Upsert a package entry into a repo-index.json and sign it with Ed25519.
+
+    Supports signed revocation via ``yanked=True`` / ``yank_reason="..."`` (or on
+    ``package.yanked``); when yanking an already-published entry without providing
+    ``package.artifact``, the existing entry's artifact/sha256/metadata are preserved.
+    """
+    if yanked is not None:
+        package.yanked = bool(yanked)
+    if yank_reason is not None:
+        package.yank_reason = str(yank_reason).strip()
+
     if package.kind not in VALID_KINDS:
         raise AwpackError(f"invalid kind {package.kind!r}; expected one of {VALID_KINDS}")
     if package.channel not in VALID_CHANNELS:
         raise AwpackError(f"invalid channel {package.channel!r}; expected one of {VALID_CHANNELS}")
     if package.kind == "stack" and not package.artifact and package.name:
         package.artifact = f"meta://stack/{package.name}"
-    if not package.name or not package.version or not package.artifact:
-        raise AwpackError("package name, version, and artifact are required")
 
     if index_path.is_file():
         existing = json.loads(index_path.read_text(encoding="utf-8"))
@@ -2478,8 +3994,30 @@ def publish_package(
     else:
         packages_raw = []
 
+    prior_entry: Optional[Dict[str, Any]] = None
+    for p in packages_raw:
+        if (
+            p.get("name") == package.name
+            and p.get("version") == package.version
+            and p.get("channel") == package.channel
+        ):
+            prior_entry = p
+            break
+
+    if package.yanked and not package.artifact and prior_entry is not None:
+        merged = PackageEntry.from_dict(prior_entry)
+        merged.yanked = True
+        merged.yank_reason = package.yank_reason or merged.yank_reason
+        merged.yanked_at = package.yanked_at or _utc_now()
+        package = merged
+
+    if not package.name or not package.version or not package.artifact:
+        raise AwpackError("package name, version, and artifact are required")
+
     if not package.released_at:
         package.released_at = _utc_now()
+    if package.yanked and not package.yanked_at:
+        package.yanked_at = _utc_now()
 
     entry_dict = package.to_dict(include_repo=False)
     packages_raw = [
@@ -2506,3 +4044,6 @@ def publish_package(
     tmp.write_text(json.dumps(signed, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, index_path)
     return signed
+
+
+publish_entry = publish_package
