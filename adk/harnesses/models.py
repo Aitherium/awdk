@@ -92,6 +92,9 @@ def _repo_root_candidates() -> list[Path]:
         recorded = ""
     if recorded:
         candidates.append(Path(recorded))
+    for std_checkout in (Path.home() / "dev" / "AitherOS", Path.home() / "AitherOS"):
+        if std_checkout not in candidates:
+            candidates.append(std_checkout)
     env_root = os.environ.get("AITHEROS_ROOT")
     if env_root:
         candidates.insert(0, Path(env_root))

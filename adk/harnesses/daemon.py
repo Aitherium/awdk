@@ -3517,6 +3517,20 @@ def create_app(
 
         return {"agents": AGENT_ROSTER}
 
+    @app.post("/sessions/voice-route")
+    def sessions_voice_route(
+        body: VoiceRouteRequest,
+        request: Request,
+        principal: Principal = Depends(auth),
+    ) -> dict[str, Any]:
+        """Route one voice/natural-language utterance under ``/sessions`` for remote links.
+
+        Registered before ``/sessions/{session_id}`` so the static path wins and
+        remote browser/phone surfaces (proxied via ``/api/harness/{node}/sessions/*``)
+        can steer or query sessions on enrolled machines without widening the tunnel
+        path allowlist."""
+        return voice_route_endpoint(body, request, principal)
+
     @app.get("/sessions/unified/stream", dependencies=[Depends(auth)])
     async def unified_stream(
         interval: float = Query(default=2.0, ge=0.25, le=60.0),

@@ -127,6 +127,28 @@ def test_sessions_profiles_and_agents_answer_the_link_token(client, monkeypatch)
     assert client.get("/sessions/agents").status_code == 401
 
 
+def test_sessions_voice_route_answers_link_and_root_tokens(client):
+    r_link = client.post(
+        "/sessions/voice-route",
+        json={"text": "what's running?", "surface": "aithershell", "capture": "push-to-talk"},
+        headers={"Authorization": f"Bearer {LINK_TOKEN}"},
+    )
+    assert r_link.status_code == 200, r_link.text
+    body = r_link.json()
+    assert body.get("kind") == "status"
+    assert isinstance(body.get("spoken_reply"), str) and body["spoken_reply"]
+
+    r_root = client.post(
+        "/sessions/voice-route",
+        json={"text": "what time is it?", "surface": "awnix-voice", "capture": "push-to-talk"},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert r_root.status_code == 200, r_root.text
+    assert r_root.json().get("kind") == "delegate"
+
+    assert client.post("/sessions/voice-route", json={"text": "what's running?"}).status_code == 401
+
+
 def test_the_relay_probe_is_cached_and_a_refusal_is_false(monkeypatch):
     import adk.harnesses.daemon as daemon
 

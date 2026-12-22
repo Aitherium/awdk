@@ -652,12 +652,16 @@ def _decode_path(raw: str) -> Optional[str]:
     return None if unquote(cur) != cur else cur
 
 
-def path_target(path: str, method: str = "") -> Tuple[str, str]:
+def path_target(path: str, method: str = "", *, actor: str = "") -> Tuple[str, str]:
     """Classify a requested path.
 
     Returns ``(target, local_path)`` where target is ``inference``, ``harness`` or
     ``""`` (refused). The refusal is the default: an unrecognised path is never
     forwarded, so adding a route to the tunnel does not implicitly open one here.
+
+    ``POST harness/sessions`` is refused unless ``actor == LINK_ACTOR_OWNER``
+    (set strictly from the tunnel server's verified ``actor`` frame field, never
+    from caller HTTP headers; the daemon independently re-verifies it).
     """
     raw_input = str(path or "")
     if "#" in raw_input or "\\" in raw_input or "\x00" in raw_input:
@@ -685,7 +689,7 @@ def path_target(path: str, method: str = "") -> Tuple[str, str]:
         parts = rest_low.split("/")
         if len(parts) >= 3 and parts[0] == "sessions" and parts[2] in HARNESS_REFUSED_SESSION_VERBS:
             return "", ""
-        if rest_low == "sessions" and verb == "POST":
+        if rest_low == "sessions" and verb == "POST" and actor != LINK_ACTOR_OWNER:
             return "", ""
         if rest_low in HARNESS_EXACT_ALLOWED:
             if verb in ("", "GET", "HEAD"):
@@ -1034,7 +1038,8 @@ class NodeLink:
         raw_path = str(frame.get("path") or "")
         method = str(frame.get("method") or "GET").upper()
         query = str(frame.get("query") or "")
-        target, local_path = path_target(raw_path, method=method)
+        actor = str(frame.get("actor") or "")
+        target, local_path = path_target(raw_path, method=method, actor=actor)
         if not target or "#" in query or "\x00" in query or "\r" in query or "\n" in query:
             # REFUSED HERE, not just at the tunnel. This is the gate that holds if
             # the tunnel is ever wrong or compromised.

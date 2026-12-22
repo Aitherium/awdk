@@ -151,10 +151,20 @@ def test_nodelink_sends_hello_on_attach_and_reconnect_over_loopback():
         ("v1/models?x=1", "GET", ("inference", "v1/models")),
         ("harness/sessions", "", ("harness", "sessions")),
         ("harness/sessions", "GET", ("harness", "sessions")),
+        ("harness/sessions/voice-route", "POST", ("harness", "sessions/voice-route")),
     ],
 )
 def test_path_target_allows_expected_rc_paths(path, method, want):
     assert NL.path_target(path, method=method) == want
+
+
+def test_path_target_allows_post_sessions_only_for_verified_owner():
+    assert NL.path_target("harness/sessions", method="POST") == ("", "")
+    assert NL.path_target("harness/sessions", method="POST", actor="peer") == ("", "")
+    assert NL.path_target("harness/sessions", method="POST", actor=NL.LINK_ACTOR_OWNER) == (
+        "harness",
+        "sessions",
+    )
 
 
 @pytest.mark.parametrize(
