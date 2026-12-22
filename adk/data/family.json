@@ -212,7 +212,7 @@
   },
   {
    "id": "awdesk",
-   "status": "no-pages",
+   "status": "public",
    "kind": "runtime",
    "tagline": "Aither World Desk -- the desktop body of AitherOS Online: tray, avatars, decision cards, the Living Desktop as an overlay.",
    "install": "see the repo -- Electron app (npm install && npx electron .)",
@@ -489,7 +489,7 @@
   },
   {
    "id": "awneuron",
-   "status": "unpublished",
+   "status": "public",
    "kind": "tool",
    "tagline": "Parallel auto-firing cognitive neuron swarms across code, memory, git, world-model, routines, and MicroSec.",
    "install": "pip install awneuron",
