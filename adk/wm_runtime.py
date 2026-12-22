@@ -1050,6 +1050,10 @@ class WorldModelRuntimeHook:
         cvar_score: Optional[float] = None
         if isinstance(data.get("cvar_score"), (int, float)):
             cvar_score = float(data["cvar_score"])
+        elif isinstance(data.get("cvar_scores"), list) and data["cvar_scores"]:
+            first_cvar = data["cvar_scores"][0]
+            if isinstance(first_cvar, (int, float)) and math.isfinite(float(first_cvar)):
+                cvar_score = float(first_cvar)
         elif isinstance(data.get("risk_adjusted_return"), list) and data["risk_adjusted_return"]:
             first = data["risk_adjusted_return"][0]
             if isinstance(first, (int, float)):

@@ -29,6 +29,12 @@ try:
 except ImportError:
     httpx = None  # type: ignore[assignment]
 
+from adk.deliberative_loop import (
+    CandidateProposal,
+    DeliberativeConfig,
+    DeliberativeHaltController,
+    DeliberativeOutcome,
+)
 from adk.wm_runtime import (
     WorldModelRuntimeConfig,
     WorldModelRuntimeHook,
@@ -166,6 +172,7 @@ class AgentLoop:
         room: str = "main",
         wm_hook: Optional[WorldModelRuntimeHook] = None,
         wm_config: Optional[WorldModelRuntimeConfig] = None,
+        deliberative_config: Optional[DeliberativeConfig] = None,
     ):
         """Initialize the agent loop.
 
@@ -189,6 +196,10 @@ class AgentLoop:
             wm_hook
             if wm_hook is not None
             else WorldModelRuntimeHook.from_env(config=wm_config, session_id=self.session_id)
+        )
+        self._deliberative: DeliberativeHaltController = DeliberativeHaltController(
+            config=deliberative_config,
+            wm_hook=self._wm_hook,
         )
         self._iteration_count: int = 0
         self._wm_context_hints: list[dict[str, Any]] = []
@@ -375,6 +386,36 @@ class AgentLoop:
         if error is not None:
             out["error"] = error
         return out
+
+    async def deliberate(
+        self,
+        prompt: str,
+        propose_fn: Callable[..., CandidateProposal],
+        *,
+        state: Any = None,
+        probe_fn: Optional[Callable[[str], str]] = None,
+        verify_fn: Optional[Callable[[CandidateProposal], tuple[bool, str]]] = None,
+        domain: str = "agent_loop",
+    ) -> DeliberativeOutcome:
+        """Run the Spine + MoLoRA + AWWM v2 + Brier-calibrated deliberation loop off-thread."""
+        resolved_state = (
+            state
+            if state is not None
+            else self._last_state_hash or {"iteration": self._iteration_count}
+        )
+        return await asyncio.to_thread(
+            self._deliberative.run,
+            prompt,
+            propose_fn,
+            state=resolved_state,
+            probe_fn=probe_fn,
+            verify_fn=verify_fn,
+            domain=domain,
+        )
+
+    def record_deliberation_outcome(self, prediction_id: str, correct: bool) -> float:
+        """Resolve a prior deliberation prediction against ground truth in the Brier ledger."""
+        return self._deliberative.ledger.record_outcome(prediction_id, correct=correct)
 
     async def maybe_plan_macro_subgoals(
         self,
