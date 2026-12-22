@@ -20841,19 +20841,23 @@ def _fusion_local_preset_catalog() -> list[dict[str, Any]]:
         },
         {
             "id": "hybrid-deepseek",
-            "label": "Hybrid Local + DeepSeek",
-            "description": "Hybrid preset routing fast local tasks locally and cloud builder/reasoning tier to DeepSeek (DEEPSEEK_API_KEY or OPENROUTER_API_KEY).",
-            "est_cost_per_task_usd": 0.15,
-            "tier0_fast_model": "aitherbits-4b-v3-omni",
-            "tier0_architect_model": "deepseek-chat",
-            "tier1_builder_model": "deepseek-chat",
+            "label": "Local + DeepSeek Flash (Cheap Frontier Default)",
+            "description": (
+                "Recommended cheap-frontier default (~$0.08/task): locally hosted "
+                "fast/builder (AitherZeal-35B / AitherBits-4B) + DeepSeek V4 Flash "
+                "(local AitherApex-284B / deepseek-v4-flash-ptq1 or DeepSeek API)."
+            ),
+            "est_cost_per_task_usd": 0.08,
+            "tier0_fast_model": "aitherzeal-35b",
+            "tier0_architect_model": "deepseek-v4-flash",
+            "tier1_builder_model": "deepseek-v4-flash",
             "tier2_closer_model": "deepseek-reasoner",
             "tier0_fast_provider": "local",
             "tier0_architect_provider": "deepseek_direct",
             "tier1_builder_provider": "deepseek_direct",
             "tier2_provider": "deepseek_direct",
             "allow_cloud_egress": True,
-            "max_task_usd": 1.00,
+            "max_task_usd": 0.50,
         },
         {
             "id": "hybrid-neon",
@@ -20924,11 +20928,11 @@ def _fusion_local_policy_get_set(
     catalog = {p["id"]: p for p in _fusion_local_preset_catalog()}
     cur = all_docs.get(key)
     if not isinstance(cur, dict):
-        d = catalog["balanced"]
+        d = catalog["hybrid-deepseek"]
         cur = {
             "tenant_id": tid or "tnt_default",
             "workspace_id": wid or "ws_default",
-            "preset": "balanced",
+            "preset": "hybrid-deepseek",
             "allow_cloud_egress": d["allow_cloud_egress"],
             "max_task_usd": d["max_task_usd"],
             "daily_cap_usd": 25.0,

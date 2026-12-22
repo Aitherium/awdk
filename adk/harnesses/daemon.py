@@ -7226,6 +7226,21 @@ def create_app(
         get_bridge_url_fn=get_bridge_url,
     )
 
+    # ── Live Browser/Desktop Context Bus & Shared Interactive Web Shell (/shell) ──
+    from adk.harnesses.context_bus import (
+        mount_context_and_shell_routes as _mount_context_and_shell_routes,
+    )
+
+    _mount_context_and_shell_routes(
+        app,
+        mgr=mgr,
+        require_auth=True,
+        resolve_principal=resolve_principal,
+        bearer=bearer,
+        allowed_origins_fn=allowed_origins,
+        get_bridge_url_fn=get_bridge_url,
+    )
+
     return app
 
 

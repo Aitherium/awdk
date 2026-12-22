@@ -51,6 +51,9 @@ AWCONNECT_PATHS = (
     "GET /personas/homes",
     "GET /swarms", "POST /swarms",
     "GET /rc/status",
+    "/context",
+    "GET /shell",
+    "/desk/phone",
 )
 AWCONNECT_TTL_DAYS = 90
 
