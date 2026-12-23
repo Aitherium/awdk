@@ -176,3 +176,43 @@ def test_a_dead_daemon_session_is_not_idle_and_not_steerable():
     assert by_id["dead1"].status == "exited" and by_id["dead1"].steer_capability == "none"
     assert by_id["bad1"].status == "exited" and by_id["bad1"].steer_capability == "none"
     assert by_id["live1"].status != "exited" and by_id["live1"].steer_capability == "full"
+
+
+@pytest.mark.skipif(
+    not pty_mod.sys.platform.startswith("linux"),
+    reason="Linux Wayland/X11 env hydration",
+)
+def test_hydrate_linux_desktop_env_backfills_missing_display_and_browser(tmp_path):
+    rt = tmp_path / "run"
+    rt.mkdir()
+    (rt / "wayland-1").touch()
+    (rt / "hypr" / "sig-live").mkdir(parents=True)
+    (rt / "hypr" / "sig-live" / ".socket.sock").touch()
+
+    env = {"XDG_RUNTIME_DIR": str(rt), "BROWSER": "/usr/bin/awnix-browser"}
+    hydrated = pty_mod._hydrate_linux_desktop_env(
+        env,
+        runtime_dir=rt,
+        x11_dir=tmp_path / "x11",
+        systemd_env={
+            "WAYLAND_DISPLAY": "wayland-1",
+            "DISPLAY": ":0",
+            "HYPRLAND_INSTANCE_SIGNATURE": "sig-live",
+            "XDG_CURRENT_DESKTOP": "Hyprland",
+            "BROWSER": "/home/user/.local/bin/awnix-browser",
+        },
+    )
+    assert hydrated["WAYLAND_DISPLAY"] == "wayland-1"
+    assert hydrated["DISPLAY"] == ":0"
+    assert hydrated["HYPRLAND_INSTANCE_SIGNATURE"] == "sig-live"
+    assert hydrated["XDG_CURRENT_DESKTOP"] == "Hyprland"
+    assert hydrated["BROWSER"] == "/home/user/.local/bin/awnix-browser"
+
+    # SSH sessions must NOT pick up the local desktop display.
+    ssh_env = {"SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22", "XDG_RUNTIME_DIR": str(rt)}
+    pty_mod._hydrate_linux_desktop_env(
+        ssh_env,
+        runtime_dir=rt,
+        systemd_env={"WAYLAND_DISPLAY": "wayland-1"},
+    )
+    assert "WAYLAND_DISPLAY" not in ssh_env

@@ -30,10 +30,12 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Optional
 
 from adk.connectors import ConnectorEnvError
@@ -117,6 +119,140 @@ class _PtyBackend:
         return getattr(self._proc, "exitstatus", None)
 
 
+_DESKTOP_ENV_KEYS = (
+    "WAYLAND_DISPLAY",
+    "DISPLAY",
+    "HYPRLAND_INSTANCE_SIGNATURE",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "BROWSER",
+)
+
+
+def _read_systemd_user_env() -> dict[str, str]:
+    """Read live desktop session variables from systemd --user (fail-soft, bounded)."""
+    if not shutil.which("systemctl"):
+        return {}
+    try:
+        proc = subprocess.run(
+            ["systemctl", "--user", "show-environment"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=0.5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if proc.returncode != 0:
+        return {}
+    out: dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        if k in _DESKTOP_ENV_KEYS and v:
+            out[k] = v
+    return out
+
+
+def _hydrate_linux_desktop_env(
+    env: dict[str, str],
+    *,
+    runtime_dir: Optional[Path] = None,
+    x11_dir: Optional[Path] = None,
+    systemd_env: Optional[dict[str, str]] = None,
+) -> dict[str, str]:
+    """Backfill live Wayland/X11/BROWSER env for PTYs spawned by early-boot systemd daemons.
+
+    ``adk-harness.service`` often starts at ``default.target`` before the Wayland compositor
+    imports ``WAYLAND_DISPLAY`` / ``DISPLAY`` into systemd; without this backfill, browsers
+    launched from terminal tabs fail to connect to Wayland.
+    """
+    if not sys.platform.startswith("linux"):
+        return env
+    if env.get("SSH_CONNECTION") or env.get("SSH_TTY"):
+        return env
+
+    rt = runtime_dir
+    if rt is None:
+        raw_rt = (env.get("XDG_RUNTIME_DIR") or "").strip()
+        if raw_rt:
+            rt = Path(raw_rt)
+        elif hasattr(os, "getuid"):
+            rt = Path(f"/run/user/{os.getuid()}")
+    xdir = x11_dir if x11_dir is not None else Path("/tmp/.X11-unix")
+
+    wd = (env.get("WAYLAND_DISPLAY") or "").strip()
+    wd_valid = bool(wd and rt is not None and (rt / wd).exists())
+    disp = (env.get("DISPLAY") or "").strip()
+    sig = (env.get("HYPRLAND_INSTANCE_SIGNATURE") or "").strip()
+    sig_valid = bool(sig and rt is not None and (rt / "hypr" / sig / ".socket.sock").exists())
+
+    sd = systemd_env if systemd_env is not None else _read_systemd_user_env()
+
+    if not wd_valid:
+        sd_wd = sd.get("WAYLAND_DISPLAY", "").strip()
+        if sd_wd and (rt is None or (rt / sd_wd).exists()):
+            env["WAYLAND_DISPLAY"] = sd_wd
+            wd_valid = True
+    if not wd_valid and rt is not None and rt.is_dir():
+        try:
+            cands = sorted(
+                (p for p in rt.glob("wayland-*") if not p.name.endswith(".lock") and p.is_socket()),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+        except OSError:
+            cands = []
+        if cands:
+            env["WAYLAND_DISPLAY"] = cands[0].name
+
+    if not disp:
+        sd_disp = sd.get("DISPLAY", "").strip()
+        if sd_disp:
+            env["DISPLAY"] = sd_disp
+        elif xdir.is_dir():
+            try:
+                xcands = sorted(
+                    (p for p in xdir.glob("X*") if p.name[1:].isdigit()),
+                    key=lambda p: int(p.name[1:]),
+                )
+            except OSError:
+                xcands = []
+            if xcands:
+                env["DISPLAY"] = f":{xcands[0].name[1:]}"
+
+    if not sig_valid:
+        sd_sig = sd.get("HYPRLAND_INSTANCE_SIGNATURE", "").strip()
+        if sd_sig and (rt is None or (rt / "hypr" / sd_sig / ".socket.sock").exists()):
+            env["HYPRLAND_INSTANCE_SIGNATURE"] = sd_sig
+        elif rt is not None and (rt / "hypr").is_dir():
+            try:
+                hcands = sorted(
+                    (rt / "hypr").iterdir(),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+            except OSError:
+                hcands = []
+            for cand in hcands:
+                if (cand / ".socket.sock").exists():
+                    env["HYPRLAND_INSTANCE_SIGNATURE"] = cand.name
+                    break
+
+    for key in ("XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"):
+        if not env.get(key) and sd.get(key):
+            env[key] = sd[key]
+
+    sd_browser = sd.get("BROWSER", "").strip()
+    if sd_browser:
+        env["BROWSER"] = sd_browser
+
+    return env
+
+
 def default_shell_argv() -> list[str]:
     """The best interactive shell available on this host."""
     if sys.platform == "win32":
@@ -176,6 +312,7 @@ class PtyHarnessSession(HarnessSession):
             self._emit(HarnessEvent(kind=EventKind.SESSION_EXITED, data={"exit_code": None}))
             return
         # A pty session IS a terminal; advertise one so curses apps behave.
+        env = _hydrate_linux_desktop_env(env)
         env.setdefault("TERM", "xterm-256color")
         env.setdefault("COLORTERM", "truecolor")
         env["COLUMNS"] = str(self.cols)
