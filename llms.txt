@@ -117,6 +117,7 @@ What the harness adds to a bare agent loop, with the command that shows it:
 - Scoped, signed permits: `awpermit mint`, `awpermit verify`
 - The platform MCP gateway after one sign-in: `adk login`, `adk connect`
 - Which composed bricks this machine has, and what is missing: `adk harness parts` (installs nothing)
+- **Keeping your own harness instead of `awsh`**: every brick is its own install and, where it matters, its own MCP stdio server (`awm mcp`, `awgit mcp`, `awgraph mcp`, …) — `docs/BRICKS-IN-YOUR-HARNESS.md`
 
 ## CLI
 

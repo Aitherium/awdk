@@ -6,6 +6,14 @@
 >
 > Companion to `README.md` (install/quickstart) and `GRID_SETUP.md` (distributed inference).
 
+> **Two ways in — pick one.**
+> This guide is the first: build the agent on `adk` itself. The second is for people
+> who already have a harness they like (a TUI in Rust/Go/TS, Claude Code, their own
+> loop) and want the bricks, not the shell: every brick is its own install and its own
+> MCP stdio server, so it plugs into a foreign harness with no `awsh`, no `:8362`
+> daemon and no Python import. That lane is
+> [BRICKS-IN-YOUR-HARNESS.md](BRICKS-IN-YOUR-HARNESS.md).
+
 ---
 
 ## 0. The one thing to internalize

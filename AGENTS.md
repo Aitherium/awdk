@@ -50,6 +50,7 @@ Layout: `adk/cli.py` (the CLI) · `server.py` · `agent.py` · `agent_loop.py` �
 
 - `README.md` — start at the "Documentation map" section
 - `docs/AGENT_DEV_GUIDE.md`
+- `docs/BRICKS-IN-YOUR-HARNESS.md` — the aw* bricks over MCP stdio / CLI, without `awsh`
 - `docs/CLI-REFERENCE.md`
 - `adk/AGENT_PROMPT.md`
 - `llms.txt`

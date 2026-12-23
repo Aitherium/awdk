@@ -477,6 +477,7 @@ A: Every 60 seconds by default. Configurable via `GraphMemory(..., auto_sync=...
 
 For more, see:
 - [AGENT_DEV_GUIDE.md](./AGENT_DEV_GUIDE.md) — agent development
+- [BRICKS-IN-YOUR-HARNESS.md](./BRICKS-IN-YOUR-HARNESS.md) — the bricks over MCP stdio / CLI, without `awsh`
 - Mesh integration & billing/entitlement internals live in the AitherOS platform repo
   (private). Customers don't need them for self-hosting; if you believe you do, ask
   support@aitherium.com for the relevant excerpt.

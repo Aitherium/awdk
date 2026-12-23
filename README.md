@@ -197,6 +197,7 @@ If you only remember one thing: **`agent.chat()` is the agent.** Everything else
 |---|---|
 | **Drive Claude Code / Codex / OpenCode / Aider from one shell** | **[AWSH-OMNISHELL-PLAYBOOK.md](AWSH-OMNISHELL-PLAYBOOK.md)** — install → detect → daemon → UI, verified end to end |
 | Build a real agent or publish a pack | **[docs/AGENT_DEV_GUIDE.md](docs/AGENT_DEV_GUIDE.md)** — the golden path + gotcha checklist |
+| **Keep my own harness (Rust/Go/TS TUI) and take only the bricks** | **[docs/BRICKS-IN-YOUR-HARNESS.md](docs/BRICKS-IN-YOUR-HARNESS.md)** — per-brick install, MCP stdio table, no `awsh` daemon |
 | Self-host the full managed-agent experience | [QUICKSTART_SELF_HOSTED.md](QUICKSTART_SELF_HOSTED.md) — `adk onboard --quick` |
 | Operate a self-hosted node long-term | [docs/SELF_HOSTING_RUNBOOK.md](docs/SELF_HOSTING_RUNBOOK.md) |
 | Run inference across several machines | [GRID_SETUP.md](GRID_SETUP.md) |
