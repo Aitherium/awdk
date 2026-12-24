@@ -42,22 +42,22 @@ Built from `v4.2.9` (adk 4.2.9).
 ## Contents
 
 - **aither** `4.2.9` — skills  
-  `sha256:87d78626c7e5ab26…`
+  `sha256:1ae7a1505545ceac…`
 - **analyst** `4.2.9` — agent config, skills  
-  `sha256:5eed7e346b542776…`
+  `sha256:103de26d8251b564…`
 - **bead-space** `4.2.9` — brain pack only  
-  `sha256:e297695b4aaea8ad…`
+  `sha256:84100592ae491015…`
 - **claude-code** `4.2.9` — agent config, skills  
-  `sha256:16f62832b5f08662…`
+  `sha256:56eca6d82a712f08…`
 - **dgg_research** `4.2.9` — agent config, skills  
-  `sha256:a5b2a202b5887ade…`
+  `sha256:1c611db1714f915f…`
 - **gobbonet** `4.2.9` — agent config, Python  
-  `sha256:373fadcfd0abb235…`
+  `sha256:34ab4a2a2848a725…`
 - **hermes** `4.2.9` — agent config, skills, Python  
-  `sha256:90cdc46a68ed6800…`
+  `sha256:e86762fdc4aa46d5…`
 - **iris** `4.2.9` — skills  
-  `sha256:622dafc59cd5b977…`
+  `sha256:bef4442ac6307b9b…`
 - **openclaw** `4.2.9` — agent config, skills  
-  `sha256:4ab59c7339d04171…`
+  `sha256:ca3246dd6329d926…`
 - **persona** `4.2.9` — brain pack only  
-  `sha256:959d7c0329ad0cb6…`
+  `sha256:db88628271292a6f…`

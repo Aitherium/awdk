@@ -5078,7 +5078,13 @@ class AitherAgent:
                             progress = False
                             if phase == "scan":
                                 cands = [(p, k) for p, k in (
-                                    (buf.find("<think>"), "t"), (buf.find("FINAL:"), "f"), (buf.find("ACTION:"), "a")
+                                    (buf.find("<think>"), "t"),
+                                    (buf.find("FINAL:"), "f"),
+                                    (buf.find("ACTION:"), "a"),
+                                    (buf.find("<tool_call"), "a"),
+                                    (buf.find("<function="), "a"),
+                                    (buf.find("<function_calls"), "a"),
+                                    (buf.find("<invoke"), "a"),
                                 ) if p != -1]
                                 if cands:
                                     pos, kind = min(cands)
@@ -5088,12 +5094,13 @@ class AitherAgent:
                                         buf = buf[pos + 6:]; phase = "answer"; progress = True
                                     else:
                                         phase = "action"
-                                elif _lean and len(buf) >= 8:
+                                elif _lean and len(buf) >= 16:
                                     # Lean turn: plain text, no markers. Stream it as it
-                                    # lands instead of holding it to the end as one blob.
+                                    # lands instead of holding it to the end as one blob,
+                                    # after holding enough bytes to catch XML tool markers.
                                     phase = "answer"; progress = True
-                                elif len(buf) > 8:
-                                    buf = buf[-8:]
+                                elif len(buf) > 16:
+                                    buf = buf[-16:]
                             elif phase == "thinking":
                                 await _phase("thinking", "", tokens=_tokens_streamed)
                                 j = buf.find("</think>")
@@ -5294,6 +5301,39 @@ class AitherAgent:
                         role="user",
                         content=(f"You greeted the user instead of answering their question ({message[:200]}). "
                                  "Answer their actual question directly now with FINAL:.")))
+                    continue
+                if (not tools_made
+                        and _react_retry_nudges < _MAX_RETRY_NUDGES
+                        and _step < max_steps - 1
+                        and self._tools.get("shell_exec") is not None
+                        and len(answer) < 400
+                        and not _re.match(
+                            r"(?i)^\s*(?:what|which|how\s+do\s+i|show\s+me\s+the\s+command)\b",
+                            message,
+                        )
+                        and _re.match(
+                            r"(?i)^(?:```(?:powershell|bash|sh|cmd|shell)?\s*\n?)?"
+                            r"(?:python(?:3(?:\.\d+)?)?|bash|sh|pwsh|powershell|curl|"
+                            r"awrise|adk|awm|awgit|awrun|awmodel|awsh|awrelay)\s+\S+",
+                            answer.strip(),
+                        )):
+                    _react_retry_nudges += 1
+                    _cmd_guess = _re.sub(
+                        r"^```[a-zA-Z]*\s*\n?|\n?```\s*$", "", answer.strip()
+                    ).strip().splitlines()[0]
+                    logger.info(
+                        "[REACT-STREAM] Bare command dump with zero tools - nudging (%d)",
+                        _react_retry_nudges,
+                    )
+                    msgs.append(_assistant(full))
+                    msgs.append(Message(
+                        role="user",
+                        content=(
+                            "OBSERVATION: You printed a command as text instead of executing it. "
+                            "Do not echo commands — run it now via shell_exec:\n"
+                            f'ACTION: shell_exec\nINPUT: {json.dumps({"command": _cmd_guess})}'
+                        ),
+                    ))
                     continue
                 if answer:
                     await _emit({"type": "token", "text": answer})

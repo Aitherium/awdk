@@ -331,3 +331,62 @@ def test_short_non_agentic_lines_are_classified_by_keyword_without_the_llm():
 
     d = asyncio.run(server._classify_turn(_Agent(), "hi", "s"))
     assert d is not None and d.agentic is False and d.effort <= tl.TRIVIAL_MAX_EFFORT
+
+
+def test_control_only_input_is_never_a_trivial_turn():
+    decision = IntentDecision(
+        intent="conversation", effort=1, agentic=False, reasoning_depth="skip"
+    )
+    assert tl.is_trivial_turn("\x03", decision, 1) is False
+    assert tl.is_trivial_turn("\x03\r\n", decision, 1) is False
+    assert tl.is_trivial_turn(
+        "Call shell_exec with 'python3 -m awmodel.mesh_sync --json' and summarize telemetry.",
+        decision, 2,
+    ) is False
+    assert tl.is_trivial_turn("Run awmodel sync", decision, 2) is False
+    assert tl.is_trivial_turn("hi", decision, 1) is True
+
+
+def test_bare_command_dump_nudges_to_shell_exec(monkeypatch, tmp_path):
+    """When a model echoes a bare shell command with zero tools called, stream_react
+    must nudge it to execute via shell_exec instead of returning a silent no-op."""
+    decision = IntentDecision(intent="command", effort=3, agentic=True, reasoning_depth="skip")
+    prov = _RecordingProvider([
+        ["python3 -m awmodel.mesh_sync --json"],
+        ['ACTION: shell_exec\nINPUT: {"command": "python3 -m awmodel.mesh_sync --json"}'],
+        ['FINAL: sync ok'],
+    ])
+    agent = _agent(prov, decision, monkeypatch, tmp_path)
+    ran: list[str] = []
+
+    @agent.tool
+    def shell_exec(command: str = "") -> str:
+        """run shell command"""
+        ran.append(command)
+        return '{"ok": true}'
+
+    resp, _events = _run(
+        agent,
+        "Call shell_exec with 'python3 -m awmodel.mesh_sync --json' and summarize.",
+        decision,
+    )
+    assert ran == ["python3 -m awmodel.mesh_sync --json"]
+    assert "sync ok" in resp.content
+
+
+def test_lean_stream_never_emits_raw_xml_tool_call_tokens(monkeypatch, tmp_path):
+    """If a model emits `<tool_call><function=...>` on a lean turn, the scanner must
+    route it to action recovery rather than streaming raw XML tokens to the user."""
+    decision = IntentDecision(
+        intent="conversation", effort=1, agentic=False, reasoning_depth="skip"
+    )
+    prov = _RecordingProvider([
+        ["<tool_call", ">\n<function=ping", ">\n</function>\n</tool_call>"],
+        ["FINAL: pong"],
+    ])
+    agent = _agent(prov, decision, monkeypatch, tmp_path)
+    resp, events = _run(agent, "check status", decision)
+    emitted_tokens = "".join(e.get("text", "") for e in events if e.get("type") == "token")
+    assert "<tool_call" not in emitted_tokens
+    assert "<function=" not in emitted_tokens
+    assert "pong" in resp.content

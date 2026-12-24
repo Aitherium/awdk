@@ -720,7 +720,26 @@ class AgentRelaySession(HarnessSession):
         self.state = SessionState.IDLE
         return True
 
+    @staticmethod
+    def _classify_control_input(text: str) -> tuple[bool, bool]:
+        """Return ``(is_ctrl_c, is_control_only)`` for raw terminal bytes."""
+        raw = str(text or "")
+        if not raw:
+            return False, True
+        has_printable = any(ch.isprintable() and not ch.isspace() for ch in raw)
+        if has_printable:
+            return False, False
+        return ("\x03" in raw), True
+
     def send(self, text: str) -> bool:
+        is_ctrl_c, is_control_only = self._classify_control_input(text)
+        if is_ctrl_c:
+            # Terminal Ctrl-C (\x03) cancels an active turn instead of launching a new prompt.
+            if self._turn_active:
+                self.interrupt()
+            return True
+        if is_control_only:
+            return True
         if self._handle_slash_command(text):
             return True
         with self._lock:
@@ -1022,6 +1041,9 @@ class GroupSession(HarnessSession):
         )
 
     def send(self, text: str) -> bool:
+        _is_ctrl_c, is_control_only = AgentRelaySession._classify_control_input(text)
+        if is_control_only:
+            return True
         with self._lock:
             self.turn += 1
             turn = self.turn

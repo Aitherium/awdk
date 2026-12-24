@@ -24,7 +24,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
+
+#: Messages explicitly naming a tool or CLI command to execute are never trivial chat turns.
+_EXPLICIT_TOOL_OR_CMD_RE = re.compile(
+    r"\b(?:shell_exec|file_read|file_write|file_edit|web_search|web_fetch|repl_run|"
+    r"python3?(?:\.\d+)?\s+-m\b|curl\s+|systemctl\s+|git\s+|awrise\s+|awgit\s+|awrun\s+|adk\s+)"
+    r"|^(?:call|run|execute|invoke)\s+[a-z0-9_.-]+",
+    re.IGNORECASE,
+)
 
 #: A turn at or under this effort, that the classifier did not call agentic, is trivial.
 TRIVIAL_MAX_EFFORT = 2
@@ -76,6 +85,10 @@ def is_trivial_turn(message: str, decision: Any, effort: "int | None",
         return False
     text = (message or "").strip()
     if not text or len(text) > TRIVIAL_MAX_CHARS or "\n" in text:
+        return False
+    if not any(ch.isprintable() and not ch.isspace() for ch in text):
+        return False
+    if _EXPLICIT_TOOL_OR_CMD_RE.search(text):
         return False
     return not (live_state or wants_code)
 

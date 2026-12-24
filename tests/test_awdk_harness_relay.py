@@ -110,3 +110,34 @@ def test_relay_skips_adk_answer_repeat_after_token_deltas(tmp_path, monkeypatch)
 
     text = "".join(e.text for e in seen if e.kind == EventKind.TEXT_DELTA)
     assert text == "I am Atlas."
+
+
+def test_agent_relay_ctrl_c_interrupts_instead_of_starting_a_turn(tmp_path, monkeypatch):
+    """Pressing Ctrl-C (\\x03) in an attached terminal must cancel an active turn,
+    never submit '\\x03' as a new user chat prompt."""
+    from adk.harnesses import agents as agents_mod
+
+    cfg = SessionConfig(harness="awdk", agent="aither")
+    sess = agents_mod.AgentRelaySession(get_harness("awdk"), cfg, root=tmp_path, agent="aither")
+    events = []
+    interrupted = []
+    def _fail_turn(*_a, **_k):
+        raise AssertionError("should not start turn")
+
+    monkeypatch.setattr(sess, "_emit", lambda e, *a, **k: events.append(e))
+    monkeypatch.setattr(sess, "interrupt", lambda: (interrupted.append(True), True)[1])
+    monkeypatch.setattr(sess, "_run_turn", _fail_turn)
+
+    # When idle, Ctrl-C and control-only input are ignored cleanly with zero turns started.
+    assert sess.send("\x03") is True
+    assert sess.send("\x04") is True
+    assert sess.send("   \r\n") is True
+    assert sess.turn == 0
+    assert interrupted == []
+    assert events == []
+
+    # When a turn is active, Ctrl-C routes to interrupt() instead of starting turn 1.
+    sess._turn_active = True
+    assert sess.send("\x03") is True
+    assert interrupted == [True]
+    assert sess.turn == 0
