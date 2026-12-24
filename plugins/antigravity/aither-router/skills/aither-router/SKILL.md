@@ -17,7 +17,7 @@ Use the `aither-router` MCP server to inspect and configure awrouter (`https://1
 | `router_policy_get(tenant_id, workspace_id)` | Read the active routing policy (`GET /v1/fusion/policy`). |
 | `router_policy_set(preset, tenant_id, workspace_id, allow_cloud_egress)` | Update the tenant/workspace routing preset and cloud egress flag (`PUT /v1/fusion/policy`). |
 | `router_usage(tenant_id, workspace_id)` | Read 24h and cumulative run/spend/local-share telemetry (`GET /v1/fusion/usage`). |
-| `router_doctor()` | Run a live parallel health probe across `:8150` (Router), `:8126` (RTX 5090 AitherZeal-35B + 4 LoRAs), `:8098` (RTX 5090 Bonsai 2.5 Vision), `100.64.0.1:8124` (DGX Spark AitherZeal-35B), `100.64.0.1:8131` (DGX Spark AitherApex-284B native `awzeal-d`), and `100.64.0.1:8125` (DGX Spark Architect). |
+| `router_doctor()` | Run a live parallel health probe across `:8150` (Router), `:8126` (RTX 5090 AitherZeal-35B + LoRAs), `:8098` (RTX 5090 Plane-1 / Bonsai Vision), `100.64.0.1:8124` (DGX Spark AitherZeal-35B-Engineer-Mixed), and `100.64.0.1:8131` (DGX Spark AitherApex-284B native `awzeal-d`). |
 
 ## Environment Variables
 

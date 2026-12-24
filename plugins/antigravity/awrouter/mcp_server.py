@@ -38,9 +38,12 @@ DOCTOR_TARGETS = [
     {"name": "router", "label": "AitherMicroScheduler (:8150)", "url": "https://127.0.0.1:8150/health"},
     {"name": "aitherzeal_5090", "label": "RTX 5090 AitherZeal-35B (:8126)", "url": "http://127.0.0.1:8126/health"},
     {"name": "bonsai_5090", "label": "RTX 5090 Bonsai 2.5 Vision (:8098)", "url": "http://127.0.0.1:8098/health"},
-    {"name": "aitherzeal_spark", "label": "DGX Spark AitherZeal-35B (100.64.0.1:8124)", "url": "http://100.64.0.1:8124/health"},
+    {
+        "name": "aitherzeal_spark",
+        "label": "DGX Spark AitherZeal-35B-Engineer-Mixed (100.64.0.1:8124)",
+        "url": "http://100.64.0.1:8124/health",
+    },
     {"name": "aitherapex_spark", "label": "DGX Spark AitherApex-284B (100.64.0.1:8131)", "url": "http://100.64.0.1:8131/health"},
-    {"name": "qwen4_spark", "label": "DGX Spark Qwen4-35B-A3B Architect (100.64.0.1:8125)", "url": "http://100.64.0.1:8125/health"},
 ]
 
 _TAILNET_NET = ipaddress.ip_network("100.64.0.0/10")
@@ -594,7 +597,12 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "router_doctor",
-        "description": "Run a live parallel health probe across :8150 (Router), :8126 (5090 AitherZeal), :8098 (5090 Bonsai Vision), 100.64.0.1:8124 (Spark AitherZeal), and 100.64.0.1:8125 (Spark Qwen4 Architect).",
+        "description": (
+            "Run a live parallel health probe across :8150 (awrouter), "
+            ":8126 (5090 AitherZeal-35B), :8098 (5090 Plane-1 / Bonsai Vision), "
+            "100.64.0.1:8124 (Spark AitherZeal-35B-Engineer-Mixed), "
+            "and 100.64.0.1:8131 (Spark AitherApex-284B)."
+        ),
         "schema": {
             "type": "object",
             "properties": {},
