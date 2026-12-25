@@ -1,12 +1,12 @@
 # Claude Code Studio
 
-`claude-code` · version `4.2.9` · 5.0 KB
+`claude-code` · version `4.2.10` · 5.0 KB
 
-**[Download claude-code-4.2.9.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.2.9/claude-code-4.2.9.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.2.9/claude-code-4.2.9.sha256)
+**[Download claude-code-4.2.10.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.2.10/claude-code-4.2.10.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.2.10/claude-code-4.2.10.sha256)
 
 ```bash
-curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.9/claude-code-4.2.9.tar.gz
-tar xzf claude-code-4.2.9.tar.gz
+curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.10/claude-code-4.2.10.tar.gz
+tar xzf claude-code-4.2.10.tar.gz
 python claude-code/install.py
 ```
 
@@ -40,5 +40,5 @@ skills/feature-development.md
 
 ---
 
-sha256 `cd5050cbfcc27502c17d39b254d2d767c33214ddd9c205019c086bcaf16fe052`  
-Built from `v4.2.9` (adk 4.2.9). [All packs](../packs.md)
+sha256 `1d67eccf150549595bdfc9e5f73986f70e8f102460498637e77bf001490e78a7`  
+Built from `v4.2.10` (adk 4.2.10). [All packs](../packs.md)

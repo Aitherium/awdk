@@ -21,7 +21,8 @@ from typing import Any
 import httpx
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+AWDK_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = AWDK_ROOT.parent
 
 
 def _start_plain_http_router():
@@ -175,13 +176,13 @@ def test_microscheduler_backend_flips_scheme_on_tls_mismatch(
 @pytest.mark.parametrize(
     "rel_path",
     [
-        "awdk/plugins/antigravity/aither-router/mcp_server.py",
-        "awdk/plugins/antigravity/awrouter/mcp_server.py",
-        "awdk/plugins/antigravity/aither-fusion-copilot/mcp_server.py",
+        "plugins/antigravity/aither-router/mcp_server.py",
+        "plugins/antigravity/awrouter/mcp_server.py",
+        "plugins/antigravity/aither-fusion-copilot/mcp_server.py",
     ],
 )
 def test_antigravity_mcp_servers_http_json_fall_back_https_to_http(rel_path: str) -> None:
-    path = REPO_ROOT / rel_path
+    path = AWDK_ROOT / rel_path
     spec = importlib.util.spec_from_file_location("test_ag_mcp_mod", path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
@@ -395,15 +396,15 @@ def test_real_openssl_tls_http_to_https_across_all_adk_clients(
 @pytest.mark.parametrize(
     "rel_path",
     [
-        "awdk/plugins/antigravity/aither-router/mcp_server.py",
-        "awdk/plugins/antigravity/awrouter/mcp_server.py",
-        "awdk/plugins/antigravity/aither-fusion-copilot/mcp_server.py",
+        "plugins/antigravity/aither-router/mcp_server.py",
+        "plugins/antigravity/awrouter/mcp_server.py",
+        "plugins/antigravity/aither-fusion-copilot/mcp_server.py",
     ],
 )
 def test_antigravity_mcp_servers_http_to_real_tls_and_cert_exclusion(
     tmp_path: Path, rel_path: str
 ) -> None:
-    path = REPO_ROOT / rel_path
+    path = AWDK_ROOT / rel_path
     spec = importlib.util.spec_from_file_location("test_ag_mcp_tls_mod", path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)

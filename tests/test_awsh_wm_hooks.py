@@ -30,8 +30,8 @@ from typing import Any
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-AWDK_DIR = REPO_ROOT / "awdk"
+AWDK_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = AWDK_DIR.parent
 HARNESSES_DIR = AWDK_DIR / "adk" / "harnesses"
 DECISIONS_DIR = AWDK_DIR / "adk" / "decisions"
 

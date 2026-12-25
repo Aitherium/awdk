@@ -1,12 +1,12 @@
 # Aither System Orchestrator
 
-`aither` · version `4.2.9` · 10.0 KB
+`aither` · version `4.2.10` · 10.0 KB
 
-**[Download aither-4.2.9.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.2.9/aither-4.2.9.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.2.9/aither-4.2.9.sha256)
+**[Download aither-4.2.10.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.2.10/aither-4.2.10.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.2.10/aither-4.2.10.sha256)
 
 ```bash
-curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.9/aither-4.2.9.tar.gz
-tar xzf aither-4.2.9.tar.gz
+curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.10/aither-4.2.10.tar.gz
+tar xzf aither-4.2.10.tar.gz
 python aither/install.py
 ```
 
@@ -46,5 +46,5 @@ skills/memory-recall.md
 
 ---
 
-sha256 `6246f3de7098f9616e754ab0a6c1c781e2734f11a0f7229a9faa3102e598d02c`  
-Built from `v4.2.9` (adk 4.2.9). [All packs](../packs.md)
+sha256 `990930c84a4915c8fc5bbf44f8d166c4863ed5c501152ca937441d26df31d72d`  
+Built from `v4.2.10` (adk 4.2.10). [All packs](../packs.md)

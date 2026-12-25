@@ -69,6 +69,7 @@ PRODUCT_SCRIPTS = {
     "awdk-shell": "adk.default_stack:awsh_main",
     "awpack": "adk.pack_manager_cli:main",
     "awzeal": "adk.awzeal_cli:main",
+    "aitherd": "adk.aitherd.cli:main",
 }
 OPTIONAL_PRODUCT_SCRIPTS: dict[str, str] = {}
 

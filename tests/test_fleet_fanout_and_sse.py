@@ -29,8 +29,12 @@ def _load_cognitive_stack_ops() -> Any:
     name = "adk_cognitive_stack_ops_test"
     if name in sys.modules:
         return sys.modules[name]
-    repo_root = Path(__file__).resolve().parents[2]
-    ops_path = repo_root / "awdk" / "adk" / "harnesses" / "cognitive_stack_ops.py"
+    ops_path = (
+        Path(__file__).resolve().parent.parent
+        / "adk"
+        / "harnesses"
+        / "cognitive_stack_ops.py"
+    )
     spec = importlib.util.spec_from_file_location(name, ops_path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
@@ -108,6 +112,8 @@ def _load_fusion_service_module() -> Any:
         return sys.modules[name]
     repo_root = Path(__file__).resolve().parents[2]
     svc_path = repo_root / "AitherOS" / "lib" / "fusion_service.py"
+    if not svc_path.is_file():
+        pytest.skip("fusion_service module not present in standalone checkout")
     spec = importlib.util.spec_from_file_location(name, svc_path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)

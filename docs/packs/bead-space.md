@@ -1,12 +1,12 @@
 # BeadSpace
 
-`bead-space` · version `4.2.9` · 1.5 KB
+`bead-space` · version `4.2.10` · 1.5 KB
 
-**[Download bead-space-4.2.9.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.2.9/bead-space-4.2.9.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.2.9/bead-space-4.2.9.sha256)
+**[Download bead-space-4.2.10.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.2.10/bead-space-4.2.10.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.2.10/bead-space-4.2.10.sha256)
 
 ```bash
-curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.9/bead-space-4.2.9.tar.gz
-tar xzf bead-space-4.2.9.tar.gz
+curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.10/bead-space-4.2.10.tar.gz
+tar xzf bead-space-4.2.10.tar.gz
 python bead-space/install.py
 ```
 
@@ -35,5 +35,5 @@ brain_pack.yaml
 
 ---
 
-sha256 `a5a7e7b3a20fd34d04e3e22591745cc51fe99c100282f798f31b6b27f600b717`  
-Built from `v4.2.9` (adk 4.2.9). [All packs](../packs.md)
+sha256 `42643f14cfad7de35ce835876873d293eb92d1c8050b830325cb0284701fd678`  
+Built from `v4.2.10` (adk 4.2.10). [All packs](../packs.md)

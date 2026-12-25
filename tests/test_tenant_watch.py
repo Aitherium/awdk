@@ -202,18 +202,16 @@ def test_a_vanished_file_between_scan_and_stat_is_skipped(tmp_path, monkeypatch)
     f = inbox / "gone.txt"
     f.write_text("x", encoding="utf-8")
     _old(f)
-    real_stat = type(f).stat
-    looks = {"n": 0}
+    real_is_file = type(f).is_file
 
-    def _stat(self, *a, **k):
-        # is_file() still sees it; it is gone by the time its signature is read.
-        if self.name == "gone.txt":
-            looks["n"] += 1
-            if looks["n"] > 1:
-                raise FileNotFoundError(2, "The system cannot find the file", str(self))
-        return real_stat(self, *a, **k)
+    def _is_file(self, *a, **k):
+        # is_file() still sees it; unlink so it is gone before pending_files() stats it.
+        ok = real_is_file(self, *a, **k)
+        if ok and self.name == "gone.txt":
+            self.unlink(missing_ok=True)
+        return ok
 
-    monkeypatch.setattr(type(f), "stat", _stat)
+    monkeypatch.setattr(type(f), "is_file", _is_file)
     assert tw.pending_files(inbox, {}, now=time.time()) == []
 
 

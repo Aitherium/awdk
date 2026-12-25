@@ -537,9 +537,13 @@ def cmd_harness(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    out: Dict[str, Any] = {"home": str(hc.home_dir()),
-                           "initialized": hc.is_initialized(),
-                           "license": entitlement.status()}
+    lic_status = entitlement.status()
+    out: Dict[str, Any] = {
+        "edition": lic_status["edition"],
+        "home": str(hc.home_dir()),
+        "initialized": hc.is_initialized(),
+        "license": lic_status,
+    }
     if out["initialized"]:
         cfg = _cfg()
         out["name"] = cfg.name

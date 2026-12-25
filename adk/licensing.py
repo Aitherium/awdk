@@ -385,11 +385,22 @@ def _license_from_envelope(envelope: dict[str, Any], source: str) -> License | N
     "signature_mldsa": <hex>, "alg": "ed25519+mldsa65"}``. When ``signature_mldsa``
     is present or ``alg`` declares ML-DSA, BOTH signatures must verify (fail-closed).
     """
-    try:
-        payload_b64 = envelope["payload"]
-        signature = envelope["signature"]
-    except (KeyError, TypeError):
-        logger.warning("License envelope missing payload/signature — ignoring.")
+    if not isinstance(envelope, dict):
+        logger.debug("License envelope (source=%s) is not a JSON object — ignoring.", source)
+        return None
+    payload_b64 = envelope.get("payload")
+    signature = envelope.get("signature")
+    if (
+        not isinstance(payload_b64, str)
+        or not isinstance(signature, str)
+        or not payload_b64.strip()
+        or not signature.strip()
+    ):
+        logger.debug(
+            "License envelope missing payload/signature (source=%s) — "
+            "resolving to community tier.",
+            source,
+        )
         return None
 
     alg = str(envelope.get("alg") or "ed25519").strip().lower()
@@ -563,10 +574,14 @@ def _candidate_licenses() -> list[License]:
     path = license_file_path()
     try:
         if path.is_file():
-            envelope = json.loads(path.read_text(encoding="utf-8"))
-            lic = _license_from_envelope(envelope, source="file")
-            if lic:
-                found.append(lic)
+            raw = path.read_text(encoding="utf-8").strip()
+            if not raw:
+                logger.debug("License file %s is empty — resolving to community tier.", path)
+            else:
+                envelope = json.loads(raw)
+                lic = _license_from_envelope(envelope, source="file")
+                if lic:
+                    found.append(lic)
     except Exception as exc:
         logger.warning("Could not read license file %s (%s) — free tier.", path, exc)
 

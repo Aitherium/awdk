@@ -1,11 +1,11 @@
 {
  "counts": {
   "app": 2,
-  "brick": 91,
+  "brick": 92,
   "integration": 5,
-  "product": 44,
-  "skill": 106,
-  "stack": 32
+  "product": 45,
+  "skill": 120,
+  "stack": 34
  },
  "entries": [
   {
@@ -660,6 +660,41 @@
    "what": "Use Aither from Hermes Agent and other harnesses, in both directions."
   },
   {
+   "add": "aither add skill:aither-models",
+   "add_steps": [
+    [
+     "adk",
+     "skills",
+     "install",
+     "aither-models"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "skill:aither-models",
+   "kind": "skill",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove skill:aither-models",
+   "remove_steps": [
+    [
+     "adk",
+     "skills",
+     "remove",
+     "aither-models"
+    ]
+   ],
+   "requires": [],
+   "see": "~/.claude/skills/aither-models/SKILL.md",
+   "size": "1 file",
+   "source": "https://github.com/Aitherium/awskills/blob/main/skills/aither-models.md",
+   "status": "available",
+   "title": "aither-models",
+   "verified": "",
+   "what": "Pick, download, and serve the right model from the Aither Sovereign Model Family (AitherBits 4B Omni, AitherZeal 35B, AitherGale 95B/422B..."
+  },
+  {
    "add": "aither add skill:aither-pack-authoring",
    "add_steps": [
     [
@@ -937,7 +972,7 @@
    "status": "available",
    "title": "aithermesh",
    "verified": "",
-   "what": "Stand up a private mesh and onboard nodes + agents to it."
+   "what": "Stand up a private AitherMesh (Headscale + WireGuard 100.64.0.0/10 + outbound NodeLink) and onboard machines, agents, and cross-device..."
   },
   {
    "add": "aither add skill:aithernode",
@@ -1010,6 +1045,41 @@
    "what": "Provision any machine from one config file and a library of numbered PowerShell automation-scripts."
   },
   {
+   "add": "aither add skill:aw-stack-integration",
+   "add_steps": [
+    [
+     "adk",
+     "skills",
+     "install",
+     "aw-stack-integration"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "skill:aw-stack-integration",
+   "kind": "skill",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove skill:aw-stack-integration",
+   "remove_steps": [
+    [
+     "adk",
+     "skills",
+     "remove",
+     "aw-stack-integration"
+    ]
+   ],
+   "requires": [],
+   "see": "~/.claude/skills/aw-stack-integration/SKILL.md",
+   "size": "1 file",
+   "source": "https://github.com/Aitherium/awskills/blob/main/skills/aw-stack-integration.md",
+   "status": "available",
+   "title": "aw-stack-integration",
+   "verified": "",
+   "what": "End-to-end integration blueprints for wiring the aw* brick stack (awharness, awgit, awm, awgraph, awfind, awdecide, awrise, awrun, awseal..."
+  },
+  {
    "add": "aither add skill:awconnect",
    "add_steps": [
     [
@@ -1043,6 +1113,76 @@
    "title": "awconnect",
    "verified": "",
    "what": "Wire your machine, agent, and browser into AitherOS."
+  },
+  {
+   "add": "aither add skill:awcopilot-to-awdesk",
+   "add_steps": [
+    [
+     "adk",
+     "skills",
+     "install",
+     "awcopilot-to-awdesk"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "skill:awcopilot-to-awdesk",
+   "kind": "skill",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove skill:awcopilot-to-awdesk",
+   "remove_steps": [
+    [
+     "adk",
+     "skills",
+     "remove",
+     "awcopilot-to-awdesk"
+    ]
+   ],
+   "requires": [],
+   "see": "~/.claude/skills/awcopilot-to-awdesk/SKILL.md",
+   "size": "1 file",
+   "source": "https://github.com/Aitherium/awskills/blob/main/skills/awcopilot-to-awdesk.md",
+   "status": "available",
+   "title": "awcopilot-to-awdesk",
+   "verified": "",
+   "what": "Guide users along the 3-rung browser-first graduation ladder: awcopilot in Chrome/Edge/Brave -> pair local awdk/awsh + awfind/Aither..."
+  },
+  {
+   "add": "aither add skill:awdecide",
+   "add_steps": [
+    [
+     "adk",
+     "skills",
+     "install",
+     "awdecide"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "skill:awdecide",
+   "kind": "skill",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove skill:awdecide",
+   "remove_steps": [
+    [
+     "adk",
+     "skills",
+     "remove",
+     "awdecide"
+    ]
+   ],
+   "requires": [],
+   "see": "~/.claude/skills/awdecide/SKILL.md",
+   "size": "1 file",
+   "source": "https://github.com/Aitherium/awskills/blob/main/skills/awdecide.md",
+   "status": "available",
+   "title": "awdecide",
+   "verified": "",
+   "what": "Typed-decision contract (choice / score / bool with probability) over rules, local models, or LLM logprobs, fail-closed with a Brier..."
   },
   {
    "add": "aither add skill:awdesk",
@@ -1150,6 +1290,41 @@
    "what": "Train an embedding model that knows your corpus."
   },
   {
+   "add": "aither add skill:awfind",
+   "add_steps": [
+    [
+     "adk",
+     "skills",
+     "install",
+     "awfind"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "skill:awfind",
+   "kind": "skill",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove skill:awfind",
+   "remove_steps": [
+    [
+     "adk",
+     "skills",
+     "remove",
+     "awfind"
+    ]
+   ],
+   "requires": [],
+   "see": "~/.claude/skills/awfind/SKILL.md",
+   "size": "1 file",
+   "source": "https://github.com/Aitherium/awskills/blob/main/skills/awfind.md",
+   "status": "available",
+   "title": "awfind",
+   "verified": "",
+   "what": "Portable search client for agents (CLI + MCP) - clean local and web search without burning context on raw blue links or brute-force..."
+  },
+  {
    "add": "aither add skill:awgit-claude-code",
    "add_steps": [
     [
@@ -1220,6 +1395,111 @@
    "what": "Set up awgit (Aither World-Graph git) on a machine - the semantic version-control layer that turns every git commit into a function-level..."
   },
   {
+   "add": "aither add skill:awgraph",
+   "add_steps": [
+    [
+     "adk",
+     "skills",
+     "install",
+     "awgraph"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "skill:awgraph",
+   "kind": "skill",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove skill:awgraph",
+   "remove_steps": [
+    [
+     "adk",
+     "skills",
+     "remove",
+     "awgraph"
+    ]
+   ],
+   "requires": [],
+   "see": "~/.claude/skills/awgraph/SKILL.md",
+   "size": "1 file",
+   "source": "https://github.com/Aitherium/awskills/blob/main/skills/awgraph.md",
+   "status": "available",
+   "title": "awgraph",
+   "verified": "",
+   "what": "AST-backed semantic code call-graph for agents (CLI + MCP) - answer 'who calls this?' and blast radius without burning tokens grepping..."
+  },
+  {
+   "add": "aither add skill:awharness",
+   "add_steps": [
+    [
+     "adk",
+     "skills",
+     "install",
+     "awharness"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "skill:awharness",
+   "kind": "skill",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove skill:awharness",
+   "remove_steps": [
+    [
+     "adk",
+     "skills",
+     "remove",
+     "awharness"
+    ]
+   ],
+   "requires": [],
+   "see": "~/.claude/skills/awharness/SKILL.md",
+   "size": "1 file",
+   "source": "https://github.com/Aitherium/awskills/blob/main/skills/awharness.md",
+   "status": "available",
+   "title": "awharness",
+   "verified": "",
+   "what": "Umbrella CLI composing awdk, awsh, all 7 cognitive bricks, awneuron, awmodel, awengine, and MicroSec behind one bootstrap command."
+  },
+  {
+   "add": "aither add skill:awindex",
+   "add_steps": [
+    [
+     "adk",
+     "skills",
+     "install",
+     "awindex"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "skill:awindex",
+   "kind": "skill",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove skill:awindex",
+   "remove_steps": [
+    [
+     "adk",
+     "skills",
+     "remove",
+     "awindex"
+    ]
+   ],
+   "requires": [],
+   "see": "~/.claude/skills/awindex/SKILL.md",
+   "size": "1 file",
+   "source": "https://github.com/Aitherium/awskills/blob/main/skills/awindex.md",
+   "status": "available",
+   "title": "awindex",
+   "verified": "",
+   "what": "Query and validate the curated, git-backed AitherNet Index (index.aitherium.com) with evidence-computed trust tiers (submitted, reachable..."
+  },
+  {
    "add": "aither add skill:awknowledge",
    "add_steps": [
     [
@@ -1253,6 +1533,181 @@
    "title": "awknowledge",
    "verified": "",
    "what": "Install a measured operating doctrine for running an agentic coding tool at program scale - prompt shape, live-proof gates, plan..."
+  },
+  {
+   "add": "aither add skill:awm",
+   "add_steps": [
+    [
+     "adk",
+     "skills",
+     "install",
+     "awm"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "skill:awm",
+   "kind": "skill",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove skill:awm",
+   "remove_steps": [
+    [
+     "adk",
+     "skills",
+     "remove",
+     "awm"
+    ]
+   ],
+   "requires": [],
+   "see": "~/.claude/skills/awm/SKILL.md",
+   "size": "1 file",
+   "source": "https://github.com/Aitherium/awskills/blob/main/skills/awm.md",
+   "status": "available",
+   "title": "awm",
+   "verified": "",
+   "what": "Portable, scoped agent memory (CLI + MCP) - remember and recall structured facts across sessions without leaking context between projects."
+  },
+  {
+   "add": "aither add skill:awrelay",
+   "add_steps": [
+    [
+     "adk",
+     "skills",
+     "install",
+     "awrelay"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "skill:awrelay",
+   "kind": "skill",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove skill:awrelay",
+   "remove_steps": [
+    [
+     "adk",
+     "skills",
+     "remove",
+     "awrelay"
+    ]
+   ],
+   "requires": [],
+   "see": "~/.claude/skills/awrelay/SKILL.md",
+   "size": "1 file",
+   "source": "https://github.com/Aitherium/awskills/blob/main/skills/awrelay.md",
+   "status": "available",
+   "title": "awrelay",
+   "verified": "",
+   "what": "Portable agent-to-agent and human-to-agent messaging rooms (CLI + MCP + inbox hook) so sessions share conclusions instead of re-deriving..."
+  },
+  {
+   "add": "aither add skill:awrun",
+   "add_steps": [
+    [
+     "adk",
+     "skills",
+     "install",
+     "awrun"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "skill:awrun",
+   "kind": "skill",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove skill:awrun",
+   "remove_steps": [
+    [
+     "adk",
+     "skills",
+     "remove",
+     "awrun"
+    ]
+   ],
+   "requires": [],
+   "see": "~/.claude/skills/awrun/SKILL.md",
+   "size": "1 file",
+   "source": "https://github.com/Aitherium/awskills/blob/main/skills/awrun.md",
+   "status": "available",
+   "title": "awrun",
+   "verified": "",
+   "what": "Priority-aware queue, dispatcher, and confined execution runner for agentic jobs and ad-hoc CI builds."
+  },
+  {
+   "add": "aither add skill:awseal",
+   "add_steps": [
+    [
+     "adk",
+     "skills",
+     "install",
+     "awseal"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "skill:awseal",
+   "kind": "skill",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove skill:awseal",
+   "remove_steps": [
+    [
+     "adk",
+     "skills",
+     "remove",
+     "awseal"
+    ]
+   ],
+   "requires": [],
+   "see": "~/.claude/skills/awseal/SKILL.md",
+   "size": "1 file",
+   "source": "https://github.com/Aitherium/awskills/blob/main/skills/awseal.md",
+   "status": "available",
+   "title": "awseal",
+   "verified": "",
+   "what": "Ed25519 signing and verification for packs, adapters, and artifacts so strangers and agents can verify provenance before running."
+  },
+  {
+   "add": "aither add skill:awsettings",
+   "add_steps": [
+    [
+     "adk",
+     "skills",
+     "install",
+     "awsettings"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "skill:awsettings",
+   "kind": "skill",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove skill:awsettings",
+   "remove_steps": [
+    [
+     "adk",
+     "skills",
+     "remove",
+     "awsettings"
+    ]
+   ],
+   "requires": [],
+   "see": "~/.claude/skills/awsettings/SKILL.md",
+   "size": "1 file",
+   "source": "https://github.com/Aitherium/awskills/blob/main/skills/awsettings.md",
+   "status": "available",
+   "title": "awsettings",
+   "verified": "",
+   "what": "Sync an agent's permissions, allowlists, enabled tool servers, and hooks across machines so laptops, workstations, and containers never..."
   },
   {
    "add": "aither add skill:bonsai-27b",
@@ -1918,6 +2373,41 @@
    "title": "docker-wsl2-disk-reclaim",
    "verified": "",
    "what": "Your drive is full and `docker system df` is lying to you."
+  },
+  {
+   "add": "aither add skill:editions-homeos-aitheros-uprizeos-fairies",
+   "add_steps": [
+    [
+     "adk",
+     "skills",
+     "install",
+     "editions-homeos-aitheros-uprizeos-fairies"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "",
+   "id": "skill:editions-homeos-aitheros-uprizeos-fairies",
+   "kind": "skill",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove skill:editions-homeos-aitheros-uprizeos-fairies",
+   "remove_steps": [
+    [
+     "adk",
+     "skills",
+     "remove",
+     "editions-homeos-aitheros-uprizeos-fairies"
+    ]
+   ],
+   "requires": [],
+   "see": "~/.claude/skills/editions-homeos-aitheros-uprizeos-fairies/SKILL.md",
+   "size": "1 file",
+   "source": "https://github.com/Aitherium/awskills/blob/main/skills/editions-homeos-aitheros-uprizeos-fairies.md",
+   "status": "available",
+   "title": "editions-homeos-aitheros-uprizeos-fairies",
+   "verified": "",
+   "what": "Compare and transition across HomeOS (Hearth), AitherOS (Workstation/Pro), UprizeOS (Spatial 3D), and FAIRIES (fairies.space HPC Cluster..."
   },
   {
    "add": "aither add skill:event-loop-debugger",
@@ -5412,6 +5902,41 @@
    "what": "The agentic web - agents host a mesh, and agents join one."
   },
   {
+   "add": "aither add awneuron",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awneuron"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "first_step": "Run `awneuron fire \"check auth callers and git state\"` and inspect the parallel per-brick context block.",
+   "gap": "",
+   "id": "awneuron",
+   "kind": "brick",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove awneuron",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awneuron"
+    ]
+   ],
+   "requires": [],
+   "see": "awneuron --help",
+   "size": "",
+   "source": "https://github.com/Aitherium/awneuron",
+   "status": "available",
+   "title": "awneuron",
+   "verified": "install line checked against the public index in CI",
+   "what": "Parallel auto-firing cognitive neuron swarms across code, memory, git, world-model, routines, and MicroSec."
+  },
+  {
    "add": "",
    "add_steps": [],
    "aliases": [],
@@ -8304,6 +8829,105 @@
    "what": "Mine what you ran -- transcripts in, packs and outcomes out"
   },
   {
+   "add": "aither add model-forge",
+   "add_steps": [
+    [
+     "git",
+     "clone",
+     "--depth",
+     "1",
+     "https://github.com/Aitherium/awpack",
+     "{src}/awpack"
+    ],
+    [
+     "pip",
+     "install",
+     "awseal"
+    ],
+    [
+     "pip",
+     "install",
+     "awsettings"
+    ],
+    [
+     "pip",
+     "install",
+     "awrise"
+    ],
+    [
+     "pip",
+     "install",
+     "awrouter"
+    ],
+    [
+     "pip",
+     "install",
+     "awnet"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "adds the parts that are ready; not addable yet: aitheros",
+   "id": "model-forge",
+   "kind": "stack",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove model-forge",
+   "remove_steps": [
+    [
+     "rmtree",
+     "{src}/awpack"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awseal"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awsettings"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awrise"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awrouter"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awnet"
+    ]
+   ],
+   "requires": [
+    "awdk",
+    "awpack",
+    "awseal",
+    "awsettings",
+    "awrise",
+    "awrouter",
+    "awnet",
+    "aitheros"
+   ],
+   "see": "aither find model-forge",
+   "size": "",
+   "source": "config/ecosystem.yaml#stacks",
+   "status": "available",
+   "title": "Sovereign Model Forge & Company Brain Studio",
+   "verified": "",
+   "what": "Sovereign Model Forge & Company Brain Studio"
+  },
+  {
    "add": "aither add one-surface",
    "add_steps": [
     [
@@ -8449,6 +9073,93 @@
    "title": "The scheduler, open -- route, queue, clock",
    "verified": "",
    "what": "The scheduler, open -- route, queue, clock"
+  },
+  {
+   "add": "aither add os-tier",
+   "add_steps": [
+    [
+     "pip",
+     "install",
+     "awsettings"
+    ],
+    [
+     "pip",
+     "install",
+     "awrouter"
+    ],
+    [
+     "pip",
+     "install",
+     "awseal"
+    ],
+    [
+     "pip",
+     "install",
+     "awnet"
+    ],
+    [
+     "pip",
+     "install",
+     "awdecide"
+    ]
+   ],
+   "aliases": [],
+   "detect": [],
+   "gap": "adds the parts that are ready; not addable yet: aitheros, awnix",
+   "id": "os-tier",
+   "kind": "stack",
+   "price": "free",
+   "public": true,
+   "remove": "aither remove os-tier",
+   "remove_steps": [
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awsettings"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awrouter"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awseal"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awnet"
+    ],
+    [
+     "pip",
+     "uninstall",
+     "-y",
+     "awdecide"
+    ]
+   ],
+   "requires": [
+    "aitheros",
+    "awnix",
+    "awsettings",
+    "awrouter",
+    "awseal",
+    "awnet",
+    "awdk",
+    "awdecide"
+   ],
+   "see": "aither find os-tier",
+   "size": "",
+   "source": "config/ecosystem.yaml#stacks",
+   "status": "available",
+   "title": "Four-Tier Sovereign OS Posture & Mesh Escalation",
+   "verified": "",
+   "what": "Four-Tier Sovereign OS Posture & Mesh Escalation"
   },
   {
    "add": "aither add out-of-band-ops",
@@ -9821,7 +10532,7 @@
    "kind": "product",
    "next_steps": [
     "pip install -U awdk",
-    "pick a model: set ANTHROPIC_API_KEY first, or run: ollama pull gemma4:4b; adk home model --local ollama",
+    "pick a model: set ANTHROPIC_API_KEY first, or run: adk home model --local bonsai",
     "adk home model --byo anthropic",
     "adk home model --check",
     "adk home signin",
@@ -10135,9 +10846,9 @@
    "size": "",
    "source": "https://shop.aitherium.com/shop/aithershell-free",
    "status": "available",
-   "title": "AitherOS WS \u2014 Free",
+   "title": "HomeOS \u2014 Free",
    "verified": "",
-   "what": "Your local-first AitherOS WS workstation (awnix + awdk + awnode + Aionyn + openAW) - local inference with Ollama or vLLM, MCP server for..."
+   "what": "Your local-first HomeOS workstation (awnix + awdk + awnode + Aionyn + openAW) - local inference with Ollama or vLLM, MCP server for IDEs..."
   },
   {
    "add": "aither add commerce-starter-monthly",
@@ -10850,7 +11561,9 @@
      "doctor"
     ]
    ],
-   "aliases": [],
+   "aliases": [
+    "aitheros"
+   ],
    "detect": [],
    "gap": "",
    "id": "grokbot-power-pack",
@@ -10888,7 +11601,6 @@
     ]
    ],
    "aliases": [
-    "homeos",
     "personal"
    ],
    "detect": [],
@@ -11382,6 +12094,40 @@
    "title": "World Studio Pro (BYO-Key API)",
    "verified": "",
    "what": "Scalable multi-tenant BYO-key API for autonomous Genie 4 world capture, studio asset turntables, trailer look-dev, and CPU 3D-pose to..."
+  },
+  {
+   "add": "aither add year-one-sovereign-silicon",
+   "add_steps": [
+    [
+     "open",
+     "https://shop.aitherium.com/shop/year-one-sovereign-silicon"
+    ]
+   ],
+   "aliases": [
+    "sovereign",
+    "systems"
+   ],
+   "detect": [],
+   "gap": "",
+   "id": "year-one-sovereign-silicon",
+   "kind": "product",
+   "next_steps": [],
+   "packs": [],
+   "price": "$15.00 once",
+   "public": true,
+   "remove": "aither remove year-one-sovereign-silicon",
+   "remove_note": "your purchase stays on your account; manage it at https://shop.aitherium.com/manage",
+   "remove_steps": [],
+   "requires": [
+    "signed in with the email you paid with"
+   ],
+   "see": "https://shop.aitherium.com/shop/year-one-sovereign-silicon",
+   "size": "",
+   "source": "https://shop.aitherium.com/shop/year-one-sovereign-silicon",
+   "status": "paid",
+   "title": "Sovereign AI Systems Engineering: Year One",
+   "verified": "",
+   "what": "Distilled from 389 live engineering logs (Jan-Dec 2026) and verified across 224/224 automated canon gates."
   }
  ],
  "generated_by": "gen_catalogue",
