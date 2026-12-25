@@ -37,6 +37,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from adk.aitherd.broker import BROKER_VERBS, DEFAULT_BROKER_SOCK, BrokerClient
+from adk.aitherd.fleet import (
+    DEFAULT_AGENT_ENV,
+    DEFAULT_ENDPOINT_ENV,
+    DEFAULT_FLEET_ACTIVE_FILE,
+    HostFleetManager,
+)
 from adk.aitherd.scheduler import (
     DEFAULT_ACTIVE_FILE,
     DEFAULT_PROFILE_FILE,
@@ -132,8 +138,22 @@ class HostSettings:
     setup_code: str = "/run/aitherd-host/setup-code"
     console_token: str = "/run/aitherd-host/token"
     scheduler_active_file: str = DEFAULT_ACTIVE_FILE
+    agent_env: str = DEFAULT_AGENT_ENV
+    endpoint_env: str = DEFAULT_ENDPOINT_ENV
+    fleet_active_file: str = ""
     static_dir: str = "/usr/share/awnix-console"
     enable_scheduler: bool = True
+    enable_fleet: bool = True
+    enable_endpoint: bool = True
+
+    def resolved_fleet_active_file(self) -> str:
+        if self.fleet_active_file:
+            return self.fleet_active_file
+        if self.scheduler_active_file and self.scheduler_active_file != DEFAULT_ACTIVE_FILE:
+            parent = os.path.dirname(self.scheduler_active_file)
+            if parent:
+                return os.path.join(parent, "fleet.active")
+        return DEFAULT_FLEET_ACTIVE_FILE
 
     def mode(self) -> str:
         return "console" if os.path.isfile(self.setup_marker) else "setup"
@@ -597,6 +617,9 @@ class _HostHandler(http.server.BaseHTTPRequestHandler):
                     "scheduler_active": bool(
                         self.server.scheduler and self.server.scheduler.running
                     ),
+                    "fleet_active": bool(
+                        self.server.fleet_manager and self.server.fleet_manager.running
+                    ),
                     "bind": self.server.server_address[0],
                     "port": self.server.server_address[1],
                 },
@@ -626,6 +649,24 @@ class _HostHandler(http.server.BaseHTTPRequestHandler):
                 else {"active": False, "airgap": self.server.airgap, "jobs": []}
             )
             self._send_json(200, sched_status)
+            return
+
+        if path == "/api/fleet/status":
+            authed, _ = self._is_authenticated()
+            if not authed:
+                self._send_json(401, {"ok": False, "detail": "authentication required"})
+                return
+            fleet_status = (
+                self.server.fleet_manager.status()
+                if self.server.fleet_manager is not None
+                else {
+                    "active": False,
+                    "airgap": self.server.airgap,
+                    "placement": {"active": False, "inert": True},
+                    "endpoint": {"active": False},
+                }
+            )
+            self._send_json(200, fleet_status)
             return
 
         if path.startswith("/api/appliance/"):
@@ -744,12 +785,14 @@ class HostServer(http.server.ThreadingHTTPServer):
         *,
         broker: Optional[BrokerClient] = None,
         scheduler: Optional[HostScheduler] = None,
+        fleet_manager: Optional[HostFleetManager] = None,
         environ: Optional[Dict[str, str]] = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.settings = settings
         self.broker = broker or BrokerClient(settings.broker_socket)
         self.scheduler = scheduler
+        self.fleet_manager = fleet_manager
         self.airgap, self.airgap_source = detect_airgap(
             profile_file=settings.profile_file,
             environ=environ,
@@ -817,6 +860,7 @@ def build_host_server(
     *,
     broker: Optional[BrokerClient] = None,
     scheduler: Optional[HostScheduler] = None,
+    fleet_manager: Optional[HostFleetManager] = None,
     environ: Optional[Dict[str, str]] = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> HostServer:
@@ -830,6 +874,7 @@ def build_host_server(
         settings,
         broker=broker,
         scheduler=scheduler,
+        fleet_manager=fleet_manager,
         environ=environ,
         clock=clock,
     )
@@ -848,7 +893,7 @@ def serve_host(
     environ: Optional[Dict[str, str]] = None,
     install_signal_handlers: bool = True,
 ) -> int:
-    """Bind HostServer first, then start HostScheduler, with clean SIGTERM shutdown."""
+    """Bind HostServer first, then start scheduler & fleet manager with clean SIGTERM shutdown."""
     broker = BrokerClient(settings.broker_socket)
     scheduler: Optional[HostScheduler] = None
     if settings.enable_scheduler:
@@ -859,9 +904,28 @@ def serve_host(
             environ=environ,
         )
 
-    # Bind and load TLS BEFORE starting the scheduler so bind/TLS errors never
-    # leave an orphaned /run/aitherd/scheduler.active marker behind.
-    srv = build_host_server(settings, broker=broker, scheduler=scheduler, environ=environ)
+    fleet_manager: Optional[HostFleetManager] = None
+    if settings.enable_fleet or settings.enable_endpoint:
+        fleet_manager = HostFleetManager(
+            broker,
+            agent_env_path=settings.agent_env,
+            endpoint_env_path=settings.endpoint_env,
+            profile_file=settings.profile_file,
+            active_file=settings.resolved_fleet_active_file(),
+            enable_fleet=settings.enable_fleet,
+            enable_endpoint=settings.enable_endpoint,
+            environ=environ,
+        )
+
+    # Bind and load TLS BEFORE starting scheduler/fleet so bind/TLS errors never
+    # leave orphaned /run/aitherd/*.active markers behind.
+    srv = build_host_server(
+        settings,
+        broker=broker,
+        scheduler=scheduler,
+        fleet_manager=fleet_manager,
+        environ=environ,
+    )
 
     prev_sigterm = None
     if install_signal_handlers and threading.current_thread() is threading.main_thread():
@@ -873,12 +937,16 @@ def serve_host(
     try:
         if scheduler is not None:
             scheduler.start()
+        if fleet_manager is not None:
+            fleet_manager.start()
         with suppress(KeyboardInterrupt):
             srv.serve_forever()
     finally:
         if prev_sigterm is not None:
             signal.signal(signal.SIGTERM, prev_sigterm)
         srv.server_close()
+        if fleet_manager is not None:
+            fleet_manager.stop()
         if scheduler is not None:
             scheduler.stop()
     return 0
@@ -895,7 +963,12 @@ def _cmd_host_serve(args: argparse.Namespace) -> int:
         port=int(args.port),
         profile_file=args.profile_file,
         scheduler_active_file=args.scheduler_active_file,
+        agent_env=args.agent_env,
+        endpoint_env=args.endpoint_env,
+        fleet_active_file=args.fleet_active_file,
         enable_scheduler=not bool(args.no_scheduler),
+        enable_fleet=not bool(args.no_fleet),
+        enable_endpoint=not bool(args.no_endpoint),
     )
     return serve_host(settings)
 
@@ -917,6 +990,7 @@ def _cmd_host_status(args: argparse.Namespace) -> int:
         port=int(args.port),
         profile_file=args.profile_file,
         scheduler_active_file=args.scheduler_active_file,
+        fleet_active_file=args.fleet_active_file,
     )
     bind = resolve_host_bind(settings)
     airgap, source = detect_airgap(profile_file=settings.profile_file)
@@ -936,6 +1010,7 @@ def _cmd_host_status(args: argparse.Namespace) -> int:
         "airgap_source": source,
         "listening": listening,
         "scheduler_active": os.path.isfile(settings.scheduler_active_file),
+        "fleet_active": os.path.isfile(settings.resolved_fleet_active_file()),
         "broker_socket_present": os.path.exists(settings.broker_socket),
     }
     if args.json:
@@ -982,7 +1057,28 @@ def register_subcommand(subparsers: Any) -> None:
         default=DEFAULT_ACTIVE_FILE,
         help="Scheduler active marker file",
     )
+    serve.add_argument(
+        "--agent-env",
+        default=DEFAULT_AGENT_ENV,
+        help="Fleet placement agent.env path",
+    )
+    serve.add_argument(
+        "--endpoint-env",
+        default=DEFAULT_ENDPOINT_ENV,
+        help="Endpoint heartbeat environment file path",
+    )
+    serve.add_argument(
+        "--fleet-active-file",
+        default="",
+        help=f"Fleet active marker file (default: {DEFAULT_FLEET_ACTIVE_FILE})",
+    )
     serve.add_argument("--no-scheduler", action="store_true", help="Disable internal HostScheduler")
+    serve.add_argument(
+        "--no-fleet", action="store_true", help="Disable absorbed fleet placement module"
+    )
+    serve.add_argument(
+        "--no-endpoint", action="store_true", help="Disable absorbed endpoint heartbeat module"
+    )
     serve.set_defaults(func=_cmd_host_serve)
 
     tls_init = hsub.add_parser("tls-init", help="Generate initial console TLS keypair (idempotent)")
@@ -998,5 +1094,6 @@ def register_subcommand(subparsers: Any) -> None:
     status.add_argument("--tls-dir", default=DEFAULT_TLS_DIR)
     status.add_argument("--profile-file", default=DEFAULT_PROFILE_FILE)
     status.add_argument("--scheduler-active-file", default=DEFAULT_ACTIVE_FILE)
+    status.add_argument("--fleet-active-file", default="")
     status.add_argument("--json", action="store_true")
     status.set_defaults(func=_cmd_host_status)

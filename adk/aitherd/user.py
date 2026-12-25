@@ -1968,24 +1968,71 @@ class A2ATailnetForwarder:
 # ── CLI Registration (matches awdk/adk/aitherd/cli.py plugin contract) ───────
 
 
-def _parse_opt_port(explicit: int, env_key: str) -> int:
+def _compat_listeners_enabled(args: Any, env: Mapping[str, str]) -> bool:
+    """True when legacy extra loopback listeners (base+2/+3) are explicitly enabled.
+
+    Phase 3 defaults to Unix-first + single loopback port (``AWNIX_USER_PORT``):
+    ``AWNIX_COMPAT_LISTENERS=0`` drops ``AWNIX_HARNESS_PORT`` and
+    ``AWNIX_HUB_PORT`` from env unless ``AWNIX_COMPAT_LISTENERS=1`` or
+    ``--compat-listeners`` is explicitly requested for rollback/transition.
+    """
+    if bool(getattr(args, "compat_listeners", False)):
+        return True
+    raw = (env.get("AWNIX_COMPAT_LISTENERS") or "0").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def _parse_opt_port(
+    explicit: int, env_key: str, env: Optional[Mapping[str, str]] = None
+) -> int:
     if explicit and 1 <= int(explicit) <= 65535:
         return int(explicit)
-    raw = (os.environ.get(env_key) or "").strip()
+    env_map = os.environ if env is None else env
+    raw = (env_map.get(env_key) or "").strip()
     if raw.isdigit() and 1 <= int(raw) <= 65535:
         return int(raw)
     return 0
 
 
-def _collect_compat_ports(args: argparse.Namespace) -> List[int]:
+def _collect_compat_ports(
+    args: argparse.Namespace, env: Optional[Mapping[str, str]] = None
+) -> List[int]:
+    """Collect loopback TCP ports for ``aitherd user``.
+
+    Phase 3 default (``AWNIX_COMPAT_LISTENERS=0``): binds ONLY the single
+    per-UID loopback port (``--port`` / ``AWNIX_USER_PORT``, falling back to
+    ``--agent-port`` / ``AWNIX_AGENT_PORT``). Legacy ``AWNIX_HARNESS_PORT`` and
+    ``AWNIX_HUB_PORT`` env vars are ignored unless ``AWNIX_COMPAT_LISTENERS=1``
+    or ``--compat-listeners`` is set (explicit CLI flags always win).
+    """
+    env_map = os.environ if env is None else env
     ports: List[int] = []
-    candidates = [
-        _parse_opt_port(getattr(args, "port", 0), "AWNIX_USER_PORT"),
-        _parse_opt_port(getattr(args, "agent_port", 0), "AWNIX_AGENT_PORT"),
-        _parse_opt_port(getattr(args, "harness_port", 0), "AWNIX_HARNESS_PORT"),
-        _parse_opt_port(getattr(args, "hub_port", 0), "AWNIX_HUB_PORT"),
-    ]
-    for p in candidates:
+
+    primary = _parse_opt_port(getattr(args, "port", 0), "AWNIX_USER_PORT", env_map)
+    if not primary:
+        primary = _parse_opt_port(getattr(args, "agent_port", 0), "AWNIX_AGENT_PORT", env_map)
+    if primary:
+        ports.append(primary)
+
+    explicit_agent = int(getattr(args, "agent_port", 0) or 0)
+    explicit_harness = int(getattr(args, "harness_port", 0) or 0)
+    explicit_hub = int(getattr(args, "hub_port", 0) or 0)
+
+    extras: List[int] = []
+    if _compat_listeners_enabled(args, env_map):
+        extras.extend(
+            [
+                _parse_opt_port(explicit_agent, "AWNIX_AGENT_PORT", env_map),
+                _parse_opt_port(explicit_harness, "AWNIX_HARNESS_PORT", env_map),
+                _parse_opt_port(explicit_hub, "AWNIX_HUB_PORT", env_map),
+            ]
+        )
+    else:
+        for exp in (explicit_agent, explicit_harness, explicit_hub):
+            if 1 <= exp <= 65535:
+                extras.append(exp)
+
+    for p in extras:
         if p and p not in ports:
             ports.append(p)
     return ports
@@ -2046,7 +2093,10 @@ async def _run_a2a_tailnet(args: argparse.Namespace) -> int:
         print("aitherd user a2a-tailnet: no active 100.64.0.0/10 Tailnet IPv4", file=sys.stderr)
         return 1
     port_raw = str(
-        getattr(args, "port", 0) or os.environ.get("AWNIX_AGENT_PORT") or "10001"
+        getattr(args, "port", 0)
+        or os.environ.get("AWNIX_USER_PORT")
+        or os.environ.get("AWNIX_AGENT_PORT")
+        or "10001"
     ).strip()
     port = int(port_raw)
     if not (1 <= port <= 65535):
@@ -2116,6 +2166,13 @@ def register_subcommand(subparsers: Any) -> None:
         help="Optional compat AWNIX_HUB_PORT listener",
     )
     user_p.add_argument(
+        "--compat-listeners",
+        action="store_true",
+        default=False,
+        help="Also bind legacy AWNIX_HARNESS_PORT/AWNIX_HUB_PORT listeners "
+        "(same as AWNIX_COMPAT_LISTENERS=1)",
+    )
+    user_p.add_argument(
         "--idle-reap-s",
         type=float,
         default=300.0,
@@ -2132,6 +2189,7 @@ def register_subcommand(subparsers: Any) -> None:
     serve_p.add_argument("--agent-port", type=int, default=0)
     serve_p.add_argument("--harness-port", type=int, default=0)
     serve_p.add_argument("--hub-port", type=int, default=0)
+    serve_p.add_argument("--compat-listeners", action="store_true", default=False)
     serve_p.add_argument("--idle-reap-s", type=float, default=300.0)
     serve_p.set_defaults(func=cmd_user, user_action="serve")
 

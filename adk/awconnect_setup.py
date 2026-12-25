@@ -1347,18 +1347,65 @@ def _pair_daemon_request(
 
     The owner credential is ``~/.aither/daemon-token`` (adk.local_auth) -- mode
     0600, readable only by the user the daemon runs as, which is exactly why the
-    browser cannot approve its own pairing and this CLI can. Returns
-    ``(status, payload)``; status 0 means the daemon was unreachable."""
+    browser cannot approve its own pairing and this CLI can. Prefers the
+    validated per-UID ``aitherd user`` Unix socket (``user.sock``, mode ``0600``)
+    when ``ADK_DAEMON_URL`` is not explicitly overridden, falling back cleanly
+    to loopback HTTP. Returns ``(status, payload)``; status 0 means unreachable."""
     import urllib.error
     import urllib.request
 
     from adk import local_auth
+    from adk.aitherd.client import (
+        UserDaemonClient,
+        default_user_sock_path,
+        is_unsafe_sock_reason,
+        validate_user_sock,
+    )
     from adk.daemon_endpoint import resolve_daemon_url
+
+    token = local_auth.read_token()
+    uds_not_found_result: Optional[Tuple[int, Any]] = None
+    if not (os.environ.get("ADK_DAEMON_URL") or "").strip():
+        sock_path = default_user_sock_path()
+        valid, reason = validate_user_sock(sock_path)
+        if is_unsafe_sock_reason(reason):
+            return 0, f"refusing unsafe user.sock {sock_path}: {reason}"
+        if valid:
+            hdrs: Dict[str, str] = {}
+            if token:
+                hdrs[local_auth.HEADER] = token
+            try:
+                resp = UserDaemonClient(
+                    socket_path=sock_path,
+                    allow_tcp_fallback=False,
+                    timeout=timeout,
+                ).request(method, path, json_body=body, headers=hdrs, timeout=timeout)
+                if 200 <= resp.status < 300:
+                    return resp.status, resp.json()
+                detail = resp.text
+                try:
+                    parsed = json.loads(detail)
+                except ValueError:
+                    parsed = None
+                if isinstance(parsed, dict) and parsed.get("detail"):
+                    detail = str(parsed["detail"])
+                if (
+                    resp.status == 404
+                    and isinstance(parsed, dict)
+                    and parsed.get("error") == "not_found"
+                ):
+                    # Route not mounted on aitherd-user (e.g. legacy /local/extension-pair/*);
+                    # try the loopback agent daemon fallback cleanly before returning 404.
+                    uds_not_found_result = (resp.status, detail)
+                else:
+                    return resp.status, detail
+            except (ConnectionError, OSError) as _uds_exc:
+                # Stale socket; fall back cleanly to loopback HTTP.
+                _ = _uds_exc
 
     url = resolve_daemon_url() + path
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, method=method, data=data)
-    token = local_auth.read_token()
     if token:
         req.add_header(local_auth.HEADER, token)
     if data is not None:
@@ -1377,6 +1424,8 @@ def _pair_daemon_request(
             detail = str(parsed["detail"])
         return exc.code, detail
     except urllib.error.URLError as exc:
+        if uds_not_found_result is not None:
+            return uds_not_found_result
         return 0, f"cannot reach the local daemon at {url}: {exc.reason}"
 
 
@@ -1513,9 +1562,16 @@ def handle_native_host_message(msg: Any) -> Dict[str, Any]:
         return {"ok": False, "error": "invalid request payload"}
     op = str(msg.get("op") or "").strip().lower()
     if op == "ping":
-        from adk.daemon_endpoint import resolve_daemon_url
+        from adk.daemon_endpoint import resolve_daemon_url, resolve_user_socket
 
-        return {"ok": True, "daemon_url": resolve_daemon_url(), "host": NATIVE_HOST_NAME}
+        sock = resolve_user_socket(strict=False)
+        return {
+            "ok": True,
+            "daemon_url": resolve_daemon_url(),
+            "host": NATIVE_HOST_NAME,
+            "user_sock": str(sock) if sock is not None else "",
+            "transport": "uds" if sock is not None else "tcp",
+        }
     if op == "pair":
         from adk import extension_pair
         from adk.extension_id import allowed_extension_origins
