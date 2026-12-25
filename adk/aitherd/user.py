@@ -1,0 +1,1849 @@
+"""``aitherd user`` — Per-UID Unix-first user session daemon (Python >=3.10, public-safe).
+
+Consolidates the per-user session surfaces behind ONE primary Unix domain socket
+(``$XDG_RUNTIME_DIR/aither/user.sock``, mode ``0600``, kernel ``SO_PEERCRED``
+verified) plus optional Phase-1 compatibility loopback listeners strictly on
+``127.0.0.1`` (``AWNIX_USER_PORT``, ``AWNIX_AGENT_PORT``, ``AWNIX_HARNESS_PORT``,
+``AWNIX_HUB_PORT``).
+
+Strict Domain-Separated Auth (NEVER collapsed into one shared token):
+  - ``/agent/*`` (+ legacy ``/chat``, ``/cli/*``): ``X-Aither-Local-Token``
+    (``~/.aither/daemon-token``), never admitted in CORS.
+  - ``/harness/*``: ``Authorization: Bearer`` (``~/.aither/harness_token``) OR
+    scoped ``awconnect`` token restricted strictly to ``AWCONNECT_PATHS``.
+  - ``/hub/mcp``: ``X-Aw-Hub-Token`` (``~/.aither/aw-hub/token``) + hard HTTP
+    ``403`` on ANY ``Origin`` header + strict loopback ``Host`` check; spawns
+    external MCP stdio bricks (``awm``, ``awgit``, ``awrelay``, ``awgraph``,
+    ``awdecide``, ``awfind``, ``awprism``, ``awfocus``) lazily as isolated child
+    processes with idle TTL reap.
+  - ``/context/*`` & ``/events``: ``user.sock`` (``0600`` + ``SO_PEERCRED``) OR
+    ``X-Aither-Local-Token`` + hard HTTP ``403`` on ANY ``Origin`` header;
+    lazily attaches Hyprland ``socket2`` ONLY when ``$XDG_RUNTIME_DIR/hypr``
+    exists (headless SSH/linger safe).
+  - ``/desktop-ux/*``: ``user.sock`` (``0600`` + ``SO_PEERCRED``) ONLY — NEVER
+    reachable over TCP loopback even with a valid token.
+  - ``/a2a/*``: enforces ``AITHER_A2A_REQUIRE_TRUST=true`` Ed25519 peer
+    signature + trust-list + replay verification (fail-closed).
+
+Also provides ``aitherd user a2a-tailnet``: a narrowed Tailnet-only forwarder
+that binds strictly to the live ``100.64.0.0/10`` Tailscale IPv4 and forwards
+ONLY ``/a2a/*`` requests to ``$XDG_RUNTIME_DIR/aither/user.sock``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import collections
+import hashlib
+import hmac
+import ipaddress
+import json
+import logging
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import time
+import urllib.parse
+from contextlib import suppress
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import (
+    Any,
+    Callable,
+    Deque,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
+
+logger = logging.getLogger("adk.aitherd.user")
+
+#: Scoped paths permitted for paired ``awconnect`` extension tokens under ``/harness/*``.
+#: Mirrors ``adk.harnesses.pairing.AWCONNECT_PATHS`` so this module stays self-contained.
+DEFAULT_AWCONNECT_PATHS: Tuple[str, ...] = (
+    "/decisions",
+    "GET /sessions",
+    "GET /rooms",
+    "POST /voice/route",
+    "/voice/active-target",
+    "GET /personas/homes",
+    "GET /swarms",
+    "POST /swarms",
+    "GET /rc/status",
+    "/context",
+    "GET /shell",
+    "/desk/phone",
+)
+
+#: Allowed action enum for ``/desktop-ux/*`` (matches ``aitherd-broker`` ``desktop.ux_forward``).
+DESKTOP_UX_ACTIONS: frozenset[str] = frozenset({"scroll", "voice", "posture", "display"})
+
+#: External MCP stdio bricks spawned lazily as isolated child processes by ``/hub/mcp``.
+DEFAULT_MCP_BRICKS: Dict[str, Tuple[str, ...]] = {
+    "awm": ("awm", "mcp"),
+    "awgit": (sys.executable, "-m", "awgit.mcp_server"),
+    "awrelay": ("awrelay", "mcp"),
+    "awgraph": ("awgraph", "mcp"),
+    "awdecide": ("awdecide", "mcp"),
+    "awfind": ("awfind", "mcp"),
+    "awprism": ("awprism", "mcp"),
+    "awfocus": ("awfocus", "mcp"),
+}
+
+#: RFC 6598 CGNAT range used by Tailscale/Headscale Tailnets.
+TAILNET_NET = ipaddress.IPv4Network("100.64.0.0/10")
+
+_MAX_HEADER_BYTES = 64 * 1024
+_MAX_BODY_BYTES = 4 * 1024 * 1024
+
+# ``SO_PEERCRED`` constant on Linux (17 on x86_64/arm64/riscv64).
+_SO_PEERCRED = getattr(socket, "SO_PEERCRED", 17)
+
+
+# ── systemd sd_notify helper ─────────────────────────────────────────────────
+
+
+def sd_notify(state: str, notify_socket: Optional[str] = None) -> bool:
+    """Send a systemd ``sd_notify`` datagram to ``$NOTIFY_SOCKET``."""
+    addr = notify_socket if notify_socket is not None else os.environ.get("NOTIFY_SOCKET", "")
+    addr = (addr or "").strip()
+    if not addr:
+        return False
+    sock_addr: Any = (b"\0" + addr[1:].encode("utf-8")) if addr.startswith("@") else addr
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        sock.connect(sock_addr)
+        sock.sendall(state.encode("utf-8"))
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
+def _watchdog_interval_s() -> Optional[float]:
+    raw = (os.environ.get("WATCHDOG_USEC") or "").strip()
+    if not raw.isdigit() or int(raw) <= 0:
+        return None
+    return max(0.5, (int(raw) / 1_000_000.0) / 2.0)
+
+
+# ── Host / Loopback / Token / PeerCred helpers ───────────────────────────────
+
+
+def is_loopback_host(host: str) -> bool:
+    """True iff an HTTP ``Host`` header strictly names loopback (DNS-rebinding guard)."""
+    h = (host or "").strip().lower()
+    if not h:
+        return False
+    if h.startswith("["):
+        h = h[1:].split("]", 1)[0]
+    elif h.count(":") == 1:
+        h = h.split(":", 1)[0]
+    return h in ("127.0.0.1", "localhost", "::1")
+
+
+def is_loopback_bind_addr(host: str) -> bool:
+    """True iff a listen address is strictly loopback (never ``0.0.0.0`` or ``::``)."""
+    h = (host or "").strip().lower().strip("[]")
+    return h in ("127.0.0.1", "localhost", "::1")
+
+
+def default_runtime_dir() -> Path:
+    raw = (os.environ.get("XDG_RUNTIME_DIR") or "").strip()
+    if raw:
+        return Path(raw)
+    return Path(f"/run/user/{os.getuid()}")
+
+
+def default_socket_path() -> Path:
+    explicit = (os.environ.get("AITHERD_USER_SOCK") or "").strip()
+    if explicit:
+        return Path(explicit)
+    return default_runtime_dir() / "aither" / "user.sock"
+
+
+def _ensure_token_file(path: Path) -> str:
+    """Read or atomically mint a 0600 token file (rotating if group/other-readable)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "posix":
+        os.chmod(path.parent, 0o700)
+        with suppress(FileNotFoundError):
+            st = path.stat()
+            if stat.S_IMODE(st.st_mode) & 0o077:
+                path.unlink()
+    try:
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        logger.debug("reusing existing token file %s", path)
+    else:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(secrets.token_urlsafe(32) + "\n")
+    if os.name == "posix":
+        os.chmod(path, 0o600)
+    val = path.read_text(encoding="utf-8").strip()
+    if not val:
+        raise OSError(f"token file {path} is empty")
+    return val
+
+
+def _read_token_file(path: Path) -> Optional[str]:
+    try:
+        val = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return val or None
+
+
+def _ct_equal(given: str, expected: Optional[str]) -> bool:
+    if not given or not expected:
+        return False
+    return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
+
+
+def get_peer_credentials(sock: Any) -> Optional[Tuple[int, int, int]]:
+    """Extract kernel ``(pid, uid, gid)`` via ``SO_PEERCRED`` on a Unix domain socket."""
+    if sock is None or not hasattr(sock, "getsockopt"):
+        return None
+    try:
+        raw = sock.getsockopt(socket.SOL_SOCKET, _SO_PEERCRED, struct.calcsize("3i"))
+        pid, uid, gid = struct.unpack("3i", raw)
+        return (int(pid), int(uid), int(gid))
+    except OSError:
+        return None
+
+
+def _load_awconnect_paths() -> Tuple[str, ...]:
+    try:
+        from adk.harnesses.pairing import AWCONNECT_PATHS
+
+        return tuple(AWCONNECT_PATHS)
+    except Exception:  # noqa: BLE001
+        return DEFAULT_AWCONNECT_PATHS
+
+
+def _normalize_http_path(raw_path: str) -> Optional[str]:
+    """Normalize an HTTP path and return None if traversal/control chars are present."""
+    if not raw_path or any(ch in raw_path for ch in ("\x00", "\r", "\n", "\\")):
+        return None
+    # Decode twice to catch double-encoded traversal (%252e%252e)
+    decoded = urllib.parse.unquote(raw_path)
+    decoded2 = urllib.parse.unquote(decoded)
+    for candidate in (raw_path, decoded, decoded2):
+        if "\x00" in candidate or "\\" in candidate:
+            return None
+        segs = candidate.split("/")
+        if any(s in ("..", ".") for s in segs if s):
+            return None
+    # Collapse duplicate slashes safely after rejecting dot-segments
+    collapsed = "/" + "/".join(s for s in decoded.split("/") if s)
+    return collapsed
+
+
+def awconnect_path_allowed(
+    sub_path: str,
+    method: str,
+    allowed_paths: Sequence[str] = DEFAULT_AWCONNECT_PATHS,
+) -> bool:
+    """Return True iff ``method sub_path`` matches an allowlisted ``AWCONNECT_PATHS`` entry."""
+    if not method or not sub_path:
+        return False
+    norm_path = _normalize_http_path(sub_path)
+    if norm_path is None:
+        return False
+    norm_method = method.upper()
+    for entry in allowed_paths:
+        text = entry.strip()
+        if not text:
+            continue
+        if " " in text:
+            verb, _, prefix = text.partition(" ")
+            if norm_method != verb.upper():
+                continue
+        else:
+            prefix = text
+        prefix = "/" + prefix.lstrip("/")
+        if norm_path == prefix or norm_path.startswith(prefix + "/"):
+            return True
+    return False
+
+
+@dataclass
+class DomainCredentials:
+    """Strictly separated credentials for each ``aitherd user`` namespace."""
+
+    daemon_token_path: Path
+    harness_token_path: Path
+    harness_principals_path: Path
+    hub_token_path: Path
+    awconnect_paths: Tuple[str, ...] = field(default_factory=_load_awconnect_paths)
+    a2a_require_trust: bool = True
+    a2a_trusted_keys: Set[str] = field(default_factory=set)
+    a2a_replay_window_s: int = 300
+
+    @classmethod
+    def from_home(
+        cls, home: Optional[Path] = None, env: Optional[Mapping[str, str]] = None
+    ) -> "DomainCredentials":
+        e = os.environ if env is None else env
+        base_home = Path(home) if home is not None else Path.home()
+        aither_dir = base_home / ".aither"
+        daemon_tok = Path(e.get("AITHER_LOCAL_TOKEN_FILE") or (aither_dir / "daemon-token"))
+        harness_tok = Path(e.get("AITHER_HARNESS_TOKEN_FILE") or (aither_dir / "harness_token"))
+        principals = Path(
+            e.get("AITHER_HARNESS_PRINCIPALS") or (aither_dir / "harness_tokens.json")
+        )
+        hub_home = Path(e.get("AW_HUB_HOME") or (aither_dir / "aw-hub"))
+        hub_tok = hub_home / "token"
+
+        # Fail-closed default: AITHER_A2A_REQUIRE_TRUST defaults to true for aitherd user.
+        raw_trust = (e.get("AITHER_A2A_REQUIRE_TRUST") or "true").strip().lower()
+        require_trust = raw_trust not in ("0", "false", "no", "off")
+        keys_raw = (e.get("AITHER_A2A_TRUSTED_KEYS") or "").strip()
+        trusted_keys = {k.strip().lower() for k in keys_raw.split(",") if k.strip()}
+        return cls(
+            daemon_token_path=daemon_tok,
+            harness_token_path=harness_tok,
+            harness_principals_path=principals,
+            hub_token_path=hub_tok,
+            a2a_require_trust=require_trust,
+            a2a_trusted_keys=trusted_keys,
+        )
+
+    def ensure_all_tokens(self) -> None:
+        """Mint any missing per-domain 0600 token files (distinct secrets per domain)."""
+        _ensure_token_file(self.daemon_token_path)
+        _ensure_token_file(self.harness_token_path)
+        _ensure_token_file(self.hub_token_path)
+
+    def daemon_token(self) -> Optional[str]:
+        return _read_token_file(self.daemon_token_path)
+
+    def harness_token(self) -> Optional[str]:
+        return _read_token_file(self.harness_token_path)
+
+    def hub_token(self) -> Optional[str]:
+        return _read_token_file(self.hub_token_path)
+
+    def lookup_awconnect_principal(
+        self, token: str, now: Optional[float] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Look up a SHA-256 hashed scoped ``awconnect`` token in ``harness_tokens.json``."""
+        if not token or not self.harness_principals_path.is_file():
+            return None
+        try:
+            reg = json.loads(self.harness_principals_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(reg, dict):
+            return None
+        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        entry = reg.get(digest)
+        if not isinstance(entry, dict):
+            return None
+        t = time.time() if now is None else now
+        exp = entry.get("expires_at")
+        if exp is not None and float(exp) > 0 and float(exp) <= t:
+            return None
+        label = str(entry.get("label") or "").strip().lower()
+        principal = str(entry.get("principal") or "").strip()
+        if label != "awconnect" and not principal.startswith("awconnect:"):
+            return None
+        return entry
+
+
+# ── Ed25519 A2A verification (fail-closed) ───────────────────────────────────
+
+
+class A2AVerifier:
+    """Enforces Ed25519 signature + trusted-peer + replay protection on ``/a2a/*``."""
+
+    def __init__(self, creds: DomainCredentials) -> None:
+        self._creds = creds
+        self._seen_nonces: Dict[str, int] = {}
+
+    def _verify_ed25519(self, message: bytes, pubkey_hex: str, sig_hex: str) -> Tuple[bool, str]:
+        if len(pubkey_hex) != 64:
+            return False, "invalid X-Public-Key length (expected 64 hex chars)"
+        if len(sig_hex) != 128:
+            return False, "invalid X-Signature length (expected 128 hex chars)"
+        try:
+            pub_bytes = bytes.fromhex(pubkey_hex)
+            sig_bytes = bytes.fromhex(sig_hex)
+        except ValueError:
+            return False, "malformed hex in X-Public-Key or X-Signature"
+        try:
+            from cryptography.exceptions import InvalidSignature
+            from cryptography.hazmat.primitives.asymmetric import ed25519
+
+            pub = ed25519.Ed25519PublicKey.from_public_bytes(pub_bytes)
+            pub.verify(sig_bytes, message)
+            return True, "ok"
+        except InvalidSignature:
+            return False, "Ed25519 signature mismatch"
+        except Exception as exc:  # noqa: BLE001
+            return False, f"Ed25519 verification error: {exc}"
+
+    def _check_replay(self, body: bytes) -> Tuple[bool, str]:
+        if not body:
+            return False, "empty A2A body missing ts/nonce replay protection"
+        try:
+            parsed = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return False, "A2A body must be valid JSON"
+        if not isinstance(parsed, dict):
+            return False, "A2A body must be a JSON object"
+        ts = parsed.get("ts")
+        nonce = parsed.get("nonce")
+        if ts is None or not nonce:
+            return False, "missing ts/nonce for A2A replay protection"
+        try:
+            ts_int = int(ts)
+        except (TypeError, ValueError):
+            return False, "invalid ts integer"
+        now = int(time.time())
+        window = max(1, int(self._creds.a2a_replay_window_s))
+        if abs(now - ts_int) > window:
+            return False, "A2A timestamp outside replay window"
+        for k in [n for n, exp in self._seen_nonces.items() if exp < now]:
+            del self._seen_nonces[k]
+        nonce_s = str(nonce)
+        if nonce_s in self._seen_nonces:
+            return False, "A2A replay detected: duplicate nonce"
+        self._seen_nonces[nonce_s] = now + window
+        return True, "ok"
+
+    def verify(self, body: bytes, headers: Mapping[str, str]) -> Tuple[bool, str]:
+        """Verify inbound ``/a2a/*`` request; returns ``(ok, reason)``."""
+        if not self._creds.a2a_require_trust:
+            return True, "trust disabled"
+        sig = (headers.get("x-signature") or "").strip()
+        pub = (headers.get("x-public-key") or "").strip().lower()
+        if not sig or not pub:
+            return False, "missing X-Signature or X-Public-Key (AITHER_A2A_REQUIRE_TRUST=true)"
+        sig_ok, sig_reason = self._verify_ed25519(body, pub, sig)
+        if not sig_ok:
+            return False, sig_reason
+        if pub not in self._creds.a2a_trusted_keys:
+            return False, "untrusted A2A peer public key"
+        rep_ok, rep_reason = self._check_replay(body)
+        if not rep_ok:
+            return False, rep_reason
+        return True, "trusted"
+
+
+# ── Lazy MCP stdio Brick Pool with Idle TTL Reap ─────────────────────────────
+
+
+@dataclass
+class _BrickChild:
+    brick: str
+    project_dir: str
+    argv: Tuple[str, ...]
+    process: asyncio.subprocess.Process
+    started_at: float
+    last_used: float
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def is_alive(self) -> bool:
+        return self.process.returncode is None
+
+
+class McpBrickPool:
+    """Lazily spawns external MCP stdio bricks as isolated child processes with idle reap.
+
+    Zero bricks are spawned at daemon startup. Each ``(brick, project_dir)`` child
+    runs as its own isolated OS subprocess (``shell=False``, ``PYTHONUSERBASE=/nonexistent``)
+    and is reaped automatically once idle longer than ``idle_ttl_s``.
+    """
+
+    def __init__(
+        self,
+        brick_commands: Optional[Mapping[str, Sequence[str]]] = None,
+        *,
+        idle_ttl_s: float = 300.0,
+    ) -> None:
+        self._commands: Dict[str, Tuple[str, ...]] = {
+            k: tuple(v) for k, v in (brick_commands or DEFAULT_MCP_BRICKS).items()
+        }
+        self.idle_ttl_s = float(idle_ttl_s)
+        self._children: Dict[Tuple[str, str], _BrickChild] = {}
+        self._pool_lock = asyncio.Lock()
+
+    @property
+    def registered_bricks(self) -> Tuple[str, ...]:
+        return tuple(sorted(self._commands.keys()))
+
+    def active_children(self) -> Dict[Tuple[str, str], int]:
+        """Return ``{(brick, project_dir): pid}`` for currently running child processes."""
+        return {
+            key: child.process.pid
+            for key, child in self._children.items()
+            if child.is_alive() and child.process.pid is not None
+        }
+
+    async def _ensure_child(self, brick: str, project_dir: str) -> _BrickChild:
+        if brick not in self._commands:
+            raise KeyError(f"unknown MCP brick {brick!r}")
+        key = (brick, project_dir)
+        async with self._pool_lock:
+            existing = self._children.get(key)
+            if existing is not None and existing.is_alive():
+                existing.last_used = time.monotonic()
+                return existing
+
+            argv = self._commands[brick]
+            env = dict(os.environ)
+            env["PYTHONUSERBASE"] = "/nonexistent"
+            env["AITHER_OFFLINE"] = env.get("AITHER_OFFLINE", "1")
+            if project_dir:
+                if any(ch in project_dir for ch in ("\x00", "\r", "\n")):
+                    raise ValueError("invalid X-Aw-Project-Dir header")
+                env["CLAUDE_PROJECT_DIR"] = project_dir
+            cwd = project_dir if (project_dir and os.path.isdir(project_dir)) else None
+            proc = await asyncio.create_subprocess_exec(
+                *argv,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=4 * 1024 * 1024,
+                env=env,
+                cwd=cwd,
+                start_new_session=True,
+            )
+            now = time.monotonic()
+            child = _BrickChild(
+                brick=brick,
+                project_dir=project_dir,
+                argv=argv,
+                process=proc,
+                started_at=now,
+                last_used=now,
+            )
+            self._children[key] = child
+            return child
+
+    async def call_brick(
+        self,
+        brick: str,
+        payload: Dict[str, Any],
+        *,
+        project_dir: str = "",
+        timeout_s: float = 15.0,
+    ) -> Dict[str, Any]:
+        """Send one newline-delimited JSON-RPC request to a lazy stdio MCP child."""
+        child = await self._ensure_child(brick, project_dir)
+        async with child.lock:
+            child.last_used = time.monotonic()
+            assert child.process.stdin is not None
+            assert child.process.stdout is not None
+            wire = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+            child.process.stdin.write(wire)
+            await child.process.stdin.drain()
+            raw_line = await asyncio.wait_for(child.process.stdout.readline(), timeout=timeout_s)
+            child.last_used = time.monotonic()
+            if not raw_line:
+                raise RuntimeError(f"MCP brick {brick!r} closed stdout unexpectedly")
+            return json.loads(raw_line.decode("utf-8"))
+
+    async def _terminate_child(self, child: _BrickChild, grace_s: float = 2.0) -> None:
+        proc = child.process
+        if proc.returncode is not None:
+            return
+        try:
+            proc.terminate()
+        except ProcessLookupError:
+            return
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=grace_s)
+        except asyncio.TimeoutError:
+            with suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
+
+    async def reap_idle(self, *, now: Optional[float] = None) -> List[Tuple[str, str]]:
+        """Terminate and remove any child processes idle longer than ``idle_ttl_s``."""
+        t = time.monotonic() if now is None else float(now)
+        reaped: List[Tuple[str, str]] = []
+        to_stop: List[Tuple[Tuple[str, str], _BrickChild]] = []
+        async with self._pool_lock:
+            for key, child in list(self._children.items()):
+                if not child.is_alive() or (t - child.last_used) >= self.idle_ttl_s:
+                    self._children.pop(key, None)
+                    to_stop.append((key, child))
+        for key, child in to_stop:
+            await self._terminate_child(child)
+            reaped.append(key)
+        return reaped
+
+    async def shutdown(self) -> None:
+        async with self._pool_lock:
+            items = list(self._children.values())
+            self._children.clear()
+        for child in items:
+            await self._terminate_child(child)
+
+
+# ── Headless-Safe Context Bus + Optional Lazy Hyprland Sensor ────────────────
+
+
+class ContextBus:
+    """Per-user context/event bus with optional lazy Hyprland ``socket2`` attachment."""
+
+    def __init__(self, runtime_dir: Optional[Path] = None) -> None:
+        self._runtime_dir = runtime_dir or default_runtime_dir()
+        self.started_at = time.time()
+        self.hyprland_attached: bool = False
+        self.hyprland_socket: Optional[str] = None
+        self._hypr_task: Optional[asyncio.Task[None]] = None
+        self._state: Dict[str, Any] = {
+            "active_window": "",
+            "workspace": "",
+            "fullscreen": 0,
+            "headless": True,
+        }
+        self._events: Deque[Dict[str, Any]] = collections.deque(maxlen=128)
+        self._subscribers: Set[asyncio.Queue[Dict[str, Any]]] = set()
+
+    def discover_hyprland_socket2(self) -> Optional[Path]:
+        """Locate ``$XDG_RUNTIME_DIR/hypr/<sig>/.socket2.sock`` only if Hyprland is live."""
+        hypr_dir = self._runtime_dir / "hypr"
+        if not hypr_dir.is_dir():
+            return None
+        sig = (os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or "").strip()
+        candidates: List[Path] = []
+        if sig:
+            candidates.append(hypr_dir / sig / ".socket2.sock")
+        try:
+            for entry in sorted(hypr_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+                if entry.is_dir():
+                    candidates.append(entry / ".socket2.sock")
+        except OSError:
+            return None
+        for sock_path in candidates:
+            try:
+                if stat.S_ISSOCK(sock_path.stat().st_mode):
+                    return sock_path
+            except OSError:
+                continue
+        return None
+
+    async def maybe_attach_hyprland(self) -> bool:
+        """Lazily attach Hyprland ``socket2`` ONLY when ``$XDG_RUNTIME_DIR/hypr`` exists."""
+        sock2 = self.discover_hyprland_socket2()
+        if sock2 is None:
+            self.hyprland_attached = False
+            self.hyprland_socket = None
+            self._state["headless"] = True
+            return False
+        self.hyprland_socket = str(sock2)
+        self._state["headless"] = False
+        self._hypr_task = asyncio.create_task(
+            self._read_hypr_socket2(sock2),
+            name="aitherd-user-hypr-socket2",
+        )
+        self.hyprland_attached = True
+        return True
+
+    async def _read_hypr_socket2(self, sock_path: Path) -> None:
+        try:
+            reader, writer = await asyncio.open_unix_connection(str(sock_path))
+            try:
+                while True:
+                    line = await reader.readline()
+                    if not line:
+                        break
+                    text = line.decode("utf-8", errors="replace").strip()
+                    if ">>" in text:
+                        evt_type, _, payload = text.partition(">>")
+                        if evt_type == "activewindow":
+                            self._state["active_window"] = payload
+                        elif evt_type == "workspace":
+                            self._state["workspace"] = payload
+                        elif evt_type == "fullscreen":
+                            self._state["fullscreen"] = 1 if payload.strip() == "1" else 0
+                        self.publish(f"hypr.{evt_type}", {"raw": payload}, source="hyprland")
+            finally:
+                writer.close()
+        except asyncio.CancelledError:
+            raise
+        except OSError:
+            self.hyprland_attached = False
+
+    def publish(
+        self, event_type: str, payload: Dict[str, Any], *, source: str = "user"
+    ) -> Dict[str, Any]:
+        evt = {
+            "ts": time.time(),
+            "type": event_type,
+            "source": source,
+            "payload": payload,
+        }
+        self._events.append(evt)
+        for q in list(self._subscribers):
+            with suppress(asyncio.QueueFull):
+                q.put_nowait(evt)
+        return evt
+
+    def snapshot(self) -> Dict[str, Any]:
+        return {
+            "ok": True,
+            "uptime_s": round(time.time() - self.started_at, 2),
+            "hyprland_attached": self.hyprland_attached,
+            "headless": bool(self._state.get("headless", True)),
+            "state": dict(self._state),
+            "recent_events": list(self._events)[-20:],
+        }
+
+    async def close(self) -> None:
+        if self._hypr_task is not None:
+            self._hypr_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._hypr_task
+            self._hypr_task = None
+
+
+# ── Minimal HTTP/1.1 Request/Response Model ──────────────────────────────────
+
+
+@dataclass
+class HttpRequest:
+    method: str
+    path: str
+    query: str
+    headers: Dict[str, str]
+    body: bytes
+    transport: str  # "uds" | "tcp"
+    peer_uid: Optional[int] = None
+    peer_pid: Optional[int] = None
+    peer_gid: Optional[int] = None
+
+
+@dataclass
+class HttpResponse:
+    status: int
+    body: bytes
+    content_type: str = "application/json"
+    headers: Dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def json(
+        cls, status: int, data: Any, headers: Optional[Dict[str, str]] = None
+    ) -> "HttpResponse":
+        raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
+        return cls(
+            status=status,
+            body=raw,
+            content_type="application/json",
+            headers=dict(headers or {}),
+        )
+
+
+_STATUS_REASON = {
+    200: "OK",
+    204: "No Content",
+    400: "Bad Request",
+    401: "Unauthorized",
+    403: "Forbidden",
+    404: "Not Found",
+    405: "Method Not Allowed",
+    413: "Payload Too Large",
+    500: "Internal Server Error",
+    502: "Bad Gateway",
+    503: "Service Unavailable",
+}
+
+
+_HTTP_METHOD_RE = re.compile(r"^[A-Z]{1,16}$")
+_HTTP_HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$")
+
+
+def _has_ctl_or_newline(text: str, *, allow_tab: bool = False) -> bool:
+    for ch in text:
+        code = ord(ch)
+        if ch in ("\r", "\n", "\x00"):
+            return True
+        if code < 0x20 and not (allow_tab and ch == "\t"):
+            return True
+        if code == 0x7F:
+            return True
+    return False
+
+
+async def _read_http_request(
+    reader: asyncio.StreamReader,
+    *,
+    transport: str,
+    peer_cred: Optional[Tuple[int, int, int]],
+) -> Optional[HttpRequest]:
+    raw_head = await reader.readuntil(b"\r\n\r\n")
+    if len(raw_head) > _MAX_HEADER_BYTES:
+        raise ValueError("HTTP headers exceed maximum size")
+    lines = raw_head[:-4].decode("iso-8859-1").split("\r\n")
+    req_line = lines[0]
+    if _has_ctl_or_newline(req_line):
+        raise ValueError("bare CR/LF or control character in HTTP request line")
+    parts = req_line.split(" ")
+    if len(parts) != 3 or not parts[2].startswith("HTTP/1."):
+        raise ValueError("malformed HTTP request line")
+    method = parts[0]
+    if not _HTTP_METHOD_RE.match(method):
+        raise ValueError(f"invalid HTTP method {method!r}")
+    raw_target = parts[1]
+    if not raw_target or _has_ctl_or_newline(raw_target):
+        raise ValueError("invalid HTTP request target")
+    path, _, query = raw_target.partition("?")
+    if _has_ctl_or_newline(query):
+        raise ValueError("invalid control character in query string")
+    headers: Dict[str, str] = {}
+    for line in lines[1:]:
+        if not line:
+            continue
+        if ":" not in line:
+            raise ValueError("malformed HTTP header line")
+        if "\r" in line or "\n" in line or "\x00" in line:
+            raise ValueError("bare CR/LF or NUL in HTTP header line")
+        k, v = line.split(":", 1)
+        if not _HTTP_HEADER_NAME_RE.match(k):
+            raise ValueError(f"invalid HTTP header name {k!r}")
+        if _has_ctl_or_newline(v, allow_tab=True):
+            raise ValueError(f"invalid control character in header {k!r}")
+        lk = k.lower()
+        lv = v.strip()
+        if lk == "host" and "host" in headers:
+            raise ValueError("duplicate Host header rejected")
+        if lk == "content-length" and "content-length" in headers:
+            raise ValueError("duplicate Content-Length header rejected")
+        headers[lk] = lv
+
+    cl_raw = headers.get("content-length", "").strip()
+    if cl_raw:
+        if not cl_raw.isdigit():
+            raise ValueError("invalid Content-Length header")
+        content_length = int(cl_raw)
+    else:
+        content_length = 0
+    if content_length > _MAX_BODY_BYTES:
+        raise OverflowError("request body too large")
+    body = await reader.readexactly(content_length) if content_length > 0 else b""
+    return HttpRequest(
+        method=method,
+        path=path,
+        query=query,
+        headers=headers,
+        body=body,
+        transport=transport,
+        peer_pid=peer_cred[0] if peer_cred else None,
+        peer_uid=peer_cred[1] if peer_cred else None,
+        peer_gid=peer_cred[2] if peer_cred else None,
+    )
+
+
+def _format_http_response(resp: HttpResponse) -> bytes:
+    reason = _STATUS_REASON.get(resp.status, "OK")
+    hdrs = {
+        "Content-Type": resp.content_type,
+        "Content-Length": str(len(resp.body)),
+        "Connection": "close",
+        "X-Content-Type-Options": "nosniff",
+    }
+    hdrs.update(resp.headers)
+    head_lines = [f"HTTP/1.1 {resp.status} {reason}"]
+    for k, v in hdrs.items():
+        head_lines.append(f"{k}: {v}")
+    return ("\r\n".join(head_lines) + "\r\n\r\n").encode("iso-8859-1") + resp.body
+
+
+# ── UserSessionDaemon (aitherd user) ─────────────────────────────────────────
+
+
+class UserSessionDaemon:
+    """Per-UID Unix-first session daemon serving all 6 domain-separated namespaces."""
+
+    def __init__(
+        self,
+        *,
+        socket_path: Optional[Path] = None,
+        creds: Optional[DomainCredentials] = None,
+        compat_ports: Optional[Sequence[int]] = None,
+        bind_host: str = "127.0.0.1",
+        allowed_uids: Optional[Iterable[int]] = None,
+        runtime_dir: Optional[Path] = None,
+        brick_commands: Optional[Mapping[str, Sequence[str]]] = None,
+        idle_ttl_s: float = 300.0,
+        notify_socket: Optional[str] = None,
+        desktop_ux_handler: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None,
+    ) -> None:
+        if not is_loopback_bind_addr(bind_host):
+            raise ValueError(f"aitherd user refuses non-loopback TCP bind_host={bind_host!r}")
+        self.socket_path = Path(socket_path) if socket_path is not None else default_socket_path()
+        self.creds = creds or DomainCredentials.from_home()
+        self.bind_host = bind_host
+        self.compat_ports: Tuple[int, ...] = tuple(
+            sorted({int(p) for p in (compat_ports or ()) if int(p) > 0})
+        )
+        self.allowed_uids: Set[int] = (
+            {int(u) for u in allowed_uids} if allowed_uids is not None else {os.getuid()}
+        )
+        self._runtime_dir = runtime_dir or default_runtime_dir()
+        self._notify_socket = notify_socket
+        self.mcp_pool = McpBrickPool(brick_commands=brick_commands, idle_ttl_s=idle_ttl_s)
+        self.context_bus = ContextBus(runtime_dir=self._runtime_dir)
+        self.a2a_verifier = A2AVerifier(self.creds)
+        self._desktop_ux_handler = desktop_ux_handler
+        self._desktop_ux_log: List[Dict[str, Any]] = []
+        self._servers: List[asyncio.AbstractServer] = []
+        self.bound_tcp_ports: List[int] = []
+        self._reaper_task: Optional[asyncio.Task[None]] = None
+        self._watchdog_task: Optional[asyncio.Task[None]] = None
+        self._stop_event = asyncio.Event()
+        self.ready_notified: bool = False
+
+    def _check_uds_peer(self, peer_cred: Optional[Tuple[int, int, int]]) -> bool:
+        if peer_cred is None:
+            return False
+        return peer_cred[1] in self.allowed_uids
+
+    # ── Strict Domain-Separated Authorization & Dispatch ─────────────────────
+
+    async def handle_request(self, req: HttpRequest) -> HttpResponse:
+        raw_path = req.path or "/"
+        norm_path = _normalize_http_path(raw_path)
+        if norm_path is None:
+            return HttpResponse.json(
+                400,
+                {
+                    "error": "invalid_path",
+                    "detail": "path traversal or control bytes rejected",
+                },
+            )
+        path = norm_path
+        req.path = norm_path
+
+        # Public local health probe (returns minimal liveness; zero secrets)
+        if path == "/health" and req.method == "GET":
+            return HttpResponse.json(
+                200,
+                {
+                    "status": "healthy",
+                    "service": "aitherd-user",
+                    "socket": str(self.socket_path),
+                    "hyprland_attached": self.context_bus.hyprland_attached,
+                    "headless": not self.context_bus.hyprland_attached,
+                    "mcp_bricks_active": len(self.mcp_pool.active_children()),
+                },
+            )
+
+        # 1. /agent/* (+ legacy /chat, /chat/*, /cli/*)
+        if (
+            path == "/agent"
+            or path.startswith("/agent/")
+            or path == "/chat"
+            or path.startswith("/chat/")
+            or path == "/cli"
+            or path.startswith("/cli/")
+        ):
+            return await self._handle_agent(req)
+
+        # 2. /harness/*
+        if path == "/harness" or path.startswith("/harness/"):
+            return await self._handle_harness(req)
+
+        # 3. /hub/mcp (+ /hub/mcp/*)
+        if path == "/hub/mcp" or path.startswith("/hub/mcp/"):
+            return await self._handle_hub_mcp(req)
+
+        # 4. /context/* & /events
+        if path == "/context" or path.startswith("/context/") or path == "/events":
+            return await self._handle_context(req)
+
+        # 5. /desktop-ux/*
+        if path == "/desktop-ux" or path.startswith("/desktop-ux/"):
+            return await self._handle_desktop_ux(req)
+
+        # 6. /a2a/*
+        if path == "/a2a" or path.startswith("/a2a/"):
+            return await self._handle_a2a(req)
+
+        return HttpResponse.json(404, {"error": "not_found", "path": path})
+
+    async def _handle_agent(self, req: HttpRequest) -> HttpResponse:
+        """Namespace 1: ``/agent/*``, ``/chat``, ``/cli/*``.
+
+        Strictly requires ``X-Aither-Local-Token`` (``~/.aither/daemon-token``).
+        NEVER admitted in CORS (any ``Origin`` header or OPTIONS preflight
+        seeking ``X-Aither-Local-Token`` is refused with 403 and zero CORS headers).
+        """
+        if "origin" in req.headers:
+            return HttpResponse.json(
+                403,
+                {
+                    "error": "origin_forbidden",
+                    "detail": "X-Aither-Local-Token is never admitted in CORS",
+                },
+            )
+        presented = (req.headers.get("x-aither-local-token") or "").strip()
+        expected = self.creds.daemon_token()
+        if not presented:
+            return HttpResponse.json(
+                401, {"error": "unauthorized", "detail": "X-Aither-Local-Token required"}
+            )
+        if not _ct_equal(presented, expected):
+            return HttpResponse.json(
+                403, {"error": "forbidden", "detail": "invalid X-Aither-Local-Token"}
+            )
+
+        if req.path in ("/agent/health", "/agent/status"):
+            return HttpResponse.json(200, {"ok": True, "namespace": "agent", "path": req.path})
+        return HttpResponse.json(
+            200,
+            {"ok": True, "namespace": "agent", "method": req.method, "path": req.path},
+        )
+
+    async def _handle_harness(self, req: HttpRequest) -> HttpResponse:
+        """Namespace 2: ``/harness/*``.
+
+        Strictly requires ``Authorization: Bearer <token>`` matching EITHER
+        ``~/.aither/harness_token`` (full access) OR a scoped ``awconnect``
+        token restricted strictly to ``AWCONNECT_PATHS``.
+        """
+        auth = (req.headers.get("authorization") or "").strip()
+        if not auth.startswith("Bearer "):
+            return HttpResponse.json(
+                401, {"error": "unauthorized", "detail": "Authorization: Bearer required"}
+            )
+        token = auth[len("Bearer "):].strip()
+        if not token:
+            return HttpResponse.json(401, {"error": "unauthorized", "detail": "empty bearer token"})
+
+        sub_path = req.path[len("/harness"):] or "/"
+        owner_tok = self.creds.harness_token()
+        if _ct_equal(token, owner_tok):
+            return HttpResponse.json(
+                200,
+                {
+                    "ok": True,
+                    "namespace": "harness",
+                    "principal": "owner",
+                    "method": req.method,
+                    "sub_path": sub_path,
+                },
+            )
+
+        scoped = self.creds.lookup_awconnect_principal(token)
+        if scoped is not None:
+            scoped_paths = scoped.get("paths")
+            eff_paths = (
+                tuple(str(p) for p in scoped_paths)
+                if isinstance(scoped_paths, list) and scoped_paths
+                else self.creds.awconnect_paths
+            )
+            if not awconnect_path_allowed(sub_path, req.method, eff_paths):
+                return HttpResponse.json(
+                    403,
+                    {
+                        "error": "scope_forbidden",
+                        "detail": f"awconnect token not permitted for {req.method} {sub_path}",
+                    },
+                )
+            return HttpResponse.json(
+                200,
+                {
+                    "ok": True,
+                    "namespace": "harness",
+                    "principal": str(scoped.get("principal") or "awconnect"),
+                    "scoped": True,
+                    "method": req.method,
+                    "sub_path": sub_path,
+                },
+            )
+
+        return HttpResponse.json(
+            403, {"error": "forbidden", "detail": "invalid harness bearer token"}
+        )
+
+    async def _handle_hub_mcp(self, req: HttpRequest) -> HttpResponse:
+        """Namespace 3: ``/hub/mcp``.
+
+        - Hard HTTP ``403`` on ANY ``Origin`` header (DNS-rebinding / CSRF kill-switch).
+        - Strict loopback ``Host`` header check.
+        - Requires ``X-Aw-Hub-Token`` matching ``~/.aither/aw-hub/token``.
+        - Lazily spawns external MCP stdio bricks as isolated child processes.
+        """
+        if "origin" in req.headers:
+            return HttpResponse.json(
+                403,
+                {
+                    "error": "origin_forbidden",
+                    "detail": "Origin header is unconditionally refused on /hub/mcp",
+                },
+            )
+        host_hdr = req.headers.get("host", "")
+        if req.transport == "tcp" and not is_loopback_host(host_hdr):
+            return HttpResponse.json(
+                403,
+                {
+                    "error": "host_forbidden",
+                    "detail": f"non-loopback Host header {host_hdr!r} refused",
+                },
+            )
+        if host_hdr and not is_loopback_host(host_hdr):
+            return HttpResponse.json(
+                403,
+                {
+                    "error": "host_forbidden",
+                    "detail": f"non-loopback Host header {host_hdr!r} refused",
+                },
+            )
+
+        presented = (req.headers.get("x-aw-hub-token") or "").strip()
+        if not presented:
+            return HttpResponse.json(
+                401, {"error": "unauthorized", "detail": "X-Aw-Hub-Token required"}
+            )
+        if not _ct_equal(presented, self.creds.hub_token()):
+            return HttpResponse.json(
+                403, {"error": "forbidden", "detail": "invalid X-Aw-Hub-Token"}
+            )
+
+        if req.method == "GET":
+            active = {
+                f"{b}:{p}": pid for (b, p), pid in self.mcp_pool.active_children().items()
+            }
+            return HttpResponse.json(
+                200,
+                {
+                    "ok": True,
+                    "namespace": "hub",
+                    "bricks": list(self.mcp_pool.registered_bricks),
+                    "active": active,
+                },
+            )
+
+        try:
+            body_json = json.loads(req.body.decode("utf-8")) if req.body else {}
+        except (UnicodeDecodeError, ValueError) as exc:
+            return HttpResponse.json(400, {"error": "invalid_json", "detail": str(exc)})
+        if not isinstance(body_json, dict):
+            return HttpResponse.json(
+                400, {"error": "invalid_json", "detail": "JSON object required"}
+            )
+
+        brick = str(
+            body_json.get("brick")
+            or (body_json.get("params") or {}).get("brick")
+            or ""
+        ).strip()
+        project_dir = (req.headers.get("x-aw-project-dir") or "").strip()
+        if not brick:
+            # Hub-level meta response (does NOT spawn any brick eagerly!)
+            return HttpResponse.json(
+                200,
+                {
+                    "jsonrpc": "2.0",
+                    "id": body_json.get("id"),
+                    "result": {
+                        "hub": "aitherd-user",
+                        "bricks": list(self.mcp_pool.registered_bricks),
+                        "active_count": len(self.mcp_pool.active_children()),
+                    },
+                },
+            )
+
+        try:
+            rpc_req = dict(body_json)
+            rpc_req.pop("brick", None)
+            result = await self.mcp_pool.call_brick(brick, rpc_req, project_dir=project_dir)
+            return HttpResponse.json(200, result)
+        except KeyError as exc:
+            return HttpResponse.json(404, {"error": "unknown_brick", "detail": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            return HttpResponse.json(502, {"error": "brick_error", "detail": str(exc)})
+
+    async def _handle_context(self, req: HttpRequest) -> HttpResponse:
+        """Namespace 4: ``/context/*`` & ``/events``.
+
+        - Hard HTTP ``403`` on ANY ``Origin`` header.
+        - Auth: verified ``user.sock`` (``0600`` + ``SO_PEERCRED``) OR
+          ``X-Aither-Local-Token`` (``~/.aither/daemon-token``).
+        """
+        if "origin" in req.headers:
+            return HttpResponse.json(
+                403,
+                {
+                    "error": "origin_forbidden",
+                    "detail": "Origin header is unconditionally refused on /context/*",
+                },
+            )
+        authed_via_uds = req.transport == "uds" and req.peer_uid in self.allowed_uids
+        if not authed_via_uds:
+            presented = (req.headers.get("x-aither-local-token") or "").strip()
+            if not presented:
+                return HttpResponse.json(
+                    401,
+                    {
+                        "error": "unauthorized",
+                        "detail": "user.sock or X-Aither-Local-Token required",
+                    },
+                )
+            if not _ct_equal(presented, self.creds.daemon_token()):
+                return HttpResponse.json(
+                    403, {"error": "forbidden", "detail": "invalid X-Aither-Local-Token"}
+                )
+
+        if req.path == "/events":
+            snap = self.context_bus.snapshot()
+            payload = json.dumps(snap, separators=(",", ":"))
+            sse = f"event: context\ndata: {payload}\n\n".encode("utf-8")
+            return HttpResponse(status=200, body=sse, content_type="text/event-stream")
+
+        if req.method == "POST" and req.path in ("/context/event", "/context/events"):
+            try:
+                doc = json.loads(req.body.decode("utf-8")) if req.body else {}
+            except (UnicodeDecodeError, ValueError) as exc:
+                return HttpResponse.json(400, {"error": "invalid_json", "detail": str(exc)})
+            evt = self.context_bus.publish(
+                str(doc.get("type") or "custom"),
+                doc.get("payload") if isinstance(doc.get("payload"), dict) else {},
+                source=str(doc.get("source") or "api"),
+            )
+            return HttpResponse.json(200, {"ok": True, "event": evt})
+
+        return HttpResponse.json(200, self.context_bus.snapshot())
+
+    async def _handle_desktop_ux(self, req: HttpRequest) -> HttpResponse:
+        """Namespace 5: ``/desktop-ux/*`` — strictly ``user.sock`` (``0600``) ONLY.
+
+        Serves ``aitherd-broker``'s ``desktop.ux_forward`` action forwarding.
+        ANY TCP loopback request is unconditionally refused (403) regardless of tokens.
+        """
+        if req.transport != "uds" or req.peer_uid not in self.allowed_uids:
+            return HttpResponse.json(
+                403,
+                {
+                    "error": "uds_only",
+                    "detail": (
+                        "/desktop-ux/* is restricted strictly to user.sock "
+                        "(0600 + SO_PEERCRED)"
+                    ),
+                },
+            )
+        if "origin" in req.headers:
+            return HttpResponse.json(403, {"error": "origin_forbidden"})
+
+        action = req.path[len("/desktop-ux"):].strip("/").split("/", 1)[0].lower()
+        try:
+            payload = json.loads(req.body.decode("utf-8")) if req.body else {}
+        except (UnicodeDecodeError, ValueError) as exc:
+            return HttpResponse.json(400, {"error": "invalid_json", "detail": str(exc)})
+        if not isinstance(payload, dict):
+            return HttpResponse.json(
+                400, {"error": "invalid_json", "detail": "JSON object required"}
+            )
+        if not action:
+            action = str(payload.get("action") or "").strip().lower()
+        if action not in DESKTOP_UX_ACTIONS:
+            return HttpResponse.json(
+                400,
+                {
+                    "error": "invalid_action",
+                    "detail": f"action must be one of {sorted(DESKTOP_UX_ACTIONS)}, got {action!r}",
+                },
+            )
+        record = {
+            "action": action,
+            "payload": payload,
+            "peer_uid": req.peer_uid,
+            "peer_pid": req.peer_pid,
+            "ts": time.time(),
+        }
+        self._desktop_ux_log.append(record)
+        self.context_bus.publish(f"desktop_ux.{action}", payload, source="desktop-ux")
+        if self._desktop_ux_handler is not None:
+            result = self._desktop_ux_handler(action, payload)
+        else:
+            result = {"ok": True, "action": action, "accepted": True}
+        return HttpResponse.json(200, result)
+
+    async def _handle_a2a(self, req: HttpRequest) -> HttpResponse:
+        """Namespace 6: ``/a2a/*`` — Ed25519 peer signature + trust verification (fail-closed)."""
+        ok, reason = self.a2a_verifier.verify(req.body, req.headers)
+        if not ok:
+            return HttpResponse.json(403, {"error": "a2a_untrusted", "detail": reason})
+        try:
+            payload = json.loads(req.body.decode("utf-8")) if req.body else {}
+        except (UnicodeDecodeError, ValueError):
+            payload = {}
+        return HttpResponse.json(
+            200,
+            {
+                "ok": True,
+                "namespace": "a2a",
+                "verified": True,
+                "node_id": req.headers.get("x-node-id", ""),
+                "method": payload.get("method") if isinstance(payload, dict) else None,
+            },
+        )
+
+    # ── Connection Handlers & Lifecycle ──────────────────────────────────────
+
+    async def _serve_connection(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        *,
+        transport: str,
+    ) -> None:
+        try:
+            peer_cred: Optional[Tuple[int, int, int]] = None
+            if transport == "uds":
+                raw_sock = writer.get_extra_info("socket")
+                peer_cred = get_peer_credentials(raw_sock)
+                if not self._check_uds_peer(peer_cred):
+                    resp = HttpResponse.json(
+                        403,
+                        {"error": "peercred_denied", "detail": "SO_PEERCRED UID mismatch"},
+                    )
+                    writer.write(_format_http_response(resp))
+                    await writer.drain()
+                    if writer.can_write_eof():
+                        writer.write_eof()
+                    # Drain any already-buffered client request line briefly so closing
+                    # the socket does not emit ECONNRESET before the peer reads 403.
+                    with suppress(asyncio.TimeoutError, OSError):
+                        await asyncio.wait_for(reader.read(4096), timeout=0.05)
+                    return
+
+            try:
+                req = await asyncio.wait_for(
+                    _read_http_request(reader, transport=transport, peer_cred=peer_cred),
+                    timeout=10.0,
+                )
+            except OverflowError as exc:
+                resp = HttpResponse.json(413, {"error": "payload_too_large", "detail": str(exc)})
+                writer.write(_format_http_response(resp))
+                await writer.drain()
+                return
+            except (
+                asyncio.IncompleteReadError,
+                asyncio.LimitOverrunError,
+                asyncio.TimeoutError,
+                ValueError,
+            ) as exc:
+                resp = HttpResponse.json(400, {"error": "bad_request", "detail": str(exc)})
+                writer.write(_format_http_response(resp))
+                await writer.drain()
+                return
+
+            if req is None:
+                return
+            resp = await self.handle_request(req)
+            writer.write(_format_http_response(resp))
+            await writer.drain()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("connection error (%s): %s", transport, exc)
+            with suppress(OSError):
+                resp = HttpResponse.json(500, {"error": "internal_error"})
+                writer.write(_format_http_response(resp))
+                await writer.drain()
+        finally:
+            with suppress(OSError):
+                writer.close()
+                await writer.wait_closed()
+
+    async def start(self) -> None:
+        """Bind primary ``user.sock`` (``0600``), compat loopback ports, and emit ``READY=1``."""
+        self._stop_event.clear()
+        self.creds.ensure_all_tokens()
+
+        # Prepare primary UDS parent directory (0700) and unlink stale non-symlink socket
+        sock_dir = self.socket_path.parent
+        sock_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(sock_dir, 0o700)
+        if self.socket_path.is_symlink():
+            raise OSError(f"refusing to bind over symlink: {self.socket_path}")
+        if self.socket_path.exists():
+            self.socket_path.unlink()
+
+        old_umask = os.umask(0o177)
+        try:
+            uds_server = await asyncio.start_unix_server(
+                lambda r, w: self._serve_connection(r, w, transport="uds"),
+                path=str(self.socket_path),
+            )
+        finally:
+            os.umask(old_umask)
+        os.chmod(self.socket_path, 0o600)
+        self._servers.append(uds_server)
+
+        # Bind Phase-1 compatibility loopback listeners strictly on 127.0.0.1
+        self.bound_tcp_ports = []
+        for port in list(self.compat_ports):
+            srv = await asyncio.start_server(
+                lambda r, w: self._serve_connection(r, w, transport="tcp"),
+                host=self.bind_host,
+                port=port,
+            )
+            self._servers.append(srv)
+            for s in srv.sockets or ():
+                self.bound_tcp_ports.append(int(s.getsockname()[1]))
+
+        # Headless-safe lazy Hyprland sensor attachment (no-op when $XDG_RUNTIME_DIR/hypr absent)
+        await self.context_bus.maybe_attach_hyprland()
+
+        # Background idle reaper for lazy MCP stdio child processes
+        reap_interval = max(0.05, min(30.0, self.mcp_pool.idle_ttl_s / 2.0))
+        self._reaper_task = asyncio.create_task(
+            self._reaper_loop(reap_interval),
+            name="aitherd-user-mcp-reaper",
+        )
+
+        sd_notify("STATUS=user.sock listening", notify_socket=self._notify_socket)
+        sd_notify("READY=1", notify_socket=self._notify_socket)
+        self.ready_notified = True
+
+        wd = _watchdog_interval_s()
+        if wd is not None:
+            self._watchdog_task = asyncio.create_task(
+                self._watchdog_loop(wd),
+                name="aitherd-user-watchdog",
+            )
+
+    async def _reaper_loop(self, interval_s: float) -> None:
+        while not self._stop_event.is_set():
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=interval_s)
+                return
+            except asyncio.TimeoutError:
+                await self.mcp_pool.reap_idle()
+
+    async def _watchdog_loop(self, interval_s: float) -> None:
+        while not self._stop_event.is_set():
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=interval_s)
+                return
+            except asyncio.TimeoutError:
+                sd_notify("WATCHDOG=1", notify_socket=self._notify_socket)
+
+    def request_stop(self) -> None:
+        self._stop_event.set()
+
+    async def wait_until_stopped(self) -> None:
+        await self._stop_event.wait()
+
+    async def stop(self) -> None:
+        self._stop_event.set()
+        sd_notify("STOPPING=1", notify_socket=self._notify_socket)
+        for task in (self._watchdog_task, self._reaper_task):
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+        self._watchdog_task = None
+        self._reaper_task = None
+
+        await self.context_bus.close()
+        await self.mcp_pool.shutdown()
+
+        for srv in list(self._servers):
+            srv.close()
+            await srv.wait_closed()
+        self._servers.clear()
+        with suppress(OSError):
+            if self.socket_path.exists() and not self.socket_path.is_symlink():
+                self.socket_path.unlink()
+
+
+# ── Narrowed Tailnet /a2a/*-Only Forwarder (aitherd-a2a-tailnet.service) ─────
+
+
+def resolve_tailnet_ipv4() -> str:
+    """Resolve live Tailscale IPv4 strictly within RFC 6598 ``100.64.0.0/10``."""
+    ts_bin = shutil.which("tailscale") or "/usr/bin/tailscale"
+    if not os.path.isfile(ts_bin):
+        return ""
+    try:
+        proc = subprocess.run(
+            [ts_bin, "ip", "-4"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5.0,
+            check=False,
+        )
+    except OSError:
+        return ""
+    if proc.returncode != 0:
+        return ""
+    for line in proc.stdout.splitlines():
+        cand = line.strip()
+        if not cand:
+            continue
+        try:
+            addr = ipaddress.IPv4Address(cand)
+        except ValueError:
+            continue
+        if addr in TAILNET_NET:
+            return str(addr)
+    return ""
+
+
+class A2ATailnetForwarder:
+    """Narrowed Tailnet HTTP proxy forwarding ONLY ``/a2a/*`` to ``user.sock``.
+
+    Refuses every non-``/a2a/*`` path with HTTP ``403`` BEFORE touching
+    ``user.sock`` so Tailnet peers can never reach ``/agent/*``, ``/harness/*``,
+    ``/hub/mcp``, ``/context/*``, or ``/desktop-ux/*``. Also enforces a strict
+    Tailnet/loopback bind-IP allowlist and strips every non-A2A header.
+    """
+
+    ALLOWED_FORWARD_HEADERS: frozenset[str] = frozenset({
+        "content-type",
+        "x-signature",
+        "x-public-key",
+        "x-node-id",
+        "x-request-id",
+        "accept",
+    })
+
+    def __init__(self, *, bind_ip: str, bind_port: int, user_sock: Path) -> None:
+        self.bind_ip = self._validate_bind_ip(bind_ip)
+        self.bind_port = int(bind_port)
+        self.user_sock = Path(user_sock)
+        self._server: Optional[asyncio.AbstractServer] = None
+        self.bound_port: int = 0
+
+    @staticmethod
+    def _validate_bind_ip(bind_ip: str) -> str:
+        raw = (bind_ip or "").strip()
+        try:
+            addr = ipaddress.ip_address(raw)
+        except ValueError as exc:
+            raise ValueError(f"A2ATailnetForwarder: invalid bind_ip {bind_ip!r}") from exc
+        if addr.is_loopback:
+            return str(addr)
+        if isinstance(addr, ipaddress.IPv4Address) and addr in TAILNET_NET:
+            return str(addr)
+        raise ValueError(
+            f"A2ATailnetForwarder refuses non-Tailnet/non-loopback bind_ip={bind_ip!r} "
+            "(must be in 100.64.0.0/10 or loopback)"
+        )
+
+    @staticmethod
+    def is_allowed_a2a_path(path: str) -> bool:
+        norm = _normalize_http_path(path)
+        if norm is None:
+            return False
+        return norm == "/a2a" or norm.startswith("/a2a/")
+
+    async def _handle_client(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        try:
+            try:
+                req = await asyncio.wait_for(
+                    _read_http_request(reader, transport="tcp", peer_cred=None),
+                    timeout=10.0,
+                )
+            except OverflowError as exc:
+                resp = HttpResponse.json(413, {"error": "payload_too_large", "detail": str(exc)})
+                writer.write(_format_http_response(resp))
+                await writer.drain()
+                return
+            except (
+                asyncio.IncompleteReadError,
+                asyncio.LimitOverrunError,
+                asyncio.TimeoutError,
+                ValueError,
+            ) as exc:
+                resp = HttpResponse.json(400, {"error": "bad_request", "detail": str(exc)})
+                writer.write(_format_http_response(resp))
+                await writer.drain()
+                return
+
+            if req is None:
+                return
+            norm_path = _normalize_http_path(req.path)
+            if norm_path is None or not (norm_path == "/a2a" or norm_path.startswith("/a2a/")):
+                resp = HttpResponse.json(
+                    403,
+                    {
+                        "error": "tailnet_path_forbidden",
+                        "detail": "aitherd-a2a-tailnet forwards ONLY /a2a/* to user.sock",
+                    },
+                )
+                writer.write(_format_http_response(resp))
+                await writer.drain()
+                return
+            if req.query and (_has_ctl_or_newline(req.query) or " " in req.query):
+                resp = HttpResponse.json(
+                    400, {"error": "bad_request", "detail": "invalid query string"}
+                )
+                writer.write(_format_http_response(resp))
+                await writer.drain()
+                return
+
+            # Forward normalized /a2a/* path + explicit A2A header allowlist ONLY onto user.sock
+            up_r, up_w = await asyncio.open_unix_connection(str(self.user_sock))
+            try:
+                target = f"{norm_path}?{req.query}" if req.query else norm_path
+                hdr_lines = [
+                    f"{req.method} {target} HTTP/1.1",
+                    "Host: localhost",
+                    "Connection: close",
+                ]
+                for k, v in req.headers.items():
+                    if k not in self.ALLOWED_FORWARD_HEADERS:
+                        continue
+                    if _has_ctl_or_newline(v, allow_tab=False):
+                        continue
+                    hdr_lines.append(f"{k}: {v}")
+                hdr_lines.append(f"Content-Length: {len(req.body)}")
+                up_w.write(("\r\n".join(hdr_lines) + "\r\n\r\n").encode("iso-8859-1") + req.body)
+                await up_w.drain()
+                upstream_raw = await asyncio.wait_for(up_r.read(), timeout=15.0)
+                writer.write(upstream_raw)
+                await writer.drain()
+            finally:
+                up_w.close()
+                await up_w.wait_closed()
+        except Exception as exc:  # noqa: BLE001
+            with suppress(OSError):
+                resp = HttpResponse.json(502, {"error": "a2a_forward_failed", "detail": str(exc)})
+                writer.write(_format_http_response(resp))
+                await writer.drain()
+        finally:
+            with suppress(OSError):
+                writer.close()
+                await writer.wait_closed()
+
+    async def start(self) -> None:
+        self._server = await asyncio.start_server(
+            self._handle_client,
+            host=self.bind_ip,
+            port=self.bind_port,
+        )
+        if self._server.sockets:
+            self.bound_port = int(self._server.sockets[0].getsockname()[1])
+
+    async def stop(self) -> None:
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
+
+
+# ── CLI Registration (matches awdk/adk/aitherd/cli.py plugin contract) ───────
+
+
+def _parse_opt_port(explicit: int, env_key: str) -> int:
+    if explicit and 1 <= int(explicit) <= 65535:
+        return int(explicit)
+    raw = (os.environ.get(env_key) or "").strip()
+    if raw.isdigit() and 1 <= int(raw) <= 65535:
+        return int(raw)
+    return 0
+
+
+def _collect_compat_ports(args: argparse.Namespace) -> List[int]:
+    ports: List[int] = []
+    candidates = [
+        _parse_opt_port(getattr(args, "port", 0), "AWNIX_USER_PORT"),
+        _parse_opt_port(getattr(args, "agent_port", 0), "AWNIX_AGENT_PORT"),
+        _parse_opt_port(getattr(args, "harness_port", 0), "AWNIX_HARNESS_PORT"),
+        _parse_opt_port(getattr(args, "hub_port", 0), "AWNIX_HUB_PORT"),
+    ]
+    for p in candidates:
+        if p and p not in ports:
+            ports.append(p)
+    return ports
+
+
+async def _run_serve(args: argparse.Namespace) -> int:
+    daemon = UserSessionDaemon(
+        socket_path=Path(args.socket) if args.socket else default_socket_path(),
+        compat_ports=_collect_compat_ports(args),
+        bind_host=args.host or "127.0.0.1",
+        idle_ttl_s=float(args.idle_reap_s),
+    )
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        with suppress(NotImplementedError):
+            loop.add_signal_handler(sig, daemon.request_stop)
+    await daemon.start()
+    try:
+        await daemon.wait_until_stopped()
+    finally:
+        await daemon.stop()
+    return 0
+
+
+def _probe_user_health(sock_path: Path) -> Tuple[int, Dict[str, Any]]:
+    if not sock_path.exists():
+        return 1, {"ok": False, "error": f"socket missing: {sock_path}"}
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(2.0)
+    try:
+        s.connect(str(sock_path))
+        s.sendall(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        raw = b""
+        while True:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            raw += chunk
+    except OSError as exc:
+        return 1, {"ok": False, "error": str(exc)}
+    finally:
+        s.close()
+    head, _, body = raw.partition(b"\r\n\r\n")
+    if b" 200 " not in head:
+        status_line = head.splitlines()[0].decode("iso-8859-1", "replace") if head else ""
+        return 1, {"ok": False, "status_line": status_line}
+    try:
+        return 0, json.loads(body.decode("utf-8"))
+    except ValueError:
+        return 1, {"ok": False, "error": "invalid JSON from /health"}
+
+
+async def _run_a2a_tailnet(args: argparse.Namespace) -> int:
+    ip = await asyncio.to_thread(resolve_tailnet_ipv4)
+    if getattr(args, "check", False):
+        return 0 if ip else 1
+    if not ip:
+        print("aitherd user a2a-tailnet: no active 100.64.0.0/10 Tailnet IPv4", file=sys.stderr)
+        return 1
+    port_raw = str(
+        getattr(args, "port", 0) or os.environ.get("AWNIX_AGENT_PORT") or "10001"
+    ).strip()
+    port = int(port_raw)
+    if not (1 <= port <= 65535):
+        print(f"aitherd user a2a-tailnet: invalid port {port_raw!r}", file=sys.stderr)
+        return 1
+    sock_path = Path(args.socket) if getattr(args, "socket", "") else default_socket_path()
+    fwd = A2ATailnetForwarder(bind_ip=ip, bind_port=port, user_sock=sock_path)
+    stop_evt = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        with suppress(NotImplementedError):
+            loop.add_signal_handler(sig, stop_evt.set)
+    await fwd.start()
+    try:
+        await stop_evt.wait()
+    finally:
+        await fwd.stop()
+    return 0
+
+
+def cmd_user(args: argparse.Namespace) -> int:
+    action = getattr(args, "user_action", None) or "serve"
+    if action == "health":
+        rc, doc = _probe_user_health(Path(args.socket) if args.socket else default_socket_path())
+        print(json.dumps(doc, indent=2))
+        return rc
+    if action == "a2a-tailnet":
+        return asyncio.run(_run_a2a_tailnet(args))
+    return asyncio.run(_run_serve(args))
+
+
+def register_subcommand(subparsers: Any) -> None:
+    """Register the ``user`` subcommand onto ``aitherd``'s parser."""
+    user_p = subparsers.add_parser(
+        "user",
+        help="Run the per-UID Unix-first user session daemon ($XDG_RUNTIME_DIR/aither/user.sock)",
+    )
+    user_p.add_argument(
+        "--socket",
+        default="",
+        help="Unix socket path (default: $XDG_RUNTIME_DIR/aither/user.sock)",
+    )
+    user_p.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Compat loopback bind host (strictly 127.0.0.1)",
+    )
+    user_p.add_argument(
+        "--port", type=int, default=0, help="Compat AWNIX_USER_PORT loopback listener"
+    )
+    user_p.add_argument(
+        "--agent-port",
+        type=int,
+        default=0,
+        help="Optional compat AWNIX_AGENT_PORT listener",
+    )
+    user_p.add_argument(
+        "--harness-port",
+        type=int,
+        default=0,
+        help="Optional compat AWNIX_HARNESS_PORT listener",
+    )
+    user_p.add_argument(
+        "--hub-port",
+        type=int,
+        default=0,
+        help="Optional compat AWNIX_HUB_PORT listener",
+    )
+    user_p.add_argument(
+        "--idle-reap-s",
+        type=float,
+        default=300.0,
+        help="Idle TTL (s) before reaping MCP children",
+    )
+    user_p.set_defaults(func=cmd_user, user_action="serve")
+
+    usub = user_p.add_subparsers(dest="user_action")
+
+    serve_p = usub.add_parser("serve", help="Run the user session daemon")
+    serve_p.add_argument("--socket", default="")
+    serve_p.add_argument("--host", default="127.0.0.1")
+    serve_p.add_argument("--port", type=int, default=0)
+    serve_p.add_argument("--agent-port", type=int, default=0)
+    serve_p.add_argument("--harness-port", type=int, default=0)
+    serve_p.add_argument("--hub-port", type=int, default=0)
+    serve_p.add_argument("--idle-reap-s", type=float, default=300.0)
+    serve_p.set_defaults(func=cmd_user, user_action="serve")
+
+    health_p = usub.add_parser("health", help="Probe user.sock /health")
+    health_p.add_argument("--socket", default="")
+    health_p.set_defaults(func=cmd_user, user_action="health")
+
+    a2a_p = usub.add_parser(
+        "a2a-tailnet", help="Forward ONLY /a2a/* from Tailnet IPv4 to user.sock"
+    )
+    a2a_p.add_argument(
+        "--check",
+        action="store_true",
+        help="Exit 0 iff an active 100.64.0.0/10 IPv4 exists",
+    )
+    a2a_p.add_argument("--socket", default="")
+    a2a_p.add_argument("--port", type=int, default=0)
+    a2a_p.set_defaults(func=cmd_user, user_action="a2a-tailnet")
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(prog="aitherd")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    register_subcommand(sub)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] != "user":
+        raw = ["user", *raw]
+    args = ap.parse_args(raw)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
