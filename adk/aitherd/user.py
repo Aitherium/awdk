@@ -24,6 +24,22 @@ Strict Domain-Separated Auth (NEVER collapsed into one shared token):
     reachable over TCP loopback even with a valid token.
   - ``/a2a/*``: enforces ``AITHER_A2A_REQUIRE_TRUST=true`` Ed25519 peer
     signature + trust-list + replay verification (fail-closed).
+  - ``/rc/*`` (``/rc/status``, ``/rc/off``): opt-in Remote Control lifecycle
+    (starts ONLY when ``AITHER_OFFLINE != 1`` and non-empty ``auth.json``
+    exists); ``GET /rc/status`` allows ``user.sock``, owner harness bearer, or
+    scoped ``awconnect`` token; ``POST /rc/off`` is strictly owner-only.
+  - ``/ui/*`` (``/ui/console/*``, ``/ui/strata/*``, ``/ui/mission/*``):
+    consolidated RC1 UIs retiring ``:9444``/``:9445``/``:9446``; requires
+    ``user.sock`` or ``X-Aither-Local-Token``, hard HTTP ``403`` on ANY
+    ``Origin`` header + loopback ``Host`` check, and strictly preserves
+    ``Set-Cookie`` ``Secure`` flags verbatim.
+
+Phase 2 Track B in-process subsystems:
+  - :mod:`adk.aitherd.user_context`: ContextBus + AttentionGovernor (retires ``:9447``)
+  - :mod:`adk.aitherd.user_execd`: Executive Assistant + SQLite WAL + ``MailCore :8202``
+  - :mod:`adk.aitherd.user_awrise`: Drift-free monotonic 60s detached wake clock
+  - :mod:`adk.aitherd.user_rc`: Opt-in Remote Control supervisor
+  - :mod:`adk.aitherd.user_ui`: Consolidated ``/ui/console/*``, ``/ui/strata/*``, ``/ui/mission/*``
 
 Also provides ``aitherd user a2a-tailnet``: a narrowed Tailnet-only forwarder
 that binds strictly to the live ``100.64.0.0/10`` Tailscale IPv4 and forwards
@@ -34,7 +50,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import collections
 import hashlib
 import hmac
 import ipaddress
@@ -58,7 +73,6 @@ from pathlib import Path
 from typing import (
     Any,
     Callable,
-    Deque,
     Dict,
     Iterable,
     List,
@@ -68,6 +82,13 @@ from typing import (
     Set,
     Tuple,
 )
+
+from adk.aitherd.user_awrise import AwriseClock, WakeSpec
+from adk.aitherd.user_context import ContextBus as ContextBus
+from adk.aitherd.user_context import validate_context_state_updates
+from adk.aitherd.user_execd import DEFAULT_MAIL_URL, UserExecd
+from adk.aitherd.user_rc import UserRCManager
+from adk.aitherd.user_ui import UserUIRouter
 
 logger = logging.getLogger("adk.aitherd.user")
 
@@ -597,126 +618,9 @@ class McpBrickPool:
             await self._terminate_child(child)
 
 
-# ── Headless-Safe Context Bus + Optional Lazy Hyprland Sensor ────────────────
-
-
-class ContextBus:
-    """Per-user context/event bus with optional lazy Hyprland ``socket2`` attachment."""
-
-    def __init__(self, runtime_dir: Optional[Path] = None) -> None:
-        self._runtime_dir = runtime_dir or default_runtime_dir()
-        self.started_at = time.time()
-        self.hyprland_attached: bool = False
-        self.hyprland_socket: Optional[str] = None
-        self._hypr_task: Optional[asyncio.Task[None]] = None
-        self._state: Dict[str, Any] = {
-            "active_window": "",
-            "workspace": "",
-            "fullscreen": 0,
-            "headless": True,
-        }
-        self._events: Deque[Dict[str, Any]] = collections.deque(maxlen=128)
-        self._subscribers: Set[asyncio.Queue[Dict[str, Any]]] = set()
-
-    def discover_hyprland_socket2(self) -> Optional[Path]:
-        """Locate ``$XDG_RUNTIME_DIR/hypr/<sig>/.socket2.sock`` only if Hyprland is live."""
-        hypr_dir = self._runtime_dir / "hypr"
-        if not hypr_dir.is_dir():
-            return None
-        sig = (os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or "").strip()
-        candidates: List[Path] = []
-        if sig:
-            candidates.append(hypr_dir / sig / ".socket2.sock")
-        try:
-            for entry in sorted(hypr_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-                if entry.is_dir():
-                    candidates.append(entry / ".socket2.sock")
-        except OSError:
-            return None
-        for sock_path in candidates:
-            try:
-                if stat.S_ISSOCK(sock_path.stat().st_mode):
-                    return sock_path
-            except OSError:
-                continue
-        return None
-
-    async def maybe_attach_hyprland(self) -> bool:
-        """Lazily attach Hyprland ``socket2`` ONLY when ``$XDG_RUNTIME_DIR/hypr`` exists."""
-        sock2 = self.discover_hyprland_socket2()
-        if sock2 is None:
-            self.hyprland_attached = False
-            self.hyprland_socket = None
-            self._state["headless"] = True
-            return False
-        self.hyprland_socket = str(sock2)
-        self._state["headless"] = False
-        self._hypr_task = asyncio.create_task(
-            self._read_hypr_socket2(sock2),
-            name="aitherd-user-hypr-socket2",
-        )
-        self.hyprland_attached = True
-        return True
-
-    async def _read_hypr_socket2(self, sock_path: Path) -> None:
-        try:
-            reader, writer = await asyncio.open_unix_connection(str(sock_path))
-            try:
-                while True:
-                    line = await reader.readline()
-                    if not line:
-                        break
-                    text = line.decode("utf-8", errors="replace").strip()
-                    if ">>" in text:
-                        evt_type, _, payload = text.partition(">>")
-                        if evt_type == "activewindow":
-                            self._state["active_window"] = payload
-                        elif evt_type == "workspace":
-                            self._state["workspace"] = payload
-                        elif evt_type == "fullscreen":
-                            self._state["fullscreen"] = 1 if payload.strip() == "1" else 0
-                        self.publish(f"hypr.{evt_type}", {"raw": payload}, source="hyprland")
-            finally:
-                writer.close()
-        except asyncio.CancelledError:
-            raise
-        except OSError:
-            self.hyprland_attached = False
-
-    def publish(
-        self, event_type: str, payload: Dict[str, Any], *, source: str = "user"
-    ) -> Dict[str, Any]:
-        evt = {
-            "ts": time.time(),
-            "type": event_type,
-            "source": source,
-            "payload": payload,
-        }
-        self._events.append(evt)
-        for q in list(self._subscribers):
-            with suppress(asyncio.QueueFull):
-                q.put_nowait(evt)
-        return evt
-
-    def snapshot(self) -> Dict[str, Any]:
-        return {
-            "ok": True,
-            "uptime_s": round(time.time() - self.started_at, 2),
-            "hyprland_attached": self.hyprland_attached,
-            "headless": bool(self._state.get("headless", True)),
-            "state": dict(self._state),
-            "recent_events": list(self._events)[-20:],
-        }
-
-    async def close(self) -> None:
-        if self._hypr_task is not None:
-            self._hypr_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._hypr_task
-            self._hypr_task = None
-
-
 # ── Minimal HTTP/1.1 Request/Response Model ──────────────────────────────────
+# (ContextBus & AttentionGovernor are implemented in adk.aitherd.user_context
+# and re-exported at module scope above.)
 
 
 @dataclass
@@ -738,10 +642,15 @@ class HttpResponse:
     body: bytes
     content_type: str = "application/json"
     headers: Dict[str, str] = field(default_factory=dict)
+    extra_headers: List[Tuple[str, str]] = field(default_factory=list)
 
     @classmethod
     def json(
-        cls, status: int, data: Any, headers: Optional[Dict[str, str]] = None
+        cls,
+        status: int,
+        data: Any,
+        headers: Optional[Dict[str, str]] = None,
+        extra_headers: Optional[List[Tuple[str, str]]] = None,
     ) -> "HttpResponse":
         raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
         return cls(
@@ -749,6 +658,7 @@ class HttpResponse:
             body=raw,
             content_type="application/json",
             headers=dict(headers or {}),
+            extra_headers=list(extra_headers or []),
         )
 
 
@@ -864,6 +774,9 @@ def _format_http_response(resp: HttpResponse) -> bytes:
     head_lines = [f"HTTP/1.1 {resp.status} {reason}"]
     for k, v in hdrs.items():
         head_lines.append(f"{k}: {v}")
+    for k, v in resp.extra_headers:
+        if _HTTP_HEADER_NAME_RE.match(k) and not _has_ctl_or_newline(v, allow_tab=True):
+            head_lines.append(f"{k}: {v}")
     return ("\r\n".join(head_lines) + "\r\n\r\n").encode("iso-8859-1") + resp.body
 
 
@@ -871,7 +784,7 @@ def _format_http_response(resp: HttpResponse) -> bytes:
 
 
 class UserSessionDaemon:
-    """Per-UID Unix-first session daemon serving all 6 domain-separated namespaces."""
+    """Per-UID Unix-first session daemon serving all domain-separated namespaces."""
 
     def __init__(
         self,
@@ -886,11 +799,42 @@ class UserSessionDaemon:
         idle_ttl_s: float = 300.0,
         notify_socket: Optional[str] = None,
         desktop_ux_handler: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None,
+        home: Optional[Path] = None,
+        env: Optional[Mapping[str, str]] = None,
+        execd_db_path: Optional[Path] = None,
+        mail_url: Optional[str] = None,
+        mail_poll_interval_s: float = 120.0,
+        mail_fetcher: Optional[Callable[[str], List[Dict[str, Any]]]] = None,
+        enable_execd: bool = True,
+        enable_execd_mail_poll: bool = True,
+        enable_awrise: bool = True,
+        awrise_interval_s: float = 60.0,
+        awrise_initial_delay_s: Optional[float] = None,
+        awrise_wakes: Optional[Sequence[WakeSpec]] = None,
+        awrise_jobs_file: Optional[Path] = None,
+        awrise_bin: Optional[str] = None,
+        enable_rc: bool = True,
+        rc_command: Optional[Sequence[str]] = None,
+        strata_root: Optional[Path] = None,
+        console_backend: Optional[str] = None,
+        console_proxy_fn: Optional[
+            Callable[
+                [str, str, bytes, Mapping[str, str]], Tuple[int, bytes, str, List[Tuple[str, str]]]
+            ]
+        ] = None,
+        hypr_retry_interval_s: float = 2.0,
     ) -> None:
         if not is_loopback_bind_addr(bind_host):
             raise ValueError(f"aitherd user refuses non-loopback TCP bind_host={bind_host!r}")
         self.socket_path = Path(socket_path) if socket_path is not None else default_socket_path()
-        self.creds = creds or DomainCredentials.from_home()
+        self._env = dict(os.environ if env is None else env)
+        if home is not None:
+            self._home = Path(home)
+        elif creds is not None and creds.daemon_token_path.parent.name == ".aither":
+            self._home = creds.daemon_token_path.parent.parent
+        else:
+            self._home = Path.home()
+        self.creds = creds or DomainCredentials.from_home(home=self._home, env=self._env)
         self.bind_host = bind_host
         self.compat_ports: Tuple[int, ...] = tuple(
             sorted({int(p) for p in (compat_ports or ()) if int(p) > 0})
@@ -902,15 +846,90 @@ class UserSessionDaemon:
         self._notify_socket = notify_socket
         self.mcp_pool = McpBrickPool(brick_commands=brick_commands, idle_ttl_s=idle_ttl_s)
         self.context_bus = ContextBus(runtime_dir=self._runtime_dir)
+
+        env_execd_db = (self._env.get("AITHER_EXECD_DB") or "").strip()
+        eff_execd_db = (
+            Path(execd_db_path)
+            if execd_db_path is not None
+            else (
+                Path(env_execd_db).expanduser()
+                if env_execd_db
+                else self._home / ".local" / "state" / "awnix" / "execd-state.sqlite"
+            )
+        )
+        eff_mail_url = (
+            mail_url or (self._env.get("AITHER_MAIL_URL") or "").strip() or DEFAULT_MAIL_URL
+        )
+        self._enable_execd = bool(enable_execd)
+        self._enable_execd_mail_poll = bool(enable_execd_mail_poll)
+        self.execd = UserExecd(
+            self.context_bus,
+            db_path=eff_execd_db,
+            mail_url=eff_mail_url,
+            mail_poll_interval_s=mail_poll_interval_s,
+            mail_fetcher=mail_fetcher,
+            offline=(self._env.get("AITHER_OFFLINE") or "").strip().lower()
+            in ("1", "true", "yes", "on"),
+        )
+
+        self._enable_awrise = bool(enable_awrise)
+        self._awrise_initial_delay_s = awrise_initial_delay_s
+        self.awrise = AwriseClock(
+            tick_interval_s=awrise_interval_s,
+            wakes=awrise_wakes,
+            jobs_file=awrise_jobs_file,
+            awrise_bin=awrise_bin,
+            env_base=self._env,
+            on_launch=lambda rec: self.context_bus.publish(
+                "awrise.wake_launched",
+                {"name": rec.name, "pid": rec.pid, "detached": rec.detached},
+                source="user_awrise",
+            ),
+        )
+
+        self._enable_rc = bool(enable_rc)
+        self.rc = UserRCManager(
+            home=self._home,
+            env=self._env,
+            command=rc_command,
+            enabled=self._enable_rc,
+            on_state_change=lambda st: self.context_bus.publish(
+                "rc.state_changed",
+                {"active": st.get("active"), "reason": st.get("reason")},
+                source="user_rc",
+            ),
+        )
+
+        self.ui = UserUIRouter(
+            home=self._home,
+            env=self._env,
+            strata_root=strata_root if strata_root is not None else self._home,
+            console_backend=console_backend,
+            console_proxy_fn=console_proxy_fn,
+            snapshot_provider=self._build_ui_snapshot,
+        )
+
         self.a2a_verifier = A2AVerifier(self.creds)
         self._desktop_ux_handler = desktop_ux_handler
         self._desktop_ux_log: List[Dict[str, Any]] = []
         self._servers: List[asyncio.AbstractServer] = []
         self.bound_tcp_ports: List[int] = []
+        self._hypr_retry_interval_s: float = max(0.02, float(hypr_retry_interval_s))
+        self._hypr_retry_task: Optional[asyncio.Task[None]] = None
         self._reaper_task: Optional[asyncio.Task[None]] = None
         self._watchdog_task: Optional[asyncio.Task[None]] = None
         self._stop_event = asyncio.Event()
         self.ready_notified: bool = False
+
+    def _build_ui_snapshot(self) -> Dict[str, Any]:
+        """Safe runtime snapshot for ``/ui/console`` and ``/ui/mission`` (zero secrets)."""
+        return {
+            "context": self.context_bus.snapshot(),
+            "execd": self.execd.status(),
+            "awrise": self.awrise.status(),
+            "rc": self.rc.status(),
+            "mcp_bricks_active": len(self.mcp_pool.active_children()),
+        }
 
     def _check_uds_peer(self, peer_cred: Optional[Tuple[int, int, int]]) -> bool:
         if peer_cred is None:
@@ -944,6 +963,10 @@ class UserSessionDaemon:
                     "hyprland_attached": self.context_bus.hyprland_attached,
                     "headless": not self.context_bus.hyprland_attached,
                     "mcp_bricks_active": len(self.mcp_pool.active_children()),
+                    "execd_subscribed": self.execd.subscribed,
+                    "awrise_running": self.awrise.status()["running"],
+                    "rc_active": self.rc.active,
+                    "ui_surfaces": ["console", "strata", "mission"],
                 },
             )
 
@@ -977,6 +1000,14 @@ class UserSessionDaemon:
         # 6. /a2a/*
         if path == "/a2a" or path.startswith("/a2a/"):
             return await self._handle_a2a(req)
+
+        # 7. /rc/* (/rc/status, /rc/off)
+        if path == "/rc" or path.startswith("/rc/"):
+            return await self._handle_rc(req)
+
+        # 8. /ui/* (/ui/console/*, /ui/strata/*, /ui/mission/*)
+        if path == "/ui" or path.startswith("/ui/"):
+            return await self._handle_ui(req)
 
         return HttpResponse.json(404, {"error": "not_found", "path": path})
 
@@ -1025,13 +1056,31 @@ class UserSessionDaemon:
             return HttpResponse.json(
                 401, {"error": "unauthorized", "detail": "Authorization: Bearer required"}
             )
-        token = auth[len("Bearer "):].strip()
+        token = auth[len("Bearer ") :].strip()
         if not token:
             return HttpResponse.json(401, {"error": "unauthorized", "detail": "empty bearer token"})
 
-        sub_path = req.path[len("/harness"):] or "/"
+        sub_path = req.path[len("/harness") :] or "/"
+        if sub_path == "/rc/off" and "origin" in req.headers:
+            return HttpResponse.json(
+                403,
+                {
+                    "error": "origin_forbidden",
+                    "detail": "Origin header is refused on /harness/rc/off",
+                },
+            )
         owner_tok = self.creds.harness_token()
         if _ct_equal(token, owner_tok):
+            if sub_path == "/rc/status" and req.method == "GET":
+                snap = self.rc.status()
+                snap.update({"namespace": "harness", "principal": "owner"})
+                return HttpResponse.json(200, snap)
+            if sub_path == "/rc/off":
+                if req.method != "POST":
+                    return HttpResponse.json(405, {"error": "method_not_allowed"})
+                snap = await self.rc.turn_off(reason="stopped_by_owner_harness")
+                snap.update({"namespace": "harness", "principal": "owner"})
+                return HttpResponse.json(200, snap)
             return HttpResponse.json(
                 200,
                 {
@@ -1045,6 +1094,14 @@ class UserSessionDaemon:
 
         scoped = self.creds.lookup_awconnect_principal(token)
         if scoped is not None:
+            if sub_path == "/rc/off":
+                return HttpResponse.json(
+                    403,
+                    {
+                        "error": "scope_forbidden",
+                        "detail": "POST /rc/off requires owner privileges (awconnect denied)",
+                    },
+                )
             scoped_paths = scoped.get("paths")
             eff_paths = (
                 tuple(str(p) for p in scoped_paths)
@@ -1059,6 +1116,16 @@ class UserSessionDaemon:
                         "detail": f"awconnect token not permitted for {req.method} {sub_path}",
                     },
                 )
+            if sub_path == "/rc/status" and req.method == "GET":
+                snap = self.rc.status()
+                snap.update(
+                    {
+                        "namespace": "harness",
+                        "principal": str(scoped.get("principal") or "awconnect"),
+                        "scoped": True,
+                    }
+                )
+                return HttpResponse.json(200, snap)
             return HttpResponse.json(
                 200,
                 {
@@ -1120,9 +1187,7 @@ class UserSessionDaemon:
             )
 
         if req.method == "GET":
-            active = {
-                f"{b}:{p}": pid for (b, p), pid in self.mcp_pool.active_children().items()
-            }
+            active = {f"{b}:{p}": pid for (b, p), pid in self.mcp_pool.active_children().items()}
             return HttpResponse.json(
                 200,
                 {
@@ -1143,9 +1208,7 @@ class UserSessionDaemon:
             )
 
         brick = str(
-            body_json.get("brick")
-            or (body_json.get("params") or {}).get("brick")
-            or ""
+            body_json.get("brick") or (body_json.get("params") or {}).get("brick") or ""
         ).strip()
         project_dir = (req.headers.get("x-aw-project-dir") or "").strip()
         if not brick:
@@ -1177,6 +1240,7 @@ class UserSessionDaemon:
         """Namespace 4: ``/context/*`` & ``/events``.
 
         - Hard HTTP ``403`` on ANY ``Origin`` header.
+        - Strict loopback ``Host`` header check (DNS-rebinding guard).
         - Auth: verified ``user.sock`` (``0600`` + ``SO_PEERCRED``) OR
           ``X-Aither-Local-Token`` (``~/.aither/daemon-token``).
         """
@@ -1186,6 +1250,23 @@ class UserSessionDaemon:
                 {
                     "error": "origin_forbidden",
                     "detail": "Origin header is unconditionally refused on /context/*",
+                },
+            )
+        host_hdr = req.headers.get("host", "")
+        if req.transport == "tcp" and not is_loopback_host(host_hdr):
+            return HttpResponse.json(
+                403,
+                {
+                    "error": "host_forbidden",
+                    "detail": f"non-loopback Host header {host_hdr!r} refused",
+                },
+            )
+        if host_hdr and not is_loopback_host(host_hdr):
+            return HttpResponse.json(
+                403,
+                {
+                    "error": "host_forbidden",
+                    "detail": f"non-loopback Host header {host_hdr!r} refused",
                 },
             )
         authed_via_uds = req.transport == "uds" and req.peer_uid in self.allowed_uids
@@ -1205,10 +1286,48 @@ class UserSessionDaemon:
                 )
 
         if req.path == "/events":
-            snap = self.context_bus.snapshot()
-            payload = json.dumps(snap, separators=(",", ":"))
-            sse = f"event: context\ndata: {payload}\n\n".encode("utf-8")
-            return HttpResponse(status=200, body=sse, content_type="text/event-stream")
+            return HttpResponse(
+                status=200,
+                body=self.context_bus.format_sse_snapshot(),
+                content_type="text/event-stream",
+            )
+
+        if req.path == "/context/attention" and req.method == "GET":
+            qs = urllib.parse.parse_qs(req.query, keep_blank_values=False)
+            urgency = (qs.get("urgency") or ["normal"])[0]
+            consume_raw = ((qs.get("consume") or ["0"])[0] or "0").strip().lower()
+            consume = consume_raw in ("1", "true", "yes")
+            return HttpResponse.json(
+                200,
+                self.context_bus.evaluate_attention(urgency=urgency, consume=consume),
+            )
+
+        if req.path == "/context/state" and req.method == "POST":
+            try:
+                doc = json.loads(req.body.decode("utf-8")) if req.body else {}
+            except (UnicodeDecodeError, ValueError) as exc:
+                return HttpResponse.json(400, {"error": "invalid_json", "detail": str(exc)})
+            if not isinstance(doc, dict):
+                return HttpResponse.json(
+                    400, {"error": "invalid_json", "detail": "JSON object required"}
+                )
+            try:
+                updates = validate_context_state_updates(doc)
+            except ValueError as exc:
+                return HttpResponse.json(400, {"error": "invalid_state", "detail": str(exc)})
+            new_state = self.context_bus.update_state(**updates)
+            self.context_bus.publish("context.state_updated", updates, source="api")
+            return HttpResponse.json(200, {"ok": True, "state": new_state})
+
+        if req.path == "/context/execd" and req.method == "GET":
+            return HttpResponse.json(200, self.execd.status())
+
+        if req.path == "/context/execd/flush" and req.method == "POST":
+            flushed = self.execd.flush_deferred_cards()
+            return HttpResponse.json(200, {"ok": True, "flushed": flushed, "count": len(flushed)})
+
+        if req.path == "/context/awrise" and req.method == "GET":
+            return HttpResponse.json(200, self.awrise.status())
 
         if req.method == "POST" and req.path in ("/context/event", "/context/events"):
             try:
@@ -1236,15 +1355,14 @@ class UserSessionDaemon:
                 {
                     "error": "uds_only",
                     "detail": (
-                        "/desktop-ux/* is restricted strictly to user.sock "
-                        "(0600 + SO_PEERCRED)"
+                        "/desktop-ux/* is restricted strictly to user.sock (0600 + SO_PEERCRED)"
                     ),
                 },
             )
         if "origin" in req.headers:
             return HttpResponse.json(403, {"error": "origin_forbidden"})
 
-        action = req.path[len("/desktop-ux"):].strip("/").split("/", 1)[0].lower()
+        action = req.path[len("/desktop-ux") :].strip("/").split("/", 1)[0].lower()
         try:
             payload = json.loads(req.body.decode("utf-8")) if req.body else {}
         except (UnicodeDecodeError, ValueError) as exc:
@@ -1296,6 +1414,179 @@ class UserSessionDaemon:
                 "node_id": req.headers.get("x-node-id", ""),
                 "method": payload.get("method") if isinstance(payload, dict) else None,
             },
+        )
+
+    async def _handle_rc(self, req: HttpRequest) -> HttpResponse:
+        """Namespace 7: ``/rc/status`` and ``/rc/off`` (Phase 2 Track B).
+
+        - ``GET /rc/status``: allowed for verified ``user.sock`` (``0600``),
+          owner ``Authorization: Bearer <harness_token>``, OR scoped ``awconnect``
+          token (``GET /rc/status`` is in ``AWCONNECT_PATHS``).
+        - ``POST /rc/off``: strictly owner-only (verified ``user.sock`` or
+          owner ``harness_token``); scoped ``awconnect`` tokens and any ``Origin``
+          header are refused with HTTP ``403``.
+        """
+        host_hdr = req.headers.get("host", "")
+        if req.transport == "tcp" and not is_loopback_host(host_hdr):
+            return HttpResponse.json(
+                403,
+                {
+                    "error": "host_forbidden",
+                    "detail": f"non-loopback Host header {host_hdr!r} refused",
+                },
+            )
+        if host_hdr and not is_loopback_host(host_hdr):
+            return HttpResponse.json(
+                403,
+                {
+                    "error": "host_forbidden",
+                    "detail": f"non-loopback Host header {host_hdr!r} refused",
+                },
+            )
+
+        if req.path == "/rc/off" and "origin" in req.headers:
+            return HttpResponse.json(
+                403,
+                {"error": "origin_forbidden", "detail": "Origin header is refused on /rc/off"},
+            )
+
+        authed_via_uds = req.transport == "uds" and req.peer_uid in self.allowed_uids
+        principal = "uds" if authed_via_uds else ""
+        is_owner = authed_via_uds
+        scoped_entry: Optional[Dict[str, Any]] = None
+
+        if not authed_via_uds:
+            auth = (req.headers.get("authorization") or "").strip()
+            if not auth.startswith("Bearer "):
+                return HttpResponse.json(
+                    401,
+                    {
+                        "error": "unauthorized",
+                        "detail": "user.sock or Authorization: Bearer required",
+                    },
+                )
+            token = auth[len("Bearer ") :].strip()
+            if not token:
+                return HttpResponse.json(
+                    401, {"error": "unauthorized", "detail": "empty bearer token"}
+                )
+            if _ct_equal(token, self.creds.harness_token()):
+                is_owner = True
+                principal = "owner"
+            else:
+                scoped_entry = self.creds.lookup_awconnect_principal(token)
+                if scoped_entry is None:
+                    return HttpResponse.json(
+                        403,
+                        {"error": "forbidden", "detail": "invalid harness bearer token"},
+                    )
+                principal = str(scoped_entry.get("principal") or "awconnect")
+
+        if req.path == "/rc/status":
+            if req.method != "GET":
+                return HttpResponse.json(405, {"error": "method_not_allowed"})
+            if not is_owner:
+                assert scoped_entry is not None
+                scoped_paths = scoped_entry.get("paths")
+                eff_paths = (
+                    tuple(str(p) for p in scoped_paths)
+                    if isinstance(scoped_paths, list) and scoped_paths
+                    else self.creds.awconnect_paths
+                )
+                if not awconnect_path_allowed("/rc/status", "GET", eff_paths):
+                    return HttpResponse.json(
+                        403,
+                        {
+                            "error": "scope_forbidden",
+                            "detail": "token not permitted for GET /rc/status",
+                        },
+                    )
+            snap = self.rc.status()
+            snap["principal"] = principal
+            if not is_owner:
+                snap["scoped"] = True
+            return HttpResponse.json(200, snap)
+
+        if req.path == "/rc/off":
+            if not is_owner:
+                return HttpResponse.json(
+                    403,
+                    {
+                        "error": "scope_forbidden",
+                        "detail": "POST /rc/off requires owner privileges",
+                    },
+                )
+            if req.method != "POST":
+                return HttpResponse.json(405, {"error": "method_not_allowed"})
+            snap = await self.rc.turn_off(reason="stopped_by_owner")
+            snap["principal"] = principal
+            return HttpResponse.json(200, snap)
+
+        return HttpResponse.json(404, {"error": "not_found", "path": req.path})
+
+    async def _handle_ui(self, req: HttpRequest) -> HttpResponse:
+        """Namespace 8: ``/ui/console/*``, ``/ui/strata/*``, ``/ui/mission/*``.
+
+        - Hard HTTP ``403`` on ANY ``Origin`` header (CSRF kill-switch).
+        - Strict loopback ``Host`` header check (DNS-rebinding guard).
+        - Auth: verified ``user.sock`` (``0600`` + ``SO_PEERCRED``) OR
+          ``X-Aither-Local-Token`` (``~/.aither/daemon-token``).
+        - Preserves ``Set-Cookie`` ``Secure`` flags verbatim across proxy replies.
+        """
+        if "origin" in req.headers:
+            return HttpResponse.json(
+                403,
+                {
+                    "error": "origin_forbidden",
+                    "detail": "Origin header is unconditionally refused on /ui/*",
+                },
+            )
+        host_hdr = req.headers.get("host", "")
+        if req.transport == "tcp" and not is_loopback_host(host_hdr):
+            return HttpResponse.json(
+                403,
+                {
+                    "error": "host_forbidden",
+                    "detail": f"non-loopback Host header {host_hdr!r} refused",
+                },
+            )
+        if host_hdr and not is_loopback_host(host_hdr):
+            return HttpResponse.json(
+                403,
+                {
+                    "error": "host_forbidden",
+                    "detail": f"non-loopback Host header {host_hdr!r} refused",
+                },
+            )
+
+        authed_via_uds = req.transport == "uds" and req.peer_uid in self.allowed_uids
+        if not authed_via_uds:
+            presented = (req.headers.get("x-aither-local-token") or "").strip()
+            if not presented:
+                return HttpResponse.json(
+                    401,
+                    {
+                        "error": "unauthorized",
+                        "detail": "user.sock or X-Aither-Local-Token required",
+                    },
+                )
+            if not _ct_equal(presented, self.creds.daemon_token()):
+                return HttpResponse.json(
+                    403, {"error": "forbidden", "detail": "invalid X-Aither-Local-Token"}
+                )
+
+        status, raw, ctype, extra_headers = await self.ui.handle(
+            method=req.method,
+            path=req.path,
+            query=req.query,
+            headers=req.headers,
+            body=req.body,
+        )
+        return HttpResponse(
+            status=status,
+            body=raw,
+            content_type=ctype,
+            extra_headers=extra_headers,
         )
 
     # ── Connection Handlers & Lifecycle ──────────────────────────────────────
@@ -1401,8 +1692,20 @@ class UserSessionDaemon:
             for s in srv.sockets or ():
                 self.bound_tcp_ports.append(int(s.getsockname()[1]))
 
-        # Headless-safe lazy Hyprland sensor attachment (no-op when $XDG_RUNTIME_DIR/hypr absent)
+        # Headless-safe lazy Hyprland sensor attachment + periodic retry when unattached
         await self.context_bus.maybe_attach_hyprland()
+        self._hypr_retry_task = asyncio.create_task(
+            self._hypr_retry_loop(self._hypr_retry_interval_s),
+            name="aitherd-user-hypr-retry",
+        )
+
+        # Phase 2 Track B in-process subsystems
+        if self._enable_execd:
+            self.execd.start(enable_mail_poll=self._enable_execd_mail_poll)
+        if self._enable_awrise:
+            self.awrise.start(initial_delay_s=self._awrise_initial_delay_s)
+        if self._enable_rc:
+            await self.rc.maybe_start()
 
         # Background idle reaper for lazy MCP stdio child processes
         reap_interval = max(0.05, min(30.0, self.mcp_pool.idle_ttl_s / 2.0))
@@ -1421,6 +1724,15 @@ class UserSessionDaemon:
                 self._watchdog_loop(wd),
                 name="aitherd-user-watchdog",
             )
+
+    async def _hypr_retry_loop(self, interval_s: float) -> None:
+        while not self._stop_event.is_set():
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=interval_s)
+                return
+            except asyncio.TimeoutError:
+                if not self.context_bus.hyprland_attached:
+                    await self.context_bus.maybe_attach_hyprland()
 
     async def _reaper_loop(self, interval_s: float) -> None:
         while not self._stop_event.is_set():
@@ -1447,14 +1759,18 @@ class UserSessionDaemon:
     async def stop(self) -> None:
         self._stop_event.set()
         sd_notify("STOPPING=1", notify_socket=self._notify_socket)
-        for task in (self._watchdog_task, self._reaper_task):
+        for task in (self._watchdog_task, self._reaper_task, self._hypr_retry_task):
             if task is not None:
                 task.cancel()
                 with suppress(asyncio.CancelledError):
                     await task
         self._watchdog_task = None
         self._reaper_task = None
+        self._hypr_retry_task = None
 
+        await self.rc.turn_off(reason="daemon_shutdown")
+        await self.awrise.stop(terminate_children=False)
+        await self.execd.stop()
         await self.context_bus.close()
         await self.mcp_pool.shutdown()
 
@@ -1511,14 +1827,16 @@ class A2ATailnetForwarder:
     Tailnet/loopback bind-IP allowlist and strips every non-A2A header.
     """
 
-    ALLOWED_FORWARD_HEADERS: frozenset[str] = frozenset({
-        "content-type",
-        "x-signature",
-        "x-public-key",
-        "x-node-id",
-        "x-request-id",
-        "accept",
-    })
+    ALLOWED_FORWARD_HEADERS: frozenset[str] = frozenset(
+        {
+            "content-type",
+            "x-signature",
+            "x-public-key",
+            "x-node-id",
+            "x-request-id",
+            "accept",
+        }
+    )
 
     def __init__(self, *, bind_ip: str, bind_port: int, user_sock: Path) -> None:
         self.bind_ip = self._validate_bind_ip(bind_ip)

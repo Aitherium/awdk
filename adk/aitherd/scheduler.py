@@ -5,24 +5,43 @@ scheduler that delegates every privileged action to ``aitherd-broker`` over
 ``/run/aitherd/broker.sock``:
   * Airgap detection: reads ``AWNIX_PROFILE`` and ``/usr/lib/awnix/profile``
     once at startup; when ``airgap`` is active, ALL outbound jobs (periodic,
-    inotify-triggered, and D-Bus-triggered) are globally disabled.
-  * Periodic jobs: monotonic interval tracking.
-  * File watches: Linux ``inotify`` via ``ctypes`` (zero external deps,
-    watches parent directory for ``IN_CLOSE_WRITE | IN_MOVED_TO`` on
-    ``incoming.lic`` and ``pending.json``) with mtime-polling fallback.
-  * D-Bus hooks: optional ``login1`` ``PrepareForSleep`` and NetworkManager
-    connectivity hooks with graceful degradation when D-Bus bindings or the
-    system bus are absent.
-  * Sentinel: writes ``/run/aitherd/scheduler.active`` when enabled and removes
-    it cleanly on shutdown.
+    one-shot, inotify-triggered, and D-Bus-triggered) are globally disabled
+    while offline-safe local jobs (``license.evaluate``) continue to run.
+  * Jobs: all 8 legacy host timer jobs (``aither-license``,
+    ``aither-license-lifecycle``, ``awnix-update``, ``awpack-sync``,
+    ``awnix-mesh``, ``awnix-reconcile``, ``aither-beacon-refresh``,
+    ``aither-spark-selfheal``), ``fleet-converge``, 2 inotify file triggers
+    (``/var/lib/aither/license/incoming.lic``,
+    ``/var/lib/awnix/mesh/pending.json``), ``login1`` ``PrepareForSleep`` wake
+    trigger, NetworkManager connectivity trigger, and one-shot
+    ``awnix-tz-auto`` (via ``desktop.timezone`` ``{"timezone": "auto"}``).
+  * Non-blocking bounded concurrency: dispatches distinct jobs concurrently
+    via a bounded ``ThreadPoolExecutor`` so slow jobs (e.g. ``awpack-sync``
+    900s, ``enroll-reconcile`` 1800s) never head-of-line block fast periodic
+    jobs (``selfheal-nic`` 30s) or watch triggers.
+  * Single-flight & coalescing deduplication: prevents concurrent duplicate
+    broker calls for the same job, coalesces rapid burst triggers across
+    boot/sleep/NM flaps, and preserves a dirty/trailing-rerun bit for watch
+    events so spool writes arriving mid-flight or inside the coalesce window
+    are collapsed into one follow-up pass rather than dropped.
+  * Boot spool pickup & permission diagnostics: triggers watch jobs on startup
+    if a spool file already exists and is non-empty, performs a post-attach
+    existence check when a newly created parent directory is watched, and
+    distinguishes ``ENOENT`` from ``EACCES``/``EPERM`` (logging once per path
+    and exposing ``watch_errors`` in ``status()``).
+  * Sentinel: writes ``/run/aitherd/scheduler.active`` (mode ``0644``) on
+    startup (activating the 1-release rollback bridge on legacy host units)
+    and removes it cleanly on shutdown.
 """
 
 from __future__ import annotations
 
+import concurrent.futures
 import ctypes
 import ctypes.util
 import dataclasses
 import datetime
+import errno
 import json
 import logging
 import os
@@ -33,7 +52,7 @@ import threading
 import time
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from adk.aitherd.broker import BrokerClient
 
@@ -43,6 +62,9 @@ DEFAULT_PROFILE_FILE = "/usr/lib/awnix/profile"
 DEFAULT_ACTIVE_FILE = "/run/aitherd/scheduler.active"
 DEFAULT_INCOMING_LIC = "/var/lib/aither/license/incoming.lic"
 DEFAULT_MESH_PENDING = "/var/lib/awnix/mesh/pending.json"
+DEFAULT_TZ_AUTO_DONE = "/var/lib/awnix/tz-auto.done"
+DEFAULT_COALESCE_WINDOW_SECONDS = 2.0
+DEFAULT_MAX_WORKERS = 4
 
 # Linux inotify constants
 _IN_CLOSE_WRITE = 0x00000008
@@ -101,6 +123,9 @@ class ScheduledJob:
     outbound: bool = True
     watch_path: Optional[str] = None
     dbus_triggers: Tuple[str, ...] = ()
+    oneshot: bool = False
+    done_marker: Optional[str] = None
+    legacy_unit: str = ""
 
 
 @dataclasses.dataclass
@@ -120,14 +145,17 @@ def default_jobs(
     *,
     incoming_lic_path: str = DEFAULT_INCOMING_LIC,
     mesh_pending_path: str = DEFAULT_MESH_PENDING,
+    tz_auto_done_path: str = DEFAULT_TZ_AUTO_DONE,
 ) -> List[ScheduledJob]:
-    """Canonical host-plane job set (outbound vs offline-safe clearly tagged)."""
+    """Canonical host-plane job set covering all 8 legacy timers, 2 watches,
+    wake/NM hooks, fleet-converge, and one-shot ``awnix-tz-auto``."""
     return [
         ScheduledJob(
             name="update-check",
             verb="update.check",
             interval_seconds=6 * 3600.0,
             outbound=True,
+            legacy_unit="awnix-update.timer",
         ),
         ScheduledJob(
             name="license-refresh",
@@ -135,27 +163,31 @@ def default_jobs(
             interval_seconds=45 * 60.0,
             outbound=True,
             watch_path=incoming_lic_path,
+            legacy_unit="aither-license.timer",
         ),
         ScheduledJob(
             name="license-evaluate",
             verb="license.evaluate",
-            interval_seconds=3600.0,
+            interval_seconds=24 * 3600.0,
             outbound=False,
+            legacy_unit="aither-license-lifecycle.timer",
         ),
         ScheduledJob(
             name="awpack-sync",
             verb="awpack.sync",
-            interval_seconds=30 * 60.0,
+            interval_seconds=15 * 60.0,
             outbound=True,
-            dbus_triggers=("login1.resume",),
+            dbus_triggers=("login1.resume", "nm.online"),
+            legacy_unit="awpack-sync.timer",
         ),
         ScheduledJob(
             name="mesh-retry",
             verb="mesh.retry",
-            interval_seconds=15 * 60.0,
+            interval_seconds=10 * 60.0,
             outbound=True,
             watch_path=mesh_pending_path,
             dbus_triggers=("login1.resume", "nm.online"),
+            legacy_unit="awnix-mesh.timer",
         ),
         ScheduledJob(
             name="enroll-reconcile",
@@ -163,24 +195,39 @@ def default_jobs(
             interval_seconds=15 * 60.0,
             outbound=True,
             dbus_triggers=("nm.online",),
+            legacy_unit="awnix-reconcile.timer",
         ),
         ScheduledJob(
             name="beacon-refresh",
             verb="beacon.refresh",
-            interval_seconds=10 * 60.0,
+            interval_seconds=15 * 60.0,
             outbound=True,
+            legacy_unit="aither-beacon-refresh.timer",
         ),
         ScheduledJob(
             name="selfheal-nic",
             verb="selfheal.nic_tune",
-            interval_seconds=5 * 60.0,
+            interval_seconds=30.0,
             outbound=True,
+            legacy_unit="aither-spark-selfheal.timer",
         ),
         ScheduledJob(
             name="fleet-converge",
             verb="fleet.converge",
             interval_seconds=15 * 60.0,
             outbound=True,
+            legacy_unit="awnix-fleet-checkin.timer",
+        ),
+        ScheduledJob(
+            name="tz-auto",
+            verb="desktop.timezone",
+            params={"timezone": "auto"},
+            interval_seconds=None,
+            outbound=True,
+            oneshot=True,
+            done_marker=tz_auto_done_path,
+            dbus_triggers=("nm.online",),
+            legacy_unit="awnix-tz-auto.service",
         ),
     ]
 
@@ -216,13 +263,30 @@ class _InotifyBridge:
             self.available = False
             self.fd = -1
 
-    def watch_dir(self, directory: str) -> bool:
+    def watch_dir(self, directory: str) -> Tuple[str, int]:
+        """Attach an inotify watch on ``directory``.
+
+        Returns ``(state, errno_val)`` where ``state`` is one of:
+        ``"already"``, ``"attached"``, ``"enoent"``, ``"eacces"``, ``"error"``.
+        """
         if not self.available or self.fd < 0 or self._libc is None:
-            return False
+            return "error", errno.ENOSYS
         if directory in self._dir_to_wd:
-            return True
+            return "already", 0
+        try:
+            st = os.stat(directory)
+        except FileNotFoundError:
+            return "enoent", errno.ENOENT
+        except PermissionError as exc:
+            return "eacces", exc.errno or errno.EACCES
+        except OSError as exc:
+            return "error", exc.errno or errno.EIO
+
         if not os.path.isdir(directory):
-            return False
+            return "enoent", errno.ENOTDIR
+        _ = st  # verified accessible directory stat
+
+        ctypes.set_errno(0)
         wd = int(
             self._libc.inotify_add_watch(
                 self.fd,
@@ -231,10 +295,16 @@ class _InotifyBridge:
             )
         )
         if wd < 0:
-            return False
+            err = ctypes.get_errno() or errno.EIO
+            if err in (errno.EACCES, errno.EPERM):
+                return "eacces", err
+            if err in (errno.ENOENT, errno.ENOTDIR):
+                return "enoent", err
+            return "error", err
+
         self._wd_to_dir[wd] = directory
         self._dir_to_wd[directory] = wd
-        return True
+        return "attached", 0
 
     def poll_changed_paths(self, timeout: float = 0.25) -> List[str]:
         if not self.available or self.fd < 0:
@@ -296,7 +366,6 @@ class _DBusHookManager:
         self._conn: Any = None
 
     def start(self) -> str:
-        # Try optional jeepney blocking connection to system bus; fall back cleanly if absent.
         try:
             from jeepney import MatchRule, message_bus  # noqa: PLC0415
             from jeepney.io.blocking import open_dbus_connection  # noqa: PLC0415
@@ -361,6 +430,19 @@ class _DBusHookManager:
             self._conn = None
 
 
+def _is_nonempty_file(path: str) -> Tuple[bool, Optional[int]]:
+    """Return ``(exists_and_nonempty, permission_errno_or_none)``."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return False, None
+    except PermissionError as exc:
+        return False, exc.errno or errno.EACCES
+    except OSError:
+        return False, None
+    return (os.path.isfile(path) and st.st_size > 0), None
+
+
 class HostScheduler:
     """Unified airgap-aware scheduler running inside unprivileged ``aitherd host``."""
 
@@ -374,6 +456,8 @@ class HostScheduler:
         environ: Optional[Dict[str, str]] = None,
         clock: Callable[[], float] = time.monotonic,
         tick_seconds: float = 1.0,
+        coalesce_window_seconds: float = DEFAULT_COALESCE_WINDOW_SECONDS,
+        max_workers: int = DEFAULT_MAX_WORKERS,
         enable_dbus: bool = True,
         enable_inotify: bool = True,
     ) -> None:
@@ -381,6 +465,8 @@ class HostScheduler:
         self.active_file = active_file
         self.clock = clock
         self.tick_seconds = max(0.05, float(tick_seconds))
+        self.coalesce_window_seconds = max(0.0, float(coalesce_window_seconds))
+        self.max_workers = max(1, int(max_workers))
         self.enable_dbus = enable_dbus
         self.enable_inotify = enable_inotify
 
@@ -393,10 +479,19 @@ class HostScheduler:
         job_list = list(default_jobs() if jobs is None else jobs)
         self._jobs: Dict[str, ScheduledJob] = {j.name: j for j in job_list}
         self._last_run: Dict[str, float] = {}
+        self._last_dispatched_at: Dict[str, float] = {}
         self._last_result: Dict[str, JobRunResult] = {}
+        self._in_flight: Set[str] = set()
+        self._queued_jobs: Set[str] = set()
+        self._dirty_watch: Dict[str, str] = {}
+        self._trailing_timers: Dict[str, threading.Timer] = {}
+        self._deduped_counts: Dict[str, int] = {}
+        self._oneshot_completed: Set[str] = set()
+        self._watch_errors: Dict[str, str] = {}
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._threads: List[threading.Thread] = []
+        self._executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
         self._inotify: Optional[_InotifyBridge] = None
         self._dbus: Optional[_DBusHookManager] = None
         self._running = False
@@ -409,6 +504,26 @@ class HostScheduler:
     def running(self) -> bool:
         return self._running
 
+    def _is_oneshot_done(self, job: ScheduledJob) -> bool:
+        if not job.oneshot:
+            return False
+        if job.name in self._oneshot_completed:
+            return True
+        if job.done_marker and os.path.exists(job.done_marker):
+            self._oneshot_completed.add(job.name)
+            return True
+        return False
+
+    def _record_watch_eacces(self, path: str, err_no: int) -> None:
+        msg = f"EACCES ({os.strerror(err_no)}) watching {path}"
+        should_warn = False
+        with self._lock:
+            if path not in self._watch_errors:
+                should_warn = True
+            self._watch_errors[path] = msg
+        if should_warn:
+            log.warning("aitherd scheduler: %s (periodic fallback still active)", msg)
+
     def list_jobs(self) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         with self._lock:
@@ -419,10 +534,15 @@ class HostScheduler:
                         "name": j.name,
                         "verb": j.verb,
                         "outbound": j.outbound,
+                        "oneshot": j.oneshot,
+                        "legacy_unit": j.legacy_unit,
                         "enabled": not (self.airgap and j.outbound),
                         "interval_seconds": j.interval_seconds,
                         "watch_path": j.watch_path,
                         "dbus_triggers": list(j.dbus_triggers),
+                        "in_flight": j.name in self._in_flight,
+                        "dirty_watch": j.name in self._dirty_watch,
+                        "deduped_count": self._deduped_counts.get(j.name, 0),
                         "last_dispatched": last.dispatched if last else None,
                         "last_skipped": last.skipped if last else None,
                         "last_reason": last.reason if last else "",
@@ -432,6 +552,10 @@ class HostScheduler:
         return out
 
     def status(self) -> Dict[str, Any]:
+        with self._lock:
+            in_flight = sorted(self._in_flight)
+            deduped_total = sum(self._deduped_counts.values())
+            watch_errors = dict(self._watch_errors)
         return {
             "active": self._running,
             "airgap": self.airgap,
@@ -441,11 +565,101 @@ class HostScheduler:
             "started_at": self._started_at,
             "inotify_mode": self._inotify_mode,
             "dbus_mode": self._dbus_mode,
+            "coalesce_window_seconds": self.coalesce_window_seconds,
+            "max_workers": self.max_workers,
+            "in_flight": in_flight,
+            "deduped_total": deduped_total,
+            "watch_errors": watch_errors,
             "jobs": self.list_jobs(),
         }
 
-    def trigger_job(self, name: str, *, reason: str = "manual") -> JobRunResult:
-        """Dispatch a single job to ``aitherd-broker``, respecting the airgap lock."""
+    def _schedule_trailing_watch(self, job_name: str, delay_seconds: float, reason: str) -> None:
+        """Schedule at most one trailing watch execution after the coalesce window."""
+        with self._lock:
+            self._dirty_watch[job_name] = reason
+            if job_name in self._trailing_timers or self._stop_event.is_set():
+                return
+
+            def _fire() -> None:
+                with self._lock:
+                    self._trailing_timers.pop(job_name, None)
+                    dirty_reason = self._dirty_watch.pop(job_name, None)
+                    has_exec = self._executor is not None
+                if dirty_reason is None or self._stop_event.is_set():
+                    return
+                if has_exec:
+                    self._submit_async(
+                        job_name,
+                        reason=f"trailing:{dirty_reason}",
+                        force=True,
+                        is_watch=True,
+                    )
+                else:
+                    self.trigger_job(
+                        job_name,
+                        reason=f"trailing:{dirty_reason}",
+                        force=True,
+                        is_watch=True,
+                    )
+
+            timer = threading.Timer(max(0.01, delay_seconds), _fire)
+            timer.daemon = True
+            self._trailing_timers[job_name] = timer
+            timer.start()
+
+    def _submit_async(
+        self,
+        job_name: str,
+        *,
+        reason: str,
+        force: bool = False,
+        is_watch: bool = False,
+    ) -> None:
+        """Non-blocking submission onto the bounded worker pool."""
+        if self._stop_event.is_set():
+            return
+        with self._lock:
+            if job_name in self._in_flight:
+                if is_watch:
+                    self._dirty_watch[job_name] = reason
+                self._deduped_counts[job_name] = self._deduped_counts.get(job_name, 0) + 1
+                return
+            if job_name in self._queued_jobs:
+                if is_watch:
+                    self._dirty_watch[job_name] = reason
+                self._deduped_counts[job_name] = self._deduped_counts.get(job_name, 0) + 1
+                return
+            executor = self._executor
+            if executor is None:
+                return
+            self._queued_jobs.add(job_name)
+
+        def _runner() -> None:
+            with self._lock:
+                self._queued_jobs.discard(job_name)
+            if self._stop_event.is_set():
+                return
+            try:
+                self.trigger_job(job_name, reason=reason, force=force, is_watch=is_watch)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("scheduler async job %s failed: %s", job_name, exc)
+
+        try:
+            executor.submit(_runner)
+        except RuntimeError:
+            with self._lock:
+                self._queued_jobs.discard(job_name)
+
+    def trigger_job(
+        self,
+        name: str,
+        *,
+        reason: str = "manual",
+        force: bool = False,
+        is_watch: bool = False,
+    ) -> JobRunResult:
+        """Dispatch a single job to ``aitherd-broker`` with airgap cutoff,
+        single-flight + burst-window coalescing, and dirty trailing watch rerun."""
         job = self._jobs.get(name)
         if job is None:
             raise KeyError(f"unknown scheduler job: {name!r}")
@@ -462,34 +676,128 @@ class HostScheduler:
                 self._last_result[job.name] = res
             return res
 
-        resp = self.broker.call(job.verb, dict(job.params))
-        now = self.clock()
-        res = JobRunResult(
-            job=job.name,
-            verb=job.verb,
-            dispatched=True,
-            skipped=False,
-            reason=reason,
-            response=resp,
-        )
+        coalesced_res: Optional[JobRunResult] = None
+        schedule_trailing = False
+        remaining = 0.0
         with self._lock:
-            self._last_run[job.name] = now
-            self._last_result[job.name] = res
-        return res
+            if not force and self._is_oneshot_done(job):
+                res = JobRunResult(
+                    job=job.name,
+                    verb=job.verb,
+                    dispatched=False,
+                    skipped=True,
+                    reason="oneshot:already-done",
+                )
+                self._last_result[job.name] = res
+                return res
 
-    def run_due_jobs(self, *, now: Optional[float] = None) -> List[JobRunResult]:
-        """Run all periodic jobs whose interval has elapsed."""
+            # Single-flight lock: never run two concurrent broker invocations for the same job.
+            if job.name in self._in_flight:
+                self._deduped_counts[job.name] = self._deduped_counts.get(job.name, 0) + 1
+                if is_watch:
+                    self._dirty_watch[job.name] = reason
+                res = JobRunResult(
+                    job=job.name,
+                    verb=job.verb,
+                    dispatched=False,
+                    skipped=True,
+                    reason=f"dedup:in-flight ({reason})",
+                )
+                self._last_result[job.name] = res
+                return res
+
+            # Coalescing burst window across rapid boot / sleep-resume / NM-flap storms.
+            now = self.clock()
+            last_disp = self._last_dispatched_at.get(job.name)
+            if (
+                not force
+                and self.coalesce_window_seconds > 0.0
+                and last_disp is not None
+                and (now - last_disp) < self.coalesce_window_seconds
+            ):
+                self._deduped_counts[job.name] = self._deduped_counts.get(job.name, 0) + 1
+                remaining = self.coalesce_window_seconds - (now - last_disp)
+                coalesced_res = JobRunResult(
+                    job=job.name,
+                    verb=job.verb,
+                    dispatched=False,
+                    skipped=True,
+                    reason=f"dedup:coalesced ({reason})",
+                )
+                self._last_result[job.name] = coalesced_res
+                schedule_trailing = is_watch
+            else:
+                self._in_flight.add(job.name)
+                self._dirty_watch.pop(job.name, None)
+
+        if coalesced_res is not None:
+            if schedule_trailing:
+                self._schedule_trailing_watch(job.name, remaining, reason)
+            return coalesced_res
+
+        current_reason = reason
+        final_res: Optional[JobRunResult] = None
+        try:
+            while True:
+                resp = self.broker.call(job.verb, dict(job.params))
+                done_ts = self.clock()
+                final_res = JobRunResult(
+                    job=job.name,
+                    verb=job.verb,
+                    dispatched=True,
+                    skipped=False,
+                    reason=current_reason,
+                    response=resp,
+                )
+                with self._lock:
+                    self._last_run[job.name] = done_ts
+                    self._last_dispatched_at[job.name] = done_ts
+                    self._last_result[job.name] = final_res
+                    if job.oneshot and (resp.get("ok") is True or resp.get("available") is False):
+                        self._oneshot_completed.add(job.name)
+                    # Collapse any burst of mid-flight watch events into one trailing pass
+                    # while keeping _in_flight held (strict single-flight).
+                    dirty_reason = self._dirty_watch.pop(job.name, None)
+                    if dirty_reason is None or self._stop_event.is_set():
+                        break
+                    current_reason = f"trailing:{dirty_reason}"
+            assert final_res is not None
+            return final_res
+        finally:
+            with self._lock:
+                self._in_flight.discard(job.name)
+
+    def run_due_jobs(
+        self,
+        *,
+        now: Optional[float] = None,
+        async_dispatch: bool = False,
+    ) -> List[JobRunResult]:
+        """Run (or submit asynchronously) all due periodic jobs and pending one-shots."""
         ts = self.clock() if now is None else now
         results: List[JobRunResult] = []
         for job in list(self._jobs.values()):
-            if job.interval_seconds is None or job.interval_seconds <= 0:
-                continue
             if self.airgap and job.outbound:
+                continue
+            if job.oneshot:
+                with self._lock:
+                    already_done = self._is_oneshot_done(job)
+                    last_attempt = self._last_run.get(job.name)
+                if not already_done and (last_attempt is None or (ts - last_attempt) >= 60.0):
+                    if async_dispatch:
+                        self._submit_async(job.name, reason="oneshot")
+                    else:
+                        results.append(self.trigger_job(job.name, reason="oneshot"))
+                continue
+            if job.interval_seconds is None or job.interval_seconds <= 0:
                 continue
             with self._lock:
                 last = self._last_run.get(job.name)
             if last is None or (ts - last) >= job.interval_seconds:
-                results.append(self.trigger_job(job.name, reason="periodic"))
+                if async_dispatch:
+                    self._submit_async(job.name, reason="periodic")
+                else:
+                    results.append(self.trigger_job(job.name, reason="periodic"))
         return results
 
     def on_prepare_for_sleep(self, going_to_sleep: bool) -> List[JobRunResult]:
@@ -504,12 +812,25 @@ class HostScheduler:
             return []
         return self._trigger_dbus_event("nm.online")
 
-    def _trigger_dbus_event(self, event_name: str) -> List[JobRunResult]:
-        results: List[JobRunResult] = []
+    def _submit_dbus_event(self, event_name: str) -> None:
+        """Non-blocking concurrent dispatch for background D-Bus callbacks."""
         for job in list(self._jobs.values()):
             if event_name in job.dbus_triggers:
-                results.append(self.trigger_job(job.name, reason=f"dbus:{event_name}"))
-        return results
+                self._submit_async(job.name, reason=f"dbus:{event_name}")
+
+    def _trigger_dbus_event(self, event_name: str) -> List[JobRunResult]:
+        matching = [j for j in self._jobs.values() if event_name in j.dbus_triggers]
+        if len(matching) <= 1:
+            return [self.trigger_job(j.name, reason=f"dbus:{event_name}") for j in matching]
+        # Dispatch distinct matching jobs concurrently so a slow job never stalls peers.
+        workers = min(len(matching), self.max_workers)
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=workers, thread_name_prefix="aitherd-dbus"
+        ) as pool:
+            futs = [
+                pool.submit(self.trigger_job, j.name, reason=f"dbus:{event_name}") for j in matching
+            ]
+            return [f.result() for f in futs]
 
     def _write_active_marker(self) -> None:
         if not self.active_file:
@@ -517,6 +838,8 @@ class HostScheduler:
         parent = os.path.dirname(self.active_file)
         if parent:
             os.makedirs(parent, mode=0o755, exist_ok=True)
+            with suppress(OSError):
+                os.chmod(parent, 0o755)
         payload = {
             "active": True,
             "pid": os.getpid(),
@@ -526,6 +849,7 @@ class HostScheduler:
             "outbound_enabled": not self.airgap,
             "inotify_mode": self._inotify_mode,
             "dbus_mode": self._dbus_mode,
+            "coalesce_window_seconds": self.coalesce_window_seconds,
             "jobs_enabled": [
                 j.name for j in self._jobs.values() if not (self.airgap and j.outbound)
             ],
@@ -534,6 +858,8 @@ class HostScheduler:
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2, sort_keys=True)
             fh.write("\n")
+        # Explicitly chmod 0644 even under UMask=0077 so systemd/NM/diagnostics can read it.
+        os.chmod(tmp, 0o644)
         os.replace(tmp, self.active_file)
 
     def _remove_active_marker(self) -> None:
@@ -545,13 +871,34 @@ class HostScheduler:
     def _periodic_loop(self) -> None:
         while not self._stop_event.is_set():
             try:
-                self.run_due_jobs()
+                self.run_due_jobs(async_dispatch=True)
             except Exception as exc:  # noqa: BLE001
                 log.warning("scheduler periodic tick error: %s", exc)
             self._stop_event.wait(self.tick_seconds)
 
+    def _check_existing_spool(
+        self,
+        norm_path: str,
+        jobs_for_path: Sequence[ScheduledJob],
+        *,
+        reason: str,
+    ) -> None:
+        """If ``norm_path`` already exists and is non-empty, trigger its watch jobs."""
+        exists_nonempty, perm_err = _is_nonempty_file(norm_path)
+        if perm_err is not None:
+            self._record_watch_eacces(os.path.dirname(norm_path), perm_err)
+            return
+        if not exists_nonempty:
+            return
+        with suppress(OSError):
+            st = os.stat(norm_path)
+            self._mtime_cache[norm_path] = (int(st.st_mtime_ns), int(st.st_size))
+        for job in jobs_for_path:
+            self._submit_async(job.name, reason=reason, is_watch=True)
+
     def _watch_loop(self) -> None:
         watched: Dict[str, List[ScheduledJob]] = {}
+        by_dir: Dict[str, List[str]] = {}
         for job in self._jobs.values():
             if not job.watch_path:
                 continue
@@ -559,51 +906,92 @@ class HostScheduler:
                 continue
             norm = os.path.normpath(job.watch_path)
             watched.setdefault(norm, []).append(job)
-            # Record initial mtime so pre-existing files don't storm in poll mode.
-            with suppress(OSError):
-                st = os.stat(norm)
-                self._mtime_cache[norm] = (int(st.st_mtime_ns), int(st.st_size))
+            parent = os.path.dirname(norm)
+            by_dir.setdefault(parent, []).append(norm)
 
         if not watched:
             return
 
         bridge = self._inotify
+        eacces_dirs: Set[str] = set()
+
+        # Initial watch attach + boot-time spool pickup (non-empty pre-existing files).
+        if bridge is not None and bridge.available:
+            for parent, paths in by_dir.items():
+                state, err_no = bridge.watch_dir(parent)
+                if state == "eacces":
+                    eacces_dirs.add(parent)
+                    self._record_watch_eacces(parent, err_no)
+                    continue
+                if state == "attached":
+                    for norm in paths:
+                        self._check_existing_spool(norm, watched[norm], reason="boot-spool")
+        else:
+            for norm, jobs_for_path in watched.items():
+                self._check_existing_spool(norm, jobs_for_path, reason="boot-spool")
+
         while not self._stop_event.is_set():
             if bridge is not None and bridge.available:
-                for path in watched:
-                    bridge.watch_dir(os.path.dirname(path))
+                for parent, paths in by_dir.items():
+                    if parent in eacces_dirs:
+                        continue
+                    state, err_no = bridge.watch_dir(parent)
+                    if state == "eacces":
+                        eacces_dirs.add(parent)
+                        self._record_watch_eacces(parent, err_no)
+                    elif state == "attached":
+                        # Post-attach existence check closes the race where dir + file
+                        # were created within a single poll interval.
+                        for norm in paths:
+                            self._check_existing_spool(
+                                norm, watched[norm], reason="inotify:post-attach"
+                            )
+
                 for changed_path in bridge.poll_changed_paths(timeout=0.25):
                     norm = os.path.normpath(changed_path)
                     for job in watched.get(norm, ()):
-                        self.trigger_job(job.name, reason="inotify")
+                        self._submit_async(job.name, reason="inotify", is_watch=True)
             else:
-                # Polling fallback when inotify is unavailable.
                 for norm, jobs_for_path in watched.items():
+                    parent = os.path.dirname(norm)
+                    if parent in eacces_dirs:
+                        continue
                     try:
                         st = os.stat(norm)
                         sig = (int(st.st_mtime_ns), int(st.st_size))
+                    except FileNotFoundError:
+                        continue
+                    except PermissionError as exc:
+                        eacces_dirs.add(parent)
+                        self._record_watch_eacces(parent, exc.errno or errno.EACCES)
+                        continue
                     except OSError:
                         continue
                     prev = self._mtime_cache.get(norm)
                     if prev != sig and sig[1] > 0:
                         self._mtime_cache[norm] = sig
                         for job in jobs_for_path:
-                            self.trigger_job(job.name, reason="watch-poll")
+                            self._submit_async(job.name, reason="watch-poll", is_watch=True)
                 self._stop_event.wait(min(self.tick_seconds, 0.5))
 
     def start(self) -> None:
-        """Start periodic, inotify, and optional D-Bus threads and write active marker."""
+        """Start worker pool, periodic, inotify, and D-Bus threads and write active marker."""
         if self._running:
             return
         self._stop_event.clear()
         self._started_at = _now_iso()
         self._running = True
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=self.max_workers,
+            thread_name_prefix="aitherd-job",
+        )
 
         # Seed last_run to now so startup does not fire every long-interval job synchronously.
         now = self.clock()
         with self._lock:
             for job in self._jobs.values():
-                self._last_run.setdefault(job.name, now)
+                if not job.oneshot:
+                    self._last_run.setdefault(job.name, now)
 
         if self.enable_inotify and not (
             self.airgap and all(j.outbound for j in self._jobs.values() if j.watch_path)
@@ -619,8 +1007,8 @@ class HostScheduler:
 
         if self.enable_dbus and not self.airgap:
             self._dbus = _DBusHookManager(
-                on_resume=lambda: self.on_prepare_for_sleep(False),
-                on_network_online=lambda: self.on_network_connectivity_change(True),
+                on_resume=lambda: self._submit_dbus_event("login1.resume"),
+                on_network_online=lambda: self._submit_dbus_event("nm.online"),
             )
             self._dbus_mode = self._dbus.start()
         else:
@@ -633,8 +1021,15 @@ class HostScheduler:
         self._write_active_marker()
 
     def stop(self) -> None:
-        """Stop all scheduler threads and remove ``/run/aitherd/scheduler.active``."""
+        """Stop all scheduler threads, cancel pending timers, shut down pool, and remove marker."""
         self._stop_event.set()
+        with self._lock:
+            timers = list(self._trailing_timers.values())
+            self._trailing_timers.clear()
+            self._dirty_watch.clear()
+        for tmr in timers:
+            tmr.cancel()
+
         if self._dbus is not None:
             self._dbus.stop()
             self._dbus = None
@@ -644,5 +1039,8 @@ class HostScheduler:
         for t in self._threads:
             t.join(timeout=2.0)
         self._threads.clear()
+        if self._executor is not None:
+            self._executor.shutdown(wait=True, cancel_futures=True)
+            self._executor = None
         self._running = False
         self._remove_active_marker()

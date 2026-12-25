@@ -48,7 +48,12 @@ DEFAULT_BROKER_SOCK = "/run/aitherd/broker.sock"
 DEFAULT_AUDIT_LOG = "/var/log/awnix/broker-audit.jsonl"
 DEFAULT_LOCK_PATH = "/usr/share/awnix/components.lock.json"
 DEFAULT_RESTARTABLE_UNITS = "/etc/aither/restartable-units"
-DEFAULT_TOOL_DIRS: Tuple[str, ...] = ("/usr/libexec/awnix", "/usr/bin", "/usr/sbin")
+DEFAULT_TOOL_DIRS: Tuple[str, ...] = (
+    "/usr/libexec/awnix",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/usr/sbin",
+)
 
 MAX_FRAME_BYTES = 64 * 1024
 MAX_LICENSE_BYTES = 16 * 1024
@@ -276,7 +281,7 @@ BROKER_VERBS: Dict[str, Dict[str, Any]] = {
     },
     # 30: desktop.timezone
     "desktop.timezone": {
-        "argv": ("awnix-timezone", "set", "{timezone}"),
+        "special": "desktop-timezone",
         "params": {"timezone": ("timezone",)},
         "timeout": 60,
     },
@@ -313,7 +318,7 @@ _REDACT_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(Authorization:\s*Bearer\s+)[^\s\"']+", re.IGNORECASE), r"\1<redacted>"),
     (
         re.compile(
-            r'(\"(?:token|auth|password|secret|license|key|credential|bearer|cookie)\"\s*:\s*\")[^\"]*',
+            r"(\"(?:token|auth|password|secret|license|key|credential|bearer|cookie)\"\s*:\s*\")[^\"]*",
             re.IGNORECASE,
         ),
         r"\1<redacted>",
@@ -505,9 +510,7 @@ def _load_lock_component_ids(lock_path: str) -> Optional[FrozenSet[str]]:
     comps = data.get("components") if isinstance(data, dict) else None
     if not isinstance(comps, list):
         return None
-    return frozenset(
-        c["id"] for c in comps if isinstance(c, dict) and isinstance(c.get("id"), str)
-    )
+    return frozenset(c["id"] for c in comps if isinstance(c, dict) and isinstance(c.get("id"), str))
 
 
 def _reject_shell_metachars(name: str, value: str) -> None:
@@ -575,9 +578,7 @@ def validate_request(
                 raise BrokerValidationError(422, f"component '{val}' is not in lock file")
         elif ktype == "media-path":
             if ".." in raw_val.split("/") or not MEDIA_PATH_RE.match(raw_val):
-                raise BrokerValidationError(
-                    422, f"'{pname}' is not a valid removable-media path"
-                )
+                raise BrokerValidationError(422, f"'{pname}' is not a valid removable-media path")
             norm = os.path.normpath(raw_val)
             if not norm.startswith(MEDIA_ROOTS):
                 raise BrokerValidationError(
@@ -614,6 +615,9 @@ def validate_request(
                     f"RSU001: unit '{val}' is not listed in {config.restartable_units_path}",
                 )
         elif ktype == "timezone":
+            if val == "auto":
+                validated[pname] = "auto"
+                continue
             if ".." in val or not TZ_RE.match(val):
                 raise BrokerValidationError(422, f"'{pname}' is not a valid IANA timezone")
             try:
@@ -1091,6 +1095,38 @@ def dispatch_request(
     timeout = int(spec.get("timeout", 60))
     special = spec.get("special")
 
+    # Special verb 30: desktop.timezone -> literal `awnix-tz-auto` for "auto",
+    # or `awnix-timezone set <IANA-tz>` for an explicit validated timezone.
+    if special == "desktop-timezone":
+        tz = validated_params["timezone"]
+        template_argv = ["awnix-tz-auto"] if tz == "auto" else ["awnix-timezone", "set", tz]
+        prefix = resolve_tool(template_argv[0], config.tool_dirs)
+        if prefix is None:
+            return _audit(
+                {
+                    "ok": False,
+                    "verb": verb,
+                    "status": 501,
+                    "state": "unavailable",
+                    "exit": None,
+                    "result": None,
+                    "available": False,
+                    "detail": f"{template_argv[0]} is not installed",
+                },
+                allowed=True,
+            )
+        cmd = prefix + template_argv[1:]
+        resp = _execute_subprocess(
+            verb,
+            cmd,
+            timeout=timeout,
+            stdin_data=None,
+            env=child_env(),
+            secret_values=secrets_to_scrub,
+            runner=config.subprocess_runner,
+        )
+        return _audit(resp, allowed=True)
+
     # Special verb 31: read.status -> literal table lookup by validated section enum.
     if special == "read-status":
         section = validated_params["section"]
@@ -1232,14 +1268,18 @@ def dispatch_request(
                 allowed=True,
             )
         unit = f"aitherd-broker-{verb.replace('.', '-')}-{int(time.time())}"
-        cmd = sr + [
-            "--no-block",
-            "--collect",
-            "--unit",
-            unit,
-            "--description",
-            f"aitherd broker {verb}",
-        ] + cmd
+        cmd = (
+            sr
+            + [
+                "--no-block",
+                "--collect",
+                "--unit",
+                unit,
+                "--description",
+                f"aitherd broker {verb}",
+            ]
+            + cmd
+        )
 
     resp = _execute_subprocess(
         verb,
