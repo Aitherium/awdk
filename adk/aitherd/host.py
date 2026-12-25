@@ -34,7 +34,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from adk.aitherd.broker import BROKER_VERBS, DEFAULT_BROKER_SOCK, BrokerClient
 from adk.aitherd.fleet import (
@@ -53,7 +53,41 @@ from adk.aitherd.scheduler import (
 VERSION = "1.0.0"
 DEFAULT_PORT = 9443
 DEFAULT_TLS_DIR = "/var/lib/awnix-console/tls"
+DEFAULT_SETUP_CODE = "/run/aitherd-host/setup-code"
+DEFAULT_CONSOLE_TOKEN = "/run/aitherd-host/token"
+DEFAULT_STATIC_DIR = "/usr/share/awnix-console"
 TLS_KEY_CREDENTIAL = "tls-key"
+
+# Unambiguous human-readable alphabet (no 0/O, 1/I/L; 31^10 ~= 8.2e14 codes).
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+CODE_LEN = 10
+
+STATIC_MIME_TYPES: Dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
+    ".map": "application/json; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+_FALLBACK_INDEX_HTML = (
+    b"<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+    b"<title>aitherd host</title></head><body><h1>aitherd host</h1>"
+    b"<p>Control plane API available at <code>/api/</code>.</p></body></html>"
+)
 
 MAX_BODY = 64 * 1024
 HANDSHAKE_TIMEOUT = 10.0
@@ -135,16 +169,17 @@ class HostSettings:
     cloud_id: str = "/run/cloud-init/cloud-id"
     release_env: str = "/usr/lib/awnix/release.env"
     setup_marker: str = "/etc/awnix/setup.json"
-    setup_code: str = "/run/aitherd-host/setup-code"
-    console_token: str = "/run/aitherd-host/token"
+    setup_code: str = DEFAULT_SETUP_CODE
+    console_token: str = DEFAULT_CONSOLE_TOKEN
     scheduler_active_file: str = DEFAULT_ACTIVE_FILE
     agent_env: str = DEFAULT_AGENT_ENV
     endpoint_env: str = DEFAULT_ENDPOINT_ENV
     fleet_active_file: str = ""
-    static_dir: str = "/usr/share/awnix-console"
+    static_dir: str = DEFAULT_STATIC_DIR
     enable_scheduler: bool = True
     enable_fleet: bool = True
     enable_endpoint: bool = True
+    auto_provision_codes: bool = True
 
     def resolved_fleet_active_file(self) -> str:
         if self.fleet_active_file:
@@ -155,19 +190,99 @@ class HostSettings:
                 return os.path.join(parent, "fleet.active")
         return DEFAULT_FLEET_ACTIVE_FILE
 
+    def resolved_setup_code(self) -> str:
+        if self.setup_code and self.setup_code != DEFAULT_SETUP_CODE:
+            return self.setup_code
+        if self.console_token and self.console_token != DEFAULT_CONSOLE_TOKEN:
+            parent = os.path.dirname(self.console_token)
+            if parent:
+                return os.path.join(parent, "setup-code")
+        if self.scheduler_active_file and self.scheduler_active_file != DEFAULT_ACTIVE_FILE:
+            parent = os.path.dirname(self.scheduler_active_file)
+            if parent:
+                return os.path.join(parent, "setup-code")
+        return DEFAULT_SETUP_CODE
+
+    def resolved_console_token(self) -> str:
+        if self.console_token and self.console_token != DEFAULT_CONSOLE_TOKEN:
+            return self.console_token
+        if self.setup_code and self.setup_code != DEFAULT_SETUP_CODE:
+            parent = os.path.dirname(self.setup_code)
+            if parent:
+                return os.path.join(parent, "token")
+        if self.scheduler_active_file and self.scheduler_active_file != DEFAULT_ACTIVE_FILE:
+            parent = os.path.dirname(self.scheduler_active_file)
+            if parent:
+                return os.path.join(parent, "token")
+        return DEFAULT_CONSOLE_TOKEN
+
     def mode(self) -> str:
         return "console" if os.path.isfile(self.setup_marker) else "setup"
 
     def code_path(self) -> str:
         if self.mode() == "setup":
-            if os.path.isfile(self.setup_code):
-                return self.setup_code
+            target = self.resolved_setup_code()
+            if os.path.isfile(target):
+                return target
             legacy = "/run/awnix/setup-code"
-            return legacy if os.path.isfile(legacy) else self.setup_code
-        if os.path.isfile(self.console_token):
-            return self.console_token
+            return legacy if os.path.isfile(legacy) else target
+        target = self.resolved_console_token()
+        if os.path.isfile(target):
+            return target
         legacy = "/run/awnix-console/token"
-        return legacy if os.path.isfile(legacy) else self.console_token
+        return legacy if os.path.isfile(legacy) else target
+
+
+def generate_login_code(length: int = CODE_LEN) -> str:
+    """Generate a CSPRNG human-readable login code."""
+    return "".join(secrets.choice(CODE_ALPHABET) for _ in range(max(8, int(length))))
+
+
+def ensure_login_code(path: str, *, length: int = CODE_LEN) -> Tuple[str, bool]:
+    """Ensure a mode-``0600`` login code file exists at ``path`` without overwriting."""
+    if not path or not path.strip():
+        raise ValueError("login code path must not be empty")
+    target = path.strip()
+    if os.path.islink(target):
+        raise ValueError(f"refusing symlink at login code path: {target}")
+    existing = _read_secret(target)
+    if existing:
+        with suppress(OSError):
+            if os.stat(target).st_uid == os.geteuid():
+                os.chmod(target, 0o600)
+        return existing, False
+
+    parent = os.path.dirname(target)
+    if parent:
+        existed = os.path.isdir(parent)
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+        if not existed:
+            with suppress(OSError):
+                if os.stat(parent).st_uid == os.geteuid():
+                    os.chmod(parent, 0o700)
+
+    code = generate_login_code(length=length)
+    tmp = f"{target}.tmp.{os.getpid()}.{secrets.token_hex(4)}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, (code + "\n").encode("ascii"))
+    finally:
+        os.close(fd)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, target)
+    return code, True
+
+
+def ensure_host_auth_codes(settings: HostSettings) -> Dict[str, Tuple[str, bool]]:
+    """Provision ``setup-code`` and ``token`` (mode ``0600``) on startup if absent."""
+    setup_path = settings.resolved_setup_code()
+    token_path = settings.resolved_console_token()
+    _, token_created = ensure_login_code(token_path)
+    _, setup_created = ensure_login_code(setup_path)
+    return {
+        "setup_code": (setup_path, setup_created),
+        "console_token": (token_path, token_created),
+    }
 
 
 def _parse_env_file(path: str) -> Dict[str, str]:
@@ -602,6 +717,97 @@ class _HostHandler(http.server.BaseHTTPRequestHandler):
                 return 403, "cross-origin request refused"
         return None
 
+    def _send_static_bytes(
+        self,
+        data: bytes,
+        content_type: str,
+        *,
+        cache_control: str = "no-cache",
+    ) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", cache_control)
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def _serve_static_file(self, file_path: Path) -> None:
+        ext = file_path.suffix.lower()
+        ctype = STATIC_MIME_TYPES.get(ext, "application/octet-stream")
+        cache = "no-cache" if ext in (".html", ".htm", ".json") else "public, max-age=3600"
+        try:
+            data = file_path.read_bytes()
+        except OSError:
+            self._send_json(404, {"ok": False, "detail": "not found"})
+            return
+        self._send_static_bytes(data, ctype, cache_control=cache)
+
+    def _serve_static(self, raw_path: str) -> None:
+        """Serve real static console assets from ``static_dir`` with traversal containment."""
+        decoded = unquote(raw_path)
+        if "\x00" in decoded or "\\" in decoded:
+            self._send_json(404, {"ok": False, "detail": "not found"})
+            return
+        rel = decoded.lstrip("/")
+        segments = [seg for seg in rel.split("/") if seg]
+        if any(seg == ".." for seg in segments):
+            self._send_json(404, {"ok": False, "detail": "not found"})
+            return
+        if not rel or rel.endswith("/"):
+            rel += "index.html"
+
+        static_dir = (self.server.settings.static_dir or "").strip()
+        root: Optional[Path] = None
+        if static_dir:
+            try:
+                cand_root = Path(static_dir).resolve()
+                if cand_root.is_dir():
+                    root = cand_root
+            except OSError:
+                root = None
+
+        if root is not None:
+            try:
+                candidate = (root / rel).resolve()
+            except OSError:
+                candidate = None
+            if (
+                candidate is not None
+                and candidate.is_relative_to(root)
+                and candidate.is_file()
+            ):
+                self._serve_static_file(candidate)
+                return
+
+            # SPA fallback for extensionless client-side routes and root/index.html.
+            if rel == "index.html" or "." not in os.path.basename(rel):
+                try:
+                    index = (root / "index.html").resolve()
+                except OSError:
+                    index = None
+                if index is not None and index.is_relative_to(root) and index.is_file():
+                    self._serve_static_file(index)
+                    return
+
+        # Fall back to minimal built-in HTML ONLY when static_dir/index.html is absent.
+        if rel == "index.html" or "." not in os.path.basename(rel):
+            self._send_static_bytes(
+                _FALLBACK_INDEX_HTML,
+                STATIC_MIME_TYPES[".html"],
+                cache_control="no-cache",
+            )
+            return
+
+        self._send_json(404, {"ok": False, "detail": "not found"})
+
+    def do_HEAD(self) -> None:
+        self.do_GET()
+
     def do_GET(self) -> None:
         path = urlsplit(self.path).path
 
@@ -619,6 +825,9 @@ class _HostHandler(http.server.BaseHTTPRequestHandler):
                     ),
                     "fleet_active": bool(
                         self.server.fleet_manager and self.server.fleet_manager.running
+                    ),
+                    "static_installed": os.path.isfile(
+                        os.path.join(self.server.settings.static_dir, "index.html")
                     ),
                     "bind": self.server.server_address[0],
                     "port": self.server.server_address[1],
@@ -682,21 +891,11 @@ class _HostHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(int(resp.get("status", 500)), resp)
             return
 
-        if path == "/":
-            body = (
-                b"<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-                b"<title>aitherd host</title></head><body><h1>aitherd host</h1>"
-                b"<p>Control plane API available at <code>/api/</code>.</p></body></html>"
-            )
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Content-Security-Policy", CSP)
-            self.end_headers()
-            self.wfile.write(body)
+        if path == "/api" or path.startswith("/api/"):
+            self._send_json(404, {"ok": False, "detail": "not found"})
             return
 
-        self._send_json(404, {"ok": False, "detail": "not found"})
+        self._serve_static(path)
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
@@ -881,6 +1080,8 @@ def build_host_server(
     if settings.tls:
         cert_path, key_path = resolve_tls_paths(settings, environ=environ)
         srv.ssl_ctx = build_ssl_context(cert_path, key_path)
+    if settings.auto_provision_codes:
+        ensure_host_auth_codes(settings)
     return srv
 
 
@@ -962,10 +1163,13 @@ def _cmd_host_serve(args: argparse.Namespace) -> int:
         bind=args.bind,
         port=int(args.port),
         profile_file=args.profile_file,
+        setup_code=args.setup_code,
+        console_token=args.console_token,
         scheduler_active_file=args.scheduler_active_file,
         agent_env=args.agent_env,
         endpoint_env=args.endpoint_env,
         fleet_active_file=args.fleet_active_file,
+        static_dir=args.static_dir,
         enable_scheduler=not bool(args.no_scheduler),
         enable_fleet=not bool(args.no_fleet),
         enable_endpoint=not bool(args.no_endpoint),
@@ -1011,6 +1215,7 @@ def _cmd_host_status(args: argparse.Namespace) -> int:
         "listening": listening,
         "scheduler_active": os.path.isfile(settings.scheduler_active_file),
         "fleet_active": os.path.isfile(settings.resolved_fleet_active_file()),
+        "static_installed": os.path.isfile(os.path.join(settings.static_dir, "index.html")),
         "broker_socket_present": os.path.exists(settings.broker_socket),
     }
     if args.json:
@@ -1071,6 +1276,21 @@ def register_subcommand(subparsers: Any) -> None:
         "--fleet-active-file",
         default="",
         help=f"Fleet active marker file (default: {DEFAULT_FLEET_ACTIVE_FILE})",
+    )
+    serve.add_argument(
+        "--setup-code",
+        default=DEFAULT_SETUP_CODE,
+        help=f"Setup mode login code path (default: {DEFAULT_SETUP_CODE})",
+    )
+    serve.add_argument(
+        "--console-token",
+        default=DEFAULT_CONSOLE_TOKEN,
+        help=f"Console mode login token path (default: {DEFAULT_CONSOLE_TOKEN})",
+    )
+    serve.add_argument(
+        "--static-dir",
+        default=DEFAULT_STATIC_DIR,
+        help=f"Static console UI asset directory (default: {DEFAULT_STATIC_DIR})",
     )
     serve.add_argument("--no-scheduler", action="store_true", help="Disable internal HostScheduler")
     serve.add_argument(

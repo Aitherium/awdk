@@ -45,8 +45,10 @@ import errno
 import json
 import logging
 import os
+import re
 import select
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -54,7 +56,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from adk.aitherd.broker import BrokerClient
+from adk.aitherd.broker import DEFAULT_TOOL_DIRS, BrokerClient, resolve_tool
 
 log = logging.getLogger("adk.aitherd.scheduler")
 
@@ -346,32 +348,112 @@ class _InotifyBridge:
         self._dir_to_wd.clear()
 
 
-class _DBusHookManager:
-    """Optional D-Bus listener for login1 PrepareForSleep and NetworkManager.
+_GDBUS_STATE_RE = re.compile(r"StateChanged\s*\(\s*(?:uint32\s+)?(\d+)")
+_GDBUS_SLEEP_RE = re.compile(r"PrepareForSleep\s*\(\s*(true|false)\b", re.IGNORECASE)
+_BUSCTL_MATCH_SLEEP = (
+    "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'"
+)
+_BUSCTL_MATCH_NM = (
+    "type='signal',interface='org.freedesktop.NetworkManager',member='StateChanged'"
+)
 
-    Degrades cleanly without error when optional D-Bus libraries or the system
-    bus are absent.
+
+def parse_busctl_monitor_line(line: str) -> Optional[str]:
+    """Parse one ``busctl monitor --json=short`` (or plain-text) line.
+
+    Returns ``"resume"`` for ``PrepareForSleep(false)``, ``"online"`` for
+    NetworkManager ``StateChanged(>=70)``, or ``None``.
+    """
+    text = line.strip()
+    if not text:
+        return None
+    if text.startswith("{"):
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(obj, dict):
+            return None
+        member = str(obj.get("member") or "")
+        payload = obj.get("payload")
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if member == "PrepareForSleep" and isinstance(data, list) and data:
+            if data[0] is False:
+                return "resume"
+        elif member == "StateChanged" and isinstance(data, list) and data:
+            val = data[0]
+            if isinstance(val, int) and not isinstance(val, bool) and val >= 70:
+                return "online"
+        return None
+
+    # Plain-text fallback if busctl omits JSON formatting.
+    if "PrepareForSleep" in text and re.search(r"\bfalse\b", text, re.IGNORECASE):
+        return "resume"
+    m_state = re.search(r"StateChanged.*\b(\d+)\b", text)
+    if m_state and int(m_state.group(1)) >= 70:
+        return "online"
+    return None
+
+
+def parse_gdbus_monitor_line(line: str) -> Optional[str]:
+    """Parse one ``gdbus monitor`` line into ``"resume"``, ``"online"``, or ``None``."""
+    text = line.strip()
+    if not text:
+        return None
+    m_sleep = _GDBUS_SLEEP_RE.search(text)
+    if m_sleep and m_sleep.group(1).lower() == "false":
+        return "resume"
+    m_state = _GDBUS_STATE_RE.search(text)
+    if m_state and int(m_state.group(1)) >= 70:
+        return "online"
+    return None
+
+
+class _DBusHookManager:
+    """D-Bus listener for ``login1.PrepareForSleep`` and ``NetworkManager.StateChanged``.
+
+    Tries three backends in priority order:
+      1. ``jeepney`` (pure-Python, uses unprivileged ``AddMatch`` on system bus);
+      2. ``busctl --system monitor --json=short`` (stdlib subprocess fallback);
+      3. ``gdbus monitor --system`` (unprivileged ``AddMatch`` fallback when
+         ``busctl monitor`` requires ``BecomeMonitor`` privileges).
+    Degrades cleanly to ``"unavailable"`` when no system bus is reachable.
     """
 
     def __init__(
         self,
         on_resume: Callable[[], None],
         on_network_online: Callable[[], None],
+        *,
+        tool_dirs: Sequence[str] = DEFAULT_TOOL_DIRS,
+        busctl_cmd: Optional[Sequence[str]] = None,
+        gdbus_cmd: Optional[Sequence[str]] = None,
+        prefer_busctl: bool = False,
     ) -> None:
         self._on_resume = on_resume
         self._on_network_online = on_network_online
+        self._tool_dirs = tuple(tool_dirs)
+        self._busctl_cmd = list(busctl_cmd) if busctl_cmd is not None else None
+        self._gdbus_cmd = list(gdbus_cmd) if gdbus_cmd is not None else None
+        self._prefer_busctl = bool(prefer_busctl)
         self.mode: str = "unavailable"
         self._stop = threading.Event()
-        self._thread: Optional[threading.Thread] = None
+        self._threads: List[threading.Thread] = []
+        self._procs: List[subprocess.Popen[str]] = []
         self._conn: Any = None
 
-    def start(self) -> str:
+    def _dispatch_signal(self, sig: Optional[str]) -> None:
+        if sig == "resume":
+            self._on_resume()
+        elif sig == "online":
+            self._on_network_online()
+
+    def _start_jeepney(self) -> bool:
         try:
             from jeepney import MatchRule, message_bus  # noqa: PLC0415
             from jeepney.io.blocking import open_dbus_connection  # noqa: PLC0415
         except ImportError:
-            self.mode = "unavailable"
-            return self.mode
+            return False
 
         try:
             conn = open_dbus_connection(bus="SYSTEM")
@@ -391,15 +473,154 @@ class _DBusHookManager:
                 conn.send_and_get_reply(bus_proxy.AddMatch(rule))
             self._conn = conn
             self.mode = "jeepney"
-            self._thread = threading.Thread(target=self._loop, daemon=True)
-            self._thread.start()
-            return self.mode
+            t = threading.Thread(
+                target=self._loop_jeepney, name="aitherd-dbus-jeepney", daemon=True
+            )
+            t.start()
+            self._threads.append(t)
+            return True
         except Exception as exc:  # noqa: BLE001
-            log.info("D-Bus system hooks unavailable, continuing without them: %s", exc)
-            self.mode = "unavailable"
-            return self.mode
+            log.info("D-Bus jeepney backend unavailable: %s", exc)
+            return False
 
-    def _loop(self) -> None:
+    def _spawn_monitor_proc(self, cmd: List[str]) -> Optional[subprocess.Popen[str]]:
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                shell=False,
+            )
+        except OSError as exc:
+            log.info("D-Bus monitor command unavailable (%s): %s", cmd[0], exc)
+            return None
+        # Give fast-failing commands (e.g., BecomeMonitor EACCES) a brief moment to report exit.
+        deadline = time.monotonic() + 0.08
+        while time.monotonic() < deadline:
+            rc = proc.poll()
+            if rc is not None:
+                if rc != 0:
+                    with suppress(OSError):
+                        if proc.stdout:
+                            proc.stdout.close()
+                    return None
+                break
+            time.sleep(0.01)
+        return proc
+
+    def _read_proc_loop(
+        self,
+        proc: subprocess.Popen[str],
+        parser: Callable[[str], Optional[str]],
+    ) -> None:
+        stream = proc.stdout
+        if stream is None:
+            return
+        try:
+            for raw_line in stream:
+                if self._stop.is_set():
+                    break
+                sig = parser(raw_line)
+                if sig is not None:
+                    self._dispatch_signal(sig)
+        except (OSError, ValueError):
+            return
+
+    def _start_busctl(self) -> bool:
+        if self._busctl_cmd is not None:
+            cmd = list(self._busctl_cmd)
+        else:
+            found = resolve_tool("busctl", self._tool_dirs)
+            if not found:
+                return False
+            cmd = found + [
+                "--system",
+                "monitor",
+                "--json=short",
+                f"--match={_BUSCTL_MATCH_SLEEP}",
+                f"--match={_BUSCTL_MATCH_NM}",
+            ]
+        proc = self._spawn_monitor_proc(cmd)
+        if proc is None:
+            return False
+        self._procs.append(proc)
+        self.mode = "busctl"
+        t = threading.Thread(
+            target=self._read_proc_loop,
+            args=(proc, parse_busctl_monitor_line),
+            name="aitherd-dbus-busctl",
+            daemon=True,
+        )
+        t.start()
+        self._threads.append(t)
+        return True
+
+    def _start_gdbus(self) -> bool:
+        if self._gdbus_cmd is not None:
+            cmds = [list(self._gdbus_cmd)]
+        else:
+            found = resolve_tool("gdbus", self._tool_dirs)
+            if not found:
+                return False
+            cmds = [
+                found
+                + [
+                    "monitor",
+                    "--system",
+                    "--dest",
+                    "org.freedesktop.login1",
+                    "--object-path",
+                    "/org/freedesktop/login1",
+                ],
+                found
+                + [
+                    "monitor",
+                    "--system",
+                    "--dest",
+                    "org.freedesktop.NetworkManager",
+                    "--object-path",
+                    "/org/freedesktop/NetworkManager",
+                ],
+            ]
+        started = 0
+        for idx, cmd in enumerate(cmds):
+            proc = self._spawn_monitor_proc(cmd)
+            if proc is None:
+                continue
+            self._procs.append(proc)
+            t = threading.Thread(
+                target=self._read_proc_loop,
+                args=(proc, parse_gdbus_monitor_line),
+                name=f"aitherd-dbus-gdbus-{idx}",
+                daemon=True,
+            )
+            t.start()
+            self._threads.append(t)
+            started += 1
+        if started > 0:
+            self.mode = "gdbus"
+            return True
+        return False
+
+    def start(self) -> str:
+        if (
+            not self._prefer_busctl
+            and self._busctl_cmd is None
+            and self._gdbus_cmd is None
+            and self._start_jeepney()
+        ):
+            return self.mode
+        if self._gdbus_cmd is None and self._start_busctl():
+            return self.mode
+        if self._start_gdbus():
+            return self.mode
+        self.mode = "unavailable"
+        return self.mode
+
+    def _loop_jeepney(self) -> None:
         conn = self._conn
         if conn is None:
             return
@@ -428,6 +649,25 @@ class _DBusHookManager:
             except Exception as exc:  # noqa: BLE001
                 log.debug("error closing D-Bus connection: %s", exc)
             self._conn = None
+        for proc in self._procs:
+            with suppress(OSError):
+                if proc.poll() is None:
+                    proc.terminate()
+        for proc in self._procs:
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                with suppress(OSError):
+                    proc.kill()
+                with suppress(OSError, subprocess.SubprocessError):
+                    proc.wait(timeout=1.0)
+            with suppress(OSError):
+                if proc.stdout:
+                    proc.stdout.close()
+        self._procs.clear()
+        for t in self._threads:
+            t.join(timeout=2.0)
+        self._threads.clear()
 
 
 def _is_nonempty_file(path: str) -> Tuple[bool, Optional[int]]:
@@ -460,6 +700,9 @@ class HostScheduler:
         max_workers: int = DEFAULT_MAX_WORKERS,
         enable_dbus: bool = True,
         enable_inotify: bool = True,
+        dbus_busctl_cmd: Optional[Sequence[str]] = None,
+        dbus_gdbus_cmd: Optional[Sequence[str]] = None,
+        dbus_prefer_busctl: bool = False,
     ) -> None:
         self.broker = broker_client or BrokerClient()
         self.active_file = active_file
@@ -469,6 +712,9 @@ class HostScheduler:
         self.max_workers = max(1, int(max_workers))
         self.enable_dbus = enable_dbus
         self.enable_inotify = enable_inotify
+        self._dbus_busctl_cmd = dbus_busctl_cmd
+        self._dbus_gdbus_cmd = dbus_gdbus_cmd
+        self._dbus_prefer_busctl = bool(dbus_prefer_busctl)
 
         # Evaluate airgap profile ONCE at startup to globally gate all outbound jobs.
         self.airgap, self.airgap_source = detect_airgap(
@@ -1009,6 +1255,9 @@ class HostScheduler:
             self._dbus = _DBusHookManager(
                 on_resume=lambda: self._submit_dbus_event("login1.resume"),
                 on_network_online=lambda: self._submit_dbus_event("nm.online"),
+                busctl_cmd=self._dbus_busctl_cmd,
+                gdbus_cmd=self._dbus_gdbus_cmd,
+                prefer_busctl=self._dbus_prefer_busctl,
             )
             self._dbus_mode = self._dbus.start()
         else:

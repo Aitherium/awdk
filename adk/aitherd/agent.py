@@ -9,14 +9,63 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import sys
+from contextlib import suppress
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
 
 from adk.aitherd.cli import resolve_host, resolve_port
 
 DEFAULT_AGENT_PORT = 9001
 AUDIT_CREDENTIAL_NAME = "audit-signing-key"
+DEFAULT_AUDIT_SIGNING_KEY = "/etc/aither/audit-signing.key"
+
+
+def init_audit_signing_key(
+    key_path: str = DEFAULT_AUDIT_SIGNING_KEY,
+    *,
+    num_bytes: int = 32,
+) -> Tuple[str, bool]:
+    """Idempotently provision a CSPRNG audit signing key (mode ``0600``).
+
+    Invoked on first boot by ``aitherd-agent-key-init.service`` before
+    ``aitherd-agent.service`` loads ``LoadCredential=audit-signing-key``.
+    Returns ``(key_path, created)``. Never overwrites an existing non-empty key
+    and refuses symlinks.
+    """
+    if not key_path or not key_path.strip():
+        raise ValueError("audit signing key path must not be empty")
+    target = key_path.strip()
+    if os.path.islink(target):
+        raise ValueError(f"refusing symlink at audit signing key path: {target}")
+    if os.path.isfile(target):
+        try:
+            existing = Path(target).read_text(encoding="utf-8").strip()
+        except OSError:
+            existing = ""
+        if existing:
+            with suppress(OSError):
+                os.chmod(target, 0o600)
+            return target, False
+
+    parent = os.path.dirname(target)
+    if parent:
+        os.makedirs(parent, mode=0o755, exist_ok=True)
+        with suppress(OSError):
+            if os.stat(parent).st_uid == os.geteuid():
+                os.chmod(parent, 0o755)
+
+    material = secrets.token_hex(max(32, int(num_bytes)))
+    tmp = f"{target}.tmp.{os.getpid()}.{secrets.token_hex(4)}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, (material + "\n").encode("ascii"))
+    finally:
+        os.close(fd)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, target)
+    return target, True
 
 
 def resolve_audit_signing_key_path(
@@ -85,6 +134,15 @@ def propagate_audit_signing_key(
 
 
 def _cmd_agent(args: argparse.Namespace) -> int:
+    if getattr(args, "init_key", False):
+        key_target = (
+            (getattr(args, "audit_key_file", "") or "").strip() or DEFAULT_AUDIT_SIGNING_KEY
+        )
+        path, created = init_audit_signing_key(key_target)
+        state = "created" if created else "existing"
+        print(f"aitherd-agent key-init: {state} ({path})")
+        return 0
+
     propagate_audit_signing_key(getattr(args, "audit_key_file", ""), environ=os.environ)
 
     from adk.server import main as server_main  # noqa: PLC0415
@@ -120,6 +178,11 @@ def register_subcommand(subparsers: Any) -> None:
         "--audit-key-file",
         default="",
         help="Path to audit signing key (default: $CREDENTIALS_DIRECTORY/audit-signing-key)",
+    )
+    p.add_argument(
+        "--init-key",
+        action="store_true",
+        help="Idempotently provision a 32-byte CSPRNG audit signing key (0600) and exit",
     )
     p.add_argument(
         "rest",

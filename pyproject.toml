@@ -136,6 +136,9 @@ dependencies = [
     # "ptyprocess is required for terminal sessions: pip install ptyprocess".
     "ptyprocess>=0.7.0; sys_platform != 'win32'",
     "pywinpty>=2.0.10; sys_platform == 'win32'",
+    # Pure-Python D-Bus client for aitherd-host scheduler login1.PrepareForSleep
+    # and NetworkManager.StateChanged system-bus signal subscriptions.
+    "jeepney>=0.8.0",
 ]
 
 [project.optional-dependencies]
