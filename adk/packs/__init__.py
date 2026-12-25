@@ -7,6 +7,19 @@ a tool that is not registered is invisible to the LLM, so lazy activation would 
 silent capability hole.
 """
 
+from adk.pack_index import (
+    PACK_V2_API_VERSION,
+    PackIndexEntry,
+    discover_unified_packs,
+    resolve_pack,
+)
 from adk.packs.activator import PackActivator, PackUnavailable
 
-__all__ = ["PackActivator", "PackUnavailable"]
+__all__ = [
+    "PACK_V2_API_VERSION",
+    "PackActivator",
+    "PackIndexEntry",
+    "PackUnavailable",
+    "discover_unified_packs",
+    "resolve_pack",
+]

@@ -25,6 +25,7 @@ OPENCOPILOT_MANIFEST_URL = "https://opencopilot.dev/api/copilot/manifest"
 LOCAL_CPU_INFERENCE_PORTS: tuple[int, ...] = (8080, 8090, 8200, 8209, 11434)
 LOCAL_CPU_PROBE_PORTS: tuple[int, ...] = (8080, 8090, 8200, 8209, 11434, 8150, 8362)
 _VALID_FUSION_PRESETS: tuple[str, ...] = (
+    "byok-starter",
     "sovereign",
     "balanced",
     "max",
@@ -358,7 +359,7 @@ def _resolve_auto_base_url() -> str:
 def opencopilot_dev_configure(client: str = "awsh", preset: str = "balanced", router: str = "local") -> str:
     """Return copy-paste configuration wiring a coding harness (`awsh`, `awdk`,
     `claude_code`, `codex`, `cursor`, `openaw_mcp`) into AitherZeal-35B + awrouter
-    with the chosen Fusion preset (`sovereign`, `balanced`, `max`)."""
+    with the chosen Fusion preset (`byok-starter`, `sovereign`, `balanced`, `max`)."""
     cfg = _load_config()
     auth = _load_auth_profile()
     if router == "aitherium":
@@ -370,10 +371,26 @@ def opencopilot_dev_configure(client: str = "awsh", preset: str = "balanced", ro
 
     if preset in ("sovereign", "local-cpu", "local_cpu", "fast"):
         model = str(cfg.get("inference_model") or "").strip() or "aitherzeal-35b"
+    elif preset == "byok-starter":
+        model = "aither-fusion-byok-starter"
     else:
         model = f"aither-fusion-{preset}"
 
     if client == "awsh":
+        if preset == "byok-starter":
+            return "\n".join(
+                [
+                    "# Launch OpenCopilot zero-GPU BYOK Starter (frontier key + awsh harness)",
+                    f'export AWROUTER_URL="{base}"',
+                    f'export AITHER_ROUTER_URL="{base}"',
+                    'export AITHER_FUSION_PRESET="byok-starter"',
+                    'export AITHER_REQUIRE_LOCAL_GPU="0"',
+                    f'export AITHER_DEFAULT_MODEL="{model}"',
+                    "adk byok status",
+                    "adk byok sync --preset byok-starter",
+                    "awsh",
+                ]
+            )
         return "\n".join(
             [
                 "# Launch AitherZeal-35B + awsh TUI + OpenCopilot",
@@ -568,21 +585,34 @@ def opencopilot_dev_escalate(
     return json.dumps({"ok": False, "error": last_err})
 
 
-def opencopilot_dev_bootstrap_plan(os_target: str = "linux") -> str:
+def opencopilot_dev_bootstrap_plan(os_target: str = "linux", preset: str = "balanced") -> str:
     """Return the exact step-by-step bootstrap commands for the OpenCopilot Dev Env Pack
-    (AitherZeal-35B + awdk + awsh TUI + awsettings + AitherZero playbook) on `os_target`."""
+    (zero-GPU `byok-starter` or local AitherZeal-35B + awdk + awsh TUI) on `os_target`."""
+    if preset == "byok-starter":
+        steps = [
+            "pip install awdk openaw-copilot",
+            "adk quickstart --cloud",
+            "adk byok status",
+            "adk byok sync --preset byok-starter",
+            "adk pack enable opencopilot-dev",
+            "awsh",
+        ]
+    else:
+        steps = [
+            "pip install awdk openaw-copilot",
+            "adk login",
+            "adk pack enable opencopilot.dev",
+            f"awsettings set opencopilot.preset {preset}",
+            "adk harness up",
+            "awsh",
+        ]
     return json.dumps(
         {
             "pack": "opencopilot.dev",
+            "preset": preset,
+            "require_local_gpu": preset != "byok-starter",
             "os_target": os_target,
-            "steps": [
-                "pip install awdk openaw-copilot",
-                "adk login",
-                "adk pack enable opencopilot.dev",
-                "awsettings set opencopilot.preset balanced",
-                "adk harness up",
-                "awsh",
-            ],
+            "steps": steps,
             "playbook": "Invoke-AitherPlaybook -Name opencopilot-dev",
             "urls": {
                 "opencopilot": "https://opencopilot.dev",

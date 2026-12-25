@@ -14472,13 +14472,21 @@ def _cmd_pack_enable(pack_id: str, *, enable: bool, allow_community: bool = Fals
         row = lookup(bare)
         kind = (row or {}).get("kind")
         if row is None and bare not in _local_pack_manifests():
-            print(f"'{bare}' is not installed; installing it first.")
-            res = _addons_install(pack_id, allow_community=allow_community)
-            if _print_addon_result(res):
-                return 1
-            kind = res.kind
-            if getattr(res, "id", None):
-                bare = str(res.id)
+            from adk.pack_index import resolve_pack as _resolve_unified_pack
+
+            unified_hit = _resolve_unified_pack(bare)
+            if unified_hit is not None and unified_hit.source_path:
+                bare = unified_hit.id
+                installed_dir = Path(unified_hit.source_path)
+                kind = unified_hit.namespace
+            else:
+                print(f"'{bare}' is not installed; installing it first.")
+                res = _addons_install(pack_id, allow_community=allow_community)
+                if _print_addon_result(res):
+                    return 1
+                kind = res.kind
+                if getattr(res, "id", None):
+                    bare = str(res.id)
 
     if kind == "awnode-ext":
         from adk.addons import _brick
@@ -14783,16 +14791,29 @@ def _cmd_pack(args) -> int:
         # Author verbs are local: no Genesis lookup, no network.
         from adk.pack_author import cli as _pack_author_cli
         return _pack_author_cli(sub, args)
-    if sub in ("show", "apply"):
+    if sub == "show":
+        from adk.pack_index import format_pack_show, resolve_pack
+
+        pack_ref = getattr(args, "pack_id", "")
+        as_json = bool(getattr(args, "json_output", False))
+        hit = resolve_pack(pack_ref, catalog_entries=_load_pack_catalog(_get_genesis_url()))
+        if hit is not None:
+            print(format_pack_show(hit, as_json=as_json))
+            return 0
+        try:
+            from lib.packs import manifest as _pack_manifest
+            return _pack_manifest.show(pack_ref)
+        except Exception:  # noqa: BLE001
+            print(f"Pack '{pack_ref}' not found in any namespace.")
+            return 1
+    if sub == "apply":
         # The v2 pack model is local: one loader reads every legacy shape on
-        # disk (lib/packs/manifest.py). No Genesis lookup, no network.
+        # disk. No Genesis lookup, no network.
         try:
             from lib.packs import manifest as _pack_manifest
         except Exception as exc:  # noqa: BLE001
             print(f"pack {sub} unavailable: {exc}")
             return 1
-        if sub == "show":
-            return _pack_manifest.show(getattr(args, "pack_id", ""))
         return _pack_manifest.apply_dry_run(
             getattr(args, "collection", ""),
             dry_run=bool(getattr(args, "dry_run", False)),
@@ -14804,46 +14825,54 @@ def _cmd_pack(args) -> int:
         return _cmd_pack_publish(args, genesis_url)
 
     if sub == "list" or sub is None:
-        # Fetch catalog: Genesis API → bundled offline catalog fallback
+        from adk.pack_index import discover_unified_packs
+
+        # Fetch catalog: Genesis API → bundled offline catalog fallback, then
+        # unify across all 4 namespaces (local, awpack, packs, toolpacks/bundled)
+        # + catalog with deterministic precedence and zero broken legacy IDs.
         catalog = _load_pack_catalog(genesis_url)
+        entries = discover_unified_packs(catalog_entries=catalog)
 
-        # Check local packs: everything the loader can see on this machine
-        # (bundled with the kit, in a monorepo beside it, installed under
-        # ~/.aitheros/packs), not only the last of those.
-        packs_dir = Path.home() / ".aitheros" / "packs"
-        local_ids = set(_local_pack_manifests())
-        if packs_dir.is_dir():
-            for child in packs_dir.iterdir():
-                if child.is_dir() and (child / ".toolpack.yaml").exists():
-                    local_ids.add(child.name)
+        ns_filter = (getattr(args, "namespace", "") or "").strip().lower()
+        if ns_filter:
+            entries = [
+                e for e in entries
+                if e.namespace == ns_filter or ns_filter in e.namespaces
+            ]
+        if getattr(args, "installed_only", False):
+            entries = [e for e in entries if e.installed]
 
-        # Merge local-only
-        catalog_ids = {p["id"] for p in catalog}
-        for lid in sorted(local_ids - catalog_ids):
-            catalog.append({"id": lid, "name": lid, "version": "local", "tier": "free", "installed": True})
+        if getattr(args, "json_output", False):
+            print(json.dumps({
+                "apiVersion": "aither.pack/v2",
+                "count": len(entries),
+                "packs": [e.to_v2_dict() for e in entries],
+            }, indent=2))
+            return 0
 
-        for entry in catalog:
-            if entry["id"] in local_ids:
-                entry["installed"] = True
-
-        if not catalog:
+        if not entries:
             print("No packs found.")
             return 0
 
-        print(f"{'Pack':<25} {'Type':<12} {'Tier':<14} {'Status':<12} {'Version'}")
-        print("-" * 75)
-        for p in catalog:
-            pid = p.get("id", "?")
-            ver = p.get("version", "?")
-            ptype = p.get("type", "?").replace("_pack", "").replace("_", " ")
-            tier = p.get("tier", "free")
-            installed = p.get("installed", False)
-            status = "installed" if installed else "available"
-
-            print(f"{pid:<25} {ptype:<12} {tier:<14} {status:<12} {ver}")
-        n_here = sum(1 for p in catalog if p.get("installed"))
-        print(f"\n{len(catalog)} pack(s): {len(catalog) - n_here} available in the "
-              f"catalogue, {n_here} installed on this machine")
+        print(
+            f"{'Pack':<28} {'Type':<10} {'Tier':<12} "
+            f"{'Status':<11} {'Version':<10} {'Namespace'}"
+        )
+        print("-" * 86)
+        for entry in entries:
+            ptype = entry.kind.replace("_pack", "").replace("_", " ")[:10]
+            status = "installed" if entry.installed else "available"
+            print(
+                f"{entry.id:<28} {ptype:<10} {entry.tier:<12} {status:<11} "
+                f"{entry.version:<10} {entry.namespace}"
+            )
+        n_here = sum(1 for e in entries if e.installed)
+        ns_counts: dict[str, int] = {}
+        for e in entries:
+            ns_counts[e.namespace] = ns_counts.get(e.namespace, 0) + 1
+        ns_summary = ", ".join(f"{k}={v}" for k, v in sorted(ns_counts.items()))
+        print(f"\n{len(entries)} pack(s) [aither.pack/v2]: {len(entries) - n_here} available, "
+              f"{n_here} installed on this machine ({ns_summary})")
         print(_pack_catalog_source_line())
         print("(`adk catalog stats` shows catalogue, installed and gateway counts side by side)")
         return 0
@@ -18407,6 +18436,10 @@ def _register_commands(sub):
              "claude/deepseek=BYO-key (set key first); acp=external ACP agent (adk backend add acp first)")
     backend_sub.add_parser("status", help="Show current backend configuration and connectivity")
 
+    # adk byok — unified BYOK frontier vault, masked status, and awsh/byok-starter sync
+    from adk.byok import register_byok_parser as _register_byok_parser
+    _register_byok_parser(sub)
+
     # adk keys — manage cloud provider API keys
     keys_p = sub.add_parser("keys", help="Manage cloud provider API keys (set, list, test, remove)")
     keys_sub = keys_p.add_subparsers(dest="keys_command")
@@ -19464,7 +19497,27 @@ def _register_commands(sub):
     pack_p = sub.add_parser(
         "pack", help="Manage ToolPack extensions (list, search, install, enable, remove, info)")
     pack_sub = pack_p.add_subparsers(dest="pack_command")
-    pack_sub.add_parser("list", help="List available and installed packs")
+    pack_list_p = pack_sub.add_parser(
+        "list",
+        help="List available and installed packs (unified aither.pack/v2)",
+    )
+    pack_list_p.add_argument(
+        "--json",
+        dest="json_output",
+        action="store_true",
+        help="Emit unified v2 JSON index",
+    )
+    pack_list_p.add_argument(
+        "--namespace",
+        default="",
+        help="Filter by namespace (local, awpack, packs, toolpacks, bundled, catalog)",
+    )
+    pack_list_p.add_argument(
+        "--installed",
+        dest="installed_only",
+        action="store_true",
+        help="Show only installed packs",
+    )
     pack_search_p = pack_sub.add_parser("search", help="Search packs by name, description, or tags")
     pack_search_p.add_argument("query", nargs="?", default="",
                                help="Search query (empty: every add-on)")
@@ -19533,6 +19586,7 @@ def _register_commands(sub):
         "show", help="Show the v2 (aither.pack/v2) view of a pack: kind, "
                      "distribution, provides, facets, requires")
     pack_show_p.add_argument("pack_id", help="Pack ID (or a manifest path)")
+    pack_show_p.add_argument("--json", dest="json_output", action="store_true", help="Emit v2 JSON")
     pack_apply_p = pack_sub.add_parser(
         "apply", help="Resolve a collection (Phase 1: dry-run only)")
     pack_apply_p.add_argument("collection", help="Collection id or path, e.g. osint-intel")
@@ -19848,6 +19902,58 @@ def _register_commands(sub):
     mcp_sync_p.add_argument("--win-style", action="store_true", help="Format paths for Windows host")
     mcp_sync_p.add_argument("--dry-run", action="store_true", help="Preview updates without writing")
     mcp_sync_p.add_argument("--json", action="store_true", help="Print JSON summary")
+    # adk mcp deploy — turnkey self-deployable secure MCP
+    mcp_deploy_p = mcp_sub.add_parser(
+        "deploy",
+        help=(
+            "Deploy or dry-run a self-hosted Secure MCP "
+            "(awnode hub + awseal + awwall + awtunnel + OIDC)"
+        ),
+    )
+    mcp_deploy_p.add_argument(
+        "--data",
+        default=None,
+        help="Local data directory to mount read-only",
+    )
+    mcp_deploy_p.add_argument(
+        "--packs",
+        default="",
+        help="Comma-separated pack IDs to expose over MCP",
+    )
+    mcp_deploy_p.add_argument(
+        "--expose",
+        choices=["local", "a30.services", "a30.link"],
+        default="local",
+        help="Exposure mode: local (loopback), a30.services, or a30.link (default: local)",
+    )
+    mcp_deploy_p.add_argument(
+        "--port",
+        type=int,
+        default=8185,
+        help="Local MCP server port (default: 8185)",
+    )
+    mcp_deploy_p.add_argument(
+        "--name",
+        default="aither-secure-mcp",
+        help="Deployment slug/server name",
+    )
+    mcp_deploy_p.add_argument(
+        "--state-dir",
+        dest="state_dir",
+        default=None,
+        help="Override deploy bundle output directory",
+    )
+    mcp_deploy_p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Plan and emit configs without writing files",
+    )
+    mcp_deploy_p.add_argument(
+        "--json",
+        dest="json_output",
+        action="store_true",
+        help="Emit machine-readable JSON",
+    )
 
     # adk eval — MCP evaluation harness. Test tools and packs against a gateway.
     eval_p = sub.add_parser(
@@ -22642,6 +22748,9 @@ def main():
     elif args.command == "models":
         from adk.models.cli import run as _models_run
         sys.exit(_models_run(args))
+    elif args.command == "byok":
+        from adk.byok import cmd_byok
+        sys.exit(cmd_byok(args))
     elif args.command == "keys":
         sys.exit(cmd_keys(args))
     elif args.command == "secret":
@@ -22787,6 +22896,9 @@ def main():
             sys.exit(_cmd_mcp_node(args))
         elif mcp_cmd == "status":
             sys.exit(_cmd_mcp_status(args))
+        elif mcp_cmd == "deploy":
+            from adk.mcp_deploy import cmd_mcp_deploy
+            sys.exit(cmd_mcp_deploy(args))
         elif mcp_cmd == "sync-routed":
             from pathlib import Path as _Path
             import json as _json
@@ -22813,13 +22925,14 @@ def main():
                     print("  no target harness configs detected")
             sys.exit(0)
         else:
-            print("Usage: adk mcp [serve|config|setup|node|status|sync-routed]")
+            print("Usage: adk mcp [serve|config|setup|node|status|deploy|sync-routed]")
             print()
             print("  serve        Start stdio MCP server (pipe into Claude Code)")
             print("  config       Print MCP client configuration JSON")
             print("  setup        Generate IDE config for MCP gateway (OAuth-first)")
             print("  node         Start lightweight local MCP server")
             print("  status       Check MCP gateway connectivity and tier")
+            print("  deploy       Turnkey self-deployable Secure MCP (awnode + awseal + awwall)")
             print("  sync-routed  Wire routed AitherOS MCP across all detected coding agents & IDEs")
             sys.exit(1)
     elif args.command == "eval":
