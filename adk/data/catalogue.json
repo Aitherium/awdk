@@ -1742,7 +1742,7 @@
    "status": "available",
    "title": "deploy-tree",
    "verified": "",
-   "what": "A deploy tree is a checkout that containers or a sync lane serve (in AitherOS: C:\\AitherOS-Fresh)."
+   "what": "A deploy tree is a checkout that containers or a sync lane serve (e.g., ~/AitherOS)."
   },
   {
    "add": "aither add skill:dgx-spark-deepseek-v4",

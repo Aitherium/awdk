@@ -5,8 +5,8 @@ Covers:
   - C-03: no 404 releases/latest/download/ URLs; sh -n passes; /dev/tty stdin guard
   - C-04: no unpublished 404 PyPI packages (awengine, awharness, awpatch) in pyproject.toml
   - C-11: packaging/brew/awdk.rb includes every non-win32 hard dependency with real SHA-256
-  - H-06: packaging/brew/awsh.rb & conda/awsh/meta.yaml updated to canonical awsh 4.6.7 (MIT);
-          obsolete winget v1.16.0 manifests retired cleanly
+  - H-06: packaging/brew/awsh.rb updated to canonical awsh 4.6.7 (MIT);
+          obsolete conda/awsh & winget v1.16-1.17 manifests retired cleanly
   - H-10: Dockerfile OCI labels (version, source, BUSL-1.1) + sync_versions.sync_dockerfile()
   - M-02: docs/PERSONA.md exists and all local docs/*.md links in README.md resolve
   - M-04: packaging/npm private: true, PEP 668-safe postinstall.js & bin/aither.js, no self-recursion
@@ -185,20 +185,32 @@ def test_c11_brew_formula_covers_all_non_win32_hard_dependencies():
 # ── H-06 ─────────────────────────────────────────────────────────────────────
 
 
-def test_h06_awsh_packaging_manifests_updated_and_winget_retired():
+def test_h06_awsh_packaging_manifests_updated_and_retired():
     brew_awsh = (AWDK_ROOT / "packaging" / "brew" / "awsh.rb").read_text(encoding="utf-8")
     assert "https://github.com/Aitherium/awsh" in brew_awsh
     assert "4.6.7" in brew_awsh
     assert 'license "MIT"' in brew_awsh
     assert "shell-v1.1" not in brew_awsh
     assert "BUSL-1.1" not in brew_awsh
+    assert "conda/awsh/meta.yaml" not in brew_awsh
 
-    conda_awsh = (AWDK_ROOT / "packaging" / "conda" / "awsh" / "meta.yaml").read_text(encoding="utf-8")
-    assert "https://github.com/Aitherium/awsh" in conda_awsh
-    assert "4.6.7" in conda_awsh
-    assert "license: MIT" in conda_awsh
-    assert "shell-v1.1" not in conda_awsh
-    assert "BUSL-1.1" not in conda_awsh
+    conda_awsh_dir = AWDK_ROOT / "packaging" / "conda" / "awsh"
+    assert not (conda_awsh_dir / "meta.yaml").exists()
+    assert list(conda_awsh_dir.glob("*.yaml")) == []
+    assert list(conda_awsh_dir.glob("*.yml")) == []
+    conda_readme = (conda_awsh_dir / "README.md").read_text(encoding="utf-8")
+    assert "https://github.com/Aitherium/awsh" in conda_readme
+    assert "4.6.7" in conda_readme
+    assert "MIT" in conda_readme
+    assert "conda create -n awsh python=3.12" in conda_readme
+    assert "pip install awsh-tui" in conda_readme
+    assert "uv tool install awsh-tui" in conda_readme
+    assert "npm install -g @aitherium/awsh" in conda_readme
+    for p in conda_awsh_dir.rglob("*"):
+        if p.is_file():
+            text = p.read_text(encoding="utf-8", errors="ignore")
+            assert "shell-v1.17" not in text
+            assert "BUSL-1.1" not in text
 
     winget_dir = AWDK_ROOT / "packaging" / "winget"
     assert list(winget_dir.glob("Aitherium.AitherShell*.yaml")) == []

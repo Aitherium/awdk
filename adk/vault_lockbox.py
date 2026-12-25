@@ -573,7 +573,7 @@ def cmd_setup(args) -> int:
                 print("PIN set. Value reveals will prompt for it (15-min sessions).")
                 break
             print("  PINs didn't match / empty — try again.")
-    print("\nTry:  adk vault get OPTIPLEX_7090_ADMIN_PASSWORD --copy")
+    print("\nTry:  adk vault get ADMIN_PASSWORD --copy")
     return 0
 
 

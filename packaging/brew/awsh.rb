@@ -10,7 +10,6 @@
 # Updating for a new release:
 #   1. Fetch the npm tarball metadata from https://registry.npmjs.org/@aitherium/awsh/<ver>
 #   2. Update `url` and `sha256` below from the verified tarball bytes.
-#   3. Keep packaging/conda/awsh/meta.yaml on the same version (PyPI awsh-tui sdist).
 require "language/node"
 
 class Awsh < Formula
