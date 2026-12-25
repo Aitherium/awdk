@@ -939,6 +939,8 @@ def prepare_agent_launch(
     home: Optional[Path] = None,
     base_env: Optional[Dict[str, str]] = None,
     dry_run: bool = False,
+    os_tier: str = "",
+    b2_approved: bool = False,
 ) -> Dict[str, Any]:
     """Build the non-destructive launch plan (env, argv, 0600 files, context headroom) for ``agent``."""
     target = (agent or "").strip().lower()
@@ -946,6 +948,12 @@ def prepare_agent_launch(
         raise ValueError(
             f"Unsupported agent {agent!r}. Choose from: {', '.join(SUPPORTED_LAUNCH_AGENTS)}"
         )
+
+    eff_os_tier = ""
+    if str(os_tier or "").strip():
+        from adk.model_forge_cli import normalize_os_tier
+
+        eff_os_tier = normalize_os_tier(str(os_tier))
 
     user_home = Path(home).expanduser() if home is not None else Path.home()
     env_in = dict(os.environ if base_env is None else base_env)
@@ -1118,12 +1126,21 @@ def prepare_agent_launch(
         binary = shutil.which("cursor-agent") or shutil.which("cursor") or "cursor"
         argv = [binary, *extra_args]
 
+    if eff_os_tier:
+        env_updates["AITHER_OS_TIER"] = eff_os_tier
+        child_env["AITHER_OS_TIER"] = eff_os_tier
+    if b2_approved:
+        env_updates["AITHER_B2_APPROVED"] = "1"
+        child_env["AITHER_B2_APPROVED"] = "1"
+
     return {
         "agent": target,
         "endpoint": base,
         "openai_base_url": base_v1,
         "anthropic_base_url": base,
         "model": chosen_model,
+        "os_tier": eff_os_tier or None,
+        "b2_approved": bool(b2_approved),
         "context_budget": budget.to_dict(),
         "argv": argv,
         "env_updates": env_updates,
@@ -1150,6 +1167,8 @@ class FrontdoorRuntime:
     active_gguf: Optional[str] = None
     active_mmproj: Optional[str] = None
     active_mtp: Optional[str] = None
+    os_tier: str = ""
+    b2_approved: bool = False
     timeout_s: float = 300.0
     transport: Optional[
         Callable[[str, str, Optional[Dict[str, Any]], bool], Tuple[int, Dict[str, str], Any]]
@@ -1172,6 +1191,7 @@ class FrontdoorRuntime:
         payload: Optional[Dict[str, Any]] = None,
         *,
         stream: bool = False,
+        extra_headers: Optional[Dict[str, str]] = None,
     ) -> Tuple[int, Dict[str, str], Any]:
         if self.transport is not None:
             return self.transport(method, path, payload, stream)
@@ -1183,6 +1203,12 @@ class FrontdoorRuntime:
 
         conn = http.client.HTTPConnection(host, port, timeout=self.timeout_s)
         headers = {"Accept": "text/event-stream" if stream else "application/json"}
+        if self.os_tier:
+            headers["X-Aither-OS-Tier"] = self.os_tier
+        if self.b2_approved:
+            headers["X-Aither-B2-Approved"] = "true"
+        if extra_headers:
+            headers.update(extra_headers)
         body_bytes: Optional[bytes] = None
         if payload is not None:
             body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -1250,6 +1276,8 @@ class FrontdoorRuntime:
             "service": "awzeal",
             "tier": self.tier.tier,
             "tier_label": self.tier.tier_label,
+            "os_tier": self.os_tier or None,
+            "b2_approved": bool(self.b2_approved),
             "hardware": {
                 "accelerator": self.tier.accelerator,
                 "device": self.tier.device_name,
@@ -1315,7 +1343,10 @@ def make_frontdoor_handler(rt: FrontdoorRuntime) -> type[BaseHTTPRequestHandler]
                 hdrs["Access-Control-Allow-Origin"] = origin
                 hdrs["Vary"] = "Origin"
                 hdrs["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-                hdrs["Access-Control-Allow-Headers"] = "Authorization, Content-Type, X-Api-Key, Anthropic-Version, Anthropic-Beta"
+                hdrs["Access-Control-Allow-Headers"] = (
+                    "Authorization, Content-Type, X-Api-Key, Anthropic-Version, "
+                    "Anthropic-Beta, X-Aither-OS-Tier, X-Aither-B2-Approved"
+                )
                 hdrs["Access-Control-Allow-Private-Network"] = "true"
             return hdrs
 
@@ -1386,10 +1417,28 @@ def make_frontdoor_handler(rt: FrontdoorRuntime) -> type[BaseHTTPRequestHandler]
                 req_model = str(body.get("model") or rt.model)
                 want_stream = bool(body.get("stream", False))
                 oai_req = anthropic_to_openai_request(body, target_model=rt.model)
+                fwd_hdrs: Dict[str, str] = {}
+                in_tier = (self.headers.get("X-Aither-OS-Tier") or "").strip()
+                if in_tier:
+                    from adk.model_forge_cli import normalize_os_tier
+
+                    try:
+                        fwd_hdrs["X-Aither-OS-Tier"] = normalize_os_tier(in_tier)
+                    except ValueError as exc:
+                        self._send_json(400, {"type": "error", "error": {"message": str(exc)}})
+                        return
+                if (self.headers.get("X-Aither-B2-Approved") or "").strip().lower() in (
+                    "1", "true", "yes"
+                ):
+                    fwd_hdrs["X-Aither-B2-Approved"] = "true"
                 t0 = time.perf_counter()
                 try:
                     status, _hdrs, resp_data = rt.call_upstream(
-                        "POST", "/v1/chat/completions", oai_req, stream=want_stream
+                        "POST",
+                        "/v1/chat/completions",
+                        oai_req,
+                        stream=want_stream,
+                        extra_headers=fwd_hdrs or None,
                     )
                 except Exception as exc:  # noqa: BLE001
                     self._send_json(
@@ -1431,10 +1480,28 @@ def make_frontdoor_handler(rt: FrontdoorRuntime) -> type[BaseHTTPRequestHandler]
                 want_stream = bool(body.get("stream", False))
                 fwd = dict(body)
                 fwd["model"] = str(body.get("model") or rt.model)
+                fwd_hdrs_oai: Dict[str, str] = {}
+                in_tier_oai = (self.headers.get("X-Aither-OS-Tier") or "").strip()
+                if in_tier_oai:
+                    from adk.model_forge_cli import normalize_os_tier
+
+                    try:
+                        fwd_hdrs_oai["X-Aither-OS-Tier"] = normalize_os_tier(in_tier_oai)
+                    except ValueError as exc:
+                        self._send_json(400, {"error": {"message": str(exc)}})
+                        return
+                if (self.headers.get("X-Aither-B2-Approved") or "").strip().lower() in (
+                    "1", "true", "yes"
+                ):
+                    fwd_hdrs_oai["X-Aither-B2-Approved"] = "true"
                 t0 = time.perf_counter()
                 try:
                     status, _hdrs, resp_data = rt.call_upstream(
-                        "POST", "/v1/chat/completions", fwd, stream=want_stream
+                        "POST",
+                        "/v1/chat/completions",
+                        fwd,
+                        stream=want_stream,
+                        extra_headers=fwd_hdrs_oai or None,
                     )
                 except Exception as exc:  # noqa: BLE001
                     self._send_json(503, {"error": {"message": str(exc), "type": "upstream_error"}})
@@ -1611,6 +1678,31 @@ def cmd_start(args: argparse.Namespace) -> int:
     as_json = bool(getattr(args, "json", False))
     do_pull = bool(getattr(args, "pull", False))
     explicit_upstream = (getattr(args, "upstream", "") or "").strip()
+    if explicit_upstream:
+        from adk.model_forge_cli import validate_service_url
+
+        try:
+            explicit_upstream = validate_service_url(explicit_upstream, allow_public=False)
+        except Exception as exc:
+            if as_json:
+                print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            else:
+                print(f"Error: {exc}", file=sys.stderr)
+            return 2
+    raw_os_tier = (getattr(args, "os_tier", "") or "").strip()
+    b2_approved = bool(getattr(args, "b2_approved", False))
+    eff_os_tier = ""
+    if raw_os_tier:
+        from adk.model_forge_cli import normalize_os_tier
+
+        try:
+            eff_os_tier = normalize_os_tier(raw_os_tier)
+        except ValueError as exc:
+            if as_json:
+                print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            else:
+                print(f"Error: {exc}", file=sys.stderr)
+            return 2
 
     tier = detect_hardware_tier()
     discovered = discover_model_dir(mdir, extra_dirs=_default_extra_search_dirs(raw_dir))
@@ -1664,6 +1756,8 @@ def cmd_start(args: argparse.Namespace) -> int:
         "frontdoor_url": f"http://{host}:{port}",
         "model_dir": str(mdir),
         "tier": tier.to_dict(),
+        "os_tier": eff_os_tier or None,
+        "b2_approved": b2_approved,
         "selected_model": chosen.to_dict() if chosen else None,
         "active_model_id": active_model_id,
         "max_context": max_ctx,
@@ -1752,6 +1846,10 @@ def cmd_start(args: argparse.Namespace) -> int:
             bg_argv.extend(["--model", req_model])
         if explicit_upstream:
             bg_argv.extend(["--upstream", explicit_upstream])
+        if eff_os_tier:
+            bg_argv.extend(["--os-tier", eff_os_tier])
+        if b2_approved:
+            bg_argv.append("--b2-approved")
 
         popen_kw: Dict[str, Any] = {"stdin": subprocess.DEVNULL}
         if sys.platform == "win32":
@@ -1819,6 +1917,8 @@ def cmd_start(args: argparse.Namespace) -> int:
         active_gguf=chosen.gguf_path.name if chosen else None,
         active_mmproj=chosen.mmproj_path.name if (chosen and chosen.mmproj_path) else None,
         active_mtp=chosen.mtp_path.name if (chosen and chosen.mtp_path) else None,
+        os_tier=eff_os_tier,
+        b2_approved=b2_approved,
     )
     server = create_frontdoor_server(host, port, runtime)
     state_doc = {
@@ -1827,6 +1927,8 @@ def cmd_start(args: argparse.Namespace) -> int:
         "host": host,
         "port": port,
         "model": active_model_id,
+        "os_tier": eff_os_tier or None,
+        "b2_approved": b2_approved,
         "max_context": max_ctx,
         "upstream_url": upstream_url,
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -1864,8 +1966,31 @@ def cmd_status(args: argparse.Namespace) -> int:
     endpoint = resolve_active_endpoint(port=port)
     discovered = discover_model_dir(mdir, extra_dirs=_default_extra_search_dirs(raw_dir))
 
+    raw_os_tier = (getattr(args, "os_tier", "") or "").strip()
+    active_os_tier = ""
+    if raw_os_tier:
+        from adk.model_forge_cli import normalize_os_tier
+
+        try:
+            active_os_tier = normalize_os_tier(raw_os_tier)
+        except ValueError as exc:
+            if as_json:
+                print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            else:
+                print(f"Error: {exc}", file=sys.stderr)
+            return 2
+    else:
+        try:
+            from adk.model_forge_cli import read_local_os_tier
+
+            active_os_tier = str(read_local_os_tier().get("tier") or "aitheros")
+        except Exception as exc:
+            logger.debug("Could not read local OS tier: %s", exc)
+            active_os_tier = "aitheros"
+
     payload = {
         "hardware": tier.to_dict(),
+        "os_tier": active_os_tier,
         "server": endpoint,
         "model_dir": str(mdir),
         "local_models_count": len(discovered),
@@ -1875,6 +2000,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         return 0
 
     print(f"Hardware : {tier.device_name} ({tier.vram_gb} GB VRAM, {tier.ram_gb} GB RAM) -> {tier.tier_label}")
+    print(f"OS Tier  : {active_os_tier}")
     print(f"Tier Pick: {tier.recommended_display}")
     if endpoint["online"]:
         tps_str = f"{endpoint['tok_per_sec']} tok/s" if endpoint.get("tok_per_sec") else "idle"
@@ -2051,6 +2177,20 @@ def cmd_launch(args: argparse.Namespace) -> int:
         (getattr(args, "model", "") or "").strip()
         or (str(probed["model"]) if probed and probed.get("model") else "aitherzeal-35b")
     )
+    raw_os_tier = (getattr(args, "os_tier", "") or "").strip()
+    b2_approved = bool(getattr(args, "b2_approved", False))
+    eff_os_tier = ""
+    if raw_os_tier:
+        from adk.model_forge_cli import normalize_os_tier
+
+        try:
+            eff_os_tier = normalize_os_tier(raw_os_tier)
+        except ValueError as exc:
+            if as_json:
+                print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            else:
+                print(f"Error: {exc}", file=sys.stderr)
+            return 2
 
     plan = prepare_agent_launch(
         args.agent,
@@ -2059,6 +2199,8 @@ def cmd_launch(args: argparse.Namespace) -> int:
         server_max_context=srv_ctx,
         extra_args=extra,
         dry_run=dry_run,
+        os_tier=eff_os_tier,
+        b2_approved=b2_approved,
     )
 
     if dry_run:
@@ -2107,6 +2249,8 @@ def cmd_launch(args: argparse.Namespace) -> int:
             dry_run=False,
             json=True,
             serve_internal=False,
+            os_tier=eff_os_tier,
+            b2_approved=b2_approved,
         )
         if cmd_start(ns) == 0:
             endpoint = f"http://{DEFAULT_HOST}:{port}"
@@ -2117,6 +2261,8 @@ def cmd_launch(args: argparse.Namespace) -> int:
                 server_max_context=srv_ctx,
                 extra_args=extra,
                 dry_run=False,
+                os_tier=eff_os_tier,
+                b2_approved=b2_approved,
             )
 
     exe = plan["argv"][0]
@@ -2128,8 +2274,83 @@ def cmd_launch(args: argparse.Namespace) -> int:
             print(msg, file=sys.stderr)
         return 127
 
-    completed = subprocess.run(plan["argv"], env=plan["child_env"], check=False)
+    completed = subprocess.run(
+        plan["argv"],
+        env=plan["child_env"],
+        check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     return int(completed.returncode)
+
+
+def cmd_lora(args: argparse.Namespace) -> int:
+    """Manage hot-swappable LoRA adapters on a trusted local/mesh ``awzeal`` engine."""
+    from adk.model_forge_cli import lora_list, lora_load, lora_unload, redact_secrets
+
+    subcmd = getattr(args, "lora_command", None)
+    as_json = bool(getattr(args, "json", False))
+    engine_url = (getattr(args, "url", "") or "").strip()
+
+    try:
+        if subcmd == "list":
+            code, res = lora_list(awzeal_url=engine_url)
+            if as_json:
+                print(json.dumps(redact_secrets(res), indent=2))
+            elif res.get("ok"):
+                adapters = res.get("adapters") or []
+                print(f"Loaded LoRA adapters ({len(adapters)}) [{res['awzeal_url']}]:")
+                if not adapters:
+                    print("  (none)")
+                for item in adapters:
+                    if isinstance(item, dict):
+                        aid = item.get("id", "?")
+                        rank = item.get("rank", "?")
+                        scale = item.get("scale", 0.0)
+                        path = item.get("path", item.get("name", ""))
+                        print(f"  - id={aid} rank={rank} scale={scale} {path}")
+            else:
+                print(f"Error (HTTP {code}): {redact_secrets(res)}", file=sys.stderr)
+            return 0 if res.get("ok") else 1
+
+        if subcmd == "load":
+            code, res = lora_load(
+                args.lora_path,
+                name=(getattr(args, "name", "") or "").strip(),
+                tenant_id=(getattr(args, "tenant", "") or "").strip(),
+                scale=float(getattr(args, "scale", 1.0)),
+                awzeal_url=engine_url,
+                verify_awseal=not bool(getattr(args, "no_verify_awseal", False)),
+                awseal_pubkey=(getattr(args, "awseal_pubkey", "") or "").strip(),
+            )
+            if as_json:
+                print(json.dumps(redact_secrets(res), indent=2))
+            elif res.get("ok"):
+                print(
+                    f"Loaded LoRA '{res.get('name')}' (id={res.get('id', '?')}) "
+                    f"on {res['awzeal_url']} [awseal={res.get('awseal', {}).get('verified')}]"
+                )
+            else:
+                print(f"Error (HTTP {code}): {redact_secrets(res)}", file=sys.stderr)
+            return 0 if res.get("ok") else 1
+
+        if subcmd == "unload":
+            code, res = lora_unload(args.lora_id, awzeal_url=engine_url)
+            if as_json:
+                print(json.dumps(redact_secrets(res), indent=2))
+            elif res.get("ok"):
+                print(f"Unloaded LoRA id={res['id']} from {res['awzeal_url']}")
+            else:
+                print(f"Error (HTTP {code}): {redact_secrets(res)}", file=sys.stderr)
+            return 0 if res.get("ok") else 1
+    except Exception as exc:
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+        else:
+            print(f"awzeal lora error: {exc}", file=sys.stderr)
+        return 1
+
+    print("usage: awzeal lora {list | load <path> | unload <id>}", file=sys.stderr)
+    return 1
 
 
 # ---------------------------------------------------------------------------
@@ -2149,6 +2370,16 @@ def _populate_subparsers(sub: Any) -> None:
     st_p.add_argument("--max-context", type=int, default=0, help="Server max context window (0 = tier default)")
     st_p.add_argument("--pull", action="store_true", help="Pull recommended verified GGUF if missing")
     st_p.add_argument("--upstream", default="", help="Attach front door to an existing local OpenAI engine URL")
+    st_p.add_argument(
+        "--os-tier",
+        default="",
+        help="Default OS tier header forwarded upstream (homeos|aitheros|upriseos|fairies)",
+    )
+    st_p.add_argument(
+        "--b2-approved",
+        action="store_true",
+        help="Forward X-Aither-B2-Approved: true for Fairies spend-gated routes",
+    )
     st_p.add_argument("--foreground", action="store_true", help="Run in foreground instead of backgrounding")
     st_p.add_argument("--dry-run", action="store_true", help="Print resolved tier, GGUF, and endpoints without starting")
     st_p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
@@ -2157,6 +2388,7 @@ def _populate_subparsers(sub: Any) -> None:
     stat_p = sub.add_parser("status", help="Instant hardware tier, active model, VRAM/tok-s, and local model count")
     stat_p.add_argument("--port", type=int, default=DEFAULT_PORT, help="Front-door port to probe (default: 8000)")
     stat_p.add_argument("--model-dir", default="", help="Local GGUF directory (default: ~/models)")
+    stat_p.add_argument("--os-tier", default="", help="Override displayed OS tier")
     stat_p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
 
     stop_p = sub.add_parser("stop", help="Stop the managed awzeal front-door and engine processes")
@@ -2186,8 +2418,57 @@ def _populate_subparsers(sub: Any) -> None:
     ln_p.add_argument("--port", type=int, default=DEFAULT_PORT, help="Local awzeal port (default: 8000)")
     ln_p.add_argument("--url", default="", help="Explicit local awzeal base URL override")
     ln_p.add_argument("--max-context", type=int, default=0, help="Override server --max-context used for headroom")
+    ln_p.add_argument(
+        "--os-tier",
+        default="",
+        help="Export AITHER_OS_TIER to launched agent (homeos|aitheros|upriseos|fairies)",
+    )
+    ln_p.add_argument(
+        "--b2-approved",
+        action="store_true",
+        help="Export AITHER_B2_APPROVED=1 for Fairies spend-gated routes",
+    )
     ln_p.add_argument("--dry-run", action="store_true", help="Preview env, 0600 config, and context headroom without launching")
     ln_p.add_argument("--json", action="store_true", help="Emit JSON launch plan (with --dry-run)")
+
+    lora_p = sub.add_parser(
+        "lora",
+        help="Hot-swap LoRA adapters on local/mesh awzeal engine (list | load | unload)",
+    )
+    lora_sub = lora_p.add_subparsers(dest="lora_command")
+
+    ll_p = lora_sub.add_parser("list", help="List currently loaded LoRA adapters")
+    ll_p.add_argument(
+        "--url", default="", help="Trusted awzeal engine URL (default: http://127.0.0.1:8126)"
+    )
+    ll_p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+
+    ld_p = lora_sub.add_parser("load", help="Verify awseal and hotload a .lora.gguf adapter")
+    ld_p.add_argument("lora_path", help="Local path to .lora.gguf")
+    ld_p.add_argument("--name", default="", help="Adapter display name")
+    ld_p.add_argument(
+        "--tenant", default="", help="Owning tenant ID (enforces tenant isolation)"
+    )
+    ld_p.add_argument("--scale", type=float, default=1.0, help="LoRA scale factor (default: 1.0)")
+    ld_p.add_argument(
+        "--url", default="", help="Trusted awzeal engine URL (default: http://127.0.0.1:8126)"
+    )
+    ld_p.add_argument(
+        "--awseal-pubkey", default="", help="Expected Ed25519 publisher pubkey hex"
+    )
+    ld_p.add_argument(
+        "--no-verify-awseal",
+        action="store_true",
+        help="Skip local awseal signature check (unsigned local dev only)",
+    )
+    ld_p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+
+    lu_p = lora_sub.add_parser("unload", help="Unload a hot-mounted LoRA adapter by id")
+    lu_p.add_argument("lora_id", help="Adapter id to unload")
+    lu_p.add_argument(
+        "--url", default="", help="Trusted awzeal engine URL (default: http://127.0.0.1:8126)"
+    )
+    lu_p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
 
 
 def add_parser(sub: Any) -> None:
@@ -2195,8 +2476,11 @@ def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "awzeal",
         aliases=["zeals"],
-        help="3-command local awzeal inference & coding-agent launcher (start | status | stop | models | launch)",
-        epilog="Sovereign stack: awsh (bash + AI) · awdk (Python + AI) · awnix (Linux + AI) · AitherOS (Mac + RHEL)",
+        help="Local awzeal inference, LoRA hotload & agent launcher (start|status|models|lora)",
+        epilog=(
+            "Sovereign stack: awsh (bash + AI) · awdk (Python + AI) · "
+            "awnix (Linux + AI) · AitherOS (Mac + RHEL)"
+        ),
     )
     az_sub = p.add_subparsers(dest="awzeal_command")
     _populate_subparsers(az_sub)
@@ -2212,11 +2496,13 @@ def run(args: argparse.Namespace) -> int:
         "models": cmd_models,
         "pull": cmd_pull,
         "launch": cmd_launch,
+        "lora": cmd_lora,
     }
     handler = handlers.get(cmd or "")
     if handler is None:
         print(
-            "usage: awzeal {start | status | stop | models | pull | launch <claude|codex|copilot|opencode|cursor>}",
+            "usage: awzeal {start | status | stop | models | pull | lora | "
+            "launch <claude|codex|copilot|opencode|cursor>}",
             file=sys.stderr,
         )
         return 1

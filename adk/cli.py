@@ -16499,9 +16499,9 @@ _CLI_HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "eval", "test", "explore", "wm", "train", "baseline",
     )),
     ("Local Models, Memory & Knowledge", (
-        "models", "backend", "awrouter", "router", "image", "voice", "memory", "kb", "embed",
-        "ingest", "graph", "index", "patterns", "spec", "routing",
-        "free-cloud", "gpu", "inference", "kvholder",
+        "models", "backend", "awrouter", "router", "awzeal", "zeals", "image", "voice",
+        "memory", "kb", "embed", "ingest", "graph", "index", "patterns", "spec",
+        "routing", "brain", "tier", "free-cloud", "gpu", "inference", "kvholder",
     )),
     ("Mesh, Grid & Sync", (
         "mesh", "grid", "pool", "join", "link", "pair", "pair-mode", "awconnect",
@@ -16531,6 +16531,14 @@ _CLI_HELP_EPILOG = (
 class _GroupedArgumentParser(argparse.ArgumentParser):
     """Top-level ``adk`` parser that renders subcommands in topical groups
     while keeping 100% flat ``adk <command>`` dispatch unchanged."""
+
+    def parse_args(self, args=None, namespace=None):
+        if self.prog == "adk":
+            from adk.model_forge_cli import normalize_forge_argv
+
+            raw = list(sys.argv[1:] if args is None else args)
+            args = normalize_forge_argv(raw)
+        return super().parse_args(args, namespace)
 
     def format_help(self) -> str:
         if self.prog != "adk":
@@ -20201,18 +20209,13 @@ def _register_commands(sub):
     jobs_exec_p = jobs_sub.add_parser("_exec", help=argparse.SUPPRESS)
     jobs_exec_p.add_argument("id", help="Local job ID to execute")
 
-    # adk forge — dispatch agent tasks to Genesis /forge/dispatch
-    forge_p = sub.add_parser("forge", help="Dispatch tasks to agent forge (Genesis)")
-    forge_p.add_argument("task", help="Task description (quoted string)")
-    forge_p.add_argument("--agent", default="demiurge",
-                         help="Agent to dispatch to (default: demiurge)")
-    forge_p.add_argument("--effort", type=int, default=5,
-                         help="Effort level 1-10 (default: 5)")
-    forge_p.add_argument("--watch", action="store_true", dest="watch",
-                         help="Stream progress (default: true)")
-    forge_p.add_argument("--no-watch", action="store_false", dest="watch",
-                         help="Don't stream progress")
-    forge_p.set_defaults(watch=True)
+    # adk forge (Model Forge + legacy Agent Forge), adk brain, adk tier
+    from adk.model_forge_cli import register_parsers as _register_model_forge_parsers
+    _register_model_forge_parsers(sub)
+
+    # adk awzeal / adk zeals — local awzeal front door & LoRA hotload
+    from adk.awzeal_cli import add_parser as _register_awzeal_parser
+    _register_awzeal_parser(sub)
 
     # adk mail — one-command sovereign mail setup (Proton Bridge -> MailCore)
     from adk.commands.mail import register_parser as _register_mail_parser
@@ -23018,7 +23021,17 @@ def main():
         print()
         sys.exit(0)
     elif args.command == "forge":
-        sys.exit(cmd_forge(args))
+        from adk.model_forge_cli import dispatch_forge
+        sys.exit(dispatch_forge(args, cmd_forge))
+    elif args.command == "brain":
+        from adk.model_forge_cli import dispatch_brain
+        sys.exit(dispatch_brain(args))
+    elif args.command == "tier":
+        from adk.model_forge_cli import dispatch_tier
+        sys.exit(dispatch_tier(args))
+    elif args.command in ("awzeal", "zeals"):
+        from adk.awzeal_cli import run as _run_awzeal
+        sys.exit(_run_awzeal(args))
     elif args.command == "notebook":
         sys.exit(cmd_notebook(args))
     elif args.command == "mail":
