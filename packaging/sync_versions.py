@@ -89,6 +89,16 @@ def sync_brew_digest(version: str, check: bool, fetch=fetch_sdist_sha256) -> boo
     return True
 
 
+def get_package_name() -> str:
+    """Read canonical PyPI distribution name from pyproject.toml."""
+    pyproject = Path(__file__).parent.parent / "pyproject.toml"
+    if not pyproject.exists():
+        return "awdk"
+    text = pyproject.read_text(encoding="utf-8")
+    match = re.search(r'^name\s*=\s*"([^"]+)"', text, re.MULTILINE)
+    return match.group(1) if match else "awdk"
+
+
 def get_version() -> str:
     """Read version from pyproject.toml."""
     pyproject = Path(__file__).parent.parent / "pyproject.toml"
@@ -105,7 +115,9 @@ def sync_server_json(version: str, check: bool) -> bool:
     TWO versions live in EACH file and both must match the package: the server
     version and `packages[0].version`. The registry rejects a package version
     that is not on PyPI, so a half-bumped file fails the publish with a message
-    about the registry rather than about us.
+    about the registry rather than about us. Every PyPI package entry's
+    `identifier` must also match `pyproject.toml`'s `[project].name` (`awdk`),
+    otherwise the registry queries an obsolete PyPI name and 404s.
 
     Two entries exist on purpose: the root `server.json` is `io.github.*`
     (GitHub auth, a stdio package only), and `packaging/mcp-registry/server.json`
@@ -121,6 +133,7 @@ def sync_server_json(version: str, check: bool) -> bool:
     root = Path(__file__).parent.parent
     readme = root / "README.md"
     readme_text = readme.read_text(encoding="utf-8") if readme.exists() else ""
+    package_name = get_package_name()
 
     ok = True
     for rel in ("server.json", "packaging/mcp-registry/server.json"):
@@ -137,20 +150,31 @@ def sync_server_json(version: str, check: bool) -> bool:
                   f"ownership verification WILL fail")
             ok = False
 
-        if data.get("version") == version and pkgs[0].get("version") == version:
-            print(f"  {rel}: already {version}")
+        pypi_pkg = pkgs[0] if pkgs and isinstance(pkgs[0], dict) else {}
+        is_pypi = pypi_pkg.get("registryType") == "pypi"
+        id_ok = (not is_pypi) or (pypi_pkg.get("identifier") == package_name)
+        ver_ok = data.get("version") == version and pypi_pkg.get("version") == version
+
+        if ver_ok and id_ok:
+            print(f"  {rel}: already {package_name} {version}")
             continue
         if check:
-            print(f"  {rel}: {data.get('version')}/{pkgs[0].get('version')} "
-                  f"-> {version} (needs update)")
+            if not ver_ok:
+                print(f"  {rel}: {data.get('version')}/{pypi_pkg.get('version')} "
+                      f"-> {version} (needs update)")
+            if not id_ok:
+                print(f"  {rel}: package identifier {pypi_pkg.get('identifier')!r} "
+                      f"-> {package_name!r} (needs update)")
             ok = False
             continue
         data["version"] = version
-        if pkgs and pkgs[0]:
+        if pkgs and isinstance(pkgs[0], dict):
             pkgs[0]["version"] = version
+            if is_pypi:
+                pkgs[0]["identifier"] = package_name
             data["packages"] = pkgs
         path.write_text(json.dumps(data, indent=2) + chr(10), encoding="utf-8")
-        print(f"  {rel}: updated to {version}")
+        print(f"  {rel}: updated to {package_name} {version}")
     return ok
 
 

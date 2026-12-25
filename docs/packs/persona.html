@@ -282,23 +282,23 @@ a:focus-visible, .jump a:focus-visible {
     <p class="eyebrow">An agent pack for <b>persona</b></p>
     <h1>persona</h1>
     <p class="lede">Bringing real-time voice to life.</p>
-    <nav class="jump"><a href="https://github.com/xikhar/persona">Project site</a><a href="https://github.com/xikhar/persona">Source</a><a href="https://github.com/Aitherium/aither-adk/releases/download/v4.2.10/persona-4.2.10.tar.gz">Download</a></nav>
+    <nav class="jump"><a href="https://github.com/xikhar/persona">Project site</a><a href="https://github.com/xikhar/persona">Source</a><a href="https://github.com/Aitherium/aither-adk/releases/download/v4.2.11/persona-4.2.11.tar.gz">Download</a></nav>
   </header>
 
   <div class="lanes"><div class="lane"><span class="lane-tag">macOS / Linux</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">persona — install</span></div><pre class="term-body"><span class="c"># one command each; nothing else to configure</span>
-<span class="p">$</span> curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.10/persona-4.2.10.tar.gz
-<span class="p">$</span> tar xzf persona-4.2.10.tar.gz
+<span class="p">$</span> curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.11/persona-4.2.11.tar.gz
+<span class="p">$</span> tar xzf persona-4.2.11.tar.gz
 <span class="p">$</span> python persona/install.py
 <span class="o">installed persona -&gt; ~/.aither/packs/persona</span>
 <span class="o">verified: adk discovers &#x27;persona&#x27;</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div><div class="lane"><span class="lane-tag">Windows</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">persona — install</span></div><pre class="term-body"><span class="c"># PowerShell. curl.exe and tar ship with Windows 10 1803+</span>
-<span class="p">$</span> curl.exe -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.10/persona-4.2.10.tar.gz
-<span class="p">$</span> tar -xzf persona-4.2.10.tar.gz
+<span class="p">$</span> curl.exe -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.11/persona-4.2.11.tar.gz
+<span class="p">$</span> tar -xzf persona-4.2.11.tar.gz
 <span class="p">$</span> python persona\install.py
 <span class="o">installed persona -&gt; ~\.aither\packs\persona</span>
 <span class="o">verified: adk discovers &#x27;persona&#x27;</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>
-  <dl class="spec"><div><dt>Version</dt><dd>4.2.10</dd></div><div><dt>Size</dt><dd>2 KB</dd></div><div><dt>Licence</dt><dd>MIT</dd></div><div><dt>sha256</dt><dd>81aa1e2297e305c1…</dd></div></dl>
+  <dl class="spec"><div><dt>Version</dt><dd>4.2.11</dd></div><div><dt>Size</dt><dd>1 KB</dd></div><div><dt>Licence</dt><dd>MIT</dd></div><div><dt>sha256</dt><dd>c4bce0f7ef2402da…</dd></div></dl>
 
   <section>
     <h2>What the pack adds</h2>
@@ -314,13 +314,13 @@ not affiliated with or endorsed by them.</p></div></section>
 
   <section>
     <h2>Verify</h2>
-    <p class="sub">sha256 <code>81aa1e2297e305c1674895efcdfb44e022d84776449bcc25d08805715f35397a</code></p>
+    <p class="sub">sha256 <code>c4bce0f7ef2402da94ab5320b52b850e3094a5c2e268749162c222de8c0ff717</code></p>
     <div class="lanes"><div class="lane"><span class="lane-tag">macOS / Linux</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># every artifact ships a checksum; check it before you trust it</span>
-<span class="p">$</span> sha256sum -c persona-4.2.10.sha256
-<span class="o">persona-4.2.10.tar.gz: OK</span>
+<span class="p">$</span> sha256sum -c persona-4.2.11.sha256
+<span class="o">persona-4.2.11.tar.gz: OK</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div><div class="lane"><span class="lane-tag">Windows</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># there is no sha256sum on Windows; Get-FileHash is the equivalent</span>
-<span class="p">$</span> $want = &#x27;81AA1E2297E305C1674895EFCDFB44E022D84776449BCC25D08805715F35397A&#x27;
-<span class="p">$</span> (Get-FileHash persona-4.2.10.tar.gz -Algorithm SHA256).Hash -eq $want
+<span class="p">$</span> $want = &#x27;C4BCE0F7EF2402DA94AB5320B52B850E3094A5C2E268749162C222DE8C0FF717&#x27;
+<span class="p">$</span> (Get-FileHash persona-4.2.11.tar.gz -Algorithm SHA256).Hash -eq $want
 <span class="o">True</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>
   </section>
@@ -328,7 +328,7 @@ not affiliated with or endorsed by them.</p></div></section>
   <div class="colophon"><p><a href="https://github.com/xikhar/persona">persona</a> is created by <strong>xikhar</strong>. Licensed MIT. This pack is an engine that runs behind it — their application is not modified, not redistributed here, and not affiliated with us. If you like what you see, the credit belongs upstream.</p></div>
 
   <footer>
-    Built from <code>v4.2.10</code> · adk 4.2.10 ·
+    Built from <code>v4.2.11</code> · adk 4.2.11 ·
     <a href="../packs.html">All packs</a> ·
     <a href="https://github.com/Aitherium/aither-adk">aither-adk</a><br>persona is an independent project. This page links to it; it does not speak for it.
   <!-- aither-about:start GENERATED from the ecosystem registry built_on -->
