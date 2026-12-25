@@ -107,20 +107,10 @@ def _mail_base_url() -> str:
 
 def _find_aither_secret_tool() -> Optional[Path]:
     env_tool = (os.environ.get("AITHER_SECRET_TOOL") or "").strip()
-    candidates: list[Path] = []
-    if env_tool:
-        candidates.append(Path(env_tool))
-    candidates.append(Path(__file__).resolve().parents[3] / "AitherOS" / "dev" / "tools" / "aither_secret.py")
-    try:
-        from adk.shell._repo_roots import candidate_repo_roots
-        for root in candidate_repo_roots(include_cwd=False):
-            candidates.append(root / "AitherOS" / "dev" / "tools" / "aither_secret.py")
-    except Exception:
-        pass
-    for p in candidates:
-        if p.is_file():
-            return p
-    return None
+    if not env_tool:
+        return None
+    p = Path(env_tool).expanduser()
+    return p if p.is_file() else None
 
 
 def _resolve_internal_secret() -> str:

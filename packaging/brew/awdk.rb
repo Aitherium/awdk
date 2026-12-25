@@ -78,6 +78,11 @@ class Awdk < Formula
     sha256 "f3469859e77bbcd9b3b0db90c7b0dd7e51288dd33c18fef48d11e695efa02a95"
   end
 
+  resource "awpredict" do
+    url "https://files.pythonhosted.org/packages/c5/f4/3731d4a58c41d23d05828e7d78efe31b489a0f7b6c29a1a705efd7c1443d/awpredict-0.3.1.tar.gz"
+    sha256 "9eea3611db295867d260ae560f6ca46b6a6f8810a40ba400fb447268346e6cfb"
+  end
+
   resource "awrelay" do
     url "https://files.pythonhosted.org/packages/ce/f1/043a284568254e22288103c26ac8798cca92c2165139b8ed77114027d01e/awrelay-0.3.1.tar.gz"
     sha256 "29acbe033474278d240f08eabc5fb2bf3aab7f68774b990571d3abd04688b419"
@@ -146,6 +151,11 @@ class Awdk < Formula
   resource "markupsafe" do
     url "https://files.pythonhosted.org/packages/7e/99/7690b6d4034fffd95959cbe0c02de8deb3098cc577c67bb6a24fe5d7caa7/markupsafe-3.0.3.tar.gz"
     sha256 "722695808f4b6457b320fdc131280796bdceb04ab50fe1795cd540799ebe1698"
+  end
+
+  resource "ptyprocess" do
+    url "https://files.pythonhosted.org/packages/20/e5/16ff212c1e452235a90aeb09066144d0c5a6a8c0834397e03f5224495c4e/ptyprocess-0.7.0.tar.gz"
+    sha256 "5c5d0a3b48ceee0b48485e0c26037c0acd7d29765ca3fbb5cb3831d347423220"
   end
 
   resource "pydantic" do

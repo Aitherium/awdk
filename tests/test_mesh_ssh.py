@@ -258,6 +258,7 @@ def test_publish_and_pull_mesh_ssh_keys_with_fallback(monkeypatch):
 
     monkeypatch.setenv("AITHER_INTERNAL_SECRET", "int-secret-xyz")
     monkeypatch.setenv("AITHER_AUTH_TOKEN", "bearer-tok-123")
+    monkeypatch.setenv("AITHER_MESH_CORE_URLS", "https://127.0.0.1:8125,https://100.64.0.5:8125")
 
     seen_calls: list[tuple[str, str, dict | None, dict | None]] = []
 

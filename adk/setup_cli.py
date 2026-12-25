@@ -633,8 +633,8 @@ def find_aitherzero() -> Optional[Path]:
         candidates.append(parent / "AitherZero")
 
     candidates.extend([
+        Path.home() / "AitherZero",
         Path.home() / "AitherOS" / "AitherZero",
-        Path.home() / "AitherOS-Fresh" / "AitherZero",
     ])
 
     for p in candidates:
@@ -652,11 +652,11 @@ def deploy_stack(profile: str, dry_run: bool = False, api_key: str = "") -> int:
     if not az_root:
         warn("AitherZero not found — cannot deploy AitherOS stack")
         print()
-        print("  To deploy AitherOS, clone the repo:")
-        print(f"    {cyan('git clone https://github.com/Aitherium/AitherOS AitherOS-Fresh')}")
-        print(f"    {cyan('cd AitherOS-Fresh && aither setup --stack ' + profile)}")
+        print("  To deploy with AitherZero, clone the public repo:")
+        print(f"    {cyan('git clone https://github.com/Aitherium/AitherZero')}")
+        print(f"    {cyan('export AITHERZERO_PATH=\"$PWD/AitherZero\" && adk setup --stack ' + profile)}")
         print()
-        print(f"  Or set {cyan('AITHERZERO_PATH')} to your AitherZero directory.")
+        print(f"  Or use self-contained local commands without AitherZero: {cyan('adk up')} / {cyan('adk deploy')}")
         return 1
 
     pwsh = shutil.which("pwsh")
@@ -798,18 +798,15 @@ def _scan_existing_infra() -> ExistingInfra:
         except Exception:
             pass
 
-    # DGX Spark / remote vLLM
+    # DGX Spark / remote vLLM (only probe explicitly configured hosts)
     dgx_url = os.environ.get("AITHER_DGX_URL", "")
     if not dgx_url:
-        # Try common DGX Spark / remote inference addresses.
-        # Respects AITHER_DGX_HOSTS for custom network topologies.
-        dgx_hosts = os.environ.get(
-            "AITHER_DGX_HOSTS", "spark.local,192.168.0.33"
-        ).split(",")
+        dgx_hosts = [
+            h.strip()
+            for h in os.environ.get("AITHER_DGX_HOSTS", "").split(",")
+            if h.strip()
+        ]
         for host in dgx_hosts:
-            host = host.strip()
-            if not host:
-                continue
             for port in (8000, 8120, 8200):
                 try:
                     req = urllib.request.Request(f"http://{host}:{port}/v1/models")

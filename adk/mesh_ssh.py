@@ -42,9 +42,9 @@ CONFIG_END = "# END AITHERMESH SSH CONFIG"
 AUTH_KEYS_BEGIN = "# BEGIN AITHERMESH AUTHORIZED KEYS"
 AUTH_KEYS_END = "# END AITHERMESH AUTHORIZED KEYS"
 
-DEFAULT_MESH_CORE_URLS = ("https://127.0.0.1:8125", "https://100.64.0.5:8125")
+DEFAULT_MESH_CORE_URLS = ("https://127.0.0.1:8125",)
 
-DEFAULT_CANDIDATE_USERS = ("wzns", "root", "ubuntu", "aither")
+DEFAULT_CANDIDATE_USERS = ("aither", "ubuntu", "root")
 _VALID_PUBKEY_RE = re.compile(
     r"^(ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com)\s+[A-Za-z0-9+/=]+"
 )
@@ -327,6 +327,12 @@ def _mesh_core_candidate_urls(mesh_core_urls: Iterable[str] | None = None) -> li
     env_url = (os.getenv("AITHER_MESH_CORE_URL") or "").strip().rstrip("/")
     if env_url:
         urls.append(env_url)
+    env_urls = (os.getenv("AITHER_MESH_CORE_URLS") or "").strip()
+    if env_urls:
+        for raw_u in env_urls.split(","):
+            s = raw_u.strip().rstrip("/")
+            if s and s not in urls:
+                urls.append(s)
     for u in DEFAULT_MESH_CORE_URLS:
         if u not in urls:
             urls.append(u)
@@ -1128,7 +1134,7 @@ def sync_mesh_ssh(
 
     candidate_users: list[str] = []
     cur_user = getpass.getuser()
-    # Try explicit --user first, then non-root current user, then fleet defaults (wzns before root)
+    # Try explicit --user first, then non-root current user, then fleet defaults (non-root before root)
     ordered_users = list(extra_users or [])
     if cur_user and cur_user != "root":
         ordered_users.append(cur_user)

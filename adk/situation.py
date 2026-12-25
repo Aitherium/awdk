@@ -205,7 +205,7 @@ def self_test() -> list[str]:
     from datetime import timezone as _tz
     fixed = datetime(2026, 8, 23, 6, 11, 5, tzinfo=_tz(timedelta(hours=-7), "PDT"))
     blk = render_host_block(fixed, hostname="BOX", system="Windows", release="11",
-                            cwd="C:\\x", user="wzns")
+                            cwd="C:\\x", user="alice")
     if not blk.startswith(HOST_HEADER):
         failures.append("host block lost its header")
     if "Sunday 2026-08-23 06:11 (UTC-07:00, PDT)" not in blk:
@@ -214,7 +214,7 @@ def self_test() -> list[str]:
         failures.append("utc line wrong")
     if ":05" in blk.split("\n")[1]:
         failures.append("host clock carries seconds — that busts the cached suffix per call")
-    for want in ("host: BOX", "os: Windows 11", "user: wzns", "cwd: C:\\x"):
+    for want in ("host: BOX", "os: Windows 11", "user: alice", "cwd: C:\\x"):
         if want not in blk:
             failures.append(f"missing {want!r}")
     if "do not call a tool" not in blk:

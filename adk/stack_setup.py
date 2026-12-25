@@ -37,12 +37,9 @@ STATUS_FAIL = "FAIL"
 
 VALID_MODES = ("up", "sync", "status")
 
-DEFAULT_WINDOWS_REPO = os.environ.get("AITHER_WINDOWS_REPO") or "\\".join(
-    ("C:", "AitherOS-Fresh")
-)
-DEFAULT_WSL_REPOS = (
-    "/var/mnt/c/AitherOS-Fresh",
-    "/mnt/c/AitherOS-Fresh",
+DEFAULT_WINDOWS_REPO = os.environ.get("AITHER_WINDOWS_REPO") or str(Path.home() / "AitherOS")
+DEFAULT_WSL_REPOS: tuple[str, ...] = tuple(
+    p for p in (os.environ.get("AITHER_WSL_REPO", "").strip(),) if p
 )
 
 # Service probe registry: (name, url, uses_internal_ca, auto_start_key)
@@ -353,9 +350,9 @@ def discover_repo_root(
     Precedence:
       1. ``--repo PATH``
       2. ``$AITHEROS_REPO``
-      3. Walk upward from ``cwd`` looking for AitherOS monorepo markers
-      4. Platform default: ``C:\\AitherOS-Fresh`` (Windows) or
-         ``/var/mnt/c/AitherOS-Fresh`` (WSL/Linux, fallback ``/mnt/c/AitherOS-Fresh``)
+      3. Walk upward from ``cwd`` looking for AitherOS / AitherZero markers
+      4. Platform default: ``$AITHER_WINDOWS_REPO`` / ``~/AitherOS`` (Windows) or
+         ``$AITHER_WSL_REPO`` / ``~/AitherOS`` / ``~/AitherZero`` (WSL/Linux)
       5. Package-relative parent (if running from an editable checkout)
     """
     runtime = rt or StackRuntime()
@@ -381,7 +378,7 @@ def discover_repo_root(
         if win_default.is_dir():
             return win_default
     else:
-        for wsl_path in DEFAULT_WSL_REPOS:
+        for wsl_path in (*DEFAULT_WSL_REPOS, str(Path.home() / "AitherOS"), str(Path.home() / "AitherZero")):
             p = Path(wsl_path)
             if p.is_dir():
                 return p
@@ -391,7 +388,9 @@ def discover_repo_root(
     if _looks_like_aitheros_repo(pkg_parent):
         return pkg_parent
 
-    return Path(DEFAULT_WINDOWS_REPO if runtime.is_windows else DEFAULT_WSL_REPOS[0])
+    if runtime.is_windows:
+        return Path(DEFAULT_WINDOWS_REPO)
+    return Path(DEFAULT_WSL_REPOS[0]) if DEFAULT_WSL_REPOS else (Path.home() / "AitherOS")
 
 
 # ------------------------------------------------------------------ Helpers

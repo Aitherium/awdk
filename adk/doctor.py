@@ -105,6 +105,10 @@ def check_vllm() -> tuple[bool, list[str]]:
             p_str = p_str.strip()
             if p_str.isdigit() and int(p_str) not in ports:
                 ports.append(int(p_str))
+    for env_key in ("ADK_VLLM_PORT_PRIMARY", "ADK_VLLM_PORT_REASONING"):
+        p_str = os.environ.get(env_key, "").strip()
+        if p_str.isdigit() and int(p_str) not in ports:
+            ports.append(int(p_str))
 
     found = []
     for port in ports:
@@ -149,8 +153,9 @@ def check_dgx() -> tuple[bool, list[str]]:
             _warn(f"DGX/Remote: {dgx_url} — unreachable")
             return False, []
 
-    # Auto-scan common DGX Spark addresses
-    for host in ("spark.local", "192.168.0.33"):
+    # Probe explicit remote hosts only when configured via AITHER_DGX_HOSTS
+    raw_hosts = os.environ.get("AITHER_DGX_HOSTS", "")
+    for host in (h.strip() for h in raw_hosts.split(",") if h.strip()):
         for port in dict.fromkeys((8000, 8120, 8209, _embed_lane_port())):
             try:
                 req = urllib.request.Request(f"http://{host}:{port}/v1/models")
@@ -159,7 +164,7 @@ def check_dgx() -> tuple[bool, list[str]]:
                     models = [m["id"] for m in data.get("data", [])]
                     if models:
                         found.extend(models)
-                        _ok(f"DGX Spark: {host}:{port} — {', '.join(models)}")
+                        _ok(f"DGX/Remote: {host}:{port} — {', '.join(models)}")
                         return True, found
             except Exception:
                 pass
@@ -169,7 +174,7 @@ def check_dgx() -> tuple[bool, list[str]]:
     # falsy while printing nothing is invisible — the user is told "8/11" with
     # only one visible problem and no way to find the other two. A diagnostic
     # whose own summary disagrees with its output teaches people to ignore it.
-    _warn("DGX/Remote: none configured (set AITHER_DGX_URL if you have one)")
+    _warn("DGX/Remote: none configured (set AITHER_DGX_URL or AITHER_DGX_HOSTS if you have one)")
     return False, []
 
 

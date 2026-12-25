@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import dataclasses
+import os
 import re
 import shutil
 import subprocess
@@ -79,12 +80,21 @@ def find_adb() -> Optional[str]:
     found = shutil.which("adb")
     if found:
         return found
-    for candidate in (
-        "/mnt/c/platform-tools/adb.exe",
-        "/mnt/c/Users/wzns/AppData/Local/Android/Sdk/platform-tools/adb.exe",
-    ):
-        if Path(candidate).is_file():
-            return candidate
+    for env_key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        sdk_root = os.environ.get(env_key, "").strip()
+        if sdk_root:
+            for name in ("adb", "adb.exe"):
+                p = Path(sdk_root) / "platform-tools" / name
+                if p.is_file():
+                    return str(p)
+    win_default = Path("/mnt/c/platform-tools/adb.exe")
+    if win_default.is_file():
+        return str(win_default)
+    users_root = Path("/mnt/c/Users")
+    if users_root.is_dir():
+        for candidate in sorted(users_root.glob("*/AppData/Local/Android/Sdk/platform-tools/adb.exe")):
+            if candidate.is_file():
+                return str(candidate)
     return None
 
 

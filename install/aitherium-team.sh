@@ -1,7 +1,7 @@
 #!/bin/sh
 # Set up Claude Code for the Aitherium team (macOS / Linux) -- one command, no secrets.
 #
-#   curl -LsSf https://github.com/Aitherium/awdk/releases/latest/download/aitherium-team.sh | sh
+#   curl -LsSf https://raw.githubusercontent.com/Aitherium/awdk/main/install/aitherium-team.sh | sh
 #
 # What it does (idempotent; re-run any time):
 #   1. uv + awdk + awsettings as uv tools (uv brings its own Python).
@@ -59,7 +59,13 @@ TOOLS="$REPO/AitherOS/dev/tools"
 # -- 3 + 4. adk login (device flow, YOUR account) and the MCP session bearer ----
 if ! skipped login; then
     say "Signing in with your Aitherium account (browser device flow)..."
-    adk login || fail "adk login failed"
+    if [ -t 0 ]; then
+        adk login || fail "adk login failed"
+    elif [ -r /dev/tty ] && ( : </dev/tty ) 2>/dev/null; then
+        adk login </dev/tty || fail "adk login failed"
+    else
+        fail "Non-interactive stdin (no /dev/tty) — run 'adk login' interactively or set AITHER_TEAM_SKIP=login"
+    fi
     say "Minting your MCP session bearer..."
     uv run --no-project --python "$PYTHON_PIN" --with awdk --with httpx \
         python "$TOOLS/mint_session_bearer.py" || fail "mint_session_bearer.py failed"

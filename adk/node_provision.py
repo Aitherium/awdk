@@ -2,13 +2,13 @@
 
 CLI surface (wired under ``adk node``):
   adk node provision --role fleet --hostname <name> [--dry-run] [--json]
-  adk node provision --role customer --user <customer> --hostname <name> [--support-user wzns] [--dry-run] [--json]
-  adk node verify --delivery --user <customer> [--support-user wzns] [--hostname <name>] [--json]
+  adk node provision --role customer --user <customer> --hostname <name> [--support-user <user>] [--dry-run] [--json]
+  adk node verify --delivery --user <customer> [--support-user <user>] [--hostname <name>] [--json]
 
 Design:
   * ``--role fleet``: own infrastructure/workstations — sets hostname, ensures ``adk login``,
     joins AitherMesh (Headscale/Tailscale via ``adk mesh join``), and enables ``awnix-rc``.
-  * ``--role customer``: client deliveries (e.g. ``garg0``) — sets hostname, points
+  * ``--role customer``: client deliveries (e.g. ``customer0``) — sets hostname, points
     ``greetd`` auto-login at ``--user``, enables systemd linger for ``--support-user``,
     syncs icons/avatars & valid GTK icon theme (``Papirus``) + ``awnix-waybar-bottom.service``,
     keeps the machine OFF the private Headscale tailnet, and enables ``awnix-rc`` (``a30.link``)
@@ -199,7 +199,7 @@ def resolve_installed_icon_theme(
 def verify_delivery(
     *,
     customer_user: str,
-    support_user: str = "wzns",
+    support_user: str = "",
     expected_hostname: str = "",
     home_root: Path = Path("/home"),
     etc_root: Path = Path("/etc"),
@@ -331,7 +331,7 @@ def build_provision_plan(
     role: str,
     hostname: str = "",
     customer_user: str = "",
-    support_user: str = "wzns",
+    support_user: str = "",
     headscale_url: str = DEFAULT_HEADSCALE_URL,
     brand: str = "",
     tenant_id: str = "",
@@ -560,8 +560,8 @@ def add_arguments(node_p: argparse.ArgumentParser) -> None:
     prov.add_argument("--hostname", default="", help="Target system hostname (e.g. node0)")
     prov.add_argument("--user", dest="customer_user", default="",
                       help="Customer login username (required with --role customer)")
-    prov.add_argument("--support-user", default="wzns",
-                      help="Background support username (default: wzns; '' to disable)")
+    prov.add_argument("--support-user", default="",
+                      help="Background support username (default: none / manifest support_user)")
     prov.add_argument("--headscale-url", default=DEFAULT_HEADSCALE_URL,
                       help="Headscale URL for --role fleet")
     prov.add_argument("--dry-run", action="store_true", help="Print plan without modifying the host")
@@ -576,8 +576,8 @@ def add_arguments(node_p: argparse.ArgumentParser) -> None:
     ver.add_argument("--tenant", default="", help="Declarative tenant kit slug (e.g. customer)")
     ver.add_argument("--user", dest="customer_user", default="",
                      help="Customer login username to verify (e.g. operator)")
-    ver.add_argument("--support-user", default="wzns",
-                     help="Support account username (default: wzns; '' to skip linger check)")
+    ver.add_argument("--support-user", default="",
+                     help="Support account username (default: none / manifest support_user; '' to skip linger check)")
     ver.add_argument("--hostname", default="", help="Expected hostname (optional)")
     ver.add_argument("--json", action="store_true", help="Emit structured JSON output")
 
@@ -594,7 +594,7 @@ def run_cli(args: argparse.Namespace) -> int:
                 return 2
         role = args.role or str(manifest.get("role") or "")
         customer_user = args.customer_user or str(manifest.get("customer_user") or "")
-        support_user = args.support_user if args.support_user != "wzns" else str(manifest.get("support_user", "wzns"))
+        support_user = args.support_user or str(manifest.get("support_user") or "")
         headscale_url = args.headscale_url or str(manifest.get("headscale_url") or DEFAULT_HEADSCALE_URL)
         try:
             plan = build_provision_plan(
@@ -631,7 +631,7 @@ def run_cli(args: argparse.Namespace) -> int:
         if not customer_user:
             print("error: --user or --tenant is required", file=sys.stderr)
             return 2
-        support_user = args.support_user if args.support_user != "wzns" else str(manifest.get("support_user", "wzns"))
+        support_user = args.support_user or str(manifest.get("support_user") or "")
         rc, checks = verify_delivery(
             customer_user=customer_user,
             support_user=support_user,

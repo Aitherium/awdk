@@ -183,7 +183,10 @@ mail = ["awmail>=0.1.0"]
 # as "pip install awnboard", so this is an extra rather than a hard dependency.
 pool = ["awnboard>=0.1.0"]
 # Everything the family offers, for an agent that wants the lot.
-world-model = ["awpredict>=0.3.0", "awmodel>=0.1.0", "awengine>=0.1.0"]
+# Note: `awengine`, `awharness`, and `awpatch` are not yet published on PyPI
+# (see adk/data/family.json) and are intentionally omitted from pip extras so
+# `pip install "awdk[world-model|cognition|aw]"` resolves cleanly.
+world-model = ["awpredict>=0.3.0", "awmodel>=0.1.0"]
 cognition = [
     "awpredict>=0.3.0",
     "awm>=0.1.0",
@@ -194,9 +197,6 @@ cognition = [
     "awrise>=0.4.1",
     "awneuron>=0.1.0",
     "awmodel>=0.1.0",
-    "awharness>=0.1.0",
-    "awengine>=0.1.0",
-    "awpatch>=0.1.0",
 ]
 aw = [
     "awm>=0.1.0",
@@ -216,9 +216,6 @@ aw = [
     "awrise>=0.4.1",
     "awneuron>=0.1.0",
     "awmodel>=0.1.0",
-    "awharness>=0.1.0",
-    "awengine>=0.1.0",
-    "awpatch>=0.1.0",
 ]
 
 anthropic = ["anthropic>=0.18.0"]

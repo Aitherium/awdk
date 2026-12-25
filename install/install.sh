@@ -1,7 +1,7 @@
 #!/bin/sh
 # AitherADK bootstrap installer (macOS / Linux) — no Python required.
 #
-#   curl -LsSf https://github.com/Aitherium/awdk/releases/latest/download/install.sh | sh
+#   curl -LsSf https://raw.githubusercontent.com/Aitherium/awdk/main/install/install.sh | sh
 #
 # What it does:
 #   1. Installs uv (Astral) if missing — uv brings its own Python, so a system
@@ -48,8 +48,14 @@ esac
 # ── 3. first-run wizard ──────────────────────────────────────────────────────
 if [ "${ADK_NO_WIZARD:-0}" = "1" ]; then
     say "Done. Next: adk wizard && adk up"
-else
+elif [ -t 0 ]; then
     say "Launching first-run wizard (ADK_NO_WIZARD=1 to skip)…"
     adk wizard
     say "Done. Start your agent OS with: adk up"
+elif [ -r /dev/tty ] && ( : </dev/tty ) 2>/dev/null; then
+    say "Launching first-run wizard (ADK_NO_WIZARD=1 to skip)…"
+    adk wizard </dev/tty
+    say "Done. Start your agent OS with: adk up"
+else
+    say "Non-interactive stdin (no /dev/tty) — skipping wizard. Run: adk wizard && adk up"
 fi

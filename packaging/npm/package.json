@@ -1,7 +1,8 @@
 {
   "name": "aither-adk",
   "version": "4.2.9",
-  "description": "AitherADK CLI \u2014 build AI agent fleets with any LLM backend",
+  "private": true,
+  "description": "Unpublished local Node wrapper for AitherADK — install the canonical Python package via: pip install awdk or uv tool install awdk",
   "bin": {
     "aither": "bin/aither.js"
   },

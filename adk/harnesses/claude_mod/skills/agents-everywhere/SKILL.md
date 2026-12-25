@@ -53,7 +53,7 @@ one-command installer for a laptop, or the phone-specific installer inside Termu
 the Pixel Linux Terminal:
 
 ```bash
-curl -fsSL https://aitherium.com/install.sh | sh
+curl -fsSL https://aitherium.com/install.sh | bash
 curl -fsSL https://aitherium.com/phone.sh | bash
 awsh --version
 ```

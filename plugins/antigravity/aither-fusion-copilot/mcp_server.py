@@ -36,10 +36,7 @@ DEFAULT_CLOUD_GATEWAY_URL = "https://mcp.aitherium.com"
 LOCAL_CPU_PORTS: tuple[int, ...] = (8080, 8090, 8200, 8209, 11434)
 _TAILNET_NET = ipaddress.ip_network("100.64.0.0/10")
 
-_REPO_ROOT_CANDIDATES = [
-    Path("/var/mnt/c/AitherOS-Fresh"),
-    Path("/mnt/c/AitherOS-Fresh"),
-]
+_REPO_ROOT_CANDIDATES: list[Path] = []
 
 
 def _looks_like_repo_root(p: Path) -> bool:

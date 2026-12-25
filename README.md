@@ -31,8 +31,8 @@
 Any OS with Python 3.10+ (or zero-install via [`uvx`](https://docs.astral.sh/uv/)):
 
 ```bash
-pip install awdk && awdk up        # 1. Install + auto-detect GPU/LLM, boot awsh (:8362) & check aw* bricks (or: uvx awdk up)
-awsh                               # 2. Drop into bash + AI interactive shell (auto-bootstraps :8362 if needed)
+pip install awdk && awdk up        # 1. Install + auto-detect GPU/LLM, boot :8362 harness daemon & check aw* bricks (or: uvx awdk up)
+awdk-shell                         # 2. Drop into built-in shell (for standalone `awsh` TUI: `uv tool install awsh-tui` or `npm i -g @aitherium/awsh`, then `awsh`)
 awzeal launch claude               # 3. Launch Claude Code or `awzeal launch codex` wired to local inference
 ```
 
@@ -72,7 +72,7 @@ $env:AITHER_INSTALL='toolkit'; irm https://aitherium.com/install.ps1 | iex
 | Tier | Brick | Profile | Role | One-Line Install / Start |
 |---|---|---|---|---|
 | **Core Runtime** | `awzeal` | `minimal`+ | Local inference & vision runtime (`:8126` / `:8098` / `:8124` / `:8000`) | `awzeal start` |
-| **Core Runtime** | `awsh` | `minimal`+ | `bash + AI` persistent multi-harness daemon (`127.0.0.1:8362`) + TUI | `awdk up --no-tui` |
+| **Core Runtime** | `awsh` | `minimal`+ | `bash + AI` persistent multi-harness daemon (`127.0.0.1:8362`) + TUI | `uv tool install awsh-tui` (built-in: `awdk-shell`) |
 | **Core Runtime** | `awsettings` | `minimal`+ | Typed permissions, secret redaction & cross-machine config sync | `pip install awsettings` |
 | **Core Runtime** | `awkno` | `minimal`+ | Offline man-page lookup for every `aw*` brick, stack & law | `pip install awkno` |
 | **Agent Power** | `awgit` | `minimal`+ | Semantic VCS, edit-ops & conflict-free multi-agent worktree leases | `pip install awgit` |
@@ -84,7 +84,7 @@ $env:AITHER_INSTALL='toolkit'; irm https://aitherium.com/install.ps1 | iex
 
 **What's in `awdk` 4.x:** one-command stack boot (`awdk up` / `adk harness up`), first-class two-way **Google Antigravity** + **Claude Code** plugins sharing one `hookd` / `awgov` policy plane, live cross-harness session discovery (`awsh` / `awdesk` / `awconnect` / `awfocus`), Google & Anthropic Managed Agent BYOK, durable crash-proof turns, verified self-improving lessons, Ed25519-signed agent packs, and pinned/attested `llama.cpp v1.0.0`.
 
-The package is `awdk`; the commands are `awdk`, `adk`, and `awsh` (`python -m adk` always works). **Windows, "adk is not recognized"?** pip put the
+The package is `awdk`; the commands are `awdk`, `adk`, and `awdk-shell` (`python -m adk` always works; install the standalone `awsh` TUI with `uv tool install awsh-tui` or `npm i -g @aitherium/awsh`). **Windows, "adk is not recognized"?** pip put the
 command in a `Scripts` folder that is not on PATH — its warning names the folder.
 Add it once, then open a new terminal:
 
@@ -100,7 +100,7 @@ $s = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
 <!-- aither-harness:start GENERATED from ecosystem.yaml `harness:` by gen_brick_map.py. Edits between these markers are overwritten; change the registry. -->
 > **`awdk` is part of `awharness` — the super agent harness.** One name for the kit, the shell and the bricks an agent works with, taken together. It is a harness that sits above other harnesses: the shell drives Google Antigravity, Claude Code, Codex and the rest as real products, and the bricks give every one of them the same memory, jobs, leases, permits and tools.
 >
-> **Today:** Turnkey one-line installers (`curl -fsSL https://aitherium.com/install.sh | sh` on macOS/Linux, `irm https://aitherium.com/install.ps1 | iex` on Windows, or zero-Python `uv` via `awdk/install/install.{sh,ps1}`) install `awdk`, wire the wizard, and `adk harness up` brings up the local harness daemons (`hookd`, `awsh`, `aw-hub`), checks installed bricks (`adk harness parts`), and auto-wires detected coding agents (`adk antigravity setup`, `adk claude setup`). Individual optional bricks also install standalone (`pip install awdk`, `npm i -g @aitherium/awsh`).
+> **Today:** Turnkey one-line installers (`curl -fsSL https://aitherium.com/install.sh | bash` on macOS/Linux, `irm https://aitherium.com/install.ps1 | iex` on Windows, or zero-Python `uv` via `awdk/install/install.{sh,ps1}`) install `awdk`, wire the wizard, and `adk harness up` brings up the local harness daemons (`hookd`, `awsh`, `aw-hub`), checks installed bricks (`adk harness parts`), and auto-wires detected coding agents (`adk antigravity setup`, `adk claude setup`). Individual optional bricks also install standalone (`pip install awdk`, `npm i -g @aitherium/awsh`).
 >
 > **Planned, not built:** One umbrella installer package that installs every composed brick together under the `awharness` name. Nothing by that package name is published yet.
 >
@@ -142,7 +142,7 @@ each one it lacks; it installs and starts nothing.
 
 ```bash
 # macOS / Linux
-curl -fsSL https://aitherium.com/install.sh | sh
+curl -fsSL https://aitherium.com/install.sh | bash
 ```
 ```powershell
 # Windows
@@ -974,7 +974,7 @@ adk packs                  # list bundled packs
 adk install pack:hermes    # install one → usable as an agent in your fleet
 ```
 
-**2. Bring your own** — give any agent a `system_prompt` in `fleet.yaml` (no install needed), or drop a persona YAML in `~/.aither/agents/`. To give an agent a durable identity across machines, see [docs/PERSONA.md](docs/PERSONA.md) and `adk soul export`.
+**2. Bring your own** — give any agent a `system_prompt` in `fleet.yaml` (no install needed), or drop a persona YAML in `~/.aitheros/identities/` (or `./identities/`). To give an agent a durable identity across machines, see [docs/PERSONA.md](docs/PERSONA.md) and `adk soul export`.
 
 **3. Author & publish** a pack for others — the complete guide is **[docs/AGENT_DEV_GUIDE.md](docs/AGENT_DEV_GUIDE.md)**.
 

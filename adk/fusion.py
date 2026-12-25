@@ -190,7 +190,7 @@ def _default_architect_base_url() -> str:
         val = (os.environ.get(env_name) or "").strip()
         if val:
             return _normalize_v1_url(val)
-    return "http://100.64.0.1:8124/v1"
+    return ""
 
 
 _LOCAL_CPU_CANDIDATE_PORTS: Tuple[str, ...] = (
@@ -2170,15 +2170,13 @@ class FusionCenter:
         hosted_url = (getattr(self.cfg, "hosted_fallback_url", "") or "").rstrip("/")
         hosted_key = (getattr(self.cfg, "hosted_api_key", "") or "").strip() or "aither-free"
 
-        # If Spark :8125 is offline, fail over to live Spark :8124 (aitherzeal-35b-engineer-mixed) first
+        # If remote :8125 is offline, fail over to configured AITHER_POOL_LLAMACPP_URL first
         if ":8125" in cur:
-            spark_8124 = _normalize_v1_url(
-                os.environ.get("AITHER_POOL_LLAMACPP_URL") or "http://100.64.0.1:8124"
-            )
-            if spark_8124 and spark_8124 != cur:
-                return spark_8124, self.cfg.local_api_key, "aitherzeal-35b-engineer-mixed"
+            pool_url = _normalize_v1_url(os.environ.get("AITHER_POOL_LLAMACPP_URL") or "")
+            if pool_url and pool_url != cur:
+                return pool_url, self.cfg.local_api_key, "aitherzeal-35b-engineer-mixed"
         is_dgx = (
-            any(tok in cur for tok in (":8124", ":8125", ":8131", "100.64.0.1"))
+            any(tok in cur for tok in (":8124", ":8125", ":8131"))
             or (bool(arch_url) and cur == arch_url)
         )
         if is_dgx:

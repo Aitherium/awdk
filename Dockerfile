@@ -17,11 +17,11 @@ FROM python:3.12-slim
 
 LABEL org.opencontainers.image.title="awdk" \
       org.opencontainers.image.description="AitherOS Agent Development Kit server" \
-      org.opencontainers.image.version="1.16.0" \
+      org.opencontainers.image.version="4.2.9" \
       org.opencontainers.image.vendor="Aitherium" \
       org.opencontainers.image.url="https://aitherium.com" \
-      org.opencontainers.image.source="https://github.com/Aitherium/aither" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.source="https://github.com/Aitherium/awdk" \
+      org.opencontainers.image.licenses="BUSL-1.1"
 
 RUN groupadd --gid 1000 adk && \
     useradd --uid 1000 --gid adk --create-home adk

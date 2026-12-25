@@ -1,44 +1,33 @@
-# conda-build recipe for awsh (AitherShell CLI) -- a repackaged binary.
+# conda-build recipe for awsh (AitherShell CLI / awsh-tui).
 #
-#   conda build awdk/packaging/conda/awsh
+#   conda build packaging/conda/awsh
 #
-# awsh is a bun-compiled single executable, so this recipe builds nothing: it
-# fetches the released binary for the target platform and installs it as
-# `awsh` plus the `aither` / `aither-shell` aliases package.json ships.
-# Not conda-forge: its policy requires an OSI licence and this is BUSL-1.1, so
-# the venue is an Aitherium channel, the same reasoning as the Homebrew tap.
-#
-# Source of truth for version and digests is the public release
-# (Aitherium/awdk, tag shell-v<version>, SHA256SUMS.txt). Keep it in lockstep
-# with brew/awsh.rb -- test_awsh_packaging_manifests.py fails when they drift.
-{% set version = "1.17.0" %}
-{% set base = "https://github.com/Aitherium/awdk/releases/download/shell-v" + version %}
+# Canonical upstream repository: https://github.com/Aitherium/awsh (MIT).
+# Source of truth is the published PyPI sdist (`awsh-tui`). Keep the version in
+# lockstep with packaging/brew/awsh.rb (`@aitherium/awsh`).
+{% set name = "awsh-tui" %}
+{% set version = "4.6.7" %}
 
 package:
   name: awsh
   version: {{ version }}
 
 source:
-  - url: {{ base }}/aither-shell-linux-x64  # [linux64]
-    sha256: af0e3c756730993d3c605fdaa7b6aa126f31ccd3ca64ea5eac428c29c73266b4  # [linux64]
-  - url: {{ base }}/aither-shell-macos-arm64  # [osx and arm64]
-    sha256: ae5eba5ca1c344cfa55913c03bd893f2761461db40ca425b2c0a8cfdc87d19a9  # [osx and arm64]
-  - url: {{ base }}/aither-shell-win64.exe  # [win64]
-    sha256: eaaa43611b28dc6ecf07ef1750833b28407796e3ff4fb000f05d9f3e07e4d19c  # [win64]
+  url: https://files.pythonhosted.org/packages/8f/c3/63e712179a267467dc4e67c1bca02c4a03df8e65694a1cf326acc1032b0c/awsh_tui-4.6.7.tar.gz
+  sha256: a749a5e76f191f0084e8b3992638e19fed0f894ca2f1664311ed52503c342e34
 
 build:
   number: 0
-  # Only these three platforms have a released binary.
-  skip: true  # [not (linux64 or (osx and arm64) or win64)]
-  binary_relocation: false
-  script:
-    - install -d "$PREFIX/bin"  # [unix]
-    - install -m 755 aither-shell-* "$PREFIX/bin/awsh"  # [unix]
-    - ln -s awsh "$PREFIX/bin/aither"  # [unix]
-    - ln -s awsh "$PREFIX/bin/aither-shell"  # [unix]
-    - if not exist "%LIBRARY_BIN%" mkdir "%LIBRARY_BIN%"  # [win]
-    - copy aither-shell-win64.exe "%LIBRARY_BIN%\awsh.exe"  # [win]
-    - copy aither-shell-win64.exe "%LIBRARY_BIN%\aither.exe"  # [win]
+  noarch: python
+  script: {{ PYTHON }} -m pip install . --no-deps --no-build-isolation -vv
+
+requirements:
+  host:
+    - python >=3.11,<3.15
+    - pip
+    - hatchling
+  run:
+    - python >=3.11,<3.15
 
 test:
   commands:
@@ -46,12 +35,11 @@ test:
     - aither --version
 
 about:
-  home: https://aitherium.com
-  license: BUSL-1.1
-  license_family: OTHER
-  summary: "awsh - your terminal answers you"
+  home: https://github.com/Aitherium/awsh
+  license: MIT
+  license_family: MIT
+  summary: "awsh - interactive terminal & multi-harness AI shell for AitherOS"
   description: |
-    Type a question where a command would go and get an answer instead of
-    "command not found". The same binary as the GitHub release, npm
-    (@aitherium/awsh), Homebrew (aitherium/tap/awsh) and winget
-    (Aitherium.AitherShell).
+    Interactive 3-pane TUI and CLI shell for AitherOS (`awsh` / `aither` /
+    `aither-tui`). Published on PyPI (`awsh-tui`) and npm (`@aitherium/awsh`)
+    from https://github.com/Aitherium/awsh.

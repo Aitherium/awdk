@@ -3323,7 +3323,7 @@ def deploy_grid(
                 except Exception:
                     warn(f"  {node_ip}:{port} unreachable")
                     continue
-                # Verify OpenAI-compatible API is enabled (--api-oai flag)
+                # Verify OpenAI-compatible /v1 API is responding
                 try:
                     oai_req = Request(
                         f"http://{node_ip}:{port}/v1/models",
@@ -3334,10 +3334,10 @@ def deploy_grid(
                             info(f"  {node_ip}:{port} OpenAI API available")
                             cluster_ok = True
                         else:
-                            warn(f"  {node_ip}:{port} missing --api-oai flag (no /v1 endpoint)")
+                            warn(f"  {node_ip}:{port} OpenAI-compatible /v1 endpoint not responding")
                             print(f"    Re-run: {cyan('bash scripts/setup-cluster-node.sh')} on that node")
                 except Exception:
-                    warn(f"  {node_ip}:{port} missing --api-oai flag (no /v1 endpoint)")
+                    warn(f"  {node_ip}:{port} OpenAI-compatible /v1 endpoint not responding")
                     print(f"    Re-run: {cyan('bash scripts/setup-cluster-node.sh')} on that node")
         else:
             info("(skipping health check)")
@@ -3428,16 +3428,16 @@ def deploy_grid(
     cluster_icon = green("+") if cluster_ok else (yellow("?") if cluster_nodes else red("-"))
 
     mac_display = f"{mac_host}:{mac_port}" if mac_host else "<not set>"
-    print(f"  [{vllm_icon}] GPU Orchestrator  localhost:8120   Nemotron-8B TQ4")
+    print(f"  [{vllm_icon}] GPU Orchestrator  localhost:8120   Nemotron-8B")
     print(f"  [{mac_icon}] Mac Reasoning     {mac_display:18s} DeepSeek-R1 8B")
     print(f"  [{cluster_icon}] CPU Cluster       {cluster_nodes or '<not set>':18s} Qwen2.5-32B Q4")
     print()
-    print(dim("  All remote nodes use llama.cpp with --api-oai (OpenAI-compatible)"))
+    print(dim("  All remote nodes use llama.cpp (OpenAI-compatible /v1 API)"))
 
     print()
     print(bold("  Effort Routing"))
     print("  " + "-" * 50)
-    print("    1-6:  Nemotron-8B TQ4 (local GPU, 15-25 tok/s)")
+    print("    1-6:  Nemotron-8B     (local GPU, 15-25 tok/s)")
     print("    7-8:  DeepSeek-R1 8B  (Mac llama.cpp, 8-15 tok/s)")
     print("    9-10: Qwen2.5-32B Q4  (CPU cluster, 5-10 tok/s)")
 

@@ -13,7 +13,7 @@ Run distributed AI inference across heterogeneous hardware — GPU, Mac, and CPU
     │  │              │  │              │  │         │ │
     │  │  vLLM :8120  │  │ llama.cpp    │  │ llama   │ │
     │  │  Nemotron-8B │  │ :8121        │  │ .cpp    │ │
-    │  │  TQ4         │  │ DeepSeek-R1  │  │ :8121   │ │
+    │  │  auto dtype  │  │ DeepSeek-R1  │  │ :8121   │ │
     │  │              │  │ 8B Q4        │  │ Qwen2.5 │ │
     │  │  effort 1-6  │  │ effort 7-8   │  │ -32B Q4 │ │
     │  │  15-25 tok/s │  │ 8-15 tok/s   │  │ eff 9-10│ │
@@ -24,7 +24,7 @@ Run distributed AI inference across heterogeneous hardware — GPU, Mac, and CPU
     └──────────────────────────────────────────────────┘
 ```
 
-All remote nodes run **llama.cpp** with `--api-oai` — uniform OpenAI-compatible API everywhere. Mac uses Metal GPU acceleration; mini PCs use CPU with `--mlock`.
+All remote nodes run **llama.cpp** (`llama-server`), which serves an OpenAI-compatible `/v1/*` API out of the box. Mac uses Metal GPU acceleration; mini PCs use CPU with `--mlock`.
 
 ## Hardware Requirements
 
@@ -44,7 +44,7 @@ Multiple mini PCs can be used — each runs an independent llama.cpp server. The
 bash <(curl -fsSL https://raw.githubusercontent.com/Aitherium/awdk/main/scripts/setup-mac-node.sh)
 ```
 
-This installs llama.cpp via Homebrew, downloads DeepSeek-R1 8B Q4_K_M (~5GB), creates a launchd service with Metal GPU acceleration and `--api-oai`, and binds to `0.0.0.0` for LAN access.
+This installs llama.cpp via Homebrew, downloads DeepSeek-R1 8B Q4_K_M (~5GB), creates a launchd service with Metal GPU acceleration (serving OpenAI-compatible `/v1/*` endpoints out of the box), and binds to `0.0.0.0` for LAN access.
 
 Verify: `curl http://<mac-ip>:8121/v1/models` should return model list.
 
@@ -79,7 +79,7 @@ adk deploy grid
 
 If `--mac-host` is omitted, the deploy scans your LAN automatically. Discovery is a
 plain subnet scan, not mDNS/Avahi: it probes every address in the local /24 for an
-OpenAI-compatible llama.cpp server (`--api-oai`) on the grid port and uses the first
+OpenAI-compatible `llama-server` (`/v1/models`) on the grid port and uses the first
 one that answers. Nodes on another subnet or behind a firewall must be given explicitly.
 
 Node health is available two ways: `adk grid status` in a terminal, or
@@ -99,7 +99,7 @@ The LLM router selects the backend based on task effort level:
 
 | Effort | Tier | Backend | Model | Speed |
 |--------|------|---------|-------|-------|
-| 1-6 | Local GPU | vLLM (localhost:8120) | Nemotron-8B TQ4 | 15-25 tok/s |
+| 1-6 | Local GPU | vLLM (localhost:8120) | Nemotron-8B | 15-25 tok/s |
 | 7-8 | Reasoning | llama.cpp (Mac:8121) | DeepSeek-R1 8B Q4 | 8-15 tok/s |
 | 9-10 | Cluster | llama.cpp (node:8121) | Qwen2.5-32B Q4 | 5-10 tok/s |
 
@@ -112,7 +112,7 @@ Each tier falls back to the next lower one if unavailable:
 
 | Model | Params | Quantization | Memory Required | Where |
 |-------|--------|-------------|-----------------|-------|
-| Nemotron-Orchestrator-8B | 8B | TQ4 (TurboQuant) | ~6.4GB VRAM | GPU (vLLM) |
+| Nemotron-Orchestrator-8B | 8B | Auto (`--dtype auto`) | ~8–16GB VRAM | GPU (vLLM) |
 | DeepSeek-R1 8B | 8B | Q4_K_M | ~5GB RAM | Mac (llama.cpp + Metal) |
 | Qwen2.5-32B-Instruct | 32B | Q4_K_M | ~20GB RAM | CPU cluster (llama.cpp) |
 
@@ -241,8 +241,8 @@ adk shell
 **llama.cpp cluster node not responding**
 - Check service: `systemctl status aither-llamacpp`
 - Check logs: `journalctl -u aither-llamacpp -f`
-- Verify `--api-oai` flag is in the systemd unit (required for `/v1/chat/completions`).
-- **Upgraded from older setup?** Re-run `bash scripts/setup-cluster-node.sh` to regenerate the systemd unit with `--api-oai`.
+- Verify the OpenAI-compatible `/v1/models` endpoint responds (`curl http://localhost:8121/v1/models`).
+- **Upgraded from older setup?** Re-run `bash scripts/setup-cluster-node.sh` to regenerate the systemd unit and restart the service.
 - Test health: `curl http://localhost:8121/health`
 
 **Routing not using expected tier**

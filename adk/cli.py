@@ -8692,19 +8692,11 @@ def _mirror_secret_to_fleet(name: str, value: str) -> tuple[bool, str]:
         except Exception:
             pass
 
-    # 3. Fleet host bridge script (works from Windows + WSL2 without session bearer)
-    from adk.shell._repo_roots import candidate_repo_roots
-
+    # 3. Optional external secret-mirror helper (explicitly configured via AITHER_SECRET_TOOL)
     env_bridge = os.environ.get("AITHER_SECRET_TOOL", "").strip()
-    bridge_candidates = [
-        *( [_Path(env_bridge)] if env_bridge else [] ),
-        _Path(__file__).resolve().parents[2] / "AitherOS" / "dev" / "tools" / "aither_secret.py",
-        *(
-            root / "AitherOS" / "dev" / "tools" / "aither_secret.py"
-            for root in candidate_repo_roots(include_cwd=False)
-        ),
-    ]
-    bridge = next((p for p in bridge_candidates if p.is_file()), None)
+    bridge = _Path(env_bridge).expanduser() if env_bridge else None
+    if bridge is not None and not bridge.is_file():
+        bridge = None
     if bridge is not None:
         tmp_path: str | None = None
         try:
@@ -14125,18 +14117,24 @@ def _read_manifest_from_local_ref(pack_ref: str) -> tuple[dict | None, str | Non
 def _find_pack_manifest_path(pack_id: str, installed_dir: Path | None = None) -> Path | None:
     """Locate the installed `.toolpack.yaml` for *pack_id*, or None."""
     from adk.pack_author import MANIFEST
+    from adk.pack_index import pack_id_candidates
 
     if installed_dir is not None:
         candidate = installed_dir / MANIFEST
         if candidate.is_file():
             return candidate
 
-    home_candidate = Path.home() / ".aitheros" / "packs" / pack_id / MANIFEST
-    if home_candidate.is_file():
-        return home_candidate
+    candidates = pack_id_candidates(pack_id)
+    for cid in candidates:
+        home_candidate = Path.home() / ".aitheros" / "packs" / cid / MANIFEST
+        if home_candidate.is_file():
+            return home_candidate
 
-    manifest_obj = _local_pack_manifests().get(pack_id)
-    if manifest_obj is not None:
+    local_manifests = _local_pack_manifests()
+    for cid in candidates:
+        manifest_obj = local_manifests.get(cid)
+        if manifest_obj is None:
+            continue
         for attr in ("source_dir", "pack_dir", "root", "path", "directory"):
             raw = getattr(manifest_obj, attr, None)
             if not raw:
@@ -14390,14 +14388,18 @@ def _cmd_pack_enable(pack_id: str, *, enable: bool, allow_community: bool = Fals
     import yaml
     from adk.addon_lock import lookup
     from adk.pack_author import MANIFEST, build, install_local, is_local_bundle
+    from adk.pack_index import canonical_pack_id, pack_id_candidates, resolve_pack as _resolve_unified_pack
 
     saved = load_saved_config()
     enabled = [p for p in (saved.get("required_packs") or []) if p]
-    bare = pack_id.split(":", 1)[1] if pack_id.split(":", 1)[0] in (
+    bare_raw = pack_id.split(":", 1)[1] if pack_id.split(":", 1)[0] in (
         "awpack", "library", "ext", "awnode-ext", "community") else pack_id
+    bare = canonical_pack_id(bare_raw)
+    candidates = pack_id_candidates(bare_raw)
 
     if not enable:
-        if bare not in enabled:
+        matching_enabled = [p for p in enabled if p in candidates]
+        if not matching_enabled:
             print(f"Pack '{bare}' is not enabled")
             return 1
         manifest_path = _find_pack_manifest_path(bare)
@@ -14410,7 +14412,7 @@ def _cmd_pack_enable(pack_id: str, *, enable: bool, allow_community: bool = Fals
                 )
             except (OSError, UnicodeDecodeError, yaml.YAMLError):
                 schedules = []
-        save_saved_config({"required_packs": [p for p in enabled if p != bare]})
+        save_saved_config({"required_packs": [p for p in enabled if p not in candidates]})
         _sync_pack_schedules(bare, schedules, enable=False)
         hub_reloaded = _reload_aw_hub_toolpacks()
         if hub_reloaded:
@@ -14427,7 +14429,7 @@ def _cmd_pack_enable(pack_id: str, *, enable: bool, allow_community: bool = Fals
 
     kind: str | None = None
     if local_manifest is not None:
-        local_id = str(local_manifest.get("id") or bare).strip()
+        local_id = canonical_pack_id(str(local_manifest.get("id") or bare).strip())
         tier = str(local_manifest.get("tier") or "free").strip().lower()
         if tier == "community" and not allow_community:
             print(
@@ -14455,7 +14457,7 @@ def _cmd_pack_enable(pack_id: str, *, enable: bool, allow_community: bool = Fals
             print(f"install failed: {exc}")
             return 1
 
-        bare = target.name
+        bare = canonical_pack_id(target.name)
         installed_dir = target
         kind = "library"
         _record_pack_lock(
@@ -14469,24 +14471,40 @@ def _cmd_pack_enable(pack_id: str, *, enable: bool, allow_community: bool = Fals
         )
         print(f"Pack installed from {src_path.name} to {target}")
     else:
-        row = lookup(bare)
+        row = next((r for cid in candidates if (r := lookup(cid)) is not None), None)
         kind = (row or {}).get("kind")
-        if row is None and bare not in _local_pack_manifests():
-            from adk.pack_index import resolve_pack as _resolve_unified_pack
-
+        local_manifests = _local_pack_manifests()
+        local_hit = next((cid for cid in candidates if cid in local_manifests), None)
+        if row is None and local_hit is None:
             unified_hit = _resolve_unified_pack(bare)
             if unified_hit is not None and unified_hit.source_path:
-                bare = unified_hit.id
+                bare = canonical_pack_id(unified_hit.id)
                 installed_dir = Path(unified_hit.source_path)
                 kind = unified_hit.namespace
             else:
-                print(f"'{bare}' is not installed; installing it first.")
-                res = _addons_install(pack_id, allow_community=allow_community)
+                print(f"'{bare}' is not installed locally; attempting install first.")
+                install_ref = pack_id if ":" in pack_id else bare
+                res = _addons_install(install_ref, allow_community=allow_community)
                 if _print_addon_result(res):
+                    catalog_hit = _resolve_unified_pack(
+                        bare,
+                        catalog_entries=_load_pack_catalog(_get_genesis_url()),
+                    )
+                    canonical_name = canonical_pack_id(catalog_hit.id) if catalog_hit is not None else bare
+                    print()
+                    print(f"Pack '{canonical_name}' must be installed before enabling.")
+                    if catalog_hit is not None and catalog_hit.needs:
+                        print(f"  Required member packs: {', '.join(catalog_hit.needs)}")
+                    print("  Install with one of:")
+                    print(f"    adk pack install {canonical_name}            # or: adk pack repo sync")
+                    print(
+                        "    git clone https://github.com/Aitherium/awpack && "
+                        f"adk pack enable ./awpack/packs/{canonical_name}"
+                    )
                     return 1
                 kind = res.kind
                 if getattr(res, "id", None):
-                    bare = str(res.id)
+                    bare = canonical_pack_id(str(res.id))
 
     if kind == "awnode-ext":
         from adk.addons import _brick
@@ -14567,19 +14585,39 @@ def _reload_aw_hub_toolpacks() -> bool:
 def _pack_info_offline(pack_id: str, genesis_url: str) -> "dict | None":
     """``adk pack info`` without the per-pack route: the catalog ``pack list`` reads
     (Genesis, then the bundled catalog), then the manifest of a pack on this machine."""
+    from adk.pack_index import pack_id_candidates, resolve_pack as _resolve_unified_pack
+
+    candidates = set(pack_id_candidates(pack_id))
     for entry in _load_pack_catalog(genesis_url):
-        if entry.get("id") == pack_id:
+        entry_id = str(entry.get("id") or "")
+        entry_aliases = {str(a) for a in (entry.get("aliases") or [])}
+        if entry_id in candidates or (entry_aliases & candidates):
             return dict(entry)
-    m = _local_pack_manifests().get(pack_id)
+    local_manifests = _local_pack_manifests()
+    m = next((local_manifests[cid] for cid in pack_id_candidates(pack_id) if cid in local_manifests), None)
     if m is None:
         # Not a Library pack: awpack or an awnode extension (the same resolver).
         from adk import addons as _addons
         hit, _down = _addons.resolve(pack_id)
-        if hit is None:
-            return None
-        return {"id": hit.id, "name": hit.id, "version": hit.version or "?",
-                "type": hit.kind, "tier": "free", "category": hit.kind,
-                "description": hit.summary, "price_monthly_usd": 0}
+        if hit is not None:
+            return {"id": hit.id, "name": hit.id, "version": hit.version or "?",
+                    "type": hit.kind, "tier": "free", "category": hit.kind,
+                    "description": hit.summary, "price_monthly_usd": 0}
+        unified = _resolve_unified_pack(pack_id)
+        if unified is not None:
+            return {
+                "id": unified.id,
+                "name": unified.name,
+                "version": unified.version or "?",
+                "type": unified.kind,
+                "tier": unified.tier,
+                "category": unified.namespace,
+                "description": unified.summary,
+                "price_monthly_usd": 0,
+                "mcp_modules": list(unified.tools),
+                "needs": list(unified.needs),
+            }
+        return None
     return {"id": m.id, "name": m.name, "version": m.version or "?",
             "type": "tool_pack", "tier": m.tier, "category": m.category,
             "description": m.description, "price_monthly_usd": 0,
@@ -16562,7 +16600,7 @@ class _GroupedArgumentParser(argparse.ArgumentParser):
                 order.append(name)
 
         lines = [
-            f"usage: {self.prog} [-h] [--version] [--self-test] <command> [args ...]",
+            f"usage: {self.prog} [-h] [-V] [--self-test] <command> [args ...]",
             "",
         ]
         if self.description:
@@ -16570,7 +16608,7 @@ class _GroupedArgumentParser(argparse.ArgumentParser):
             lines.append("")
         lines.append("options:")
         lines.append("  -h, --help                 show this help message and exit")
-        lines.append("  --version                  show program's version number and exit")
+        lines.append("  -V, --version              show program's version number and exit")
         lines.append("  --self-test, --selftest    run offline CLI and package self-test")
 
         seen: set[str] = set()
@@ -16641,7 +16679,7 @@ def get_parser() -> argparse.ArgumentParser:
             description="AitherADK — Build AI agent fleets with any LLM backend",
         )
         from adk import __version__ as _adk_version
-        _cached_parser.add_argument("--version", action="version", version=f"adk {_adk_version}")
+        _cached_parser.add_argument("-V", "--version", action="version", version=f"awdk {_adk_version}")
         _cached_parser.add_argument(
             "--self-test", "--selftest", dest="self_test", action="store_true",
             help="Run offline CLI and package self-test",
@@ -16990,7 +17028,7 @@ def _register_commands(sub):
     login_p.add_argument("--email", help="Use email/password instead of browser flow")
     login_p.add_argument("--password", help="Password (prompted if --email given without it)")
     login_p.add_argument("--tenant", "-t", default="",
-                         help="Required tenant slug or ID (e.g. tnt_garg, aitherium); fails closed on mismatch")
+                         help="Required tenant slug or ID (e.g. tnt_acme, aitherium); fails closed on mismatch")
     login_p.add_argument("--workspace", default="",
                          help="Optional workspace ID or slug to bind this session to")
     login_p.add_argument("--scope", action="append", default=None,
@@ -17529,7 +17567,7 @@ def _register_commands(sub):
     claude_model_sub.add_parser("code", help="→ DeepSeek Flash (fast ultracode, 1M context)")
     claude_model_sub.add_parser("reason", help="→ DeepSeek Pro (deep reasoning, 1M context)")
     claude_model_sub.add_parser("kimi", help="→ Kimi K3 (1M context, thinking always on)")
-    claude_model_sub.add_parser("local", help="→ qwen3.6-27b on DGX")
+    claude_model_sub.add_parser("local", help="→ local self-hosted model")
     claude_model_sub.add_parser("fast", help="→ gemma4-12b for trivial tasks")
 
     # adk claude-account — manage multiple Claude Code logins
@@ -17690,7 +17728,7 @@ def _register_commands(sub):
     setup_p.add_argument("--reasoning-model", default="",
                          help="Specific model for reasoning backend")
     setup_p.add_argument("--dgx-spark", metavar="URL",
-                         help="DGX Spark / remote vLLM URL (e.g. http://192.168.0.33:8000)")
+                         help="Remote vLLM / DGX Spark URL (e.g. http://<host>:8000)")
     setup_p.add_argument("--stack", choices=["minimal", "core", "full", "headless", "gpu", "agents"],
                          help="Also deploy AitherOS services via AitherZero")
     setup_p.add_argument("--dry-run", action="store_true",
@@ -18360,7 +18398,7 @@ def _register_commands(sub):
 
     relay_prov_p = relay_sub.add_parser(
         "provision", help="Enroll a fleet agent so it may DM humans (binds nick -> your owner identity)")
-    relay_prov_p.add_argument("nick", help="Agent nick to enroll (e.g. optiplex-agent)")
+    relay_prov_p.add_argument("nick", help="Agent nick to enroll (e.g. worker-agent)")
     relay_prov_p.add_argument("--local", action="store_true",
                               help="Use the local mesh ACTA/portal-gateway "
                                    "(https://127.0.0.1:8206)")
@@ -22420,6 +22458,10 @@ def main():
     # builds a client. `import adk` already autoinstalls; this is the explicit,
     # checkable call (AWK006). A missing guard module never breaks the CLI.
     _install_air_gap_guard()
+    if len(sys.argv) == 2 and sys.argv[1] in ("-V", "--version"):
+        from adk import __version__ as _adk_version
+        print(f"awdk {_adk_version}")
+        sys.exit(0)
     global _cached_parser
     # Windows consoles default to a legacy code page (cp1252) that cannot encode
     # the Unicode glyphs (arrows, box-drawing, emoji) the CLI prints — which
@@ -22487,7 +22529,7 @@ def main():
     # The public bootstrap (aitherium.com/AGENTS.md) verifies an install with
     # `adk --version`; without this flag argparse exits 2 on a good install.
     from adk import __version__ as _adk_version
-    parser.add_argument("--version", action="version", version=f"adk {_adk_version}")
+    parser.add_argument("-V", "--version", action="version", version=f"awdk {_adk_version}")
     parser.add_argument(
         "--self-test", "--selftest", dest="self_test", action="store_true",
         help="Run offline CLI and package self-test",

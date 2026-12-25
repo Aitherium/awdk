@@ -1181,7 +1181,8 @@ def _launch_awsh(endpoint_v1: str, model_alias: str) -> int:
     awsh_bin = shutil.which("awsh")
     if not awsh_bin:
         print(
-            "  `awsh` is not on PATH yet. Install with: curl -fsSL https://aitherium.com/install.sh | sh",
+            "  `awsh` is not on PATH yet. Install with: curl -fsSL https://aitherium.com/install.sh | bash"
+            " (or: uv tool install awsh-tui / npm i -g @aitherium/awsh)",
             file=sys.stderr,
         )
         return 1

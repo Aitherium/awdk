@@ -340,11 +340,10 @@ def latest_release(
 
 
 def no_source_hint() -> str:
-    """The two places a human can get the extension when this machine cannot stage it."""
+    """The places a human can get the extension when this machine cannot stage it."""
     return (
-        f"install it from the Chrome Web Store ({WEBSTORE_URL}) or download the "
-        f"*-unpacked-* zip of a connect-v* release ({RELEASES_PAGE}) and pass "
-        "--from <unzipped folder>"
+        f"install it publicly from the Chrome Web Store ({WEBSTORE_URL}), "
+        "or pass a local unpacked extension directory via --from <unzipped folder>"
     )
 
 

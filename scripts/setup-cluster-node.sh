@@ -15,7 +15,7 @@
 # ============================================================================
 set -euo pipefail
 
-MODEL_URL="${1:-https://huggingface.co/Qwen/Qwen2.5-32B-Instruct-GGUF/resolve/main/qwen2.5-32b-instruct-q4_k_m.gguf}"
+MODEL_URL="${1:-https://huggingface.co/bartowski/Qwen2.5-32B-Instruct-GGUF/resolve/main/Qwen2.5-32B-Instruct-Q4_K_M.gguf}"
 MODEL_DIR="${MODEL_DIR:-/opt/aither/models}"
 LLAMACPP_PORT="${LLAMACPP_PORT:-8121}"
 
@@ -28,16 +28,25 @@ echo ""
 if ! command -v llama-server &>/dev/null; then
   echo "  [1/4] Installing llama.cpp..."
   if [[ "$(uname)" == "Linux" ]]; then
+    for tool in git cmake; do
+      if ! command -v "$tool" &>/dev/null; then
+        echo "  [!] Required build tool not found: $tool"
+        echo "      Install build tools (e.g. sudo apt-get install -y build-essential cmake git)"
+        exit 1
+      fi
+    done
     BUILD_DIR=$(mktemp -d)
-    git clone --depth 1 https://github.com/ggerganov/llama.cpp "$BUILD_DIR/llama.cpp"
-    cd "$BUILD_DIR/llama.cpp"
-    make -j"$(nproc)" llama-server
-    sudo cp llama-server /usr/local/bin/
-    cd /
+    trap 'rm -rf "$BUILD_DIR"' EXIT
+    git clone --depth 1 https://github.com/ggml-org/llama.cpp "$BUILD_DIR/llama.cpp"
+    cmake -S "$BUILD_DIR/llama.cpp" -B "$BUILD_DIR/llama.cpp/build" \
+      -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF -DGGML_NATIVE=ON
+    cmake --build "$BUILD_DIR/llama.cpp/build" --target llama-server -j"$(nproc)"
+    sudo install -m 0755 "$BUILD_DIR/llama.cpp/build/bin/llama-server" /usr/local/bin/llama-server
     rm -rf "$BUILD_DIR"
+    trap - EXIT
   else
     echo "  [!] Non-Linux detected. Install llama.cpp manually:"
-    echo "      https://github.com/ggerganov/llama.cpp#build"
+    echo "      https://github.com/ggml-org/llama.cpp#build"
     exit 1
   fi
 else
@@ -47,9 +56,15 @@ fi
 # Step 2: Download model
 sudo mkdir -p "$MODEL_DIR"
 if [ ! -f "$MODEL_DIR/model.gguf" ]; then
-  echo "  [2/4] Downloading Qwen2.5-32B Q4_K_M (~20GB)..."
+  echo "  [2/4] Downloading Qwen2.5-32B-Instruct Q4_K_M (~20GB)..."
   echo "        This will take a while depending on your connection."
-  sudo curl -L --progress-bar -o "$MODEL_DIR/model.gguf" "$MODEL_URL"
+  TMP_MODEL="${MODEL_DIR}/model.gguf.tmp.$$"
+  if ! sudo curl -fsSL --progress-bar -o "$TMP_MODEL" "$MODEL_URL"; then
+    sudo rm -f "$TMP_MODEL"
+    echo "  [!] Model download failed: $MODEL_URL"
+    exit 1
+  fi
+  sudo mv -f "$TMP_MODEL" "$MODEL_DIR/model.gguf"
 else
   echo "  [2/4] Model already downloaded at $MODEL_DIR/model.gguf"
 fi
@@ -70,8 +85,7 @@ ExecStart=/usr/local/bin/llama-server \\
   --ctx-size 4096 \\
   --threads $(nproc) \\
   --parallel 2 \\
-  --mlock \\
-  --api-oai
+  --mlock
 Restart=always
 RestartSec=5
 
@@ -80,7 +94,8 @@ WantedBy=multi-user.target
 SERVICEEOF
 
 sudo systemctl daemon-reload
-sudo systemctl enable --now aither-llamacpp
+sudo systemctl enable aither-llamacpp
+sudo systemctl restart aither-llamacpp
 
 # Step 4: Verify
 echo "  [4/4] Verifying..."
@@ -106,6 +121,6 @@ echo ""
 echo "  Or if you have multiple nodes:"
 echo "    export AITHER_GRID_CLUSTER_NODES='[\"192.168.1.10\",\"192.168.1.11\",\"192.168.1.12\"]'"
 echo ""
-echo "  To update an existing installation (e.g. add --api-oai flag):"
+echo "  To update an existing installation:"
 echo "    Re-run this script — it overwrites the systemd unit and restarts the service."
 echo ""

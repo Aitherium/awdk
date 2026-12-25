@@ -1,4 +1,5 @@
-id: opencopilot_dev
+id: opencopilot-dev
+aliases: [opencopilot.dev, opencopilot_dev]
 name: OpenCopilot Dev Environment
 version: 1.0.0
 description: >-

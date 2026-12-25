@@ -113,7 +113,7 @@ jobs:
             pip install awdk
 
             # One-liner
-            curl -fsSL https://aitherium.com/install.sh | sh
+            curl -fsSL https://aitherium.com/install.sh | bash
 
             # Windows
             irm https://aitherium.com/install.ps1 | iex
