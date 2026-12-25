@@ -46,11 +46,9 @@ DEFAULT_BRIDGE_PORT = 1025
 # The host the FLEET uses to reach that Bridge -- what MailCore gets configured
 # with. Matches the protonmail preset in AitherSMTP.PROVIDER_PRESETS.
 DEFAULT_FLEET_BRIDGE_HOST = "host.docker.internal"
-# Host-published mail surface: CommunicationCore (port 8205) serves /smtp/* and
-# /mail/* over the shared Postgres mail queue. Per services.yaml, MailCore
-# (aitheros-mail) shares port 8206 in-network only and publishes no host port
-# (host 8206 belongs to PortalGateway). Every fleet service speaks TLS.
-DEFAULT_MAIL_URL = "https://127.0.0.1:8205"
+# Host-published MailCore surface (dedicated port 8202; CommunicationCore owns
+# :8205, PortalGateway owns :8206). Every fleet service speaks TLS.
+DEFAULT_MAIL_URL = "https://127.0.0.1:8202"
 
 
 def mail_url(explicit: str = "") -> str:

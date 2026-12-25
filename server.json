@@ -12,7 +12,7 @@
   "packages": [
     {
       "registryType": "pypi",
-      "identifier": "aither-adk",
+      "identifier": "awdk",
       "version": "4.2.10",
       "transport": {
         "type": "stdio"

@@ -29,6 +29,7 @@ import socket
 import stat
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -1123,6 +1124,8 @@ async def test_regression_post_startup_hyprland_lazy_attach_and_eof_reset(tmp_pa
     await daemon.start()
     server1 = None
     server2 = None
+    close1 = asyncio.Event()
+    close2 = asyncio.Event()
     try:
         # Starts headless without $XDG_RUNTIME_DIR/hypr
         assert daemon.context_bus.hyprland_attached is False
@@ -1132,15 +1135,17 @@ async def test_regression_post_startup_hyprland_lazy_attach_and_eof_reset(tmp_pa
         hypr_sock = runtime_dir / "hypr" / "sig-1" / ".socket2.sock"
         hypr_sock.parent.mkdir(parents=True)
         connected1 = asyncio.Event()
-        close1 = asyncio.Event()
 
         async def _fake_hypr1(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
-            connected1.set()
-            w.write(b"fullscreen>>1\nactivewindow>>code,main.py\n")
-            await w.drain()
-            await close1.wait()
-            w.close()
-            await w.wait_closed()
+            try:
+                connected1.set()
+                w.write(b"fullscreen>>1\nactivewindow>>code,main.py\n")
+                await w.drain()
+                await close1.wait()
+            finally:
+                w.close()
+                with suppress(OSError):
+                    await w.wait_closed()
 
         server1 = await asyncio.start_unix_server(_fake_hypr1, path=str(hypr_sock))
 
@@ -1162,11 +1167,11 @@ async def test_regression_post_startup_hyprland_lazy_attach_and_eof_reset(tmp_pa
         assert daemon.context_bus._hypr_task is task_before
 
         # Clean EOF on socket2 MUST reset hyprland_attached=False & headless=True
+        hypr_sock.unlink(missing_ok=True)
         close1.set()
         server1.close()
-        await server1.wait_closed()
+        await asyncio.wait_for(server1.wait_closed(), timeout=2.0)
         server1 = None
-        hypr_sock.unlink(missing_ok=True)
 
         deadline = time.monotonic() + 2.0
         while daemon.context_bus.hyprland_attached and time.monotonic() < deadline:
@@ -1180,10 +1185,15 @@ async def test_regression_post_startup_hyprland_lazy_attach_and_eof_reset(tmp_pa
         connected2 = asyncio.Event()
 
         async def _fake_hypr2(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
-            connected2.set()
-            w.write(b"workspace>>7\n")
-            await w.drain()
-            await asyncio.sleep(5.0)
+            try:
+                connected2.set()
+                w.write(b"workspace>>7\n")
+                await w.drain()
+                await close2.wait()
+            finally:
+                w.close()
+                with suppress(OSError):
+                    await w.wait_closed()
 
         server2 = await asyncio.start_unix_server(_fake_hypr2, path=str(hypr_sock2))
         await asyncio.wait_for(connected2.wait(), timeout=2.0)
@@ -1197,13 +1207,17 @@ async def test_regression_post_startup_hyprland_lazy_attach_and_eof_reset(tmp_pa
         assert daemon.context_bus.snapshot()["headless"] is False
         assert daemon.context_bus.snapshot()["state"]["workspace"] == "7"
     finally:
+        close1.set()
+        close2.set()
         await daemon.stop()
         if server1 is not None:
             server1.close()
-            await server1.wait_closed()
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(server1.wait_closed(), timeout=2.0)
         if server2 is not None:
             server2.close()
-            await server2.wait_closed()
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(server2.wait_closed(), timeout=2.0)
 
 
 @pytest.mark.asyncio
