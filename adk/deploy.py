@@ -2594,7 +2594,7 @@ def deploy_connect(dry_run: bool = False, api_key_arg: Optional[str] = None) -> 
         chk = aw.checkout_candidate(checkout) if checkout else None
         cand = aw.choose_source(rel, chk)
         if cand is None:
-            warn("no connect-v* release is readable and no awconnect-next checkout was found")
+            warn("no v*/connect-v* release is readable and no awconnect-next checkout was found")
             info(aw.no_source_hint())
             return 1
         info(f"Would stage: {cand.kind} {cand.version} ({cand.location})")

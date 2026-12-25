@@ -656,6 +656,8 @@ def _virtual_fusion_preset(requested_model: str) -> str:
     low = (requested_model or "").strip().lower()
     if low.startswith("models/"):
         low = low[len("models/"):]
+    if low == "aither-fusion-byok-starter":
+        return "byok-starter"
     if low == "aither-fusion-sovereign":
         return "sovereign"
     if low == "aither-fusion-max":

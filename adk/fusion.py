@@ -1266,11 +1266,12 @@ class FusionTeamConfig:
 
     @classmethod
     def from_preset(cls, preset: str, **overrides: Any) -> "FusionTeamConfig":
-        """Materialize a ``FusionTeamConfig`` from ``sovereign``, ``balanced``, ``max``, ``fast``, ``local-cpu``, ``hybrid-deepseek``, ``hybrid-neon``, ``hybrid-deepseek-neon``, ``cloud-byok``, or ``pinned``."""
+        """Materialize a ``FusionTeamConfig`` from ``byok-starter``, ``sovereign``, ``balanced``, ``max``, ``fast``, ``local-cpu``, ``hybrid-deepseek``, ``hybrid-neon``, ``hybrid-deepseek-neon``, ``cloud-byok``, or ``pinned``."""
         norm = (preset or "balanced").strip().lower()
         if norm in ("standard", "default"):
             norm = "balanced"
         supported = (
+            "byok-starter",
             "sovereign",
             "balanced",
             "max",
@@ -1546,9 +1547,9 @@ class FusionTeamConfig:
                 closer_provider="google_direct",
                 **common_disc,
             )
-        elif norm == "cloud-byok":
+        elif norm in ("cloud-byok", "byok-starter"):
             base_kw = dict(
-                preset="cloud-byok",
+                preset=norm,
                 local_first_builder=False,
                 allow_cloud_egress=True,
                 require_fairy_approval_for_cloud=False,

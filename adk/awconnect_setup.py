@@ -74,31 +74,32 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-#: Where release metadata is read. The monorepo is private, so an unauthenticated
-#: request answers 404 and the release source is skipped -- the fetch below prefers
-#: the authenticated gh CLI when present (2026-10-05: without it the installer
-#: silently staged the legacy awconnect/ checkout while the product shipped as
-#: connect-v4.x releases), and degrades to urllib on public repos and in CI.
-DEFAULT_RELEASES_API = "https://api.github.com/repos/Aitherium/AitherOS/releases?per_page=50"
-RELEASE_TAG_PREFIX = "connect-v"
+#: Where release metadata is read. Public releases are published on
+#: Aitherium/awcopilot as v* tags (while legacy monorepo connect-v* tags remain
+#: accepted for backwards compatibility). The fetch below prefers the
+#: authenticated gh CLI when present and degrades cleanly to urllib on public
+#: repos and in CI.
+DEFAULT_RELEASES_API = "https://api.github.com/repos/Aitherium/awcopilot/releases?per_page=50"
+RELEASE_TAG_PREFIX = "v"
+RELEASE_TAG_PREFIXES = (RELEASE_TAG_PREFIX, "connect-v")
 #: The default release variant. build-connect.yml publishes exactly two zips per
-#: connect-v* tag, ``-public-`` (keyless, for the store) and ``-unpacked-`` (keeps
+#: release tag, ``-public-`` (keyless, for the store) and ``-unpacked-`` (keeps
 #: the manifest key, so the pinned id). The old default ``enterprise`` was never
 #: built, so every default install fell through the chain -- name what exists.
 DEFAULT_VARIANT = "unpacked"
 VARIANTS = ("unpacked", "enterprise", "public")
 #: Where a human finds the releases and the store listing when no source works.
-RELEASES_PAGE = "https://github.com/Aitherium/AitherOS/releases?q=connect-v"
+RELEASES_PAGE = "https://github.com/Aitherium/awcopilot/releases"
 WEBSTORE_URL = (
-    "https://chromewebstore.google.com/detail/awconnect/peeojgjhjficedkncdejbfnacooodbak"
+    "https://chromewebstore.google.com/detail/awcopilot/peeojgjhjficedkncdejbfnacooodbak"
 )
 #: The 4.x extension source inside a monorepo checkout.
 NEXT_REL = Path("AitherOS") / "apps" / "awconnect-next"
 #: npm ci + vite build of the 4.x tree on a cold cache takes minutes, not seconds.
 BUILD_TIMEOUT_S = 900
 #: Name markers that identify the extension in a manifest (display name varies:
-#: "awconnect — AI Chat & Knowledge Assistant", older "AitherConnect").
-NAME_MARKERS = ("awconnect", "aitherconnect", "aither connect")
+#: "awcopilot — AI Sidepanel", "awconnect — AI Chat & Knowledge Assistant", older "AitherConnect").
+NAME_MARKERS = ("awcopilot", "awconnect", "aitherconnect", "aither connect")
 MARKER_FILE = ".awconnect-install.json"
 #: Never shipped in the loadable folder (mirrors Build-Distributions.ps1's denylist).
 EXCLUDE_NAMES = frozenset(
@@ -286,7 +287,8 @@ def _default_fetch(url: str) -> bytes:
 def latest_release(
     fetch: FetchBytes, api_url: str = DEFAULT_RELEASES_API, variant: str = DEFAULT_VARIANT
 ) -> Optional[Candidate]:
-    """The newest ``connect-v*`` release that carries the zip AND its checksum.
+    """The newest ``v*`` (public ``Aitherium/awcopilot``) or legacy ``connect-v*`` release
+    that carries the zip AND its checksum.
 
     Returns None when the API cannot be read (private repo -> 404, offline) --
     that is "no release source", not an error.
@@ -302,9 +304,15 @@ def latest_release(
         if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
             continue
         tag = str(rel.get("tag_name") or "")
-        if not tag.startswith(RELEASE_TAG_PREFIX):
+        version = ""
+        for prefix in RELEASE_TAG_PREFIXES:
+            if tag.startswith(prefix):
+                cand_ver = tag[len(prefix) :]
+                if cand_ver and cand_ver[0].isdigit():
+                    version = cand_ver
+                    break
+        if not version:
             continue
-        version = tag[len(RELEASE_TAG_PREFIX) :]
         assets = {
             str(a.get("name")): str(a.get("browser_download_url") or "")
             for a in rel.get("assets") or []
@@ -343,6 +351,7 @@ def no_source_hint() -> str:
     """The places a human can get the extension when this machine cannot stage it."""
     return (
         f"install it publicly from the Chrome Web Store ({WEBSTORE_URL}), "
+        f"download a release from GitHub ({RELEASES_PAGE}), "
         "or pass a local unpacked extension directory via --from <unzipped folder>"
     )
 
@@ -1174,7 +1183,7 @@ def install(
         cand = choose_source(rel, chk, prefer)
     if cand is None:
         raise AwconnectError(
-            "no Awconnect source: no readable connect-v* release (the repo may be private) "
+            "no Awconnect source: no readable v*/connect-v* release "
             "and no AitherOS/apps/awconnect-next checkout found (set AITHEROS_ROOT) -- "
             + no_source_hint()
         )
@@ -1445,6 +1454,8 @@ _NATIVE_HANDOFF_ORIGIN_RE = re.compile(r"^https://([a-z0-9][a-z0-9-]*\.)?aitheri
 _NATIVE_LOCAL_DEV_ORIGINS = frozenset({
     "https://www.openaw.org",
     "https://openaw.org",
+    "https://opencopilot.dev",
+    "https://www.opencopilot.dev",
     "https://aionyn.com",
     "http://localhost:3000",
     "http://127.0.0.1:3000",
@@ -1481,13 +1492,38 @@ def build_native_host_manifest(host_path: str = "") -> Dict[str, Any]:
     }
 
 
-def _default_native_host_dirs() -> List[Path]:
-    home = Path.home()
+def _default_native_host_dirs(
+    platform: Optional[str] = None,
+    env: Optional[Dict[str, str]] = None,
+    home: Optional[Path] = None,
+) -> List[Path]:
+    plat = platform or sys.platform
+    e = os.environ if env is None else env
+    h = home or Path.home()
+    if plat == "darwin":
+        sup = h / "Library" / "Application Support"
+        return [
+            sup / "Google" / "Chrome" / "NativeMessagingHosts",
+            sup / "Chromium" / "NativeMessagingHosts",
+            sup / "BraveSoftware" / "Brave-Browser" / "NativeMessagingHosts",
+            sup / "Microsoft Edge" / "NativeMessagingHosts",
+        ]
+    if plat == "win32":
+        raw_local = (e.get("LOCALAPPDATA") or "").strip()
+        if raw_local:
+            if os.name != "nt":
+                raw_local = raw_local.replace("\\", "/")
+            local_app = Path(raw_local)
+        else:
+            local_app = h / "AppData" / "Local"
+        return [
+            local_app / "Aitherium" / "NativeMessagingHosts",
+        ]
     return [
-        home / ".config" / "chromium" / "NativeMessagingHosts",
-        home / ".config" / "google-chrome" / "NativeMessagingHosts",
-        home / ".config" / "BraveSoftware" / "Brave-Browser" / "NativeMessagingHosts",
-        home / ".config" / "microsoft-edge" / "NativeMessagingHosts",
+        h / ".config" / "chromium" / "NativeMessagingHosts",
+        h / ".config" / "google-chrome" / "NativeMessagingHosts",
+        h / ".config" / "BraveSoftware" / "Brave-Browser" / "NativeMessagingHosts",
+        h / ".config" / "microsoft-edge" / "NativeMessagingHosts",
     ]
 
 
@@ -1503,6 +1539,21 @@ def install_native_host_manifest(
         out = d / f"{NATIVE_HOST_NAME}.json"
         out.write_text(payload, encoding="utf-8", newline="\n")
         written.append(out)
+    if not target_dir and sys.platform == "win32" and written:
+        try:
+            import winreg  # type: ignore[import-not-found]
+
+            reg_paths = (
+                rf"Software\Google\Chrome\NativeMessagingHosts\{NATIVE_HOST_NAME}",
+                rf"Software\Microsoft\Edge\NativeMessagingHosts\{NATIVE_HOST_NAME}",
+                rf"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\{NATIVE_HOST_NAME}",
+                rf"Software\Chromium\NativeMessagingHosts\{NATIVE_HOST_NAME}",
+            )
+            for reg_path in reg_paths:
+                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, reg_path) as key:
+                    winreg.SetValueEx(key, "", 0, winreg.REG_SZ, str(written[0]))
+        except (ImportError, OSError):
+            pass
     return written
 
 

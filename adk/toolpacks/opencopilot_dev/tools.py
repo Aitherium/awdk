@@ -402,7 +402,7 @@ def opencopilot_dev_configure(client: str = "awsh", preset: str = "balanced", ro
                 f'export AITHER_ROUTER_URL="{base}"',
                 f'export AITHER_FUSION_PRESET="{preset}"',
                 f'export AITHER_DEFAULT_MODEL="{model}"',
-                "adk harness up",
+                "adk harness ensure",
                 "awsh",
             ]
         )
@@ -439,7 +439,7 @@ def opencopilot_dev_configure(client: str = "awsh", preset: str = "balanced", ro
             f'export AWROUTER_URL="{base}"',
             f'export AITHER_ROUTER_URL="{base}"',
             f'export AITHER_FUSION_PRESET="{preset}"',
-            f'adk solve --fusion --preset {preset} "Fix the failing tests and verify with pytest"',
+            f'adk fusion run --preset {preset} "Fix the failing tests and verify with pytest"',
         ]
     )
 
@@ -598,16 +598,16 @@ def opencopilot_dev_bootstrap_plan(os_target: str = "linux", preset: str = "bala
             "adk quickstart --cloud",
             "adk byok status",
             "adk byok sync --preset byok-starter",
-            "adk pack enable opencopilot-dev",
+            "adk pack install opencopilot-dev && adk pack enable opencopilot-dev",
             "awsh",
         ]
     else:
         steps = [
             "pip install awdk openaw-copilot",
             "adk login",
-            "adk pack enable opencopilot-dev",
+            "adk pack install opencopilot-dev && adk pack enable opencopilot-dev",
             f"awsettings set opencopilot.preset {preset}",
-            "adk harness up",
+            "adk harness ensure",
             "awsh",
         ]
     return json.dumps(

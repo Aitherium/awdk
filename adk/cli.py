@@ -14073,43 +14073,52 @@ _PACK_ALLOWED_SCHEDULE_EXECUTORS = frozenset({"session", "agent", "awrun", "http
 
 
 def _read_manifest_from_local_ref(pack_ref: str) -> tuple[dict | None, str | None]:
-    """Read `.toolpack.yaml` from a local `.tar.gz`/`.tgz` bundle or pack directory.
+    """Read `pack.yaml` or `.toolpack.yaml` from a local bundle or pack directory.
 
     Returns ``(manifest_dict, error)``. ``(None, None)`` means *pack_ref* is not a
     local bundle or pack directory.
     """
     import tarfile
     import yaml
-    from adk.pack_author import MANIFEST, is_local_bundle
+    from adk.pack_author import MANIFEST, PACK_V2_MANIFEST, is_local_bundle
 
     path = Path(pack_ref).expanduser()
-    if is_local_bundle(pack_ref):
+    if path.is_dir():
+        for manifest_name in (PACK_V2_MANIFEST, MANIFEST):
+            manifest_path = path / manifest_name
+            if manifest_path.is_file():
+                try:
+                    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+                except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+                    return None, f"cannot read {manifest_path}: {exc}"
+                if not isinstance(data, dict):
+                    return None, f"{manifest_path} is not a mapping"
+                return data, None
+        return None, None
+
+    if path.is_file() and is_local_bundle(pack_ref):
         try:
             with tarfile.open(path) as tf:
+                found_v1: dict | None = None
                 for member in tf.getmembers():
                     if not member.isfile():
                         continue
                     parts = Path(member.name).parts
-                    if parts and parts[-1] == MANIFEST and len(parts) <= 2:
+                    if parts and parts[-1] in (PACK_V2_MANIFEST, MANIFEST) and len(parts) <= 2:
                         fh = tf.extractfile(member)
                         if fh is None:
                             continue
                         data = yaml.safe_load(fh.read().decode("utf-8"))
-                        if isinstance(data, dict):
+                        if not isinstance(data, dict):
+                            return None, f"{parts[-1]} in {path.name} is not a mapping"
+                        if parts[-1] == PACK_V2_MANIFEST:
                             return data, None
-                        return None, f"{MANIFEST} in {path.name} is not a mapping"
+                        found_v1 = data
+                if found_v1 is not None:
+                    return found_v1, None
         except (OSError, tarfile.TarError, UnicodeDecodeError, yaml.YAMLError) as exc:
             return None, f"cannot read {path.name}: {exc}"
         return None, f"{MANIFEST} not found in {path.name}"
-
-    if path.is_dir() and (path / MANIFEST).is_file():
-        try:
-            data = yaml.safe_load((path / MANIFEST).read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-            return None, f"cannot read {path / MANIFEST}: {exc}"
-        if not isinstance(data, dict):
-            return None, f"{path / MANIFEST} is not a mapping"
-        return data, None
 
     return None, None
 
@@ -14447,12 +14456,7 @@ def _cmd_pack_enable(pack_id: str, *, enable: bool, allow_community: bool = Fals
 
         src_path = Path(pack_id).expanduser()
         try:
-            if is_local_bundle(pack_id):
-                target = install_local(src_path)
-            else:
-                with tempfile.TemporaryDirectory() as tmp:
-                    built = build(src_path, out_dir=tmp)
-                    target = install_local(built.tarball)
+            target = install_local(src_path)
         except (OSError, ValueError) as exc:
             print(f"install failed: {exc}")
             return 1
@@ -15022,21 +15026,31 @@ def _cmd_pack(args) -> int:
     if sub == "install":
         pack_id = args.pack_id
 
-        # A bundle on disk (`adk pack build` output): no Genesis, same verification gates.
-        from adk.pack_author import install_local, is_local_bundle
+        # A bundle or pack directory on disk: no Genesis, same verification gates.
+        from adk.pack_author import MANIFEST, PACK_V2_MANIFEST, install_local, is_local_bundle
         if is_local_bundle(pack_id):
             try:
-                target = install_local(pack_id)
+                target = install_local(pack_id, packs_dir=getattr(args, "dest", None))
             except (OSError, ValueError) as exc:
                 print(f"install failed: {exc}")
                 return 1
+            src_name = Path(pack_id).expanduser().resolve().name
             _record_pack_lock(target.name, version="local",
-                              source=f"file:{Path(pack_id).name}",
+                              source=f"file:{src_name}",
                               sha256=_local_marker_sha(target), trust="local",
                               hash_of="tarball", dest=str(target))
-            print(f"Pack installed from {Path(pack_id).name} to {target}")
+            print(f"Pack installed from {src_name} to {target}")
             print("Restart `adk mcp serve` to load new tools.")
             return 0
+        src_cand = Path(pack_id).expanduser()
+        if src_cand.is_dir() and (
+            "/" in pack_id or "\\" in pack_id or pack_id in (".", "..") or pack_id.startswith("~")
+        ):
+            print(
+                f"install failed: {pack_id!r} is a directory without "
+                f"{PACK_V2_MANIFEST} or {MANIFEST}"
+            )
+            return 1
 
         from adk.remote_pack_registry import is_remote_slug
         if is_remote_slug(pack_id):
@@ -17429,6 +17443,7 @@ def _register_commands(sub):
 
     # adk fusion — AitherOS Fusion presets, policy, configure, usage & task runs (:8150 / :8362 fallback)
     _fusion_preset_choices = [
+        "byok-starter",
         "sovereign",
         "balanced",
         "max",
@@ -17459,7 +17474,7 @@ def _register_commands(sub):
 
     def _add_fusion_policy_flags(p: argparse.ArgumentParser) -> None:
         p.add_argument("--preset", choices=_fusion_preset_choices, default="",
-                       help="Apply preset (sovereign|balanced|max|fast|local-cpu|hybrid-deepseek|hybrid-neon|hybrid-deepseek-neon|cloud-byok)")
+                       help="Apply preset (byok-starter|sovereign|balanced|max|fast|local-cpu|hybrid-deepseek|hybrid-neon|hybrid-deepseek-neon|cloud-byok)")
         p.add_argument("--fast", dest="tier0_fast_model", default="", help="Tier-0 fast/scout model id")
         p.add_argument("--architect", dest="tier0_architect_model", default="", help="Tier-0 architect model id")
         p.add_argument("--builder", dest="tier1_builder_model", default="", help="Tier-1 builder model id")
@@ -20911,6 +20926,22 @@ def _fusion_byok_flags() -> dict[str, bool]:
 def _fusion_local_preset_catalog() -> list[dict[str, Any]]:
     return [
         {
+            "id": "byok-starter",
+            "label": "BYOK Starter (Zero-GPU Cloud Frontier Key)",
+            "description": "Zero-GPU quickstart using your own cloud API key (Anthropic, OpenAI, Gemini, DeepSeek, or OpenRouter).",
+            "est_cost_per_task_usd": 0.25,
+            "tier0_fast_model": "deepseek-v4-flash",
+            "tier0_architect_model": "gemini-4-neon",
+            "tier1_builder_model": "deepseek-reasoner",
+            "tier2_closer_model": "gemini-4-neon",
+            "tier0_fast_provider": "deepseek_direct",
+            "tier0_architect_provider": "google_direct",
+            "tier1_builder_provider": "deepseek_direct",
+            "tier2_provider": "google_direct",
+            "allow_cloud_egress": True,
+            "max_task_usd": 2.00,
+        },
+        {
             "id": "sovereign",
             "label": "Sovereign Local ($0/task)",
             "description": "100% local CPU/GPU inference ($0.00, zero cloud egress).",
@@ -21191,7 +21222,7 @@ def cmd_fusion(args: Any) -> int:
         print(
             "Usage:\n"
             "  adk fusion presets [--json]\n"
-            "  adk fusion configure [--preset sovereign|balanced|max|fast|local-cpu|hybrid-deepseek|hybrid-neon|hybrid-deepseek-neon|cloud-byok] [--fast ...] [--architect ...] [--builder ...] [--closer ...] [--deepseek-key ...] [--gemini-key ...] [--json]\n"
+            "  adk fusion configure [--preset byok-starter|sovereign|balanced|max|fast|local-cpu|hybrid-deepseek|hybrid-neon|hybrid-deepseek-neon|cloud-byok] [--fast ...] [--architect ...] [--builder ...] [--closer ...] [--deepseek-key ...] [--gemini-key ...] [--json]\n"
             "  adk fusion policy [--preset ...] [--allow-cloud|--no-cloud] [--json]\n"
             "  adk fusion usage [--json]\n"
             '  adk fusion run "<task>" [--preset ...] [--mode code_edit|qa] [--cwd .] [--json]'

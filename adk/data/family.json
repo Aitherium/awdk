@@ -1377,7 +1377,7 @@
    "status": "public",
    "kind": "tool",
    "tagline": "Browser extension — federated AI search, page context, and the Living OS overlay.",
-   "install": "https://chromewebstore.google.com/detail/awconnect/peeojgjhjficedkncdejbfnacooodbak",
+   "install": "https://chromewebstore.google.com/detail/awcopilot/peeojgjhjficedkncdejbfnacooodbak",
    "module": null,
    "pairs_with": [
     "awdk"
