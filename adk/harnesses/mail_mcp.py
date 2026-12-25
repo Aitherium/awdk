@@ -1,7 +1,7 @@
 """Expose AitherMail + Proton Mail Bridge to Antigravity & MCP clients over stdio.
 
-Connects directly to the host-published AitherMail / CommunicationCore surface
-(`https://127.0.0.1:8205`, backed by Proton Mail Bridge IMAP :1143 / SMTP :1025
+Connects directly to the host-published AitherMail / MailCore surface
+(`https://127.0.0.1:8202`, backed by Proton Mail Bridge IMAP :1143 / SMTP :1025
 and the shared Postgres mail queue) — replacing third-party Gmail plugins with
 sovereign Proton + AitherMail tooling.
 
@@ -40,7 +40,7 @@ SERVER_NAME = "aither-mail"
 SERVER_VERSION = "1.0.0"
 PROTOCOL_VERSION = "2024-11-05"
 
-DEFAULT_MAIL_URL = "https://127.0.0.1:8205"
+DEFAULT_MAIL_URL = "https://127.0.0.1:8202"
 DEFAULT_CA_BUNDLE = "/mnt/c/AitherOS-Data/Library/Data/tls/ca-chain.pem"
 
 _CACHED_INTERNAL_SECRET: Optional[str] = None
