@@ -16652,7 +16652,7 @@ _CLI_HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Local Models, Memory & Knowledge", (
         "models", "backend", "awrouter", "router", "awzeal", "zeals", "image", "voice",
         "memory", "kb", "embed", "ingest", "graph", "index", "patterns", "spec",
-        "routing", "brain", "tier", "free-cloud", "gpu", "inference", "kvholder",
+        "routing", "brain", "tier", "fairies", "free-cloud", "gpu", "inference", "kvholder",
     )),
     ("Mesh, Grid & Sync", (
         "mesh", "grid", "pool", "join", "link", "pair", "pair-mode", "awconnect",
@@ -23199,6 +23199,9 @@ def main():
     elif args.command == "tier":
         from adk.model_forge_cli import dispatch_tier
         sys.exit(dispatch_tier(args))
+    elif args.command == "fairies":
+        from adk.model_forge_cli import dispatch_fairies
+        sys.exit(dispatch_fairies(args))
     elif args.command in ("awzeal", "zeals"):
         from adk.awzeal_cli import run as _run_awzeal
         sys.exit(_run_awzeal(args))
