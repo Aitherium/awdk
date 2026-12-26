@@ -2811,6 +2811,8 @@ def cmd_deploy_tenant_agent(args) -> int:
         4. Start (docker compose or adk run)
         5. Register with portal fleet
     """
+    import re as _re
+    import stat as _stat
     import tempfile
     from urllib.request import Request, urlopen
     from urllib.error import HTTPError
@@ -2822,6 +2824,26 @@ def cmd_deploy_tenant_agent(args) -> int:
 
     if not agent_slug:
         err("Agent name is required: adk deploy agent <name> --tenant <slug>")
+        return 1
+
+    if (
+        not isinstance(agent_slug, str)
+        or agent_slug in (".", "..")
+        or "/" in agent_slug
+        or "\\" in agent_slug
+        or "\x00" in agent_slug
+        or not _re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", agent_slug)
+    ):
+        err(f"Invalid agent slug: {agent_slug!r}")
+        return 1
+
+    agents_root = Path.home() / ".aither" / "agents"
+    deploy_dir = agents_root / agent_slug
+    if deploy_dir.is_symlink():
+        err(f"Refusing symlink deploy directory: {deploy_dir}")
+        return 1
+    if deploy_dir.resolve().parent != agents_root.resolve():
+        err(f"Refusing agent deploy path outside {agents_root}: {agent_slug!r}")
         return 1
 
     total_steps = 5
@@ -2856,7 +2878,6 @@ def cmd_deploy_tenant_agent(args) -> int:
         # Use Genesis bridge — portal proxies to Genesis /apps/catalog/{slug}/download
         download_url = f"{portal_url}/api/bridge/genesis/apps/catalog/{agent_slug}/download"
 
-    deploy_dir = Path.home() / ".aither" / "agents" / agent_slug
     deploy_dir.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -2878,12 +2899,37 @@ def cmd_deploy_tenant_agent(args) -> int:
         err(f"Download failed: {e}")
         return 1
 
-    # Extract zip
+    # Extract zip safely (validate all members against Zip-Slip and Unix symlinks before extracting)
     try:
         import zipfile as _zf
         from io import BytesIO
+        base_real = os.path.realpath(str(deploy_dir))
         with _zf.ZipFile(BytesIO(zip_data)) as zf:
-            zf.extractall(deploy_dir)
+            infos = zf.infolist()
+            for zinfo in infos:
+                zname = zinfo.filename
+                mode = zinfo.external_attr >> 16
+                if _stat.S_ISLNK(mode):
+                    raise ValueError(f"Refusing symlink member in agent archive: {zname!r}")
+                if (
+                    "\x00" in zname
+                    or zname.startswith(("/", "\\"))
+                    or "\\" in zname
+                    or os.path.isabs(zname)
+                    or ".." in Path(zname).parts
+                ):
+                    raise ValueError(f"Unsafe path in agent archive: {zname!r}")
+                dest_real = os.path.realpath(os.path.join(base_real, zname))
+                if not (dest_real == base_real or dest_real.startswith(base_real + os.sep)):
+                    raise ValueError(f"Archive member escapes deploy directory: {zname!r}")
+            for zinfo in infos:
+                dest_path = Path(base_real) / zinfo.filename
+                if zinfo.is_dir():
+                    dest_path.mkdir(parents=True, exist_ok=True)
+                    continue
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(zinfo, "r") as src_fh, open(dest_path, "wb") as dst_fh:
+                    shutil.copyfileobj(src_fh, dst_fh)
         info(f"Extracted to {deploy_dir}")
     except Exception as e:
         err(f"Failed to extract package: {e}")
@@ -2897,9 +2943,12 @@ def cmd_deploy_tenant_agent(args) -> int:
     instance_id = get_or_create_instance_id(deploy_dir, agent_slug)
     info(f"Instance ID: {dim(instance_id)}")
 
-    # Write .env from template
+    # Write .env from template atomically with 0o600 permissions
     env_template = deploy_dir / ".env.template"
     env_file = deploy_dir / ".env"
+    if env_file.is_symlink():
+        err(f"Refusing symlink .env target: {env_file}")
+        return 1
     if env_template.exists() and not env_file.exists():
         env_content = env_template.read_text(encoding="utf-8")
         env_content = env_content.replace("AITHER_API_KEY=", f"AITHER_API_KEY={api_key}")
@@ -2907,7 +2956,31 @@ def cmd_deploy_tenant_agent(args) -> int:
         if inference_mode:
             env_content = env_content.replace("AITHER_CLOUD_MODE=", f"AITHER_CLOUD_MODE={inference_mode}")
         env_content += f"\nAITHER_INSTANCE_ID={instance_id}\n"
-        env_file.write_text(env_content, encoding="utf-8")
+        tmp_fd, tmp_name = tempfile.mkstemp(prefix=".env.tmp.", dir=str(deploy_dir))
+        try:
+            try:
+                if hasattr(os, "fchmod"):
+                    os.fchmod(tmp_fd, 0o600)
+                with os.fdopen(tmp_fd, "wb") as fh:
+                    fh.write(env_content.encode("utf-8"))
+                    fh.flush()
+            except Exception:
+                try:
+                    os.close(tmp_fd)
+                except OSError:
+                    pass
+                raise
+            try:
+                os.chmod(tmp_name, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp_name, env_file)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
         info("Generated .env")
     elif env_file.exists():
         info(".env already exists, skipping")

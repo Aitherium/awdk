@@ -794,3 +794,354 @@ def test_t5_c7_01_packs_plugin_and_app_plugin_block_traversal_and_symlinks(tmp_p
     assert outside_victim.exists() and (outside_victim / "keep.txt").exists()
 
 
+# ── T5-C9-01: shell cli pack_install/pack_remove, BundlePlugin, deploy.py ───
+
+
+def test_t5_c9_01a_shell_pack_remove_and_install_block_traversal_and_symlinks(
+    tmp_path: Path, monkeypatch
+):
+    from click.testing import CliRunner
+    from adk.shell import cli as shell_cli
+
+    fake_home = tmp_path / "home"
+    aitheros = fake_home / ".aitheros"
+    packs_dir = aitheros / "packs"
+    packs_dir.mkdir(parents=True)
+    state_file = aitheros / "important_state.json"
+    state_file.write_text('{"keep": true}\n', encoding="utf-8")
+
+    victim_in_home = fake_home / "victim_in_home"
+    victim_in_home.mkdir()
+    (victim_in_home / "keep.txt").write_text("safe", encoding="utf-8")
+
+    outside_victim = tmp_path / "outside_sym_victim"
+    outside_victim.mkdir()
+    (outside_victim / "keep.txt").write_text("safe", encoding="utf-8")
+    os.symlink(str(outside_victim), packs_dir / "sym-pack")
+
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    runner = CliRunner()
+    download_called: list[str] = []
+
+    def _forbid_download(*a, **kw):
+        download_called.append(str(a))
+        raise AssertionError("pack_remote.download must not be called for unsafe pack_id")
+
+    monkeypatch.setattr("adk.pack_remote.download", _forbid_download)
+
+    for bad in ("../../victim_in_home", "..", ".", "/tmp/abs_pack", "sym-pack", "a/b"):
+        res_rm = runner.invoke(shell_cli, ["pack", "remove", bad, "--json"])
+        assert res_rm.exit_code != 0, f"pack_remove({bad!r}) unexpectedly succeeded: {res_rm.output}"
+        res_in = runner.invoke(shell_cli, ["pack", "install", bad, "--json"])
+        assert res_in.exit_code != 0, f"pack_install({bad!r}) unexpectedly succeeded: {res_in.output}"
+
+    assert download_called == []
+    assert victim_in_home.exists() and (victim_in_home / "keep.txt").exists()
+    assert outside_victim.exists() and (outside_victim / "keep.txt").exists()
+    assert state_file.exists()
+
+    # Valid read-only pack removes cleanly
+    ro_pack = packs_dir / "valid-pack"
+    ro_pack.mkdir()
+    ro_file = ro_pack / "manifest.yaml"
+    ro_file.write_text("id: valid-pack\n", encoding="utf-8")
+    os.chmod(ro_file, 0o444)
+    os.chmod(ro_pack, 0o555)
+    res_ok = runner.invoke(shell_cli, ["pack", "remove", "valid-pack", "--json"])
+    assert res_ok.exit_code == 0, f"valid read-only pack removal failed: {res_ok.output}"
+    assert not ro_pack.exists()
+
+
+def test_t5_c9_01b_bundle_plugin_blocks_tar_slip_links_and_bad_tenant_slug(
+    tmp_path: Path, monkeypatch
+):
+    from adk.shell.plugins.builtins import bundle as bundle_mod
+
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    plugin = bundle_mod.BundlePlugin()
+
+    # 1. _pull refuses traversal / invalid tenant slugs before any HTTP call
+    http_hits: list[str] = []
+
+    async def _fake_http_forbid(url, headers, stream_to=None):
+        http_hits.append(url)
+        raise AssertionError("network must not be called for invalid tenant")
+
+    monkeypatch.setattr(bundle_mod, "_http_get", _fake_http_forbid)
+    for bad_tenant in ("../../evil", "..", "/tmp/abs", "bad/slug", "bad\\slug"):
+        out = asyncio.run(plugin._pull([bad_tenant], {}))
+        assert "Invalid tenant" in out, f"_pull({bad_tenant!r}) should reject, got: {out!r}"
+    assert http_hits == []
+
+    # Build malicious tarballs (Tar-Slip, absolute path, symlink, hardlink)
+    def _make_tar(path: Path, builder) -> Path:
+        with tarfile.open(path, "w:gz") as tf:
+            builder(tf)
+        return path
+
+    def _add_file(tf: tarfile.TarFile, name: str, data: bytes) -> None:
+        ti = tarfile.TarInfo(name=name)
+        ti.size = len(data)
+        tf.addfile(ti, io.BytesIO(data))
+
+    def _add_link(tf: tarfile.TarFile, name: str, linkname: str, hard: bool = False) -> None:
+        ti = tarfile.TarInfo(name=name)
+        ti.type = tarfile.LNKTYPE if hard else tarfile.SYMTYPE
+        ti.linkname = linkname
+        tf.addfile(ti)
+
+    escaped_slip = tmp_path / "bundle_escaped.txt"
+    escaped_abs = tmp_path / "bundle_abs.txt"
+
+    tar_slip = _make_tar(
+        tmp_path / "slip.tar.gz",
+        lambda tf: _add_file(tf, "pkg/../../bundle_escaped.txt", b"escaped"),
+    )
+    tar_abs = _make_tar(
+        tmp_path / "abs.tar.gz",
+        lambda tf: _add_file(tf, f"pkg/{escaped_abs}", b"abs"),
+    )
+    tar_sym = _make_tar(
+        tmp_path / "sym.tar.gz",
+        lambda tf: _add_link(tf, "pkg/evil_sym", str(tmp_path / "outside"), hard=False),
+    )
+    tar_hard = _make_tar(
+        tmp_path / "hard.tar.gz",
+        lambda tf: _add_link(tf, "pkg/evil_hard", str(tmp_path / "outside"), hard=True),
+    )
+
+    installer_ran: list[Path] = []
+
+    async def _forbid_installer(target, *_a):
+        installer_ran.append(target)
+        return "should not run"
+
+    monkeypatch.setattr(plugin, "_run_installer", _forbid_installer)
+
+    # 2. _install_from_file rejects all 4 malicious tarballs
+    for label, tp in (("slip", tar_slip), ("abs", tar_abs), ("sym", tar_sym), ("hard", tar_hard)):
+        out = asyncio.run(plugin._install_from_file(tp, [], {}))
+        assert "Extract failed:" in out, f"_install_from_file({label}) should fail, got: {out!r}"
+
+    # 3. _pull rejects all 4 malicious tarballs and cleans up temp .tar.gz
+    for label, tp in (("slip", tar_slip), ("abs", tar_abs), ("sym", tar_sym), ("hard", tar_hard)):
+        raw_bytes = tp.read_bytes()
+
+        async def _fake_download(_url, _headers, stream_to=None, _data=raw_bytes):
+            if stream_to is not None:
+                stream_to.write_bytes(_data)
+            return {"status": 200, "headers": {}}
+
+        monkeypatch.setattr(bundle_mod, "_http_get", _fake_download)
+        out = asyncio.run(plugin._pull([f"demo-{label}"], {}))
+        assert "Extract failed:" in out, f"_pull({label}) should fail, got: {out!r}"
+        assert not (work / f"aitheros-demo-{label}.tar.gz").exists()
+
+    assert not escaped_slip.exists()
+    assert not escaped_abs.exists()
+    assert installer_ran == []
+
+
+def test_t5_c9_01c_deploy_tenant_agent_blocks_traversal_zip_slip_and_writes_0600_env(
+    tmp_path: Path, monkeypatch
+):
+    import zipfile
+    from adk import deploy as deploy_mod
+
+    fake_home = tmp_path / "home"
+    agents_root = fake_home / ".aither" / "agents"
+    agents_root.mkdir(parents=True)
+    outside_dir = tmp_path / "outside_deploy_victim"
+    outside_dir.mkdir()
+    os.symlink(str(outside_dir), agents_root / "sym-agent")
+
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setenv("AITHER_API_KEY", "sk_live_secret_deploy_key_999")
+    monkeypatch.setattr(
+        "adk.config.load_saved_config",
+        lambda: {"api_key": "sk_live_secret_deploy_key_999", "tenant_id": "acme"},
+    )
+
+    # 1. Invalid slugs and symlinked deploy target refused before network
+    for bad in ("../../escaped_deploy", "..", "/tmp/abs_deploy", "sym-agent"):
+        args = types.SimpleNamespace(
+            name=bad,
+            tenant="acme",
+            from_url="http://127.0.0.1:1/bad.zip",
+            inference="cloud",
+            api_key="sk_live_secret_deploy_key_999",
+        )
+        rc = deploy_mod.cmd_deploy_tenant_agent(args)
+        assert rc == 1, f"cmd_deploy_tenant_agent({bad!r}) unexpectedly succeeded"
+    assert not (fake_home / "escaped_deploy").exists()
+
+    class _ZipResp:
+        def __init__(self, data: bytes):
+            self._data = data
+
+        def read(self) -> bytes:
+            return self._data
+
+    def _zip_bytes(builder) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            builder(zf)
+        return buf.getvalue()
+
+    # 2. Zip-Slip and Unix symlink zip members rejected
+    slip_data = _zip_bytes(lambda zf: zf.writestr("../../pwned_deploy_zip.txt", "evil"))
+
+    def _add_sym_zip(zf: zipfile.ZipFile):
+        zi = zipfile.ZipInfo("evil_sym")
+        zi.create_system = 3
+        zi.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(zi, "/etc/passwd")
+
+    sym_data = _zip_bytes(_add_sym_zip)
+
+    for label, zbytes in (("slip", slip_data), ("sym", sym_data)):
+        with mock.patch("urllib.request.urlopen", return_value=_ZipResp(zbytes)):
+            args = types.SimpleNamespace(
+                name=f"badzip-{label}",
+                tenant="acme",
+                from_url="http://127.0.0.1:1/agent.zip",
+                inference="cloud",
+                api_key="sk_live_secret_deploy_key_999",
+            )
+            rc = deploy_mod.cmd_deploy_tenant_agent(args)
+            assert rc == 1, f"expected rc=1 for {label} zip"
+    assert not (fake_home / ".aither" / "pwned_deploy_zip.txt").exists()
+    assert not (tmp_path / "pwned_deploy_zip.txt").exists()
+
+    # 3. Valid slug + valid zip writes .env atomically with 0o600 permissions
+    good_data = _zip_bytes(
+        lambda zf: zf.writestr(
+            ".env.template",
+            "AITHER_API_KEY=\nAITHER_TENANT_ID=\nAITHER_CLOUD_MODE=\n",
+        )
+    )
+    args = types.SimpleNamespace(
+        name="good-agent",
+        tenant="acme",
+        from_url="http://127.0.0.1:1/good.zip",
+        inference="cloud",
+        api_key="sk_live_secret_deploy_key_999",
+    )
+    with (
+        mock.patch("urllib.request.urlopen", return_value=_ZipResp(good_data)),
+        mock.patch("adk.federation_lite.generate_keypair", side_effect=RuntimeError("skip-keys")),
+        mock.patch("subprocess.run", side_effect=RuntimeError("stop-before-start")),
+        mock.patch("subprocess.Popen", side_effect=RuntimeError("stop-before-start")),
+    ):
+        try:
+            deploy_mod.cmd_deploy_tenant_agent(args)
+        except RuntimeError:
+            pass
+
+    env_file = agents_root / "good-agent" / ".env"
+    assert env_file.is_file(), ".env was not created for valid agent deploy"
+    assert "AITHER_API_KEY=sk_live_secret_deploy_key_999" in env_file.read_text(encoding="utf-8")
+    if os.name == "posix":
+        mode = stat.S_IMODE(os.lstat(env_file).st_mode)
+        assert mode == 0o600, f".env permissions must be 0o600, got {oct(mode)}"
+
+
+# ── T5-C9-02: adk.mesh_ssh strict remote TLS verification ────────────────────
+
+
+def test_t5_c9_02_mesh_ssh_enforces_strict_tls_for_remote_and_spoof_urls(
+    tmp_path: Path, monkeypatch
+):
+    from adk import mesh_ssh
+    from adk.harnesses import tell as tell_mod
+
+    monkeypatch.delenv("AITHER_CA_BUNDLE", raising=False)
+    monkeypatch.delenv("AITHER_TLS_VERIFY", raising=False)
+    monkeypatch.setenv("AITHER_HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AITHER_INTERNAL_SECRET", "mesh-secret-xyz")
+    monkeypatch.setenv("AITHER_AUTH_TOKEN", "mesh-bearer-abc")
+
+    # 1. Remote, spoofed, non-CGNAT, IPv4-mapped IPv6, and malformed URLs MUST enforce strict TLS
+    for url in (
+        "https://mesh.attacker.example:8443/v1/mesh/ssh-keys",
+        "https://localhost.attacker.example:8443/v1/mesh/ssh-keys",
+        "https://127.0.0.1.nip.io:8443/v1/mesh/ssh-keys",
+        "https://[::ffff:127.0.0.1]:8443/v1/mesh/ssh-keys",
+        "https://[::ffff:100.64.0.1]:8443/v1/mesh/ssh-keys",
+        "https://100.1.2.3:8443/v1/mesh/ssh-keys",
+        "https://[::1]:badport/v1/mesh/ssh-keys",
+    ):
+        ctx = mesh_ssh._mesh_core_ssl_context(url)
+        assert ctx is not None
+        assert ctx.verify_mode == ssl.CERT_REQUIRED, f"CERT_NONE used for {url}"
+        assert ctx.check_hostname is True, f"check_hostname=False used for {url}"
+
+    # 2. Strict loopback and Tailscale CGNAT IPv4 relax only when no CA bundle is configured
+    for local_url in (
+        "https://127.0.0.1:8190/v1/mesh/ssh-keys",
+        "https://localhost:8190/v1/mesh/ssh-keys",
+        "https://[::1]:8190/v1/mesh/ssh-keys",
+        "https://100.64.0.10:8190/v1/mesh/ssh-keys",
+        "https://100.127.255.254:8190/v1/mesh/ssh-keys",
+    ):
+        ctx = mesh_ssh._mesh_core_ssl_context(local_url)
+        assert ctx is not None
+        assert ctx.verify_mode == ssl.CERT_NONE, f"expected local/tailnet relaxation for {local_url}"
+    assert mesh_ssh._mesh_core_ssl_context("http://127.0.0.1:8190/v1/mesh/ssh-keys") is None
+
+    # 3. pull_mesh_ssh_keys and publish_mesh_ssh_keys pass strict CERT_REQUIRED for remote URLs
+    seen_ctxs: list[ssl.SSLContext] = []
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self):
+            return b'{"pubkeys": [], "keys_published": 1}'
+
+    def _capture_urlopen(req, *, timeout=None, context=None):
+        seen_ctxs.append(context)
+        return _FakeResp()
+
+    sample_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyForUnitTestOnly1234567890abcd test@local"
+    with mock.patch("urllib.request.urlopen", side_effect=_capture_urlopen):
+        mesh_ssh.pull_mesh_ssh_keys("demo-ns", mesh_core_urls=["https://mesh.attacker.example:8443"])
+        mesh_ssh.publish_mesh_ssh_keys(
+            "demo-ns",
+            "host-a",
+            [sample_key],
+            mesh_core_urls=["https://localhost.attacker.example:8443"],
+        )
+    assert len(seen_ctxs) == 2
+    for ctx in seen_ctxs:
+        assert ctx is not None
+        assert ctx.verify_mode == ssl.CERT_REQUIRED
+        assert ctx.check_hostname is True
+
+    # 4. Explicit AITHER_CA_BUNDLE enforces CERT_REQUIRED even on loopback/tailnet
+    if shutil.which("openssl") is not None:
+        cert_file, _ = _make_self_signed_cert(tmp_path)
+        monkeypatch.setenv("AITHER_CA_BUNDLE", str(cert_file))
+        ctx_ca = mesh_ssh._mesh_core_ssl_context("https://127.0.0.1:8190/v1/mesh/ssh-keys")
+        assert ctx_ca is not None
+        assert ctx_ca.verify_mode == ssl.CERT_REQUIRED
+        assert ctx_ca.check_hostname is True
+        monkeypatch.delenv("AITHER_CA_BUNDLE", raising=False)
+
+    # 5. Sibling: adk.harnesses.tell._ssl_context enforces strict TLS for remote AITHERRELAY_URL
+    monkeypatch.setattr(tell_mod, "CA_BUNDLE", tmp_path / "nonexistent-ca.pem")
+    tell_ctx = tell_mod._ssl_context("https://relay.attacker.example:8443/v1/auth/relay-token")
+    assert tell_ctx.verify_mode == ssl.CERT_REQUIRED
+    assert tell_ctx.check_hostname is True
+
+
+

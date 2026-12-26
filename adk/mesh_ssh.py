@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import getpass
+import ipaddress
 import json
 import os
 import re
@@ -591,6 +592,58 @@ def _mesh_core_auth_headers() -> dict[str, str]:
     return headers
 
 
+_MESH_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _mesh_core_ssl_context(url: str) -> ssl.SSLContext | None:
+    """Return an SSLContext for mesh-core HTTPS requests.
+
+    Enforces strict certificate and hostname verification for all remote/public
+    hosts, spoofed hostnames, and IPv4-mapped IPv6 addresses. Relaxes TLS only
+    for strictly parsed loopback or Tailscale/AitherMesh CGNAT IPv4 addresses
+    when no explicit CA bundle is configured.
+    """
+    try:
+        parsed = urllib.parse.urlparse(url)
+        _ = parsed.port
+    except ValueError:
+        return ssl.create_default_context()
+    if (parsed.scheme or "").lower() != "https":
+        return None
+
+    explicit_ca = (os.getenv("AITHER_CA_BUNDLE") or "").strip()
+    if explicit_ca and os.path.isfile(explicit_ca):
+        return ssl.create_default_context(cafile=explicit_ca)
+
+    try:
+        from adk._tls import tls_verify
+
+        verify = tls_verify()
+        if isinstance(verify, str) and os.path.isfile(verify):
+            return ssl.create_default_context(cafile=verify)
+    except Exception:  # noqa: BLE001
+        pass
+
+    host = (parsed.hostname or "").strip().lower()
+    is_local_or_tailnet = host in ("127.0.0.1", "localhost", "::1")
+    if not is_local_or_tailnet and host:
+        try:
+            ip = ipaddress.ip_address(host)
+            is_local_or_tailnet = (
+                (isinstance(ip, ipaddress.IPv4Address) and (ip.is_loopback or ip in _MESH_CGNAT_NET))
+                or (isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is None and ip.is_loopback)
+            )
+        except ValueError:
+            is_local_or_tailnet = False
+
+    if is_local_or_tailnet:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    return ssl.create_default_context()
+
+
 def _mesh_core_http_json(
     method: str,
     url: str,
@@ -605,9 +658,7 @@ def _mesh_core_http_json(
         data = json.dumps(payload).encode("utf-8")
         req_headers.setdefault("Content-Type", "application/json")
     req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
-    ctx: ssl.SSLContext | None = None
-    if url.lower().startswith("https://"):
-        ctx = ssl._create_unverified_context()  # noqa: S323 — local/tailnet mesh-core uses self-signed node certs
+    ctx = _mesh_core_ssl_context(url)
     with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:  # noqa: S310
         raw = resp.read().decode("utf-8", errors="ignore")
         return json.loads(raw) if raw.strip() else {}
