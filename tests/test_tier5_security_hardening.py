@@ -516,3 +516,281 @@ def test_t5_c3_01_probe_bridge_rejects_untrusted_remote_starttls_and_allows_loop
         srv.shutdown()
         srv.server_close()
 
+
+# ── T5-C7-01: Path traversal, arbitrary rmtree, Zip-Slip & symlink hardening in shell builtins ──
+
+
+def test_t5_c7_01_agents_plugin_uninstall_install_info_and_register_block_traversal_and_zip_slip(
+    tmp_path: Path, monkeypatch
+):
+    import tempfile
+    import zipfile
+    from adk.shell.plugins.builtins.agents import AgentsPlugin
+
+    fake_home = tmp_path / "fake_home"
+    aitheros = fake_home / ".aitheros"
+    (aitheros / "identities").mkdir(parents=True)
+    (aitheros / "packs").mkdir(parents=True)
+    (aitheros / "agents").mkdir(parents=True)
+    state_file = aitheros / "important_state.json"
+    state_file.write_text('{"keep": true}\n', encoding="utf-8")
+
+    victim_dir = fake_home / "victim_in_home"
+    victim_dir.mkdir()
+    (victim_dir / "keep.txt").write_text("safe", encoding="utf-8")
+
+    outside_victim = tmp_path / "outside_victim"
+    outside_victim.mkdir()
+    (outside_victim / "keep.txt").write_text("safe", encoding="utf-8")
+
+    secret_doc = fake_home / "secret_doc.yaml"
+    secret_doc.write_text("name: SecretDoc\ndescription: top-secret-yaml-content\n", encoding="utf-8")
+
+    # Symlink traps inside packs/, agents/, identities/
+    os.symlink(str(outside_victim), aitheros / "packs" / "sym-agent")
+    os.symlink(str(outside_victim), aitheros / "agents" / "sym-agent")
+    os.symlink(str(secret_doc), aitheros / "identities" / "sym-agent.yaml")
+
+    monkeypatch.setattr(AgentsPlugin, "_aitheros_home", staticmethod(lambda: aitheros))
+    plugin = AgentsPlugin()
+
+    # 1. _uninstall refuses traversal, "..", absolute paths, and symlink targets
+    for bad in ("../../victim_in_home", "..", str(outside_victim), "sym-agent"):
+        out = asyncio.run(plugin._uninstall([bad]))
+        assert "ERROR" in out, f"_uninstall({bad!r}) should refuse, got: {out!r}"
+    assert victim_dir.exists() and (victim_dir / "keep.txt").exists()
+    assert outside_victim.exists() and (outside_victim / "keep.txt").exists()
+    assert state_file.exists()
+    assert secret_doc.exists()
+
+    # 2. _agent_info and _register refuse traversal and symlink targets
+    for bad in ("../../secret_doc", "..", "sym-agent"):
+        info_out = asyncio.run(plugin._agent_info([bad]))
+        assert "ERROR" in info_out and "top-secret-yaml-content" not in info_out
+        reg_out = asyncio.run(plugin._register([bad]))
+        assert "ERROR" in reg_out
+
+    # 3. _install refuses traversal/non-string identity.yaml names
+    for idx, yaml_body in enumerate(
+        (
+            "name: ../../escaped_agent\n",
+            "name: ..\n",
+            f"name: {tmp_path}/abs_escaped\n",
+            "name: 12345\n",
+            "name:\n  - list_not_str\n",
+        )
+    ):
+        pkg_dir = tmp_path / f"bad_pkg_{idx}"
+        pkg_dir.mkdir()
+        (pkg_dir / "identity.yaml").write_text(yaml_body, encoding="utf-8")
+        (pkg_dir / "config.yaml").write_text("overwritten: true\n", encoding="utf-8")
+        out = asyncio.run(plugin._install([str(pkg_dir)]))
+        assert "ERROR" in out, f"_install({yaml_body!r}) should refuse, got: {out!r}"
+    assert not (fake_home / "escaped_agent.yaml").exists()
+    assert not (aitheros / "config.yaml").exists()
+
+    # 4. _install refuses Zip-Slip AND symlink zip members and leaks zero temp dirs
+    tmp_root = tmp_path / "isolated_tmp"
+    tmp_root.mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmp_root))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_root))
+
+    slip_zip = tmp_path / "slip.zip"
+    with zipfile.ZipFile(slip_zip, "w") as zf:
+        zf.writestr("../../pwned_zip.txt", "evil")
+        zf.writestr("identity.yaml", "name: safe-agent\n")
+    out_slip = asyncio.run(plugin._install([str(slip_zip)]))
+    assert "ERROR" in out_slip
+    assert not (tmp_path / "pwned_zip.txt").exists()
+    assert list(tmp_root.iterdir()) == [], f"leaked temp dir after slip zip: {list(tmp_root.iterdir())}"
+
+    sym_zip = tmp_path / "sym.zip"
+    with zipfile.ZipFile(sym_zip, "w") as zf:
+        zi = zipfile.ZipInfo("identity.yaml")
+        zi.create_system = 3  # Unix
+        zi.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(zi, str(secret_doc))
+    out_sym = asyncio.run(plugin._install([str(sym_zip)]))
+    assert "ERROR" in out_sym
+    assert list(tmp_root.iterdir()) == [], f"leaked temp dir after symlink zip: {list(tmp_root.iterdir())}"
+
+    # 5. Valid zip installs cleanly and cleans up temp dir
+    good_zip = tmp_path / "good.zip"
+    with zipfile.ZipFile(good_zip, "w") as zf:
+        zf.writestr("pkg/identity.yaml", "name: Valid Agent\nrole: helper\n")
+        zf.writestr("pkg/config.yaml", "mode: ok\n")
+    out_good = asyncio.run(plugin._install([str(good_zip)]))
+    assert "Installed **Valid Agent** (`valid-agent`)" in out_good
+    assert (aitheros / "identities" / "valid-agent.yaml").is_file()
+    assert (aitheros / "agents" / "valid-agent" / "config.yaml").is_file()
+    assert list(tmp_root.iterdir()) == [], f"leaked temp dir after valid zip: {list(tmp_root.iterdir())}"
+
+    # Clean uninstall of valid-agent works
+    out_un = asyncio.run(plugin._uninstall(["valid-agent"]))
+    assert "Uninstalled **valid-agent**" in out_un
+    assert not (aitheros / "identities" / "valid-agent.yaml").exists()
+    assert not (aitheros / "agents" / "valid-agent").exists()
+
+
+def test_t5_c7_01_packs_plugin_and_app_plugin_block_traversal_and_symlinks(tmp_path: Path, monkeypatch):
+    import httpx
+    from adk.shell.plugins.builtins.app import AppPlugin
+    from adk.shell.plugins.builtins.packs import PacksPlugin, sync_entitled_packs
+
+    packs_root = tmp_path / "home" / ".aitheros" / "packs"
+    packs_root.mkdir(parents=True)
+    work_cwd = tmp_path / "work" / "sub"
+    work_cwd.mkdir(parents=True)
+    monkeypatch.chdir(work_cwd)
+
+    tar_bytes = _build_malicious_tar_bytes([("payload.txt", b"pwned-via-sync\n", None)])
+
+    class _FakeResp:
+        def __init__(self, status_code: int = 200, json_data=None, content: bytes = b""):
+            self.status_code = status_code
+            self._json = json_data
+            self.content = content
+            self.headers: dict[str, str] = {}
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise httpx.HTTPStatusError("err", request=None, response=self)
+
+        def json(self):
+            return self._json
+
+    # 1. PacksPlugin._install refuses marketplace JSON returning traversal/absolute pack name
+    for bad_name in ("../escaped_pack", "/tmp/escaped_pack", ".."):
+        class _FakeClientInstall:
+            def __init__(self, **_kw):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def get(self, url, **_kw):
+                if "/marketplace/packs/" in url:
+                    return _FakeResp(200, json_data={"name": bad_name})
+                return _FakeResp(200, content=tar_bytes)
+
+        plugin = PacksPlugin()
+        plugin.auth = types.SimpleNamespace(get_headers=lambda: {})
+        with mock.patch("adk.shell.plugins.builtins.packs.httpx.Client", _FakeClientInstall):
+            out = plugin._install("legit-id", ["--extract"])
+        assert "ERROR" in out, f"_install should reject {bad_name!r}, got: {out!r}"
+    assert not (tmp_path / "work" / "escaped_pack.tar.gz").exists()
+
+    # 2. PacksPlugin._sync and _download_verify_install refuse traversal listing_id before any I/O
+    download_hits: list[str] = []
+
+    class _FakeClientSync:
+        def __init__(self, **_kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def get(self, url, **_kw):
+            if "/license/mine" in url:
+                return _FakeResp(
+                    200,
+                    json_data={
+                        "licenses": [
+                            {"listing_id": "../../sync_new_outside", "status": "active"},
+                        ]
+                    },
+                )
+            download_hits.append(url)
+            return _FakeResp(200, content=tar_bytes)
+
+    plugin_sync = PacksPlugin()
+    plugin_sync.auth = types.SimpleNamespace(get_headers=lambda: {})
+    monkeypatch.setattr(PacksPlugin, "_packs_dir", staticmethod(lambda: packs_root))
+    with mock.patch("adk.shell.plugins.builtins.packs.httpx.Client", _FakeClientSync):
+        sync_out = plugin_sync._sync([])
+    assert "failed: 1" in sync_out
+    assert download_hits == [], f"unsafe pack_id triggered HTTP download: {download_hits}"
+    assert not (tmp_path / "home" / "sync_new_outside").exists()
+
+    ok_dvi, msg_dvi = plugin_sync._download_verify_install(
+        "../../sync_new_outside", packs_root / "../../sync_new_outside"
+    )
+    assert ok_dvi is False and "unsafe" in msg_dvi
+    assert not (tmp_path / "home" / "sync_new_outside").exists()
+
+    # 3. PacksPlugin._uninstall refuses symlink inside packs_root
+    sym_target = tmp_path / "outside_pack_victim"
+    sym_target.mkdir()
+    (sym_target / "keep.txt").write_text("safe", encoding="utf-8")
+    os.symlink(str(sym_target), packs_root / "sym-pack")
+    un_out = plugin_sync._uninstall("sym-pack")
+    assert "ERROR" in un_out
+    assert sym_target.exists() and (sym_target / "keep.txt").exists()
+
+    # 4. Async sync_entitled_packs sibling refuses traversal listing_id without downloading
+    async_hits: list[str] = []
+
+    class _FakeAsyncClient:
+        def __init__(self, **_kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def get(self, url, **_kw):
+            if "/license/mine" in url:
+                return _FakeResp(
+                    200,
+                    json_data={"licenses": [{"listing_id": "../../async_escape", "status": "active"}]},
+                )
+            async_hits.append(url)
+            return _FakeResp(200, content=tar_bytes)
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    with mock.patch("adk.shell.plugins.builtins.packs.httpx.AsyncClient", _FakeAsyncClient):
+        inst_n, fail_n = asyncio.run(sync_entitled_packs("tok", base_url="http://127.0.0.1:1"))
+    assert inst_n == 0 and fail_n == 1
+    assert async_hits == []
+    assert not (tmp_path / "home" / "async_escape").exists()
+
+    # 5. AppPlugin sibling: _scaffold_app refuses traversal rel_path & _delete refuses outside dir
+    import adk.shell.plugins.builtins.app as app_mod
+
+    apps_dir = tmp_path / "aither_apps"
+    apps_dir.mkdir()
+    monkeypatch.setattr(app_mod, "APPS_DIR", apps_dir)
+    app_plugin = AppPlugin()
+    demo_app = apps_dir / "demo"
+    demo_app.mkdir()
+    with pytest.raises(ValueError, match="Unsafe scaffold path"):
+        asyncio.run(
+            app_plugin._scaffold_app(
+                "demo",
+                {"source": "genesis-scaffold", "files": {"../../escaped_app_file.txt": "evil"}},
+                demo_app,
+            )
+        )
+    assert not (tmp_path / "escaped_app_file.txt").exists()
+
+    outside_victim = tmp_path / "app_victim"
+    outside_victim.mkdir()
+    (outside_victim / "keep.txt").write_text("safe", encoding="utf-8")
+    monkeypatch.setattr(
+        app_mod,
+        "_load_apps_state",
+        lambda: {"apps": {"demo": {"dir": str(outside_victim)}}},
+    )
+    del_out = asyncio.run(app_plugin._delete(["demo"]))
+    assert "ERROR" in del_out
+    assert outside_victim.exists() and (outside_victim / "keep.txt").exists()
+
+

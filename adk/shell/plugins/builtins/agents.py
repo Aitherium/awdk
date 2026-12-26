@@ -22,10 +22,13 @@ Usage:
 Aliases: /a (for /agent)
 """
 
+import contextlib
 import json
 from adk._tls import tls_verify
 import os
+import re
 import shutil
+import stat
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -35,6 +38,73 @@ try:
     from adk.shell.auth import AuthStore
 except ImportError:
     AuthStore = None  # type: ignore
+
+
+_AGENT_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}")
+
+
+def _validate_agent_slug(value: Any, label: str = "agent name") -> str:
+    """Validate an agent identifier slug strictly against traversal and separators."""
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid {label}: expected string, got {type(value).__name__}")
+    if (
+        not value
+        or value in (".", "..")
+        or "/" in value
+        or "\\" in value
+        or "\x00" in value
+        or not _AGENT_SLUG_RE.fullmatch(value)
+    ):
+        raise ValueError(f"Invalid {label}: {value!r}")
+    return value
+
+
+def _safe_child_path(root: Path, slug: str, *, suffix: str = "") -> Path:
+    """Return a validated direct child of ``root``, refusing symlinks and escapes."""
+    safe_slug = _validate_agent_slug(slug)
+    resolved_root = root.resolve()
+    target = root / f"{safe_slug}{suffix}"
+    if target.is_symlink():
+        raise ValueError(f"Refusing symlink target: {target}")
+    resolved_target = target.resolve()
+    if resolved_target.parent != resolved_root:
+        raise ValueError(f"Refusing path outside {resolved_root}: {target}")
+    return target
+
+
+def _safe_extract_zip(zf: Any, dest_dir: Path) -> None:
+    """Extract a ZIP archive into ``dest_dir``, blocking Zip-Slip and symlink entries."""
+    base = os.path.realpath(str(dest_dir))
+    for info in zf.infolist():
+        name = info.filename
+        if "\x00" in name:
+            raise ValueError(f"Unsafe zip member name: {name!r}")
+        mode = info.external_attr >> 16
+        if stat.S_ISLNK(mode):
+            raise ValueError(f"Refusing symlink in zip archive: {name!r}")
+        target = os.path.realpath(os.path.join(base, name))
+        if not (target == base or target.startswith(base + os.sep)):
+            raise ValueError(f"Unsafe path in zip archive: {name!r}")
+    zf.extractall(dest_dir)
+
+
+def _rmtree_writable(path: Path) -> None:
+    """Remove a directory tree safely, refusing symlinks and handling read-only entries."""
+    if path.is_symlink():
+        raise ValueError(f"Refusing to remove symlink: {path}")
+
+    def _on_error(func: Any, fpath: str, _exc_info: Any) -> None:
+        try:
+            parent = os.path.dirname(fpath)
+            if parent:
+                os.chmod(parent, os.stat(parent).st_mode | stat.S_IWUSR | stat.S_IXUSR)
+            if not os.path.islink(fpath):
+                os.chmod(fpath, os.stat(fpath).st_mode | stat.S_IWUSR)
+            func(fpath)
+        except OSError:
+            raise
+
+    shutil.rmtree(path, onerror=_on_error)
 
 
 def _genesis_url() -> str:
@@ -456,59 +526,92 @@ class AgentsPlugin(SlashCommand):
         if not src.exists():
             return f"Path not found: {src}"
 
-        # If it's a zip, extract to a temp dir
-        extract_dir = src
-        if src.suffix == ".zip":
-            import tempfile
-            import zipfile
-            tmp = Path(tempfile.mkdtemp(prefix="aither-agent-"))
+        with contextlib.ExitStack() as stack:
+            # If it's a zip, extract safely to an auto-cleaned temp dir
+            extract_dir = src
+            if src.suffix == ".zip":
+                import tempfile
+                import zipfile
+                tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="aither-agent-")))
+                try:
+                    with zipfile.ZipFile(src) as zf:
+                        _safe_extract_zip(zf, tmp)
+                except zipfile.BadZipFile:
+                    return f"Invalid zip file: {src}"
+                except ValueError as e:
+                    return f"ERROR: Refusing unsafe zip archive: {e}"
+                # Find the package root (may be nested one level)
+                subdirs = [d for d in tmp.iterdir() if d.is_dir() and not d.is_symlink()]
+                extract_dir = subdirs[0] if len(subdirs) == 1 else tmp
+
+            identity_file = extract_dir / "identity.yaml"
+            if not identity_file.exists() or identity_file.is_symlink():
+                return f"No identity.yaml found in {extract_dir}. Not a valid agent package."
+
+            # Read identity to get agent name
             try:
-                with zipfile.ZipFile(src) as zf:
-                    zf.extractall(tmp)
-            except zipfile.BadZipFile:
-                return f"Invalid zip file: {src}"
-            # Find the package root (may be nested one level)
-            subdirs = [d for d in tmp.iterdir() if d.is_dir()]
-            extract_dir = subdirs[0] if len(subdirs) == 1 else tmp
+                import yaml
+                data = yaml.safe_load(identity_file.read_text(encoding="utf-8")) or {}
+            except Exception as e:
+                return f"Failed to parse identity.yaml: {e}"
+            if not isinstance(data, dict):
+                return "ERROR: identity.yaml must contain a YAML mapping."
 
-        identity_file = extract_dir / "identity.yaml"
-        if not identity_file.exists():
-            return f"No identity.yaml found in {extract_dir}. Not a valid agent package."
+            raw_name = data.get("name", extract_dir.name)
+            if not isinstance(raw_name, str) or not raw_name.strip():
+                return "ERROR: Invalid agent name in identity.yaml (must be a non-empty string)."
+            agent_name = raw_name.strip()
+            agent_id = agent_name.lower().replace(" ", "-")
+            try:
+                _validate_agent_slug(agent_id, "agent name")
+            except ValueError as e:
+                return f"ERROR: {e}"
 
-        # Read identity to get agent name
-        try:
-            import yaml
-            data = yaml.safe_load(identity_file.read_text(encoding="utf-8")) or {}
-        except Exception as e:
-            return f"Failed to parse identity.yaml: {e}"
-        agent_name = data.get("name", extract_dir.name)
-        agent_id = agent_name.lower().replace(" ", "-")
+            home = self._aitheros_home()
+            id_dest = home / "identities"
+            id_dest.mkdir(parents=True, exist_ok=True)
+            packs_root = home / "packs"
+            agents_root = home / "agents"
 
-        home = self._aitheros_home()
-        # Copy identity
-        id_dest = home / "identities"
-        id_dest.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(identity_file, id_dest / f"{agent_id}.yaml")
+            try:
+                id_target = _safe_child_path(id_dest, agent_id, suffix=".yaml")
+                toolpack = extract_dir / ".toolpack.yaml"
+                pack_dest = None
+                if toolpack.exists() and not toolpack.is_symlink():
+                    packs_root.mkdir(parents=True, exist_ok=True)
+                    pack_dest = _safe_child_path(packs_root, agent_id)
+                config_file = extract_dir / "config.yaml"
+                cfg_dest = None
+                if config_file.exists() and not config_file.is_symlink():
+                    agents_root.mkdir(parents=True, exist_ok=True)
+                    cfg_dest = _safe_child_path(agents_root, agent_id)
+            except ValueError as e:
+                return f"ERROR: {e}"
 
-        # Copy tool pack if present
-        toolpack = extract_dir / ".toolpack.yaml"
-        if toolpack.exists():
-            pack_dest = home / "packs" / agent_id
-            pack_dest.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(toolpack, pack_dest / ".toolpack.yaml")
+            # Copy identity
+            shutil.copy2(identity_file, id_target)
 
-        # Copy config.yaml if present
-        config_file = extract_dir / "config.yaml"
-        if config_file.exists():
-            cfg_dest = home / "agents" / agent_id
-            cfg_dest.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(config_file, cfg_dest / "config.yaml")
+            # Copy tool pack if present
+            if pack_dest is not None:
+                pack_dest.mkdir(parents=True, exist_ok=True)
+                tp_target = pack_dest / ".toolpack.yaml"
+                if tp_target.is_symlink():
+                    return f"ERROR: Refusing symlink target: {tp_target}"
+                shutil.copy2(toolpack, tp_target)
 
-        return (
-            f"Installed **{agent_name}** (`{agent_id}`)\n"
-            f"  Identity: {id_dest / f'{agent_id}.yaml'}\n"
-            f"  Run with: `/agents run {agent_id}`"
-        )
+            # Copy config.yaml if present
+            if cfg_dest is not None:
+                cfg_dest.mkdir(parents=True, exist_ok=True)
+                cfg_target = cfg_dest / "config.yaml"
+                if cfg_target.is_symlink():
+                    return f"ERROR: Refusing symlink target: {cfg_target}"
+                shutil.copy2(config_file, cfg_target)
+
+            return (
+                f"Installed **{agent_name}** (`{agent_id}`)\n"
+                f"  Identity: {id_target}\n"
+                f"  Run with: `/agents run {agent_id}`"
+            )
 
     async def _run_agent(self, args: List[str]) -> str:
         """Run an installed agent interactively."""
@@ -516,6 +619,10 @@ class AgentsPlugin(SlashCommand):
             return "Usage: `/agents run <name>`"
 
         agent_name = args[0].lower()
+        try:
+            _validate_agent_slug(agent_name, "agent name")
+        except ValueError as e:
+            return f"ERROR: {e}"
 
         # Try loading via ADK
         try:
@@ -598,7 +705,10 @@ class AgentsPlugin(SlashCommand):
             return "Usage: `/agents register <name>`"
 
         agent_name = args[0].lower()
-        id_file = self._aitheros_home() / "identities" / f"{agent_name}.yaml"
+        try:
+            id_file = _safe_child_path(self._aitheros_home() / "identities", agent_name, suffix=".yaml")
+        except ValueError as e:
+            return f"ERROR: {e}"
         if not id_file.exists():
             return (
                 f"Agent '{agent_name}' not found locally. "
@@ -642,21 +752,25 @@ class AgentsPlugin(SlashCommand):
 
         agent_name = args[0].lower()
         home = self._aitheros_home()
+        try:
+            id_file = _safe_child_path(home / "identities", agent_name, suffix=".yaml")
+            pack_dir = _safe_child_path(home / "packs", agent_name)
+            cfg_dir = _safe_child_path(home / "agents", agent_name)
+        except ValueError as e:
+            return f"ERROR: {e}"
+
         removed = []
 
-        id_file = home / "identities" / f"{agent_name}.yaml"
         if id_file.exists():
             id_file.unlink()
             removed.append("identity")
 
-        pack_dir = home / "packs" / agent_name
         if pack_dir.exists():
-            shutil.rmtree(pack_dir)
+            _rmtree_writable(pack_dir)
             removed.append("tool packs")
 
-        cfg_dir = home / "agents" / agent_name
         if cfg_dir.exists():
-            shutil.rmtree(cfg_dir)
+            _rmtree_writable(cfg_dir)
             removed.append("config")
 
         if not removed:
@@ -669,9 +783,12 @@ class AgentsPlugin(SlashCommand):
             return "Usage: `/agents info <name>`"
 
         agent_name = args[0].lower()
+        try:
+            id_file = _safe_child_path(self._aitheros_home() / "identities", agent_name, suffix=".yaml")
+        except ValueError as e:
+            return f"ERROR: {e}"
 
         # Try local first
-        id_file = self._aitheros_home() / "identities" / f"{agent_name}.yaml"
         source = "local"
         data = None
 
