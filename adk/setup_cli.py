@@ -1302,8 +1302,8 @@ def cmd_setup(args) -> int:
     elif setup_mode == "hybrid":
         return _setup_hybrid(args)
 
-    # Handle --dgx-spark
-    dgx_url = getattr(args, "dgx_spark", None) or ""
+    # Handle --remote-vllm (keep legacy args.dgx_spark attribute fallback for programmatic callers)
+    dgx_url = getattr(args, "remote_vllm", None) or getattr(args, "dgx_spark", None) or ""
 
     # Handle --reasoning-api → forces hybrid tier if no tier set
     reasoning_api = getattr(args, "reasoning_api", None) or ""

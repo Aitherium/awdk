@@ -120,7 +120,7 @@ def profile_key(issuer: str, tenant: str = "") -> str:
 
     When a tenant is present, keys the profile as ``<host>::<tenant>`` so
     multiple tenants sharing one IdP host (e.g. ``tnt_aitherium`` and
-    ``tnt_garg`` on ``idp.aitherium.com``) NEVER overwrite or bleed into each
+    ``tnt_acme`` on ``idp.aitherium.com``) NEVER overwrite or bleed into each
     other. When no tenant is supplied, preserves the legacy host key.
     """
     host = issuer_key(issuer)

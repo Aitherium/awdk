@@ -38,7 +38,7 @@ imagegen_config:
 deployment:
   target: delegate
   compose_template: ''
-  delegate: 'mesh placement on dgx-spark (Aitherium mesh placement tool)'
+  delegate: 'mesh placement on unified-memory GPU peer (Aitherium mesh placement tool)'
   port: 8188
 
 backend_config:

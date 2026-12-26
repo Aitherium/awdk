@@ -146,10 +146,19 @@ MODEL_FORGE_SUBCOMMANDS: frozenset[str] = frozenset({
 })
 
 #: Protected production tenants that CLI sandbox minting/hotload must never target.
+#: Operators may add extra protected tenant IDs via AITHER_PROTECTED_PROD_TENANTS (comma-separated).
 PROTECTED_PROD_TENANTS: frozenset[str] = frozenset({
     "tnt_aitherium",
-    "tnt_garg",
 })
+
+
+def _protected_prod_tenants() -> frozenset[str]:
+    extra = {
+        t.strip().lower()
+        for t in os.environ.get("AITHER_PROTECTED_PROD_TENANTS", "").split(",")
+        if t.strip()
+    }
+    return PROTECTED_PROD_TENANTS | extra
 
 #: Protected production Garg peers blocked from all Model Forge / awzeal CLI traffic.
 BLOCKED_PEER_IPS: frozenset[str] = frozenset({
@@ -880,9 +889,8 @@ def validate_lora_path_and_seal(
             f"CROSS_TENANT_LORA_FORBIDDEN: path belongs to {path_owner!r}, "
             f"not tenant {eff_tenant!r}"
         )
-    if eff_tenant and eff_tenant.lower() not in PROTECTED_PROD_TENANTS and path_owner in (
-        PROTECTED_PROD_TENANTS
-    ):
+    protected_tenants = _protected_prod_tenants()
+    if eff_tenant and eff_tenant.lower() not in protected_tenants and path_owner in protected_tenants:
         raise PermissionError(
             f"CROSS_TENANT_LORA_FORBIDDEN: protected tenant artifact {path_owner!r}"
         )
@@ -1548,7 +1556,7 @@ def cmd_forge_sandbox_mint(args: argparse.Namespace) -> int:
         tenant = _normalize_tenant_id(args.tenant)
         if not tenant:
             raise ValueError("--tenant is required")
-        if tenant.lower() in PROTECTED_PROD_TENANTS:
+        if tenant.lower() in _protected_prod_tenants():
             raise PermissionError(
                 f"Refusing to mint sandbox token for protected tenant {tenant!r}"
             )

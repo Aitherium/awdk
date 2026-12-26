@@ -22,7 +22,7 @@ It is idempotent; re-run it any time. Steps, in order:
 | step | what | credential |
 |---|---|---|
 | 1 | `uv tool install awdk awsettings` | none |
-| 2 | clone `Aitherium/AitherOS` to `$AITHER_REPO` (default `~/AitherOS-Fresh`) when missing | your GitHub access |
+| 2 | clone `Aitherium/AitherOS` to `$AITHER_REPO` (default `~/AitherOS`) when missing | your GitHub access |
 | 3 | `adk login` (browser device flow) | your Aitherium account |
 | 4 | `mint_session_bearer.py` writes `~/.aither/session-bearer` | derived from step 3, per user, mode 600 |
 | 5 | `awsettings --quiet pull` (team Claude Code settings) | your login |

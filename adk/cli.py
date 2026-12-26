@@ -17742,8 +17742,8 @@ def _register_commands(sub):
                          help="Cloud API for reasoning (effort 7+) — hybrid mode")
     setup_p.add_argument("--reasoning-model", default="",
                          help="Specific model for reasoning backend")
-    setup_p.add_argument("--dgx-spark", metavar="URL",
-                         help="Remote vLLM / DGX Spark URL (e.g. http://<host>:8000)")
+    setup_p.add_argument("--remote-vllm", dest="remote_vllm", metavar="URL",
+                         help="Remote vLLM inference URL (e.g. http://<host>:8000)")
     setup_p.add_argument("--stack", choices=["minimal", "core", "full", "headless", "gpu", "agents"],
                          help="Also deploy AitherOS services via AitherZero")
     setup_p.add_argument("--dry-run", action="store_true",

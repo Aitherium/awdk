@@ -10,8 +10,8 @@ there is no record of *why* compute was spent on it, what the sender was allowed
 for, whether it is still working, and which requests are stalled waiting for a human.
 
 This module is the missing middle, adapted from the work-item model in DeepSeek's
-``dsh-superagent`` reference prototype (MIT, github.com/wizzense/dsh-superagent-prototype,
-docs/001-003). It reimplements the ideas on primitives this daemon already has — room
+``dsh-superagent`` reference prototype (MIT, docs/001-003). It reimplements the ideas
+on primitives this daemon already has — room
 events, thread keys and the steering mailbox — and adds no dependency: stdlib only, so it
 imports on Python 3.10 exactly like ``thread_subs``.
 

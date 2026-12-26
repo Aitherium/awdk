@@ -7,7 +7,7 @@ Set up Claude Code for the Aitherium team (Windows) -- one command, no secrets.
 
 What it does (idempotent; re-run any time):
   1. uv + awdk + awsettings as uv tools (uv brings its own Python).
-  2. The AitherOS checkout ($env:AITHER_REPO, default ~\AitherOS-Fresh); cloned
+  2. The AitherOS checkout ($env:AITHER_REPO, default ~\AitherOS); cloned
      with your own GitHub access when missing.
   3. adk login        -- browser device flow with YOUR Aitherium account.
   4. mint_session_bearer.py -- your per-user MCP bearer (~\.aither\session-bearer).
@@ -23,7 +23,7 @@ Skip steps with $env:AITHER_TEAM_SKIP = 'login,settings,doctrine,mcp'.
 #>
 $ErrorActionPreference = 'Stop'
 $PythonPin = if ($env:ADK_PYTHON) { $env:ADK_PYTHON } else { '3.12' }
-$Repo = if ($env:AITHER_REPO) { $env:AITHER_REPO } else { Join-Path $HOME 'AitherOS-Fresh' }
+$Repo = if ($env:AITHER_REPO) { $env:AITHER_REPO } else { Join-Path $HOME 'AitherOS' }
 $Skip = if ($env:AITHER_TEAM_SKIP) { $env:AITHER_TEAM_SKIP.Split(',') } else { @() }
 
 function Say([string]$msg)  { Write-Host "[aitherium-team] $msg" -ForegroundColor Cyan }

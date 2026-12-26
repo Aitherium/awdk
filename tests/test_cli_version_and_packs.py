@@ -121,8 +121,14 @@ def test_cmd_pack_enable_and_disable_accepts_dotted_alias(tmp_path: Path, monkey
     assert "disabled" in capsys.readouterr().out
 
 
-def test_cmd_pack_enable_uninstalled_mode_pack_prints_install_guidance(monkeypatch, capsys):
+def test_cmd_pack_enable_uninstalled_mode_pack_prints_install_guidance(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("AITHER_PACKS_DIR", raising=False)
+    monkeypatch.delenv("AITHER_AWPACK_DIR", raising=False)
+    monkeypatch.delenv("AITHER_REPO_PACKS_DIR", raising=False)
+    monkeypatch.setattr(pack_index, "_find_checkout_roots", lambda: [])
     monkeypatch.setattr(cli, "load_saved_config", lambda: {"required_packs": []})
+    monkeypatch.setattr(cli, "save_saved_config", lambda cfg: None)
     monkeypatch.setattr(cli, "_local_pack_manifests", lambda: {})
     monkeypatch.setattr(
         cli,

@@ -316,7 +316,7 @@ def _categorize(item: dict) -> str:
     if m:
         return {"platform": "Platform", "tenant": "Tenant", "workspace": "Workspace",
                 "user": "User"}[m.group(1)]
-    if n.startswith("MESH__") or low.startswith("optiplex"):
+    if n.startswith(("MESH__", "HOST__", "NODE__")) or low.startswith(("node_", "node-", "host_", "host-")):
         return "Hosts & mesh"
     if n.endswith("_MTLS_ISSUED") or "mtls" in low:
         return "Service certs (mTLS)"

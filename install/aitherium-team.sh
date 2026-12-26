@@ -5,7 +5,7 @@
 #
 # What it does (idempotent; re-run any time):
 #   1. uv + awdk + awsettings as uv tools (uv brings its own Python).
-#   2. The AitherOS checkout ($AITHER_REPO, default ~/AitherOS-Fresh); cloned with
+#   2. The AitherOS checkout ($AITHER_REPO, default ~/AitherOS); cloned with
 #      your own GitHub access when missing.
 #   3. adk login        -- browser device flow with YOUR Aitherium account.
 #   4. mint_session_bearer.py -- your per-user MCP bearer (~/.aither/session-bearer).
@@ -21,7 +21,7 @@
 set -eu
 
 PYTHON_PIN="${ADK_PYTHON:-3.12}"
-REPO="${AITHER_REPO:-$HOME/AitherOS-Fresh}"
+REPO="${AITHER_REPO:-$HOME/AitherOS}"
 SKIP=",${AITHER_TEAM_SKIP:-},"
 
 say()  { printf '\033[1;36m[aitherium-team]\033[0m %s\n' "$1"; }

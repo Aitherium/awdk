@@ -1868,7 +1868,7 @@ Interactive GPU setup wizard (vLLM/llama.cpp) + optional AitherOS stack
 | `--no-service` | str |  | `false` | llama.cpp: skip installing system service (systemd/launchd/scheduled task) |
 | `--reasoning-api` | str |  |  | Cloud API for reasoning (effort 7+) — hybrid mode |
 | `--reasoning-model` | str |  |  | Specific model for reasoning backend |
-| `--dgx-spark` | str |  |  | Remote vLLM / DGX Spark URL (e.g. http://<host>:8000) |
+| `--remote-vllm` | str |  |  | Remote vLLM inference URL (e.g. http://<host>:8000) |
 | `--stack` | str |  |  | Also deploy AitherOS services via AitherZero |
 | `--dry-run` | str |  | `false` | Show what would happen without making changes |
 | `--non-interactive` | str |  | `false` | No prompts — auto-accept defaults (for CI/automation) |

@@ -1745,37 +1745,37 @@
    "what": "A deploy tree is a checkout that containers or a sync lane serve (e.g., ~/AitherOS)."
   },
   {
-   "add": "aither add skill:dgx-spark-deepseek-v4",
+   "add": "aither add skill:desktop-deepseek-v4",
    "add_steps": [
     [
      "adk",
      "skills",
      "install",
-     "dgx-spark-deepseek-v4"
+     "desktop-deepseek-v4"
     ]
    ],
    "aliases": [],
    "detect": [],
    "gap": "",
-   "id": "skill:dgx-spark-deepseek-v4",
+   "id": "skill:desktop-deepseek-v4",
    "kind": "skill",
    "price": "free",
    "public": true,
-   "remove": "aither remove skill:dgx-spark-deepseek-v4",
+   "remove": "aither remove skill:desktop-deepseek-v4",
    "remove_steps": [
     [
      "adk",
      "skills",
      "remove",
-     "dgx-spark-deepseek-v4"
+     "desktop-deepseek-v4"
     ]
    ],
    "requires": [],
-   "see": "~/.claude/skills/dgx-spark-deepseek-v4/SKILL.md",
+   "see": "~/.claude/skills/desktop-deepseek-v4/SKILL.md",
    "size": "1 file",
-   "source": "https://github.com/Aitherium/awskills/blob/main/skills/dgx-spark-deepseek-v4.md",
+   "source": "https://github.com/Aitherium/awskills/blob/main/skills/desktop-deepseek-v4.md",
    "status": "available",
-   "title": "dgx-spark-deepseek-v4",
+   "title": "desktop-deepseek-v4",
    "verified": "",
    "what": "A 284B model at ~30 tok/s on one desk machine."
   },

@@ -2,7 +2,7 @@ id: cpu-1bit-llamacpp
 name: CPU 1-Bit Bonsai (Q1_0 + llama.cpp)
 tier: cpu
 description: >-
-  Durable 1-bit Bonsai-27B on CPU node (OptiPlex) via PrismML-Eng/llama.cpp
+  Durable 1-bit Bonsai-27B on CPU node via PrismML-Eng/llama.cpp
   fork. Minimal footprint (3.8GB GGUF), systemd service, ~4 tok/s reasoning
   background tasks.
 
@@ -14,7 +14,7 @@ hardware_requirements:
   unified_memory: false
   notes: >-
     Mainline llama.cpp cannot load Q1_0 GGUF — requires PrismML-Eng/llama.cpp
-    fork. OptiPlex CPU pool.
+    fork. Dedicated CPU inference pool.
 
 inference_config:
   engine: llamacpp
@@ -29,7 +29,7 @@ inference_config:
       # every long-prompt request fail at the node instead of being routed
       # elsewhere. Raise BOTH together (script env CTX=...) if a node has the RAM.
       context_window: 4096
-      served_name: bonsai-27b-optiplex
+      served_name: bonsai-27b-cpu
   serve_args:
     - --host 0.0.0.0
     - --port 8090
@@ -80,7 +80,7 @@ backend_config:
 verify:
   health_timeout_s: 30
   completion:
-    model: bonsai-27b-optiplex
+    model: bonsai-27b-cpu
     prompt: "What is 2 + 2?"
     min_tokens: 5
     timeout_s: 60
