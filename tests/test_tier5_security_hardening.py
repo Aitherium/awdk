@@ -328,3 +328,191 @@ def test_t5_c1_05_shell_download_and_deployer_refuse_tar_slip(tmp_path: Path, mo
     assert not abs_victim.exists()
     assert not rel_victim.exists()
     assert not sym_victim.exists()
+
+
+# ── T5-C3-01: Remote TLS verification in mail_mcp.py, choose.py, commands/mail.py ──
+
+
+def test_t5_c3_01_mail_mcp_enforces_tls_on_remote_and_spoof_hosts(tmp_path: Path, monkeypatch):
+    import socket
+    from adk.harnesses import mail_mcp
+
+    assert "/mnt/c/" not in mail_mcp.DEFAULT_CA_BUNDLE
+    monkeypatch.delenv("AITHER_CA_BUNDLE", raising=False)
+    monkeypatch.delenv("AITHER_TLS_VERIFY", raising=False)
+    monkeypatch.setenv("AITHER_HOME", str(tmp_path))
+
+    for remote_host in ("mail.company.example", "10.89.evil.com", "localhost.evil.com"):
+        ctx = mail_mcp._ssl_context(remote_host)
+        assert ctx.verify_mode == ssl.CERT_REQUIRED, f"CERT_NONE used for {remote_host}"
+        assert ctx.check_hostname is True, f"check_hostname=False used for {remote_host}"
+
+    for local_host in ("127.0.0.1", "localhost", "::1", "10.89.0.5"):
+        ctx = mail_mcp._ssl_context(local_host)
+        assert ctx.verify_mode == ssl.CERT_NONE, f"expected loopback/container relaxation for {local_host}"
+
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl not installed")
+
+    cert_file, key_file = _make_self_signed_cert(tmp_path)
+    captured: list[tuple[str, str, str]] = []
+
+    class _MailHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            captured.append(
+                (self.path, self.headers.get("X-Internal-Key", ""), self.headers.get("Authorization", ""))
+            )
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"ok": true}')
+
+        def log_message(self, *_a):
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MailHandler)
+    sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    sctx.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+    srv.socket = sctx.wrap_socket(srv.socket, server_side=True)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    real_create_conn = socket.create_connection
+
+    def _redirect_remote(address, *args, **kwargs):
+        host, p = address
+        if host == "mail.company.example":
+            return real_create_conn(("127.0.0.1", port), *args, **kwargs)
+        return real_create_conn(address, *args, **kwargs)
+
+    try:
+        monkeypatch.setenv("AITHER_MAIL_URL", f"https://mail.company.example:{port}")
+        monkeypatch.setenv("AITHER_INTERNAL_SECRET", "INTERNAL_SECRET_DO_NOT_LEAK")
+        monkeypatch.setenv("AITHER_API_KEY", "BEARER_TOKEN_DO_NOT_LEAK")
+        with mock.patch("socket.create_connection", side_effect=_redirect_remote):
+            with pytest.raises(ssl.SSLError):
+                mail_mcp._default_request("GET", "/health", timeout=5.0)
+        assert captured == [], f"Credentials leaked over untrusted TLS: {captured}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_t5_c3_01_choose_ctx_blocks_loopback_prefix_spoofs(tmp_path: Path, monkeypatch):
+    from adk import choose
+
+    monkeypatch.delenv("AITHER_DECIDE_CA", raising=False)
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+    monkeypatch.delenv("AITHER_CA_BUNDLE", raising=False)
+    monkeypatch.delenv("AITHER_TLS_VERIFY", raising=False)
+    monkeypatch.setenv("AITHER_HOME", str(tmp_path))
+
+    for spoof_url in (
+        "https://localhost.evil.com",
+        "https://127.0.0.1.evil.com",
+        "https://127.0.0.1@evil.com",
+        "https://[::1]:badport",
+    ):
+        ctx = choose._ctx(spoof_url)
+        assert ctx is not None
+        assert ctx.verify_mode == ssl.CERT_REQUIRED, f"CERT_NONE used on {spoof_url}"
+        assert ctx.check_hostname is True, f"check_hostname=False used on {spoof_url}"
+
+    for loopback_url in (
+        "https://127.0.0.1:8000",
+        "https://localhost:8000",
+        "https://[::1]:8000",
+    ):
+        ctx = choose._ctx(loopback_url)
+        assert ctx is not None
+        assert ctx.verify_mode == ssl.CERT_NONE, f"loopback {loopback_url} should relax without CA bundle"
+
+    assert choose._ctx("http://127.0.0.1:8000") is None
+
+
+def test_t5_c3_01_probe_bridge_rejects_untrusted_remote_starttls_and_allows_loopback(tmp_path: Path, monkeypatch):
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl not installed")
+
+    import socket
+    from adk.commands import mail as mail_cmd
+
+    monkeypatch.delenv("AITHER_CA_BUNDLE", raising=False)
+    monkeypatch.delenv("AITHER_TLS_VERIFY", raising=False)
+    monkeypatch.setenv("AITHER_HOME", str(tmp_path))
+
+    cert_file, key_file = _make_self_signed_cert(tmp_path)
+    sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    sctx.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+
+    captured_auth: list[str] = []
+
+    class _StartTlsHandler(socketserver.StreamRequestHandler):
+        def handle(self):
+            conn = self.connection
+            conn.sendall(b"220 mock.smtp ESMTP\r\n")
+            tls_done = False
+            while True:
+                try:
+                    data = conn.recv(4096)
+                except OSError:
+                    break
+                if not data:
+                    break
+                for raw_line in data.decode("utf-8", errors="replace").splitlines():
+                    upper = raw_line.upper()
+                    if upper.startswith("EHLO"):
+                        if tls_done:
+                            conn.sendall(b"250-mock.smtp\r\n250 AUTH PLAIN\r\n")
+                        else:
+                            conn.sendall(b"250-mock.smtp\r\n250 STARTTLS\r\n")
+                    elif upper.startswith("STARTTLS"):
+                        conn.sendall(b"220 Ready to start TLS\r\n")
+                        try:
+                            conn = sctx.wrap_socket(conn, server_side=True)
+                            tls_done = True
+                        except ssl.SSLError:
+                            return
+                    elif upper.startswith("AUTH "):
+                        captured_auth.append(raw_line)
+                        conn.sendall(b"235 Authentication successful\r\n")
+                    elif upper.startswith("QUIT"):
+                        conn.sendall(b"221 Bye\r\n")
+                        return
+                    else:
+                        conn.sendall(b"250 OK\r\n")
+
+    class _ReuseTCPServer(socketserver.ThreadingTCPServer):
+        allow_reuse_address = True
+
+    srv = _ReuseTCPServer(("127.0.0.1", 0), _StartTlsHandler)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    real_create_conn = socket.create_connection
+
+    def _redirect_remote(address, *args, **kwargs):
+        host, p = address
+        if host == "mail.remote.example":
+            return real_create_conn(("127.0.0.1", port), *args, **kwargs)
+        return real_create_conn(address, *args, **kwargs)
+
+    try:
+        # Remote host MUST fail STARTTLS verification and NEVER transmit AUTH credentials
+        with mock.patch("socket.create_connection", side_effect=_redirect_remote):
+            ok_remote, detail_remote = mail_cmd.probe_bridge(
+                "mail.remote.example", port, "alice@example.com", "SUPER_SECRET_SMTP_PASS", timeout=5.0
+            )
+        assert ok_remote is False, f"remote untrusted STARTTLS unexpectedly succeeded: {detail_remote}"
+        assert captured_auth == [], f"SMTP AUTH credentials leaked to untrusted remote server: {captured_auth}"
+
+        # Strict loopback 127.0.0.1 continues to work for local Proton Bridge
+        ok_local, detail_local = mail_cmd.probe_bridge(
+            "127.0.0.1", port, "alice@example.com", "SUPER_SECRET_SMTP_PASS", timeout=5.0
+        )
+        assert ok_local is True, f"loopback Bridge probe failed: {detail_local}"
+        assert len(captured_auth) == 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+

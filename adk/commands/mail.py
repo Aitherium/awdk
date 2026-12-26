@@ -71,6 +71,40 @@ def _auth_headers() -> dict:
     return headers
 
 
+def _smtp_starttls_context(host: str) -> Any:
+    import ssl
+
+    verify: Any = True
+    try:
+        from adk._tls import tls_verify
+
+        verify = tls_verify()
+    except Exception:  # noqa: BLE001
+        flag = (os.environ.get("AITHER_TLS_VERIFY") or "true").strip().lower()
+        verify = False if flag in ("false", "0", "no", "off") else True
+
+    norm_host = (host or "").strip().lower().strip("[]").rstrip(".")
+    is_loopback = norm_host in ("127.0.0.1", "localhost", "::1")
+
+    if verify is False:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    if isinstance(verify, str) and os.path.isfile(verify):
+        ctx = ssl.create_default_context(cafile=verify)
+        if is_loopback:
+            ctx.check_hostname = False
+        return ctx
+    ctx = ssl.create_default_context()
+    if is_loopback:
+        # Proton Bridge serves a self-signed loopback certificate; relax
+        # verification strictly for loopback Bridge probes, never remote hosts.
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
 def probe_bridge(host: str, port: int, username: str = "", password: str = "",
                  timeout: float = 10.0) -> tuple[bool, str]:
     """Connect to the Bridge SMTP listener; when a credential is given, LOG IN.
@@ -85,14 +119,7 @@ def probe_bridge(host: str, port: int, username: str = "", password: str = "",
     try:
         s.ehlo()
         if s.has_extn("starttls"):
-            import ssl
-            ctx = ssl.create_default_context()
-            # Proton Bridge serves a self-signed loopback certificate; the hop
-            # is 127.0.0.1 -> 127.0.0.1, so the name/CA check has nothing to
-            # verify against. Scoped to this local probe only.
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-            s.starttls(context=ctx)
+            s.starttls(context=_smtp_starttls_context(host))
             s.ehlo()
         if not (username and password):
             return True, ("Bridge is listening (not logged in to verify: no "

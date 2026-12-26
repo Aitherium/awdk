@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import html
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -41,7 +42,9 @@ SERVER_VERSION = "1.0.0"
 PROTOCOL_VERSION = "2024-11-05"
 
 DEFAULT_MAIL_URL = "https://127.0.0.1:8202"
-DEFAULT_CA_BUNDLE = "/mnt/c/AitherOS-Data/Library/Data/tls/ca-chain.pem"
+DEFAULT_CA_BUNDLE = ""
+
+_CONTAINER_NET_10_89 = ipaddress.ip_network("10.89.0.0/16")
 
 _CACHED_INTERNAL_SECRET: Optional[str] = None
 _WS_RE = re.compile(r"[ \t]+")
@@ -181,17 +184,54 @@ def _auth_headers() -> Dict[str, str]:
     return hdrs
 
 
+def _is_local_mail_host(host: str) -> bool:
+    """Return True strictly for loopback hosts or valid IPv4 addresses inside 10.89.0.0/16."""
+    h = (host or "").strip().lower().strip("[]").rstrip(".")
+    if h in ("127.0.0.1", "localhost", "::1"):
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    return ip.is_loopback or (
+        isinstance(ip, ipaddress.IPv4Address) and ip in _CONTAINER_NET_10_89
+    )
+
+
 def _ssl_context(host: str) -> ssl.SSLContext:
-    ca = os.environ.get("AITHER_CA_BUNDLE") or DEFAULT_CA_BUNDLE
-    if ca and Path(ca).is_file():
-        ctx = ssl.create_default_context(cafile=ca)
-        if host in ("127.0.0.1", "localhost") or host.startswith("10.89."):
+    explicit_ca = (os.environ.get("AITHER_CA_BUNDLE") or DEFAULT_CA_BUNDLE or "").strip()
+    is_local = _is_local_mail_host(host)
+    if explicit_ca and Path(explicit_ca).is_file():
+        ctx = ssl.create_default_context(cafile=explicit_ca)
+        if is_local:
             ctx.check_hostname = False
         return ctx
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    return ctx
+
+    verify: Any = True
+    try:
+        from adk._tls import tls_verify
+
+        verify = tls_verify()
+    except Exception:  # noqa: BLE001
+        flag = (os.environ.get("AITHER_TLS_VERIFY") or "true").strip().lower()
+        verify = False if flag in ("false", "0", "no", "off") else True
+
+    if verify is False:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    if isinstance(verify, str) and Path(verify).is_file():
+        ctx = ssl.create_default_context(cafile=verify)
+        if is_local:
+            ctx.check_hostname = False
+        return ctx
+    if is_local:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    return ssl.create_default_context()
 
 
 HttpCaller = Callable[[str, str, Optional[Dict[str, Any]], float], Tuple[int, Any]]

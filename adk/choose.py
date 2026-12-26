@@ -49,6 +49,7 @@ import re
 import ssl
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -84,17 +85,51 @@ def _url() -> str:
     return os.environ.get("AITHER_DECIDE_URL", DEFAULT_URL).rstrip("/")
 
 
+def _is_strict_loopback_https(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(url)
+        _ = parsed.port  # fail closed on malformed ports
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "https":
+        return False
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
 def _ctx(url: str) -> Optional[ssl.SSLContext]:
-    if not url.startswith("https"):
+    try:
+        parsed = urllib.parse.urlparse(url)
+        _ = parsed.port
+    except ValueError:
+        return ssl.create_default_context()
+    if parsed.scheme.lower() != "https":
         return None
+    verify: Any = True
+    try:
+        from adk._tls import tls_verify
+
+        verify = tls_verify()
+    except Exception:  # noqa: BLE001
+        flag = (os.environ.get("AITHER_TLS_VERIFY") or "true").strip().lower()
+        verify = False if flag in ("false", "0", "no", "off") else True
+    if verify is False:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
     ctx = ssl.create_default_context()
     # AITHER_DECIDE_CA scopes the internal CA to this client: a process-wide SSL_CERT_FILE
     # pointed at the 2-cert fleet chain would break every public https call beside it.
-    bundle = (os.environ.get("AITHER_DECIDE_CA") or os.environ.get("SSL_CERT_FILE")
-              or os.environ.get("REQUESTS_CA_BUNDLE"))
+    bundle = (
+        os.environ.get("AITHER_DECIDE_CA")
+        or (verify if isinstance(verify, str) else None)
+        or os.environ.get("SSL_CERT_FILE")
+        or os.environ.get("REQUESTS_CA_BUNDLE")
+    )
     if bundle and os.path.isfile(bundle):
         ctx.load_verify_locations(bundle)
-    elif url.startswith("https://127.0.0.1") or url.startswith("https://localhost"):
+    elif _is_strict_loopback_https(url):
         # the in-fleet door serves the internal CA; a loopback caller without the
         # bundle still gets an encrypted hop, not a refusal
         ctx.check_hostname = False
