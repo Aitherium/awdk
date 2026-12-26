@@ -1247,6 +1247,7 @@ class UserSessionDaemon:
         console_ui_dir: Optional[Path] = None,
         strata_ui_dir: Optional[Path] = None,
         mission_ui_dir: Optional[Path] = None,
+        intel_feeds_url: Optional[str] = None,
         console_proxy_fn: Optional[
             Callable[
                 [str, str, bytes, Mapping[str, str]], Tuple[int, bytes, str, List[Tuple[str, str]]]
@@ -1349,6 +1350,15 @@ class UserSessionDaemon:
             agent_backend
             if agent_backend is not None
             else self._env.get("AWNIX_AGENT_BACKEND")
+        )
+        self._intel_feeds_backend = _optional_loopback_backend(
+            intel_feeds_url
+            if intel_feeds_url is not None
+            else (
+                self._env.get("AWNIX_INTEL_FEEDS_URL")
+                or self._env.get("AITHER_INTEL_FEEDS_URL")
+                or "http://127.0.0.1:8248"
+            )
         )
         self._harness_app = harness_app
         self._harness_backend = _optional_loopback_backend(
@@ -1976,6 +1986,9 @@ class UserSessionDaemon:
         if req.path == "/context/awrise" and req.method == "GET":
             return HttpResponse.json(200, self.awrise.status())
 
+        if req.path == "/context/feeds" or req.path.startswith("/context/feeds/"):
+            return await self._proxy_context_feeds(req)
+
         if req.method == "POST" and req.path in ("/context/event", "/context/events"):
             try:
                 doc = json.loads(req.body.decode("utf-8")) if req.body else {}
@@ -1989,6 +2002,97 @@ class UserSessionDaemon:
             return HttpResponse.json(200, {"ok": True, "event": evt})
 
         return HttpResponse.json(200, self.context_bus.snapshot())
+
+    async def _proxy_context_feeds(self, req: HttpRequest) -> HttpResponse:
+        """Read-only proxy from ``/context/feeds*`` to verified ``intel-feeds`` items ONLY.
+
+        Never forwards mutations, never exposes raw quarantined items, strips
+        operator-review query parameters/headers, and filters returned items to
+        ``status == 'verified'`` and ``trust_tier == 'verified_knowledge'``.
+        """
+        if req.method != "GET":
+            return HttpResponse.json(
+                405,
+                {
+                    "error": "method_not_allowed",
+                    "detail": "/context/feeds* is strictly read-only",
+                },
+            )
+        if not self._intel_feeds_backend:
+            return HttpResponse.json(
+                503,
+                {"error": "intel_feeds_unconfigured"},
+            )
+        tail = req.path[len("/context/feeds") :] or ""
+        if tail in ("", "/", "/items"):
+            upstream_path = "/feeds/items"
+        elif tail == "/as-of":
+            upstream_path = "/feeds/as-of"
+        elif tail == "/health":
+            upstream_path = "/feeds/health"
+        else:
+            return HttpResponse.json(
+                404,
+                {"error": "feeds_route_not_found", "path": req.path},
+            )
+
+        # Strip any quarantine/operator bypass query params and headers unconditionally.
+        filtered_pairs = [
+            (k, v)
+            for k, v in urllib.parse.parse_qsl(req.query, keep_blank_values=False)
+            if k.strip().lower() not in ("include_quarantined", "operator_review")
+        ]
+        safe_query = urllib.parse.urlencode(filtered_pairs)
+        safe_headers = {
+            k: v
+            for k, v in req.headers.items()
+            if k.lower() not in ("x-operator-reviewer", "x-internal-key", "authorization")
+        }
+        resp = await asyncio.to_thread(
+            _proxy_loopback_http,
+            method="GET",
+            base_url=self._intel_feeds_backend,
+            sub_path=upstream_path,
+            query=safe_query,
+            headers=safe_headers,
+            body=b"",
+            timeout=5.0,
+        )
+        if resp.status == 200 and upstream_path == "/feeds/items":
+            try:
+                doc = json.loads(resp.body.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                return HttpResponse.json(502, {"error": "invalid_intel_feeds_response"})
+            if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
+                return HttpResponse.json(502, {"error": "unexpected_intel_feeds_shape"})
+            verified_only = [
+                it
+                for it in doc["items"]
+                if isinstance(it, dict)
+                and it.get("status") == "verified"
+                and it.get("trust_tier") == "verified_knowledge"
+            ]
+            doc["items"] = verified_only
+            doc["count"] = len(verified_only)
+            doc["include_quarantined"] = False
+            return HttpResponse.json(200, doc)
+        if resp.status == 200 and upstream_path == "/feeds/as-of":
+            try:
+                doc = json.loads(resp.body.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                return HttpResponse.json(502, {"error": "invalid_intel_feeds_response"})
+            if not isinstance(doc, dict) or not isinstance(doc.get("records"), list):
+                return HttpResponse.json(502, {"error": "unexpected_intel_feeds_shape"})
+            verified_recs = [
+                rec
+                for rec in doc["records"]
+                if isinstance(rec, dict)
+                and rec.get("trust_tier") == "verified_knowledge"
+            ]
+            doc["records"] = verified_recs
+            doc["count"] = len(verified_recs)
+            return HttpResponse.json(200, doc)
+        return resp
 
     async def _handle_desktop_ux(self, req: HttpRequest) -> HttpResponse:
         """Namespace 5: ``/desktop-ux/*`` — strictly ``user.sock`` (``0600``) ONLY.
