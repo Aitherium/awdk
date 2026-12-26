@@ -16659,7 +16659,7 @@ _CLI_HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "relay", "mail", "listen", "sync", "storage", "family-drive", "backup",
         "devices", "discover", "catalog", "lookout", "mothership", "mobile",
         "desk", "home", "ui", "workspace", "rc", "ssh", "ssh-cert", "fleet",
-        "fleet-host", "instance", "volunteer", "intel", "ambient", "x-session",
+        "fleet-host", "enterprise", "instance", "volunteer", "intel", "ambient", "x-session",
     )),
     ("Auth, Security & Diagnostics", (
         "auth", "login", "logout", "register", "reregister", "whoami", "keys", "byok", "secret",
@@ -20476,6 +20476,10 @@ def _register_commands(sub):
     # adk fleet-host — the awnix fleet host (adk/commands/fleet_host.py)
     from adk.commands.fleet_host import register_parser as _register_fleet_host
     _register_fleet_host(sub)
+
+    # adk enterprise — turnkey self-hosted openAW + OccupySaaS stack (adk/commands/enterprise.py)
+    from adk.commands.enterprise import register_parser as _register_enterprise
+    _register_enterprise(sub)
     from adk.commands.fleet_verbs import register_gpu_parser as _register_gpu
     _register_gpu(sub)
     from adk.commands.fleet_verbs import register_inference_parser as _register_inference
@@ -23246,6 +23250,9 @@ def main():
     elif args.command == "fleet-host":
         from adk.commands.fleet_host import cmd_fleet_host
         sys.exit(cmd_fleet_host(args))
+    elif args.command == "enterprise":
+        from adk.commands.enterprise import cmd_enterprise
+        sys.exit(cmd_enterprise(args))
     elif args.command == "wm":
         wm_cmd = getattr(args, "wm_command", None)
         if wm_cmd == "status":
