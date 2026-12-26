@@ -156,7 +156,11 @@ def mount(app: Any, auth: Callable[..., Any], require_owner: Callable[..., Any])
             return WorldEngineFacade().status().to_dict()
         except ImportError as exc:
             logger.debug("awengine not installed for /ops/engine/status: %s", exc)
-            return {"ok": False, "error": "awengine not installed", "fix": "pip install awengine"}
+            return {
+                "ok": False,
+                "error": "awengine not installed",
+                "fix": "awengine is not published on PyPI yet (install from AitherOS monorepo)",
+            }
 
     @app.post("/ops/engine/dream", dependencies=[Depends(auth)])
     async def unified_engine_dream(body: EngineDreamRequest) -> dict[str, Any]:
@@ -166,7 +170,11 @@ def mount(app: Any, auth: Callable[..., Any], require_owner: Callable[..., Any])
             return WorldEngineFacade().dream(body.query, horizon=body.horizon).to_dict()
         except ImportError as exc:
             logger.debug("awengine not installed for /ops/engine/dream: %s", exc)
-            return {"ok": False, "error": "awengine not installed", "fix": "pip install awengine"}
+            return {
+                "ok": False,
+                "error": "awengine not installed",
+                "fix": "awengine is not published on PyPI yet (install from AitherOS monorepo)",
+            }
 
     @app.post("/ops/microsec/triage", dependencies=[Depends(auth)])
     async def microsec_triage(body: MicroSecTriageRequest) -> dict[str, Any]:

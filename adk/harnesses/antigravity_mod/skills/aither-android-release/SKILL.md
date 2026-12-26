@@ -75,7 +75,7 @@ sys.exit(subprocess.run([
 This single lane:
 1. Fetches the signing keystore from `AitherSecrets` via `sign_aither_apk.py` (deleted immediately after).
 2. Builds and verifies `RELEASE_CERT_SHA256` on `aither-<v>.apk`, `aither-wear-<v>.apk`, `aither-watchface-<fv>.apk`, and `SHA256SUMS`.
-3. Publishes `aither-android-v<v>` to `Aitherium/awdk` and confirms every asset uploaded.
+3. Publishes `aither-android-v<v>` to `Aitherium/awdk` (always with `--latest=false` so Android APK tags never hijack `/releases/latest` away from `awdk` releases) and confirms every asset uploaded.
 4. Updates the web portal Android download manifest (`public/aither-android.json`; commit this in the same `awgit blob-commit` PR).
 
 ## 4. Post-Publish Verification

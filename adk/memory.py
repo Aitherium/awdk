@@ -66,7 +66,7 @@ class Memory:
         self._spirit_auth_token = ""
         cloud_mode = os.environ.get("AITHER_CLOUD_MODE", "")
         if cloud_mode in ("cloud_first", "cloud_only") and self._spirit_url == "http://localhost:8087":
-            gateway = os.environ.get("AITHER_GATEWAY_URL", "https://gateway.aitherium.com")
+            gateway = os.environ.get("AITHER_GATEWAY_URL", "https://api.aitherium.com")
             self._spirit_url = gateway
             if self._spirit_teach_path == "/teach":
                 self._spirit_teach_path = "/v1/memory/teach"
@@ -91,7 +91,7 @@ class Memory:
             # Infer from cloud mode or default to local Nexus
             if cloud_mode in ("cloud_first", "cloud_only"):
                 gw = os.environ.get(
-                    "AITHER_GATEWAY_URL", "https://gateway.aitherium.com"
+                    "AITHER_GATEWAY_URL", "https://api.aitherium.com"
                 )
                 self._fleet_url = f"{gw}/v1/memory"
             else:

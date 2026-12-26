@@ -271,7 +271,8 @@ def _billing_url() -> str:
     """
     base = (os.environ.get("AITHER_MCP_GATEWAY_URL")
             or os.environ.get("AITHER_BILLING_URL")
-            or "https://gateway.aitherium.com")
+            or os.environ.get("AITHER_GATEWAY_URL")
+            or "https://api.aitherium.com")
     return base.rstrip("/") + "/v1/billing/balance"
 
 

@@ -298,7 +298,7 @@ a:focus-visible, .jump a:focus-visible {
 <span class="o">installed iris -&gt; ~\.aither\packs\iris</span>
 <span class="o">verified: adk discovers &#x27;iris&#x27;</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>
-  <dl class="spec"><div><dt>Version</dt><dd>4.2.11</dd></div><div><dt>Size</dt><dd>8 KB</dd></div><div><dt>Licence</dt><dd>—</dd></div><div><dt>sha256</dt><dd>c8e37d1919a70b5b…</dd></div></dl>
+  <dl class="spec"><div><dt>Version</dt><dd>4.2.11</dd></div><div><dt>Size</dt><dd>8 KB</dd></div><div><dt>Licence</dt><dd>—</dd></div><div><dt>sha256</dt><dd>2ed5b92b886b2955…</dd></div></dl>
 
   <section>
     <h2>What the pack adds</h2>
@@ -314,12 +314,12 @@ law that governs character work: txt2img + IPAdapter CANNOT pin a character.</p>
 
   <section>
     <h2>Verify</h2>
-    <p class="sub">sha256 <code>c8e37d1919a70b5b8eeed59bde2b6e902ddd3f484b4aee10fe14dafca11d3d3e</code></p>
+    <p class="sub">sha256 <code>2ed5b92b886b2955b37bade6af884e30a669be80fb2c8c5bcd8f8ce291bfeb60</code></p>
     <div class="lanes"><div class="lane"><span class="lane-tag">macOS / Linux</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># every artifact ships a checksum; check it before you trust it</span>
 <span class="p">$</span> sha256sum -c iris-4.2.11.sha256
 <span class="o">iris-4.2.11.tar.gz: OK</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div><div class="lane"><span class="lane-tag">Windows</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># there is no sha256sum on Windows; Get-FileHash is the equivalent</span>
-<span class="p">$</span> $want = &#x27;C8E37D1919A70B5B8EEED59BDE2B6E902DDD3F484B4AEE10FE14DAFCA11D3D3E&#x27;
+<span class="p">$</span> $want = &#x27;2ED5B92B886B2955B37BADE6AF884E30A669BE80FB2C8C5BCD8F8CE291BFEB60&#x27;
 <span class="p">$</span> (Get-FileHash iris-4.2.11.tar.gz -Algorithm SHA256).Hash -eq $want
 <span class="o">True</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>

@@ -463,7 +463,7 @@ def _wire_community_facets(
                     if s:
                         return s
             except Exception as exc:
-                logger.debug("could not parse %s: %s", mf, exc)
+                logger.debug("could not parse %s: %s", ay, exc)
         return _manifest_name(root.name) if root.resolve() != target.resolve() else pack_id
 
     p_agents = provides.get("agents")

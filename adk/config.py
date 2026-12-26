@@ -326,7 +326,7 @@ class Config:
         default_factory=lambda: os.getenv("AITHER_PHONEHOME", "").lower() in ("true", "1", "yes")
     )
     gateway_url: str = field(
-        default_factory=lambda: os.getenv("AITHER_GATEWAY_URL", "https://gateway.aitherium.com")
+        default_factory=lambda: os.getenv("AITHER_GATEWAY_URL", "https://api.aitherium.com")
     )
 
     # Prefer local inference over gateway even when AITHER_API_KEY is set

@@ -48,12 +48,9 @@ try:
 except Exception:  # noqa: BLE001 - the guard must never break `import adk`
     _airgap_autoinstall = None  # type: ignore[assignment]
 
-from adk.agent import AitherAgent
-from adk.config import Config
-from adk.dispatch import DispatchResult, DispatchSpec, MultiAgentDispatcher
-from adk.gate import CompletionGate, GateVerdict, gated_run, hard_checks
-from adk.llm import LLMRouter
-from adk.tools import ToolRegistry, tool
+# Core exports (AitherAgent, Config, LLMRouter, ToolRegistry, tool, dispatch,
+# gate) are resolved lazily via PEP 562 __getattr__ below so `import adk` stays
+# well under the 150 ms stranger-install cold-start budget.
 
 __all__ = [
     "AitherAgent",
@@ -237,6 +234,50 @@ def __getattr__(name):
     if name == "__version__":
         globals()["__version__"] = _v = _resolve_version()
         return _v
+    if name == "AitherAgent":
+        from adk.agent import AitherAgent
+
+        globals()[name] = AitherAgent
+        return AitherAgent
+    if name == "Config":
+        from adk.config import Config
+
+        globals()[name] = Config
+        return Config
+    if name == "LLMRouter":
+        from adk.llm import LLMRouter
+
+        globals()[name] = LLMRouter
+        return LLMRouter
+    if name == "ToolRegistry":
+        from adk.tools import ToolRegistry
+
+        globals()[name] = ToolRegistry
+        return ToolRegistry
+    if name == "tool":
+        from adk.tools import tool
+
+        globals()[name] = tool
+        return tool
+    if name in ("DispatchResult", "DispatchSpec", "MultiAgentDispatcher"):
+        from adk.dispatch import DispatchResult, DispatchSpec, MultiAgentDispatcher
+
+        globals().update(
+            DispatchResult=DispatchResult,
+            DispatchSpec=DispatchSpec,
+            MultiAgentDispatcher=MultiAgentDispatcher,
+        )
+        return globals()[name]
+    if name in ("CompletionGate", "GateVerdict", "gated_run", "hard_checks"):
+        from adk.gate import CompletionGate, GateVerdict, gated_run, hard_checks
+
+        globals().update(
+            CompletionGate=CompletionGate,
+            GateVerdict=GateVerdict,
+            gated_run=gated_run,
+            hard_checks=hard_checks,
+        )
+        return globals()[name]
     if name == "AgentRegistry":
         from adk.registry import AgentRegistry
         return AgentRegistry

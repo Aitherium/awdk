@@ -5752,7 +5752,7 @@ def create_app(
                 "error": "no_backend",
                 "message": "No LLM backend available. Set AITHER_API_KEY to use the gateway, or run llama-server locally (adk node bootstrap).",
                 "demo": "https://demo.aitherium.com",
-                "gateway": "https://gateway.aitherium.com",
+                "gateway": os.environ.get("AITHER_GATEWAY_URL", "https://api.aitherium.com"),
                 "docs": "https://github.com/Aitherium/awdk/blob/main/docs/GETTING_STARTED.md",
             },
         )

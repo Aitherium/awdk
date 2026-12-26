@@ -775,6 +775,372 @@ def install_remote_skill(ref: str, *, target: str = "claude", replace: bool = Fa
     return Result(True, "skill", name, f"installed to {dest} from {url}", row)
 
 
+_AWPACK_ARCHIVE_URL = "https://codeload.github.com/Aitherium/awpack/tar.gz/refs/heads/main"
+_AWPACK_MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
+_AWPACK_MAX_EXTRACTED_BYTES = 256 * 1024 * 1024
+_AWPACK_MAX_FILES = 5000
+_PACK_MANIFEST_NAMES = (".toolpack.yaml", "pack.yaml", "pack.aither.yaml", "brain_pack.yaml")
+# Only fall through past the signed registry when a pack is genuinely absent or
+# the registry is offline/unreachable. Any signature, digest, seal, validation,
+# or consent error MUST fail closed immediately.
+_FALLTHROUGH_REGISTRY_CODES = frozenset({
+    "not_found",
+    "network_error",
+    "http_404",
+    "http_500",
+    "http_502",
+    "http_503",
+    "http_504",
+})
+
+
+def _copy_pack_tree_safe(src: Path, dst: Path) -> None:
+    """Copy a pack directory tree without following symlinks or escaping *src*."""
+    src_resolved = src.resolve()
+    dst.mkdir(parents=True, exist_ok=True)
+    for item in sorted(src.rglob("*")):
+        if item.is_symlink():
+            raise ValueError(f"pack contains forbidden symlink: {item.relative_to(src)}")
+        resolved_item = item.resolve()
+        try:
+            rel = resolved_item.relative_to(src_resolved)
+        except ValueError as exc:
+            raise ValueError(f"pack entry escapes source directory: {item}") from exc
+        target = dst / rel
+        if item.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+        elif item.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, target)
+
+
+def _extract_version_from_dir(pack_dir: Path) -> str:
+    for mname in _PACK_MANIFEST_NAMES:
+        mf = pack_dir / mname
+        if mf.is_file():
+            try:
+                import yaml
+
+                data = yaml.safe_load(mf.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data.get("version"):
+                    return str(data["version"])
+            except Exception as exc:
+                logger.debug("could not parse version from %s: %s", mf, exc)
+    return "0.1.0"
+
+
+def _install_from_local_pack_index(
+    aid: str,
+    *,
+    dest_dir: str | Path | None = None,
+    replace: bool = False,
+) -> Result | None:
+    """Step B: install a bare pack ID from bundled/local ``adk.pack_index`` if available."""
+    try:
+        from adk.pack_index import resolve_pack
+    except Exception:
+        return None
+    try:
+        entry = resolve_pack(aid)
+    except Exception:
+        return None
+    if not entry:
+        return None
+    raw_path = entry.get("path") if isinstance(entry, dict) else getattr(entry, "path", None)
+    if not raw_path:
+        return None
+    src = Path(raw_path)
+    if not src.is_dir():
+        return None
+    if not any((src / m).is_file() for m in _PACK_MANIFEST_NAMES):
+        return None
+
+    dest_root = Path(dest_dir).expanduser() if dest_dir else (Path.home() / ".aitheros" / "packs")
+    target = dest_root / aid
+    if target.exists() and not replace:
+        return Result(
+            False,
+            "library",
+            aid,
+            f"pack {aid!r} is already installed at {target}; pass --replace to overwrite",
+        )
+    import tempfile
+
+    dest_root.mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f".{aid}.", dir=str(dest_root)))
+    try:
+        _copy_pack_tree_safe(src, tmp_dir)
+        if target.exists():
+            shutil.rmtree(target)
+        os.replace(tmp_dir, target)
+    except Exception as exc:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return Result(False, "library", aid, f"local pack install failed: {exc}")
+
+    from adk.addon_lock import record_install
+
+    digest = _tree_sha256(target)
+    version = _extract_version_from_dir(target)
+    row = record_install(
+        "library",
+        aid,
+        version=version,
+        source=f"bundled:{src.name}",
+        sha256=digest,
+        trust="official",
+        hash_of="content",
+        dest=str(target),
+    )
+    clear_cache()
+    return Result(
+        True,
+        "library",
+        aid,
+        f"installed {aid} v{version} to {target}",
+        row,
+        next=f"adk pack enable {aid}",
+    )
+
+
+def _install_from_awpack_archive(
+    aid: str,
+    *,
+    dest_dir: str | Path | None = None,
+    replace: bool = False,
+) -> Result | None:
+    """Step C: fetch ``packs/<aid>/`` from the public ``Aitherium/awpack`` archive.
+
+    Honors ``AITHER_AWPACK_ARCHIVE_URL`` (supports ``https://`` and ``file://``
+    for offline/unit testing). Strictly rejects path traversal, absolute paths,
+    symlinks, hardlinks, special device members, insecure redirects, and bombs.
+    """
+    import io
+    import tarfile
+    import tempfile
+    import urllib.parse
+    import urllib.request
+
+    if not isinstance(aid, str) or not _ID.match(aid) or aid in (".", ".."):
+        return Result(False, "awpack", str(aid), f"invalid pack id: {aid!r}")
+
+    dest_root = Path(dest_dir).expanduser() if dest_dir else (Path.home() / ".aitheros" / "packs")
+    target = dest_root / aid
+    if target.resolve().parent != dest_root.resolve():
+        return Result(False, "awpack", aid, f"unsafe pack install path for {aid!r}")
+
+    raw_url = os.environ.get("AITHER_AWPACK_ARCHIVE_URL")
+    url = (_AWPACK_ARCHIVE_URL if raw_url is None else raw_url).strip()
+    if not url:
+        return None
+    is_file_url = url.startswith("file://")
+    if not (url.startswith("https://") or is_file_url):
+        return Result(False, "awpack", aid, f"refusing insecure awpack archive URL: {url!r}")
+
+    max_archive_bytes = _AWPACK_MAX_ARCHIVE_BYTES
+    max_extracted_bytes = _AWPACK_MAX_EXTRACTED_BYTES
+    max_files = _AWPACK_MAX_FILES
+
+    class _InsecureRedirectError(ValueError):
+        pass
+
+    class _StrictSchemeRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def __init__(self, *, allow_file_only: bool) -> None:
+            self._allow_file_only = allow_file_only
+
+        def _check_target(self, target_url: str) -> None:
+            if self._allow_file_only:
+                raise _InsecureRedirectError(
+                    f"refusing redirect out of file:// scheme: {target_url!r}"
+                )
+            if not target_url.lower().startswith("https://"):
+                raise _InsecureRedirectError(
+                    f"refusing insecure redirect URL: {target_url!r}"
+                )
+
+        def http_error_302(self, req, fp, code, msg, headers):
+            loc = headers.get("location") or headers.get("uri") or ""
+            if loc:
+                self._check_target(urllib.parse.urljoin(req.full_url, str(loc).strip()))
+            return super().http_error_302(req, fp, code, msg, headers)
+
+        http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            self._check_target(str(newurl or "").strip())
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "awdk"})
+        opener = urllib.request.build_opener(
+            _StrictSchemeRedirectHandler(allow_file_only=is_file_url)
+        )
+        with opener.open(req, timeout=20) as resp:
+            final_url = str(resp.geturl() or "").strip()
+            if is_file_url:
+                if not final_url.startswith("file://"):
+                    return Result(
+                        False,
+                        "awpack",
+                        aid,
+                        f"refusing redirect out of file:// scheme: {final_url!r}",
+                    )
+            elif not final_url.startswith("https://"):
+                return Result(
+                    False,
+                    "awpack",
+                    aid,
+                    f"refusing insecure redirect URL: {final_url!r}",
+                )
+            archive_bytes = resp.read(max_archive_bytes + 1)
+    except _InsecureRedirectError as exc:
+        return Result(False, "awpack", aid, str(exc))
+    except Exception as exc:
+        logger.debug("awpack archive fetch failed for %s (%s): %s", aid, url, exc)
+        return None
+
+    if len(archive_bytes) > max_archive_bytes:
+        return Result(
+            False,
+            "awpack",
+            aid,
+            f"awpack archive exceeds maximum download size ({max_archive_bytes} bytes)",
+        )
+
+    if target.exists() and not replace:
+        return Result(
+            False,
+            "awpack",
+            aid,
+            f"pack {aid!r} is already installed at {target}; pass --replace to overwrite",
+        )
+
+    dest_root.mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f".{aid}.", dir=str(dest_root)))
+    extracted_entries = 0
+    extracted_files = 0
+    extracted_bytes = 0
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:*") as tf:
+            for member in tf.getmembers():
+                raw_name = member.name.replace("\\", "/")
+                parts = [p for p in raw_name.split("/") if p]
+                # Reject absolute paths or traversal segments anywhere in the path
+                if raw_name.startswith("/") or ".." in parts:
+                    raise ValueError(f"unsafe archive path: {member.name!r}")
+                # Match either <repo-root>/packs/<aid>/... or packs/<aid>/...
+                rel_parts: list[str] | None = None
+                if len(parts) >= 3 and parts[1] == "packs" and parts[2] == aid:
+                    rel_parts = parts[3:]
+                elif len(parts) >= 2 and parts[0] == "packs" and parts[1] == aid:
+                    rel_parts = parts[2:]
+                if rel_parts is None:
+                    continue
+                if member.issym() or member.islnk():
+                    raise ValueError(f"archive member is a forbidden link: {member.name!r}")
+                if not (member.isfile() or member.isdir()):
+                    raise ValueError(f"archive member is not a regular file/dir: {member.name!r}")
+                if not rel_parts:
+                    continue
+                out_path = (tmp_dir / Path(*rel_parts)).resolve()
+                tmp_resolved = tmp_dir.resolve()
+                try:
+                    out_path.relative_to(tmp_resolved)
+                except ValueError as exc:
+                    raise ValueError(f"archive path escapes target dir: {member.name!r}") from exc
+                if extracted_entries >= max_files:
+                    raise ValueError(
+                        f"awpack archive exceeds maximum file count ({max_files})"
+                    )
+                if member.isdir():
+                    out_path.mkdir(parents=True, exist_ok=True)
+                    extracted_entries += 1
+                else:
+                    remaining = max_extracted_bytes - extracted_bytes
+                    if member.size < 0 or member.size > remaining:
+                        raise ValueError(
+                            f"awpack archive exceeds maximum extracted size "
+                            f"({max_extracted_bytes} bytes)"
+                        )
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    fobj = tf.extractfile(member)
+                    if fobj is None:
+                        continue
+                    data = fobj.read(remaining + 1)
+                    if len(data) > remaining:
+                        raise ValueError(
+                            f"awpack archive exceeds maximum extracted size "
+                            f"({max_extracted_bytes} bytes)"
+                        )
+                    out_path.write_bytes(data)
+                    extracted_bytes += len(data)
+                    extracted_files += 1
+                    extracted_entries += 1
+
+        if extracted_files == 0:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            return None
+
+        if not any((tmp_dir / m).is_file() for m in _PACK_MANIFEST_NAMES):
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            return Result(
+                False,
+                "awpack",
+                aid,
+                f"archive entry packs/{aid} has no valid pack manifest",
+            )
+
+        if (tmp_dir / ".toolpack.yaml").is_file():
+            try:
+                from adk.pack_author import validate as _validate_pack
+
+                rep = _validate_pack(tmp_dir, community=False)
+                if not rep.ok:
+                    details = "; ".join(str(f) for f in rep.findings[:3])
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+                    return Result(
+                        False,
+                        "awpack",
+                        aid,
+                        f"pack validation failed for {aid}: {details}",
+                    )
+            except ImportError as exc:
+                logger.debug("pack_author unavailable during awpack validation: %s", exc)
+
+        if target.exists():
+            shutil.rmtree(target)
+        os.replace(tmp_dir, target)
+    except ValueError as exc:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return Result(False, "awpack", aid, f"refused unsafe pack archive: {exc}")
+    except Exception as exc:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return Result(False, "awpack", aid, f"failed extracting {aid} from awpack archive: {exc}")
+
+    from adk.addon_lock import record_install
+
+    digest = _tree_sha256(target)
+    version = _extract_version_from_dir(target)
+    row = record_install(
+        "awpack",
+        aid,
+        version=version,
+        source=f"github:Aitherium/awpack/packs/{aid}",
+        sha256=digest,
+        trust="official",
+        hash_of="content",
+        dest=str(target),
+    )
+    clear_cache()
+    return Result(
+        True,
+        "awpack",
+        aid,
+        f"installed {aid} v{version} from Aitherium/awpack to {target}",
+        row,
+        next=f"adk pack enable {aid}",
+    )
+
+
 def install(
     ref: str,
     *,
@@ -787,8 +1153,8 @@ def install(
     """Resolve *ref* and install it through its own brick; records the lock row.
 
     Remote signed registry slugs (``<org>/<pack>``, e.g. ``aitherium/smb-invoicing``)
-    are verified fail-closed via ``awseal`` Ed25519 + SHA-256 and require zero local
-    git checkout.
+    and bare first-party pack IDs (e.g. ``smb-invoicing``, ``openaw``, ``app-factory``)
+    are resolved cleanly without requiring a local git checkout.
 
     A community add-on (nobody here reviewed it) needs ``allow_community`` -- an explicit
     ``community:<listing>`` id is that consent.
@@ -824,8 +1190,43 @@ def install(
         return Result(False, kind or "", ref, f"invalid add-on id {ref!r}")
     hit, down = resolve(ref)
     clear_cache()
+    if hit is None and kind in (None, "awpack", "library") and _ID.match(aid or ""):
+        # Step A: Signed first-party remote registry (`aitherium/<id>`).
+        try:
+            info = install_remote_pack(
+                f"aitherium/{aid}",
+                dest_dir=dest_dir,
+                url=registry_url,
+                public_key_hex=public_key_hex,
+                replace=replace,
+                allow_community=allow_community,
+            )
+            clear_cache()
+            return Result(
+                True,
+                "library",
+                info["id"],
+                f"installed {info['slug']} v{info['version']} to {info['dest']} (awseal verified)",
+                info.get("record"),
+                next=f"adk pack enable {info['id']}",
+            )
+        except RegistryError as exc:
+            if exc.code not in _FALLTHROUGH_REGISTRY_CODES:
+                return Result(False, "library", aid, exc.message)
+            logger.debug("Signed registry lookup for aitherium/%s fell through (%s)", aid, exc.code)
+
+        # Step B: Bundled / local shelf via adk.pack_index.
+        local_res = _install_from_local_pack_index(aid, dest_dir=dest_dir, replace=replace)
+        if local_res is not None:
+            return local_res
+
+        # Step C: Public Aitherium/awpack GitHub archive fallback (e.g. app-factory).
+        gh_res = _install_from_awpack_archive(aid, dest_dir=dest_dir, replace=replace)
+        if gh_res is not None:
+            return gh_res
+
     if hit is None and kind in (None, "library"):
-        # Genesis can serve a pack its catalog listing omits: the old direct path.
+        # Step D: Legacy Genesis direct path.
         res = _install_library(Addon(kind="library", id=aid, source="genesis"))
         if res.ok:
             return res

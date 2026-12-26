@@ -1,7 +1,10 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json
+# LEGACY / SUPERSEDED BINARY MANIFEST (final BUSL 1.17.0 standalone .exe):
+# The canonical MIT AitherShell (`awsh` v4.6.7+) lives at https://github.com/Aitherium/awsh
+# Install on Windows via: irm https://a30.run/awsh | iex  |  uv tool install awsh-tui  |  npm i -g @aitherium/awsh
 
 PackageIdentifier: Aitherium.AitherShell
-PackageVersion: 1.16.0
+PackageVersion: 1.17.0
 PackageLocale: en-US
 Publisher: Aitherium
 PublisherUrl: https://aitherium.com
@@ -17,7 +20,8 @@ Description: |-
   AitherShell is an interactive terminal for AitherOS. Run `aither` for a REPL,
   or `aither "message"` for a one-shot answer that prints and exits. Agents run
   on your own hardware, a self-hosted fleet, or a cloud API — the same commands
-  either way.
+  either way. Note: this package is the legacy/superseded BUSL 1.17.0 binary;
+  the canonical MIT AitherShell (`awsh-tui`) lives at https://github.com/Aitherium/awsh.
 Moniker: aither
 Tags:
 - agent
@@ -25,6 +29,6 @@ Tags:
 - cli
 - llm
 - terminal
-ReleaseNotesUrl: https://github.com/Aitherium/awdk/releases/tag/shell-v1.16.0
+ReleaseNotesUrl: https://github.com/Aitherium/awdk/releases/tag/shell-v1.17.0
 ManifestType: defaultLocale
 ManifestVersion: 1.12.0

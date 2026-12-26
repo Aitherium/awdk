@@ -40,13 +40,25 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 import httpx
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 from adk._private_file import write_private_text
 
 logger = logging.getLogger("adk.llm.google_ai_plan.auth")
+
+
+def _require_dpop_crypto() -> tuple[Any, Any, Any]:
+    try:
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.asymmetric.utils import (
+            decode_dss_signature,
+        )
+    except ImportError as exc:
+        raise RuntimeError(
+            "cryptography package is required for Google AI Plan DPoP signing "
+            "(pip install cryptography)"
+        ) from exc
+    return hashes, ec, decode_dss_signature
 
 # ── OAuth & DPoP Protocol Constants ──────────────────────────────────────────
 
@@ -149,6 +161,7 @@ def _compact_json(obj: Any) -> bytes:
 
 def generate_dpop_jwk() -> dict[str, str]:
     """Generate a fresh ECDSA NIST P-256 key pair as a 5-field JWK dict."""
+    _, ec, _ = _require_dpop_crypto()
     private_key = ec.generate_private_key(ec.SECP256R1())
     nums = private_key.private_numbers()
     pub = nums.public_numbers
@@ -212,7 +225,8 @@ def jwk_thumbprint(jwk: dict[str, str]) -> str:
     return b64url_encode(hashlib.sha256(canonical).digest())
 
 
-def _jwk_to_private_key(jwk: dict[str, str]) -> ec.EllipticCurvePrivateKey:
+def _jwk_to_private_key(jwk: dict[str, str]) -> Any:
+    _, ec, _ = _require_dpop_crypto()
     validated = validate_dpop_jwk(jwk)
     x = int.from_bytes(b64url_decode(validated["x"]), "big")
     y = int.from_bytes(b64url_decode(validated["y"]), "big")
@@ -260,6 +274,7 @@ def create_dpop_proof(
     payload_b64 = b64url_encode(_compact_json(payload))
     signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
 
+    hashes, ec, decode_dss_signature = _require_dpop_crypto()
     private_key = _jwk_to_private_key(jwk)
     der_sig = private_key.sign(signing_input, ec.ECDSA(hashes.SHA256()))
     r, s = decode_dss_signature(der_sig)

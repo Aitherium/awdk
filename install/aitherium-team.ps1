@@ -3,7 +3,7 @@
 Set up Claude Code for the Aitherium team (Windows) -- one command, no secrets.
 
 .DESCRIPTION
-    powershell -ExecutionPolicy ByPass -c "irm https://github.com/Aitherium/awdk/releases/latest/download/aitherium-team.ps1 | iex"
+    powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Aitherium/awdk/main/install/aitherium-team.ps1 | iex"
 
 What it does (idempotent; re-run any time):
   1. uv + awdk + awsettings as uv tools (uv brings its own Python).

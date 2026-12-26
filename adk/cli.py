@@ -3760,7 +3760,7 @@ def cmd_balance(args) -> int:
         print("  Error: Not logged in. Run: adk login")
         return 1
     gateway = (getattr(args, "gateway", None) or os.environ.get("AITHER_GATEWAY_URL")
-               or saved.get("gateway_url") or "https://gateway.aitherium.com").rstrip("/")
+               or saved.get("gateway_url") or "https://api.aitherium.com").rstrip("/")
     headers = {"Authorization": f"Bearer {api_key}", "User-Agent": "awdk"}
 
     def _get(path: str, **params):
@@ -4017,10 +4017,13 @@ def cmd_connect(args):
                 async with httpx.AsyncClient(timeout=5.0, headers={
                     "Authorization": f"Bearer {api_key}",
                 }) as client:
-                    resp = await client.get("https://gateway.aitherium.com/health")
+                    gw_health_base = (
+                        os.environ.get("AITHER_GATEWAY_URL") or "https://api.aitherium.com"
+                    ).rstrip("/")
+                    resp = await client.get(f"{gw_health_base}/health")
                     if resp.status_code == 200:
                         gateway_ok = True
-                        print("  [OK] Gateway: gateway.aitherium.com")
+                        print(f"  [OK] Gateway: {gw_health_base}")
 
                     # gateway.aitherium.com answers 404 for /v1/* — the v1 API
                     # plane lives on mcp.aitherium.com (measured 2026-08-31:
@@ -4116,7 +4119,7 @@ def cmd_connect(args):
         # ── 5. Save config ─────────────────────────────────────────
         if args.save:
             save_data = {
-                "gateway_url": "https://gateway.aitherium.com",
+                "gateway_url": os.environ.get("AITHER_GATEWAY_URL", "https://api.aitherium.com"),
                 "gateway_inference_url": "https://mcp.aitherium.com/v1",
             }
             # Same rule as _persist_workspace_endpoints: a user-set local backend
@@ -4825,7 +4828,11 @@ def cmd_deploy(args):
 
         print(f"  Agent: {agent_name}")
 
-        gateway = getattr(args, "gateway", None) or "https://gateway.aitherium.com"
+        gateway = (
+            getattr(args, "gateway", None)
+            or os.environ.get("AITHER_GATEWAY_URL")
+            or "https://api.aitherium.com"
+        )
         if getattr(args, "dry_run", False):
             print(f"  [DRY RUN] Would package {project_dir} and deploy to {gateway}")
             return 0
@@ -5313,12 +5320,12 @@ def cmd_onboard(args):
         products = []
 
         # ADK
-        aither_bin = shutil.which("aither")
+        aither_bin = shutil.which("adk") or shutil.which("awdk") or shutil.which("aither")
         if aither_bin:
             products.append("awdk")
-            print("  [OK] AitherADK — installed")
+            print(f"  [OK] AitherADK — installed ({aither_bin})")
         else:
-            print("  [--] AitherADK — not found (you're running it though!)")
+            print("  [--] AitherADK — not found on PATH (running via python -m adk)")
 
         # Config
         config = {}
@@ -5442,7 +5449,7 @@ def cmd_onboard(args):
             print("     -> adk publish")
             step_num += 1
 
-        # ── 3. Auto-configure IDE MCP servers ────────────────
+        # ── 3. Configure IDE MCP servers (opt-in via --write-mcp or interactive confirm) ──
         print()
         print("  CONFIGURING MCP SERVERS")
         print("  ───────────────────────")
@@ -5455,74 +5462,95 @@ def cmd_onboard(args):
             is_broken_entry,
         )
 
-        mcp_configured = []
-        local_node = awnode_entry()
+        should_write_mcp = bool(getattr(args, "write_mcp", False))
+        if not should_write_mcp:
+            is_tty = bool(sys.stdin is not None and getattr(sys.stdin, "isatty", lambda: False)())
+            if not getattr(args, "non_interactive", False) and is_tty:
+                try:
+                    ans = input(
+                        "  Write/update MCP configs "
+                        "(.mcp.json, .vscode/mcp.json, IDE configs)? [y/N]: "
+                    ).strip().lower()
+                    should_write_mcp = ans in ("y", "yes")
+                except (EOFError, KeyboardInterrupt):
+                    print()
+                    should_write_mcp = False
 
-        def _merge_servers(target: Path, key: str, servers: dict, label: str) -> bool:
-            """Merge ``servers`` into ``target[key]``; repair entries an older awdk broke."""
-            try:
-                existing = {}
-                if target.exists():
-                    existing = _json.loads(target.read_text(encoding="utf-8") or "{}")
-                current = existing.setdefault(key, {})
-                changed = []
-                for name, entry in servers.items():
-                    if name not in current or is_broken_entry(current[name]):
-                        current[name] = entry
-                        changed.append(name)
-                if changed:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(_json.dumps(existing, indent=2), encoding="utf-8")
-                    print(f"  [OK] {label} — {', '.join(changed)} written to {target}")
-                else:
-                    print(f"  [OK] {label} — AitherOS MCP already configured")
-                return True
-            except Exception as e:
-                print(f"  [!!] {label} — failed: {e}")
-                return False
-
-        def _servers_for(client: str) -> dict:
-            servers = {"aitheros": hosted_entry(client)}
-            if local_node:
-                servers["awnode"] = local_node
-            return servers
-
-        # Claude Code — .mcp.json in the PROJECT ROOT (CWD); Claude Code reads it there.
-        if _merge_servers(Path.cwd() / ".mcp.json", "mcpServers",
-                          _servers_for("claude-code"), "Claude Code (project)"):
-            mcp_configured.append("claude-code")
-
-        # Cursor — ~/.cursor/mcp.json
-        cursor_dir = home / ".cursor"
-        if cursor_dir.exists():
-            if _merge_servers(cursor_dir / "mcp.json", "mcpServers",
-                              _servers_for("cursor"), "Cursor"):
-                mcp_configured.append("cursor")
+        if not should_write_mcp:
+            print("  [SKIP] MCP config write skipped (no CWD files modified).")
+            print(
+                "         Re-run with `adk onboard --write-mcp` "
+                "to write .mcp.json / IDE MCP configs."
+            )
         else:
-            print("  [--] Cursor — not detected (~/.cursor/ not found)")
+            mcp_configured = []
+            local_node = awnode_entry()
 
-        # OpenClaw
-        if openclaw_detected and not aither_integrated:
-            oc_config_path = openclaw_dir / "openclaw.json"
-            if oc_config_path.exists() and _merge_servers(
-                    oc_config_path, "mcpServers", _servers_for("openclaw"), "OpenClaw"):
+            def _merge_servers(target: Path, key: str, servers: dict, label: str) -> bool:
+                """Merge ``servers`` into ``target[key]``; repair entries an older awdk broke."""
+                try:
+                    existing = {}
+                    if target.exists():
+                        existing = _json.loads(target.read_text(encoding="utf-8") or "{}")
+                    current = existing.setdefault(key, {})
+                    changed = []
+                    for name, entry in servers.items():
+                        if name not in current or is_broken_entry(current[name]):
+                            current[name] = entry
+                            changed.append(name)
+                    if changed:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_text(_json.dumps(existing, indent=2), encoding="utf-8")
+                        print(f"  [OK] {label} — {', '.join(changed)} written to {target}")
+                    else:
+                        print(f"  [OK] {label} — AitherOS MCP already configured")
+                    return True
+                except Exception as e:
+                    print(f"  [!!] {label} — failed: {e}")
+                    return False
+
+            def _servers_for(client: str) -> dict:
+                servers = {"aitheros": hosted_entry(client)}
+                if local_node:
+                    servers["awnode"] = local_node
+                return servers
+
+            # Claude Code — .mcp.json in the PROJECT ROOT (CWD); Claude Code reads it there.
+            if _merge_servers(Path.cwd() / ".mcp.json", "mcpServers",
+                              _servers_for("claude-code"), "Claude Code (project)"):
+                mcp_configured.append("claude-code")
+
+            # Cursor — ~/.cursor/mcp.json
+            cursor_dir = home / ".cursor"
+            if cursor_dir.exists():
+                if _merge_servers(cursor_dir / "mcp.json", "mcpServers",
+                                  _servers_for("cursor"), "Cursor"):
+                    mcp_configured.append("cursor")
+            else:
+                print("  [--] Cursor — not detected (~/.cursor/ not found)")
+
+            # OpenClaw
+            if openclaw_detected and not aither_integrated:
+                oc_config_path = openclaw_dir / "openclaw.json"
+                if oc_config_path.exists() and _merge_servers(
+                        oc_config_path, "mcpServers", _servers_for("openclaw"), "OpenClaw"):
+                    mcp_configured.append("openclaw")
+            elif openclaw_detected and aither_integrated:
+                print("  [OK] OpenClaw — already integrated")
                 mcp_configured.append("openclaw")
-        elif openclaw_detected and aither_integrated:
-            print("  [OK] OpenClaw — already integrated")
-            mcp_configured.append("openclaw")
 
-        # VS Code — .vscode/mcp.json in the current dir
-        if (Path.cwd() / ".vscode").exists():
-            if _merge_servers(Path.cwd() / ".vscode" / "mcp.json", "servers",
-                              _servers_for("vscode"), "VS Code"):
-                mcp_configured.append("vscode")
+            # VS Code — .vscode/mcp.json in the current dir
+            if (Path.cwd() / ".vscode").exists():
+                if _merge_servers(Path.cwd() / ".vscode" / "mcp.json", "servers",
+                                  _servers_for("vscode"), "VS Code"):
+                    mcp_configured.append("vscode")
 
-        if not mcp_configured:
-            print("  [--] No IDE detected — configure manually:")
-            print(f"       MCP server URL: {HOSTED_MCP_URL}  (streamable HTTP)")
-        if not os.environ.get(API_KEY_ENV):
-            print(f"  [!!] The MCP entry reads your key from ${API_KEY_ENV}; set it in your")
-            print("       shell profile (the key itself is never written into these files).")
+            if not mcp_configured:
+                print("  [--] No IDE detected — configure manually:")
+                print(f"       MCP server URL: {HOSTED_MCP_URL}  (streamable HTTP)")
+            if not os.environ.get(API_KEY_ENV):
+                print(f"  [!!] The MCP entry reads your key from ${API_KEY_ENV}; set it in your")
+                print("       shell profile (the key itself is never written into these files).")
 
         # ── 4. Quick actions ──────────────────────────────────
         print()
@@ -9275,6 +9303,8 @@ def cmd_keys(args):
 
     else:
         # Interactive mode — prompt for each provider
+        import getpass
+
         print("\n  Cloud Provider API Key Setup")
         print("  " + "=" * 40)
         print("  Enter API keys for your cloud providers.")
@@ -9291,7 +9321,7 @@ def cmd_keys(args):
                 status = "(not set)"
 
             try:
-                val = input(f"  {info['label']} API key {status}: ").strip()
+                val = getpass.getpass(f"  {info['label']} API key {status} (hidden): ").strip()
             except (EOFError, KeyboardInterrupt):
                 print()
                 break
@@ -10704,7 +10734,10 @@ def cmd_grid(args) -> int:
                 # Fallback: try direct gateway API
                 try:
                     import httpx
-                    gateway = saved.get("gateway_url", "https://gateway.aitherium.com")
+                    gateway = saved.get(
+                        "gateway_url",
+                        os.environ.get("AITHER_GATEWAY_URL", "https://api.aitherium.com"),
+                    )
                     async with httpx.AsyncClient(timeout=10.0) as client:
                         resp = await client.put(
                             f"{gateway}/api/v1/config/grid",
@@ -10743,7 +10776,10 @@ def cmd_grid(args) -> int:
             # Fallback: try gateway API
             try:
                 import httpx
-                gateway = saved.get("gateway_url", "https://gateway.aitherium.com")
+                gateway = saved.get(
+                    "gateway_url",
+                    os.environ.get("AITHER_GATEWAY_URL", "https://api.aitherium.com"),
+                )
                 async with httpx.AsyncClient(timeout=10.0) as client:
                     resp = await client.get(
                         f"{gateway}/api/v1/config/grid",
@@ -12046,7 +12082,16 @@ def _quickstart_enroll(args) -> int:
 
 
 def cmd_quickstart(args):
-    """Quickstart: sign in + enrol + show (default), or BYOK provider keys (--cloud)."""
+    """Quickstart: sign in + enrol (default), local inference (--local), or BYOK (--cloud)."""
+    if getattr(args, "local", False):
+        local_args = argparse.Namespace(
+            backend=getattr(args, "backend", "auto"),
+            model=getattr(args, "model", None),
+            port=getattr(args, "port", 8209),  # embedder-direct-ok: local quickstart default port
+            dry_run=getattr(args, "dry_run", False),
+            api_key=getattr(args, "api_key", None),
+        )
+        return cmd_quickstart_local(local_args)
 
     cloud_mode = getattr(args, "cloud", False)
 
@@ -12118,7 +12163,9 @@ def cmd_quickstart(args):
                 configured_providers.append(pname)
                 continue
             try:
-                val = input(f"  {info['label']} API key: ").strip()
+                import getpass as _getpass
+
+                val = _getpass.getpass(f"  {info['label']} API key (hidden): ").strip()
             except (EOFError, KeyboardInterrupt):
                 print()
                 break
@@ -12173,7 +12220,9 @@ def cmd_quickstart(args):
         print()
         print("  Step 2.5: Cloud Memory")
         print("  " + "-" * 38)
-        gateway_url = "https://gateway.aitherium.com"
+        gateway_url = (
+            os.environ.get("AITHER_GATEWAY_URL") or "https://api.aitherium.com"
+        ).rstrip("/")
         try:
             import httpx as _httpx
             _mem_resp = _httpx.post(
@@ -12542,7 +12591,7 @@ def cmd_status(args):
             "Genesis": os.environ.get("AITHER_URL", "http://localhost:8001"),
             "vLLM": os.environ.get("AITHER_VLLM_URL", os.environ.get("VLLM_URL", "http://localhost:8209")),
             "awnode": "http://localhost:8090",
-            "Gateway": os.environ.get("AITHER_GATEWAY_URL", "https://gateway.aitherium.com"),
+            "Gateway": os.environ.get("AITHER_GATEWAY_URL", "https://api.aitherium.com"),
         }
 
         # Add Qdrant if configured
@@ -14045,10 +14094,25 @@ def _local_pack_manifests() -> dict:
         return {}
 
 
-def _addons_install(ref: str, *, replace: bool = False, allow_community: bool = False):
+def _addons_install(
+    ref: str,
+    *,
+    replace: bool = False,
+    allow_community: bool = False,
+    registry_url: str | None = None,
+    public_key_hex: str | None = None,
+    dest_dir: str | Path | None = None,
+):
     """adk.addons.install -- the one resolver every surface uses (seam for tests)."""
     from adk import addons
-    return addons.install(ref, replace=replace, allow_community=allow_community)
+    return addons.install(
+        ref,
+        replace=replace,
+        allow_community=allow_community,
+        registry_url=registry_url,
+        public_key_hex=public_key_hex,
+        dest_dir=dest_dir,
+    )
 
 
 def _print_addon_result(res, as_json: bool = False) -> int:
@@ -15015,12 +15079,38 @@ def _cmd_pack(args) -> int:
                 as_json=bool(getattr(args, "json_output", False)),
             )
 
+        # Gracefully normalize legacy copy-pasted checkout paths like
+        # `./awpack/packs/smb-invoicing` or `awpack/packs/smb-invoicing` when no
+        # local checkout exists at that path.
+        _norm_ref = pack_id.replace("\\", "/").strip()
+        for _legacy_prefix in ("./awpack/packs/", "awpack/packs/"):
+            if _norm_ref.startswith(_legacy_prefix) and not Path(pack_id).exists():
+                _bare = _norm_ref[len(_legacy_prefix):].strip("/")
+                if _bare and "/" not in _bare:
+                    if not getattr(args, "json_output", False):
+                        print(f"  Note: resolving {pack_id!r} as first-party pack {_bare!r}")
+                    pack_id = _bare
+                break
+
         if not getattr(args, "library_only", False):
-            # One resolver for every surface: awpack -> Library -> awnode ext (adk.addons).
-            return _print_addon_result(_addons_install(
-                pack_id, replace=bool(getattr(args, "replace", False)),
-                allow_community=bool(getattr(args, "allow_community", False))),
-                as_json=bool(getattr(args, "json_output", False)))
+            # One resolver for every surface: awpack -> Library -> signed registry ->
+            # Aitherium/awpack -> awnode ext (adk.addons).
+            _extra_kw: dict[str, object] = {}
+            if getattr(args, "registry_url", None) is not None:
+                _extra_kw["registry_url"] = getattr(args, "registry_url")
+            if getattr(args, "public_key", None) is not None:
+                _extra_kw["public_key_hex"] = getattr(args, "public_key")
+            if getattr(args, "dest", None) is not None:
+                _extra_kw["dest_dir"] = getattr(args, "dest")
+            return _print_addon_result(
+                _addons_install(
+                    pack_id,
+                    replace=bool(getattr(args, "replace", False)),
+                    allow_community=bool(getattr(args, "allow_community", False)),
+                    **_extra_kw,
+                ),
+                as_json=bool(getattr(args, "json_output", False)),
+            )
 
         if pack_id.startswith("community:"):
             return _cmd_pack_install_community(pack_id[len("community:"):], genesis_url)
@@ -15041,14 +15131,27 @@ def _cmd_pack(args) -> int:
             from adk.deploy import cmd_deploy_component
             return cmd_deploy_component(args)
 
-        import httpx
         import hashlib
-        import tarfile
+        import re as _pack_re
         import shutil
+        import tarfile
         from io import BytesIO
+
+        import httpx
+
+        if (
+            not isinstance(pack_id, str)
+            or not _pack_re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", pack_id)
+            or ".." in pack_id
+        ):
+            print(f"Invalid pack id: {pack_id!r}")
+            return 1
 
         packs_dir = Path.home() / ".aitheros" / "packs"
         target = packs_dir / pack_id
+        if target.resolve().parent != packs_dir.resolve():
+            print(f"Unsafe pack target path for '{pack_id}'")
+            return 1
 
         try:
             # Genesis checks the pack licence against the CALLER (_verify_pack_license),
@@ -15118,18 +15221,66 @@ def _cmd_pack(args) -> int:
                 print(f"Signature check failed for '{pack_id}': {vmsg}")
                 return 1
 
-        # Extract
-        if target.exists():
-            shutil.rmtree(target)
-        target.mkdir(parents=True, exist_ok=True)
-
+        # Validate all archive members BEFORE touching target on disk, then extract safely
+        # member-by-member (Python 3.10.0-3.10.11 compatible; rejects links, devices, traversal).
+        _pack_max_files = 5000
+        _pack_max_bytes = 256 * 1024 * 1024
         buf = BytesIO(resp.content)
         with tarfile.open(fileobj=buf, mode="r:gz") as tar:
-            for member in tar.getmembers():
-                if member.name.startswith("/") or ".." in member.name:
+            members = tar.getmembers()
+            if len(members) > _pack_max_files:
+                print(f"Archive exceeds maximum entry count ({_pack_max_files})")
+                return 1
+            validated_members = []
+            planned_bytes = 0
+            for member in members:
+                if member.issym() or member.islnk():
+                    print(f"Unsafe link in archive: {member.name}")
+                    return 1
+                if not (member.isfile() or member.isdir()):
+                    print(f"Unsupported archive entry type: {member.name}")
+                    return 1
+                if "\\" in member.name or member.name.startswith("/"):
                     print(f"Unsafe path in archive: {member.name}")
                     return 1
-            tar.extractall(target, filter="data")
+                parts = [p for p in member.name.split("/") if p and p != "."]
+                if any(p == ".." or ":" in p for p in parts):
+                    print(f"Unsafe path in archive: {member.name}")
+                    return 1
+                if member.isfile():
+                    if member.size < 0 or planned_bytes + member.size > _pack_max_bytes:
+                        print(f"Archive exceeds maximum extracted size ({_pack_max_bytes} bytes)")
+                        return 1
+                    planned_bytes += member.size
+                validated_members.append((member, parts))
+
+            if target.exists():
+                shutil.rmtree(target)
+            target.mkdir(parents=True, exist_ok=True)
+            target_resolved = target.resolve()
+            extracted_bytes = 0
+            for member, parts in validated_members:
+                if not parts:
+                    continue
+                out_path = (target_resolved / Path(*parts)).resolve()
+                try:
+                    out_path.relative_to(target_resolved)
+                except ValueError:
+                    print(f"Unsafe path escaping target dir: {member.name}")
+                    return 1
+                if member.isdir():
+                    out_path.mkdir(parents=True, exist_ok=True)
+                else:
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    fobj = tar.extractfile(member)
+                    if fobj is None:
+                        continue
+                    data = fobj.read(_pack_max_bytes - extracted_bytes + 1)
+                    if extracted_bytes + len(data) > _pack_max_bytes:
+                        print(f"Archive exceeds maximum extracted size ({_pack_max_bytes} bytes)")
+                        return 1
+                    out_path.write_bytes(data)
+                    extracted_bytes += len(data)
         # Genesis nests every member under `<pack>-<version>/`; the loader reads
         # `<pack>/.toolpack.yaml` one level down, so flatten what was extracted.
         pack_remote.hoist_single_root(target)
@@ -16511,7 +16662,7 @@ _CLI_HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "fleet-host", "instance", "volunteer", "intel", "ambient", "x-session",
     )),
     ("Auth, Security & Diagnostics", (
-        "auth", "login", "logout", "register", "reregister", "whoami", "keys", "secret",
+        "auth", "login", "logout", "register", "reregister", "whoami", "keys", "byok", "secret",
         "vault", "license", "balance", "wallet", "costs", "spend", "crypto",
         "tenant", "operator", "host", "admin", "status", "doctor", "upgrade",
         "autoupdate", "connect", "disconnect", "deploy", "gateway", "integrate",
@@ -17073,7 +17224,7 @@ def _register_commands(sub):
         _bp.add_argument("--ledger", type=int, default=0, metavar="N",
                          help="Also show the last N ledger rows")
         _bp.add_argument("--json", action="store_true", help="Machine-readable output")
-        _bp.add_argument("--gateway", default=None, help="Gateway URL (default gateway.aitherium.com)")
+        _bp.add_argument("--gateway", default=None, help="Gateway URL (default api.aitherium.com)")
 
     # adk ambient — terminal sensor for the ambient expertise loop
     ambient_p = sub.add_parser(
@@ -17690,7 +17841,7 @@ def _register_commands(sub):
     setup_p.add_argument("--reasoning-model", default="",
                          help="Specific model for reasoning backend")
     setup_p.add_argument("--dgx-spark", metavar="URL",
-                         help="DGX Spark / remote vLLM URL (e.g. http://192.168.0.33:8000)")
+                         help="DGX Spark / remote vLLM URL (e.g. http://gpu-host:8000)")
     setup_p.add_argument("--stack", choices=["minimal", "core", "full", "headless", "gpu", "agents"],
                          help="Also deploy AitherOS services via AitherZero")
     setup_p.add_argument("--dry-run", action="store_true",
@@ -17906,7 +18057,7 @@ def _register_commands(sub):
     d_agent.add_argument("name", nargs="?", help="Agent name/slug (e.g. my-agent)")
     d_agent.add_argument("-d", "--directory", help="Project directory (default: .)")
     d_agent.add_argument("--api-key", help="AITHER_API_KEY")
-    d_agent.add_argument("--gateway", help="Gateway URL (default: gateway.aitherium.com)")
+    d_agent.add_argument("--gateway", help="Gateway URL (default: api.aitherium.com)")
     d_agent.add_argument("--capabilities", help="Comma-separated capabilities")
     d_agent.add_argument("--description", help="Agent description")
     d_agent.add_argument("--version", help="Agent version")
@@ -17978,6 +18129,14 @@ def _register_commands(sub):
     onboard_p.add_argument("--tenant", help="Tenant slug to associate this node with")
     onboard_p.add_argument("--agent", help="Register a running agent with the portal fleet")
     onboard_p.add_argument("--non-interactive", action="store_true", help="Skip prompts, use defaults")
+    onboard_p.add_argument(
+        "--write-mcp",
+        action="store_true",
+        help=(
+            "Write/update MCP server entries in project "
+            "(.mcp.json, .vscode/mcp.json) and IDE configs"
+        ),
+    )
     onboard_p.add_argument("--quick", action="store_true",
                            help="One-command: auto-run inference, install default pack, enroll")
     onboard_p.add_argument("--pack", default="openclaw", help="Pack to install (default: openclaw)")
@@ -18311,7 +18470,7 @@ def _register_commands(sub):
     publish_p.add_argument("name", nargs="?", help="Agent name (default: from config.yaml)")
     publish_p.add_argument("-d", "--directory", help="Project directory (default: .)")
     publish_p.add_argument("--api-key", help="AITHER_API_KEY")
-    publish_p.add_argument("--gateway", help="Gateway URL (default: gateway.aitherium.com)")
+    publish_p.add_argument("--gateway", help="Gateway URL (default: api.aitherium.com)")
     publish_p.add_argument("--description", help="Agent description for marketplace")
     publish_p.add_argument("--capabilities", help="Comma-separated capabilities")
     publish_p.add_argument("--version", help="Agent version (default: 0.1.0)")
@@ -18736,7 +18895,7 @@ def _register_commands(sub):
     mesh_ls_p = mesh_sub.add_parser("ls", help="List peer agents in the mesh and their A2A services")
     mesh_ls_p.add_argument(
         "--mesh-url",
-        default=os.getenv("AITHER_MESH_URL", "https://gateway.aitherium.com"),
+        default=os.getenv("AITHER_MESH_URL", "https://api.aitherium.com"),
         help="AitherMesh directory URL (default: $AITHER_MESH_URL or internal)")
     mesh_ls_p.add_argument(
         "--format",
@@ -18777,12 +18936,12 @@ def _register_commands(sub):
     )
     mesh_provide_p.add_argument(
         "--strata-url",
-        default=os.getenv("AITHER_STRATA_URL", "https://gateway.aitherium.com"),
+        default=os.getenv("AITHER_STRATA_URL", "https://api.aitherium.com"),
         help="Strata endpoint override"
     )
     mesh_provide_p.add_argument(
         "--conductor-url",
-        default=os.getenv("AITHER_CONDUCTOR_URL", "https://gateway.aitherium.com"),
+        default=os.getenv("AITHER_CONDUCTOR_URL", "https://api.aitherium.com"),
         help="Conductor endpoint override"
     )
     mesh_provide_p.add_argument(
@@ -18865,7 +19024,7 @@ def _register_commands(sub):
     )
     mesh_leave_p.add_argument(
         "--conductor-url",
-        default=os.getenv("AITHER_CONDUCTOR_URL", "https://gateway.aitherium.com"),
+        default=os.getenv("AITHER_CONDUCTOR_URL", "https://api.aitherium.com"),
         help="Conductor endpoint override"
     )
     mesh_leave_p.add_argument(
@@ -18886,7 +19045,7 @@ def _register_commands(sub):
     )
     mesh_fedtok_p.add_argument(
         "--conductor-url",
-        default=os.getenv("AITHER_CONDUCTOR_URL", "https://gateway.aitherium.com"),
+        default=os.getenv("AITHER_CONDUCTOR_URL", "https://api.aitherium.com"),
         help="Conductor endpoint override"
     )
     mesh_fedtok_p.add_argument(
@@ -18949,7 +19108,7 @@ def _register_commands(sub):
     )
     mesh_create_p.add_argument(
         "--conductor-url",
-        default=os.getenv("AITHER_CONDUCTOR_URL", "https://gateway.aitherium.com"),
+        default=os.getenv("AITHER_CONDUCTOR_URL", "https://api.aitherium.com"),
         help="Conductor endpoint (default: $AITHER_CONDUCTOR_URL)"
     )
     mesh_create_p.add_argument(
@@ -18974,7 +19133,7 @@ def _register_commands(sub):
         _p.add_argument("--tenant-id", default=os.getenv("AITHER_TENANT_ID", ""),
                         help="Your authenticated tenant ID (fail-closed; must match your token)")
         _p.add_argument("--conductor-url",
-                        default=os.getenv("AITHER_CONDUCTOR_URL", "https://gateway.aitherium.com"),
+                        default=os.getenv("AITHER_CONDUCTOR_URL", "https://api.aitherium.com"),
                         help="Conductor endpoint (default: $AITHER_CONDUCTOR_URL)")
         _p.add_argument("--auth-token", default=os.getenv("AITHER_AUTH_TOKEN", ""),
                         help="Bearer token (auto-resolved from ~/.aither/config.json if not given)")
@@ -19189,8 +19348,11 @@ def _register_commands(sub):
     # adk quickstart — unified first-run wizard
     quickstart_p = sub.add_parser(
         "quickstart",
-        help="Sign in, enrol this device and show it in your fleet (--cloud: BYOK provider keys)")
+        help="Sign in, enrol this device (--local: local GPU setup, --cloud: BYOK provider keys)")
     quickstart_p.add_argument("--api-key", help="AITHER_API_KEY (headless sign-in)")
+    quickstart_p.add_argument(
+        "--local", action="store_true",
+        help="Local inference quickstart (delegates to `adk quickstart-local`)")
     quickstart_p.add_argument(
         "--cloud", action="store_true",
         help="Bring-your-own provider keys (OpenAI/Anthropic/DeepSeek) instead of enrolling; "
@@ -19535,12 +19697,16 @@ def _register_commands(sub):
                                help="Expected awseal Ed25519 public key hex")
     pack_search_p.add_argument("--json", dest="json_output", action="store_true", help="JSON output")
     pack_install_p = pack_sub.add_parser(
-        "install", help="Install a pack (<org>/<pack> from signed registry, "
-                        "community:<listing-id>, or a local <path>.tar.gz)")
-    pack_install_p.add_argument("pack_id",
-                                help="Remote slug (<org>/<pack>, e.g. aitherium/smb-invoicing), "
-                                     "Pack ID (awpack/Library/awnode ext), "
-                                     "<kind>:<id>, community:<listing-id>, or a .tar.gz bundle path")
+        "install", help="Install a pack by name (e.g. smb-invoicing, openaw, app-factory), "
+                        "<org>/<pack> slug, community:<listing-id>, or local .tar.gz bundle")
+    pack_install_p.add_argument(
+        "pack_id",
+        help=(
+            "First-party pack name (e.g. smb-invoicing, openaw, app-factory), "
+            "remote slug (<org>/<pack>), <kind>:<id>, "
+            "community:<listing-id>, or a .tar.gz bundle path"
+        ),
+    )
     pack_install_p.add_argument("--registry-url", dest="registry_url", default=None,
                                 help="Signed registry.json URL (default: AITHER_PACK_REGISTRY_URL)")
     pack_install_p.add_argument("--public-key", dest="public_key", default=None,

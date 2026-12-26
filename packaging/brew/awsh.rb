@@ -1,4 +1,9 @@
-# Homebrew formula for awsh (AitherShell CLI) -- distributed via the Aitherium tap.
+# LEGACY / SUPERSEDED BINARY FORMULA:
+# The canonical MIT AitherShell (`awsh` v4.6.7+) is now maintained at
+# https://github.com/Aitherium/awsh — install via:
+#   uv tool install awsh-tui   (or: curl -fsSL https://a30.sh/awsh | sh / npm i -g @aitherium/awsh)
+#
+# Homebrew formula for legacy awsh 1.17.0 (bun-compiled binary) -- Aitherium tap.
 #
 #   brew tap aitherium/tap && brew install awsh
 #

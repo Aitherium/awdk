@@ -18,8 +18,8 @@ reused by ``awzeal lora``:
 
 Security invariants (fail-closed):
   - Strict trusted-host SSRF guard on all internal/hotload/mint endpoints: unwraps
-    IPv4-mapped IPv6 addresses BEFORE checking allowlists/blocklists; blocks Garg
-    production peers (``100.64.0.6``, ``100.64.0.7``, ``garg-jason``, ``awnix-garg``),
+    IPv4-mapped IPv6 addresses BEFORE checking allowlists/blocklists; blocks protected
+    production peers (``100.64.0.6``, ``100.64.0.7``, and hashed peer hostnames),
     link-local/metadata (``169.254.0.0/16``), and RFC 5737 documentation IPs
     (``203.0.113.0/24`` etc.); never attaches internal host secrets to untrusted URLs.
   - ``sandbox-mint --out <path>`` writes ``0600`` owner-only files via ``O_CREAT|O_EXCL|O_NOFOLLOW``
@@ -148,21 +148,54 @@ MODEL_FORGE_SUBCOMMANDS: frozenset[str] = frozenset({
 #: Protected production tenants that CLI sandbox minting/hotload must never target.
 PROTECTED_PROD_TENANTS: frozenset[str] = frozenset({
     "tnt_aitherium",
-    "tnt_garg",
 })
 
-#: Protected production Garg peers blocked from all Model Forge / awzeal CLI traffic.
+#: SHA-256 digests of additional protected production tenant IDs (hashed so
+#: customer identifiers are never shipped in plaintext inside the PyPI wheel).
+_PROTECTED_PROD_TENANT_SHA256: frozenset[str] = frozenset({
+    "7f4d9a308edec2397fc36b58ffe0ca41853fa7b963de794ff460754ac1d3e3b6",
+})
+
+#: Protected production peers blocked from all Model Forge / awzeal CLI traffic.
 BLOCKED_PEER_IPS: frozenset[str] = frozenset({
     "100.64.0.6",
     "100.64.0.7",
 })
 
 BLOCKED_PEER_HOSTNAMES: frozenset[str] = frozenset({
-    "garg-jason",
-    "awnix-garg",
     "metadata.google.internal",
     "metadata.aws.internal",
 })
+
+#: SHA-256 digests of protected peer hostname labels (hashed so customer hostnames
+#: are never shipped in plaintext inside the PyPI wheel).
+_BLOCKED_PEER_HOSTNAME_SHA256: frozenset[str] = frozenset({
+    "de60b6bd2858df52a224e47e3bfa603f81e304723ed91dadeb3afb6e8b6aceb5",
+    "e2e95088257d7781ee5bd30e85692b6168e1d4cd4442afd333d7482aa8975386",
+})
+
+
+def _sha256_lower(value: str) -> str:
+    return hashlib.sha256(value.strip().lower().encode("utf-8")).hexdigest()
+
+
+def _is_protected_prod_tenant(tenant_id: str) -> bool:
+    low = (tenant_id or "").strip().lower()
+    if not low:
+        return False
+    return low in PROTECTED_PROD_TENANTS or _sha256_lower(low) in _PROTECTED_PROD_TENANT_SHA256
+
+
+def _is_blocked_peer_hostname(clean: str) -> bool:
+    if clean in BLOCKED_PEER_HOSTNAMES or any(
+        clean.startswith(f"{peer}.") for peer in BLOCKED_PEER_HOSTNAMES
+    ):
+        return True
+    first_label = clean.split(".", 1)[0]
+    return (
+        _sha256_lower(clean) in _BLOCKED_PEER_HOSTNAME_SHA256
+        or _sha256_lower(first_label) in _BLOCKED_PEER_HOSTNAME_SHA256
+    )
 
 _BLOCKED_CIDRS = (
     ipaddress.ip_network("0.0.0.0/8"),
@@ -283,9 +316,7 @@ def _is_blocked_host(host: str) -> Optional[str]:
     clean = host.strip().strip("[]").rstrip(".").lower()
     if not clean:
         return "empty host"
-    if clean in BLOCKED_PEER_HOSTNAMES or any(
-        clean.startswith(f"{peer}.") for peer in BLOCKED_PEER_HOSTNAMES
-    ):
+    if _is_blocked_peer_hostname(clean):
         return f"protected or blocked host {clean!r}"
 
     ip = _parse_ip_unwrapped(clean)
@@ -880,8 +911,8 @@ def validate_lora_path_and_seal(
             f"CROSS_TENANT_LORA_FORBIDDEN: path belongs to {path_owner!r}, "
             f"not tenant {eff_tenant!r}"
         )
-    if eff_tenant and eff_tenant.lower() not in PROTECTED_PROD_TENANTS and path_owner in (
-        PROTECTED_PROD_TENANTS
+    if eff_tenant and not _is_protected_prod_tenant(eff_tenant) and _is_protected_prod_tenant(
+        path_owner or ""
     ):
         raise PermissionError(
             f"CROSS_TENANT_LORA_FORBIDDEN: protected tenant artifact {path_owner!r}"
@@ -1548,7 +1579,7 @@ def cmd_forge_sandbox_mint(args: argparse.Namespace) -> int:
         tenant = _normalize_tenant_id(args.tenant)
         if not tenant:
             raise ValueError("--tenant is required")
-        if tenant.lower() in PROTECTED_PROD_TENANTS:
+        if _is_protected_prod_tenant(tenant):
             raise PermissionError(
                 f"Refusing to mint sandbox token for protected tenant {tenant!r}"
             )
@@ -1638,9 +1669,14 @@ def _compile_company_brain_local(args: argparse.Namespace, tenant: str) -> Dict[
                 sys.path.insert(0, str(cand))
             break
 
-    from lib.knowledge.company_brain_compiler import (  # type: ignore[import-not-found]
-        CompanyBrainCompiler,
-    )
+    try:
+        from lib.knowledge.company_brain_compiler import (  # type: ignore[import-not-found]
+            CompanyBrainCompiler,
+        )
+    except ImportError as exc:
+        raise RuntimeError(
+            "CompanyBrainCompiler requires an AitherOS monorepo checkout on PYTHONPATH"
+        ) from exc
 
     out_dir = getattr(args, "output_dir", "") or ""
     compiler = CompanyBrainCompiler(

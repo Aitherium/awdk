@@ -37,7 +37,7 @@ class AitherConfig:
     # Override with AITHER_URL / config for in-network or remote topologies.
     url: str = "http://127.0.0.1:8001"
     will_url: str = "https://localhost:8097"
-    gateway_url: str = "https://gateway.aitherium.com"
+    gateway_url: str = "https://api.aitherium.com"
 
     # Auth
     api_key: str = ""

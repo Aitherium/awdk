@@ -2,15 +2,16 @@
 /**
  * AitherADK CLI wrapper for npm distribution.
  *
- * This is a thin shim that delegates to the Python `aither` CLI.
- * If Python isn't installed, it provides helpful installation instructions.
+ * Delegates directly to `python -m adk.cli` (avoiding any `aither` binary
+ * collision with `@aitherium/awsh` / `awsh-tui`). If `awdk` is not yet
+ * importable in the detected Python 3.10+ environment, installs it via pip.
  *
- * Install: npm install -g awdk
- * Usage:   aither init my-agent
+ * Usage:
+ *   adk init my-agent
+ *   awdk up
  */
 
-const { execFileSync, execSync } = require("child_process");
-const path = require("path");
+const { execFileSync } = require("child_process");
 
 function findPython() {
   for (const cmd of ["python3", "python", "py"]) {
@@ -20,9 +21,8 @@ function findPython() {
         stdio: ["pipe", "pipe", "pipe"],
         timeout: 5000,
       }).trim();
-      // Check version >= 3.10
       const match = version.match(/\((\d+), (\d+)\)/);
-      if (match && (parseInt(match[1]) > 3 || (parseInt(match[1]) === 3 && parseInt(match[2]) >= 10))) {
+      if (match && (parseInt(match[1], 10) > 3 || (parseInt(match[1], 10) === 3 && parseInt(match[2], 10) >= 10))) {
         return cmd;
       }
     } catch {
@@ -32,20 +32,16 @@ function findPython() {
   return null;
 }
 
-function findAitherCli() {
+function hasAdk(python) {
   try {
-    const result = execSync("aither --help", {
-      encoding: "utf-8",
+    execFileSync(python, ["-c", "import adk"], {
       stdio: ["pipe", "pipe", "pipe"],
       timeout: 5000,
     });
-    if (result.includes("AitherADK")) {
-      return "aither";
-    }
+    return true;
   } catch {
-    // Not installed via pip
+    return false;
   }
-  return null;
 }
 
 const python = findPython();
@@ -59,28 +55,22 @@ if (!python) {
   process.exit(1);
 }
 
-// Check if aither CLI is already available (pip install)
-const aitherCli = findAitherCli();
-if (aitherCli) {
-  // Delegate directly
-  try {
-    execFileSync(aitherCli, process.argv.slice(2), { stdio: "inherit" });
-  } catch (e) {
-    process.exit(e.status || 1);
-  }
-} else {
-  // Install via pip and then run
+if (!hasAdk(python)) {
   console.log("Installing awdk Python package...");
   try {
     execFileSync(python, ["-m", "pip", "install", "--quiet", "awdk"], {
       stdio: "inherit",
     });
-    // Now run
-    execFileSync(python, ["-m", "adk.cli"].concat(process.argv.slice(2)), {
-      stdio: "inherit",
-    });
   } catch (e) {
     console.error("Failed to install awdk. Try: pip install awdk");
-    process.exit(1);
+    process.exit(e.status || 1);
   }
+}
+
+try {
+  execFileSync(python, ["-m", "adk.cli"].concat(process.argv.slice(2)), {
+    stdio: "inherit",
+  });
+} catch (e) {
+  process.exit(e.status || 1);
 }

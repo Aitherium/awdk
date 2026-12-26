@@ -42,7 +42,7 @@ from adk.shell.config import AitherConfig, CONFIG_DIR, CONFIG_FILE, load_config,
 
 logger = logging.getLogger(__name__)
 
-GATEWAY_URL = "https://gateway.aitherium.com"
+GATEWAY_URL = os.environ.get("AITHER_GATEWAY_URL", "https://api.aitherium.com")
 PORTAL_URL = "https://api.aitherium.com"
 CLAUDE_CODE_SETTINGS = Path.home() / ".claude" / "settings.json"
 

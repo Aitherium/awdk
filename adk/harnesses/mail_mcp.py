@@ -25,6 +25,7 @@ from __future__ import annotations
 import html
 import http.client
 import json
+import logging
 import os
 import re
 import ssl
@@ -41,7 +42,7 @@ SERVER_VERSION = "1.0.0"
 PROTOCOL_VERSION = "2024-11-05"
 
 DEFAULT_MAIL_URL = "https://127.0.0.1:8202"
-DEFAULT_CA_BUNDLE = "/mnt/c/AitherOS-Data/Library/Data/tls/ca-chain.pem"
+DEFAULT_CA_BUNDLE = ""
 
 _CACHED_INTERNAL_SECRET: Optional[str] = None
 _WS_RE = re.compile(r"[ \t]+")
@@ -192,16 +193,32 @@ def _auth_headers() -> Dict[str, str]:
 
 
 def _ssl_context(host: str) -> ssl.SSLContext:
-    ca = os.environ.get("AITHER_CA_BUNDLE") or DEFAULT_CA_BUNDLE
-    if ca and Path(ca).is_file():
-        ctx = ssl.create_default_context(cafile=ca)
-        if host in ("127.0.0.1", "localhost") or host.startswith("10.89."):
-            ctx.check_hostname = False
-        return ctx
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    return ctx
+    ca_candidates: list[str] = [
+        os.environ.get("AITHER_CA_BUNDLE") or "",
+        os.environ.get("SSL_CERT_FILE") or "",
+        os.environ.get("REQUESTS_CA_BUNDLE") or "",
+        DEFAULT_CA_BUNDLE,
+    ]
+    data_dir = (os.environ.get("AITHER_DATA_DIR") or "").strip()
+    if data_dir:
+        ca_candidates.append(str(Path(data_dir).expanduser() / "tls" / "ca-chain.pem"))
+    ca_candidates.append(str(Path.home() / ".aither" / "ca-chain.pem"))
+    ca_candidates.append(str(Path.home() / ".aither" / "aithernet-ca-bundle.pem"))
+    for ca in ca_candidates:
+        if ca and Path(ca).is_file():
+            ctx = ssl.create_default_context(cafile=ca)
+            if host in ("127.0.0.1", "localhost") or host.startswith("10.89."):
+                ctx.check_hostname = False
+            return ctx
+    try:
+        from adk._tls import ssl_context as _adk_ssl_context
+
+        ctx = _adk_ssl_context()
+        if isinstance(ctx, ssl.SSLContext):
+            return ctx
+    except Exception as exc:
+        logging.getLogger(__name__).debug("adk._tls ssl_context unavailable: %s", exc)
+    return ssl.create_default_context()
 
 
 HttpCaller = Callable[[str, str, Optional[Dict[str, Any]], float], Tuple[int, Any]]

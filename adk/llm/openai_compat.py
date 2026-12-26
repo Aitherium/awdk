@@ -10,7 +10,7 @@ import logging
 import os
 import re
 import time
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 from urllib.parse import urlparse
 
 import httpx
@@ -152,9 +152,30 @@ class LLMBackendUnreachable(httpx.ConnectError):
     instead of a transport traceback, and ``endpoint`` is the URL that was tried.
     """
 
-    def __init__(self, endpoint: str, *, request=None):
-        super().__init__(backend_unreachable_message(endpoint), request=request)
+    def __init__(
+        self,
+        endpoint: str = "",
+        *,
+        request=None,
+        message: str | None = None,
+        retryable: bool = True,
+    ):
+        text = message if message is not None else backend_unreachable_message(endpoint)
+        super().__init__(text, request=request)
         self.endpoint = str(endpoint or "")
+        self.retryable = bool(retryable)
+
+
+class NoLLMBackendError(LLMBackendUnreachable, ConnectionError):
+    """No LLM backend is configured or reachable during auto-detection.
+
+    Subclasses both ``LLMBackendUnreachable`` and ``ConnectionError`` with
+    ``retryable = False`` so callers catch it cleanly and ``llm_retry`` fails
+    fast instead of sleeping through backoff retries.
+    """
+
+    def __init__(self, message: str, *, endpoint: str = "", request=None):
+        super().__init__(endpoint, request=request, message=message, retryable=False)
 
 
 def _overflow_from_body(body: str) -> tuple[bool, int, int]:

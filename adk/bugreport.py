@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import platform
 import sys
 import time
@@ -21,7 +22,7 @@ from awreport import RedactionError, redact_feedback
 
 logger = logging.getLogger("adk.bugreport")
 
-_GATEWAY_URL = "https://gateway.aitherium.com"
+_GATEWAY_URL = os.environ.get("AITHER_GATEWAY_URL", "https://api.aitherium.com")
 _GITHUB_REPO = "Aitherium/awdk"
 _REPORTS_DIR = Path.home() / ".aither" / "bug_reports.jsonl"
 

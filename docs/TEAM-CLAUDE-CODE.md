@@ -8,13 +8,13 @@ secret: every credential comes from the teammate's own sign-in.
 Windows (PowerShell):
 
 ```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://github.com/Aitherium/awdk/releases/latest/download/aitherium-team.ps1 | iex"
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Aitherium/awdk/main/install/aitherium-team.ps1 | iex"
 ```
 
 macOS / Linux:
 
 ```sh
-curl -LsSf https://github.com/Aitherium/awdk/releases/latest/download/aitherium-team.sh | sh
+curl -LsSf https://raw.githubusercontent.com/Aitherium/awdk/main/install/aitherium-team.sh | sh
 ```
 
 It is idempotent; re-run it any time. Steps, in order:

@@ -366,6 +366,7 @@ def probe(brick: Dict[str, Any], pip_probe=_pip_probe,
                     row["note"] = f"cli ({cli_got['path']})"
                 return row
         row["state"] = "unknown"
+        row["install"] = None
         row["note"] = "not on PyPI yet (optional source brick; install from AitherOS monorepo)"
         return row
     row["note"] = "not a pip or npm install; cannot be checked from here"

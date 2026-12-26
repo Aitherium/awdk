@@ -57,7 +57,7 @@ def _patch_httpx(client):
 class TestGatewayClientInit:
     def test_default_url(self):
         gw = GatewayClient()
-        assert gw.gateway_url == "https://gateway.aitherium.com"
+        assert gw.gateway_url == "https://api.aitherium.com"
 
     def test_custom_url_strips_trailing_slash(self):
         gw = GatewayClient(gateway_url="https://custom.example.com/")

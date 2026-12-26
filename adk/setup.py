@@ -260,6 +260,10 @@ async def _check_awzeal() -> tuple[bool, bool, list[str]]:
     )
     models: list[str] = []
     running = False
+    try:
+        import httpx
+    except ImportError:
+        return installed, running, models
     for port in (8126, 8124, 8098):
         try:
             async with httpx.AsyncClient(timeout=1.5) as client:
@@ -1179,3 +1183,71 @@ async def auto_setup(**kwargs) -> SetupReport:
     """
     setup = AgentSetup()
     return await setup.full_setup(**kwargs)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint for ``python -m adk.setup`` (delegates to ``adk setup``)."""
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        prog="python -m adk.setup",
+        description="AitherADK interactive setup wizard (delegates to `adk setup`).",
+    )
+    parser.add_argument(
+        "shortcut",
+        nargs="?",
+        default=None,
+        help="Optional shortcut (e.g. llamacpp, vllm, cloud)",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("auto", "cloud", "hybrid"),
+        default=None,
+        help="Inference mode (auto, cloud, or hybrid)",
+    )
+    parser.add_argument(
+        "--tier",
+        default=None,
+        help="Hardware tier override (bonsai, nano, lite, standard, full, ...)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview setup plan without modifying files or starting services",
+    )
+    parser.add_argument(
+        "--non-interactive",
+        "--yes",
+        "-y",
+        dest="non_interactive",
+        action="store_true",
+        help="Accept recommended defaults without prompting",
+    )
+    parser.add_argument(
+        "--output",
+        default="docker-compose.aither.yml",
+        help="Output compose file path (default: docker-compose.aither.yml)",
+    )
+    parser.add_argument(
+        "--stack",
+        default=None,
+        help="Stack profile to configure",
+    )
+    parser.add_argument(
+        "--api-key",
+        default=None,
+        help="Cloud or Aitherium API key",
+    )
+    parser.add_argument(
+        "--dgx-spark",
+        default=None,
+        help="Remote DGX Spark / vLLM URL (e.g. http://gpu-host:8000)",
+    )
+    args = parser.parse_args(argv)
+    from adk.setup_cli import cmd_setup
+
+    return int(cmd_setup(args) or 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

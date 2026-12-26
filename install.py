@@ -1041,7 +1041,7 @@ def main() -> int:
             from adk import llamacpp_setup  # type: ignore
         except ImportError:
             warn("adk.llamacpp_setup not importable yet — run after restart: "
-                 "aither setup llamacpp")
+                 "adk quickstart-local --backend llamacpp")
         else:
             try:
                 result = llamacpp_setup.install(
@@ -1055,14 +1055,14 @@ def main() -> int:
                           f"http://127.0.0.1:{getattr(args, 'orchestrator_port', 8209)}/v1")
                 else:
                     warn("Local orchestrator install reported failure — "
-                         "retry: aither setup llamacpp")
+                         "retry: adk quickstart-local --backend llamacpp")
             except Exception as e:
                 warn(f"Local orchestrator install failed: {e}")
-                warn("Retry with: aither setup llamacpp")
+                warn("Retry with: adk quickstart-local --backend llamacpp")
 
     # --- Done ---
     print(f"\n  {green(bold('Ready!'))}")
-    print(f"  Run: {cyan('aither-serve')}")
+    print(f"  Run: {cyan('adk-serve')}")
     print(f"       {dim('or: python -m adk.server')}")
     print()
 

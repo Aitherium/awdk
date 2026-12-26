@@ -7,7 +7,7 @@ Why this exists:
   version of a package no longer defines. So if awdk@0.16.0 once shipped
   `aither = adk.cli:main`, the `aither.exe` wrapper persists in Scripts/ even
   after upgrading to 0.17.0+ (which dropped that entry). That orphan then
-  shadows the real `aither` REPL from the npm @aitheros/shell-cli package.
+  shadows the real `aither` REPL from `awsh-tui` / `@aitherium/awsh`.
 
 Usage:
   python scripts/check_no_aither_clobber.py            # report only
@@ -40,7 +40,13 @@ def find_orphans(scripts_dir: Path) -> list[Path]:
 
     Anything else matching `aither*` from Python Scripts/ is suspect.
     """
-    allowed_stems = {"aither-py"}  # add any future legitimate Python `aither-*` here
+    allowed_stems = {
+        "aither-py",
+        "aither-adk",
+        "aither-hearth",
+        "aither-fusion",
+        "aitherd",
+    }
     orphans: list[Path] = []
     if not scripts_dir.exists():
         return orphans
@@ -75,7 +81,7 @@ def main() -> int:
 
     if not args.fix:
         print("\nRun with --fix to delete. The `aither` command should resolve to")
-        print("the npm @aitheros/shell-cli REPL, not a Python wrapper.")
+        print("`awsh-tui` / `@aitherium/awsh`, not an orphan awdk Python wrapper.")
         return 1
 
     for p in orphans:

@@ -112,7 +112,7 @@ def _resolve_compose_file(name: str, url: str, dest: Path, dry_run: bool) -> boo
     return True
 
 # Gateway for auth validation
-GATEWAY_URL = "https://gateway.aitherium.com"
+GATEWAY_URL = os.environ.get("AITHER_GATEWAY_URL", "https://api.aitherium.com")
 
 # Health-check endpoints (port -> service name)
 HEALTH_ENDPOINTS = {

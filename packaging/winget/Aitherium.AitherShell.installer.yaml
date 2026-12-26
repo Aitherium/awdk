@@ -1,14 +1,17 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
+# LEGACY / SUPERSEDED BINARY MANIFEST (final BUSL 1.17.0 standalone .exe):
+# The canonical MIT AitherShell (`awsh` v4.6.7+) lives at https://github.com/Aitherium/awsh
+# Install on Windows via: irm https://a30.run/awsh | iex  |  uv tool install awsh-tui  |  npm i -g @aitherium/awsh
 
 PackageIdentifier: Aitherium.AitherShell
-PackageVersion: 1.16.0
+PackageVersion: 1.17.0
 InstallerType: portable
 Commands:
 - aither
 ReleaseDate: "2026-08-07"
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/Aitherium/awdk/releases/download/shell-v1.16.0/aither-shell-win64.exe
-  InstallerSha256: DD000FC290DA8C5A58629973EAF810EC391E04048ADD0DCA7DF56DC765FBBE3F
+  InstallerUrl: https://github.com/Aitherium/awdk/releases/download/shell-v1.17.0/aither-shell-win64.exe
+  InstallerSha256: EAAA43611B28DC6ECF07EF1750833B28407796E3FF4FB000F05D9F3E07E4D19C
 ManifestType: installer
 ManifestVersion: 1.12.0

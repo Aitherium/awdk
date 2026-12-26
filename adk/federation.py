@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import uuid
 from dataclasses import dataclass, field
 from typing import Optional
@@ -39,7 +40,7 @@ import httpx
 logger = logging.getLogger("adk.federation")
 
 # Default gateway URL — external agents connect here
-GATEWAY_URL = "https://gateway.aitherium.com"
+GATEWAY_URL = os.environ.get("AITHER_GATEWAY_URL", "https://api.aitherium.com")
 
 
 @dataclass
@@ -112,7 +113,7 @@ class FederationClient:
         }
 
         # Auto-detect mode: if host looks like a gateway URL, use gateway mode
-        if mode == "gateway" or "gateway.aitherium.com" in host:
+        if mode == "gateway" or "gateway.aitherium.com" in host or "api.aitherium.com" in host:
             self._mode = "gateway"
         elif "localhost" in host or "127.0.0.1" in host:
             # localhost defaults to direct unless explicitly set

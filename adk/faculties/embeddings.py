@@ -42,7 +42,7 @@ _EMBEDDING_DIM = _SPACE_DIM
 _FEATURE_HASH_DIM = 384 if _CODE_EMBED_SPACE else 768
 _SERVED_MODEL = _SPACE_MODEL    # the id an OpenAI-compatible server knows the model by
 _MODEL_NAME = os.getenv("AITHER_EMBEDDING_MODEL", "nomic-ai/nomic-embed-text-v1.5")
-_ELYSIUM_URL = os.getenv("AITHER_ELYSIUM_URL", "https://gateway.aitherium.com")
+_ELYSIUM_URL = os.getenv("AITHER_ELYSIUM_URL", "https://api.aitherium.com")
 
 
 class EmbeddingProvider:

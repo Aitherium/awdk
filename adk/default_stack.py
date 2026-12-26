@@ -892,7 +892,15 @@ def bootstrap_default_stack(
     next_steps: list[str] = []
     if active_inference is None:
         next_steps.append("awzeal start                    # boot local GGUF inference (zero YAML)")
-    next_steps.append("awsh                            # open Aither + OpenCopilot (Coding free default)")
+    if which("awsh"):
+        next_steps.append(
+            "awsh                            # open Aither + OpenCopilot (Coding free default)"
+        )
+    else:
+        next_steps.append(
+            "awdk-shell                      # open awdk stack shell "
+            "(or install awsh: uv tool install awsh-tui)"
+        )
     next_steps.append("adk copilot workflows           # browse task-engineering workflow plugins")
     next_steps.append("awzeal launch claude            # wire Claude Code / Codex to local awzeal")
 

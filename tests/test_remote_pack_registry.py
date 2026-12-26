@@ -319,3 +319,109 @@ def test_shipped_veil_registry_verifies_with_pinned_awseal_key(tmp_path):
     assert out["license"] == "Apache-2.0"
     assert (Path(out["dest"]) / ".toolpack.yaml").is_file()
     assert (Path(out["dest"]) / "awseal.json").is_file()
+
+
+def test_bare_first_party_pack_resolves_via_signed_registry_and_fails_closed_on_tamper(
+    tmp_path, monkeypatch
+):
+    from adk import addons
+
+    key_path, pub_hex = _make_ed25519_keypair(tmp_path)
+    pack_dir = _make_sample_pack(tmp_path / "src", "smb-invoicing", "1.2.0")
+    reg_dir = tmp_path / "reg"
+    publish_pack_to_registry(
+        pack_dir,
+        reg_dir,
+        org="aitherium",
+        base_url="bundles",
+        key_path=key_path,
+    )
+    reg_url = (reg_dir / "registry.json").resolve().as_uri()
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(addons, "resolve", lambda _ref: (None, {}))
+    monkeypatch.setenv("AITHER_AWPACK_ARCHIVE_URL", "")
+
+    dest = tmp_path / "installed"
+    res = addons.install(
+        "smb-invoicing",
+        registry_url=reg_url,
+        public_key_hex=pub_hex,
+        dest_dir=dest,
+    )
+    assert res.ok is True, res.detail
+    assert (dest / "smb-invoicing" / ".toolpack.yaml").is_file()
+    assert (dest / "smb-invoicing" / "awseal.json").is_file()
+
+    # Tamper with bundle bytes -> must fail closed and NOT fall through!
+    bundle = next((reg_dir / "bundles").glob("*.tar.gz"))
+    bundle.write_bytes(bundle.read_bytes() + b"tampered")
+    bad = addons.install(
+        "smb-invoicing",
+        registry_url=reg_url,
+        public_key_hex=pub_hex,
+        dest_dir=tmp_path / "installed_tampered",
+    )
+    assert bad.ok is False
+    low = bad.detail.lower()
+    assert "sha256" in low or "signature" in low or "mismatch" in low
+
+
+def test_bare_first_party_pack_resolves_from_awpack_archive_and_rejects_symlinks(
+    tmp_path, monkeypatch
+):
+    from adk import addons
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(addons, "resolve", lambda _ref: (None, {}))
+    monkeypatch.setattr(addons, "_install_from_local_pack_index", lambda *a, **kw: None)
+
+    # Empty signed registry so Step A returns not_found and falls through to Step C.
+    key_path, pub_hex = _make_ed25519_keypair(tmp_path)
+    empty_pack = _make_sample_pack(tmp_path / "src_other", "other-pack", "1.0.0")
+    reg_dir = tmp_path / "reg"
+    publish_pack_to_registry(
+        empty_pack, reg_dir, org="aitherium", base_url="bundles", key_path=key_path
+    )
+    reg_url = (reg_dir / "registry.json").resolve().as_uri()
+
+    # Build a synthetic Aitherium/awpack tar.gz archive containing packs/app-factory/pack.yaml
+    archive_path = tmp_path / "awpack-main.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as tf:
+        manifest = b"name: app-factory\nversion: 2.0.0\n"
+        ti = tarfile.TarInfo("awpack-main/packs/app-factory/pack.yaml")
+        ti.size = len(manifest)
+        tf.addfile(ti, io.BytesIO(manifest))
+    monkeypatch.setenv("AITHER_AWPACK_ARCHIVE_URL", archive_path.resolve().as_uri())
+
+    dest = tmp_path / "packs_dest"
+    res = addons.install(
+        "app-factory",
+        registry_url=reg_url,
+        public_key_hex=pub_hex,
+        dest_dir=dest,
+    )
+    assert res.ok is True, res.detail
+    assert (dest / "app-factory" / "pack.yaml").is_file()
+
+    # Malicious archive with symlink must be rejected fail-closed!
+    evil_archive = tmp_path / "evil.tar.gz"
+    with tarfile.open(evil_archive, "w:gz") as tf:
+        ti = tarfile.TarInfo("awpack-main/packs/evil-pack/escape")
+        ti.type = tarfile.SYMTYPE
+        ti.linkname = "/etc/passwd"
+        tf.addfile(ti)
+    monkeypatch.setenv("AITHER_AWPACK_ARCHIVE_URL", evil_archive.resolve().as_uri())
+    evil_res = addons.install(
+        "evil-pack",
+        registry_url=reg_url,
+        public_key_hex=pub_hex,
+        dest_dir=tmp_path / "packs_evil",
+    )
+    assert evil_res.ok is False
+    assert "link" in evil_res.detail.lower() or "unsafe" in evil_res.detail.lower()
+
+
+def test_byok_is_exposed_in_cli_help_groups():
+    grouped = {cmd for _label, cmds in cli._CLI_HELP_GROUPS for cmd in cmds}
+    assert "byok" in grouped

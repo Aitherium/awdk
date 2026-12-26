@@ -1,4 +1,8 @@
-# winget manifests
+# winget manifests (Legacy Binary Track)
+
+> **Superseded for new installs:** The canonical MIT AitherShell (`awsh` v4.6.7+)
+> lives at [Aitherium/awsh](https://github.com/Aitherium/awsh). On Windows, prefer
+> `irm https://a30.run/awsh | iex`, `uv tool install awsh-tui`, or `npm i -g @aitherium/awsh`.
 
 Submitted to [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) at
 `manifests/a/Aitherium/AitherShell/<version>/`.

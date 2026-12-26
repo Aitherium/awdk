@@ -174,7 +174,9 @@ def test_awneuron_awpatch_awskills_and_uv_tool_dist_info(tmp_path, monkeypatch):
     assert rows["awneuron"]["via"] == "uv-tool"
     assert rows["awskills"]["state"] == "installed"
     assert rows["awpatch"]["state"] == "unknown"
+    assert rows["awpatch"]["install"] is None
     assert "not on PyPI yet" in rows["awpatch"]["note"]
+    assert "github.com/Aitherium/awpatch" not in harness_parts.render(rep)
     assert rep["counts"] == {"installed": 2, "missing": 0, "unknown": 1}
 
     with monkeypatch.context() as m:
@@ -197,3 +199,24 @@ def test_awneuron_awpatch_awskills_and_uv_tool_dist_info(tmp_path, monkeypatch):
     rows3 = {r["id"]: r for r in rep3["parts"]}
     assert rows3["awneuron"]["state"] == "missing"
     assert rows3["awneuron"]["install"] == "pip install awneuron"
+
+
+def test_pyproject_extras_exclude_unpublished_packages():
+    """AWDK-05: pyproject.toml extras must not reference unpublished PyPI packages."""
+    from pathlib import Path
+
+    try:
+        import tomllib
+    except ImportError:  # pragma: no cover - Python 3.10 fallback
+        import tomli as tomllib  # type: ignore[no-redef]
+
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    extras = data.get("project", {}).get("optional-dependencies", {})
+    unpublished = {"awharness", "awengine", "awpatch"}
+    for extra_name, deps in extras.items():
+        for dep in deps:
+            pkg = dep.split(">=")[0].split("==")[0].split("<")[0].split("[")[0].strip().lower()
+            assert pkg not in unpublished, (
+                f"extra [{extra_name}] references unpublished PyPI package {dep!r}"
+            )

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Set up Claude Code for the Aitherium team (macOS / Linux) -- one command, no secrets.
 #
-#   curl -LsSf https://github.com/Aitherium/awdk/releases/latest/download/aitherium-team.sh | sh
+#   curl -LsSf https://raw.githubusercontent.com/Aitherium/awdk/main/install/aitherium-team.sh | sh
 #
 # What it does (idempotent; re-run any time):
 #   1. uv + awdk + awsettings as uv tools (uv brings its own Python).

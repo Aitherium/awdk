@@ -66,10 +66,10 @@ LEGACY_ALIAS_SCRIPT = "aither-adk"
 PRODUCT_SCRIPTS = {
     "aither-hearth": "adk.home.cli:main",
     "aither-fusion": "adk.fusion:main",
+    "aitherd": "adk.aitherd.cli:main",
     "awdk-shell": "adk.default_stack:awsh_main",
     "awpack": "adk.pack_manager_cli:main",
     "awzeal": "adk.awzeal_cli:main",
-    "aitherd": "adk.aitherd.cli:main",
 }
 OPTIONAL_PRODUCT_SCRIPTS: dict[str, str] = {}
 

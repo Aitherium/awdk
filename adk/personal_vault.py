@@ -44,8 +44,6 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import parse_qs, urlsplit
 
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
 logger = logging.getLogger("adk.personal_vault")
 
 MAGIC = b"APV1"
@@ -144,12 +142,23 @@ def key_id(key: bytes) -> bytes:
     return hashlib.sha256(key).digest()[:8]
 
 
+def _aesgcm(key: bytes) -> Any:
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError as exc:
+        raise PersonalVaultError(
+            "cryptography package is required for personal vault encryption "
+            "(pip install cryptography)"
+        ) from exc
+    return AESGCM(key)
+
+
 def seal_bytes(key: bytes, plaintext: bytes) -> bytes:
     if len(key) != _KEY_LEN:
         raise PersonalVaultError("vault key must be 32 bytes")
     nonce = _secrets.token_bytes(12)
     header = MAGIC + key_id(key) + nonce
-    return header + AESGCM(key).encrypt(nonce, plaintext, header)
+    return header + _aesgcm(key).encrypt(nonce, plaintext, header)
 
 
 def open_bytes(key: bytes, blob: bytes) -> bytes:
@@ -161,7 +170,7 @@ def open_bytes(key: bytes, blob: bytes) -> bytes:
         raise PersonalVaultError("vault blob was sealed with a different key")
     header, body = blob[:24], blob[24:]
     try:
-        return AESGCM(key).decrypt(blob[12:24], body, header)
+        return _aesgcm(key).decrypt(blob[12:24], body, header)
     except Exception as exc:
         raise PersonalVaultError(
             "vault blob failed authentication (wrong key or tampered)"
@@ -178,7 +187,7 @@ def seal_with_passphrase(passphrase: str, plaintext: bytes) -> bytes:
         "sha256", passphrase.encode("utf-8"), salt, _PBKDF2_ITERS, dklen=_KEY_LEN
     )
     header = BACKUP_MAGIC + salt + nonce
-    return header + AESGCM(key).encrypt(nonce, plaintext, header)
+    return header + _aesgcm(key).encrypt(nonce, plaintext, header)
 
 
 def open_with_passphrase(passphrase: str, blob: bytes) -> bytes:
@@ -190,7 +199,7 @@ def open_with_passphrase(passphrase: str, blob: bytes) -> bytes:
         "sha256", passphrase.encode("utf-8"), salt, _PBKDF2_ITERS, dklen=_KEY_LEN
     )
     try:
-        return AESGCM(key).decrypt(nonce, body, header)
+        return _aesgcm(key).decrypt(nonce, body, header)
     except Exception as exc:
         raise PersonalVaultError(
             "could not decrypt backup (wrong passphrase or corrupted)"

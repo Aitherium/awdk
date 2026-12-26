@@ -31,8 +31,8 @@
 Any OS with Python 3.10+ (or zero-install via [`uvx`](https://docs.astral.sh/uv/)):
 
 ```bash
-pip install awdk && awdk up        # 1. Install + auto-detect GPU/LLM, boot awsh (:8362) & check aw* bricks (or: uvx awdk up)
-awsh                               # 2. Drop into bash + AI interactive shell (auto-bootstraps :8362 if needed)
+pip install awdk && awdk up        # 1. Install + auto-detect GPU/LLM, boot daemon (:8362) & check aw* bricks (or: uvx awdk up --dry-run)
+awdk-shell                         # 2. Drop into bash + AI stack shell (or install standalone awsh: uv tool install awsh-tui / curl -fsSL https://a30.sh/awsh | sh)
 awzeal launch claude               # 3. Launch Claude Code or `awzeal launch codex` wired to local inference
 ```
 
@@ -84,7 +84,7 @@ $env:AITHER_INSTALL='toolkit'; irm https://aitherium.com/install.ps1 | iex
 
 **What's in `awdk` 4.x:** one-command stack boot (`awdk up` / `adk harness up`), first-class two-way **Google Antigravity** + **Claude Code** plugins sharing one `hookd` / `awgov` policy plane, live cross-harness session discovery (`awsh` / `awdesk` / `awconnect` / `awfocus`), Google & Anthropic Managed Agent BYOK, durable crash-proof turns, verified self-improving lessons, Ed25519-signed agent packs, and pinned/attested `llama.cpp v1.0.0`.
 
-The package is `awdk`; the commands are `awdk`, `adk`, and `awsh` (`python -m adk` always works). **Windows, "adk is not recognized"?** pip put the
+The package is `awdk`; the commands are `awdk`, `adk`, and `awdk-shell` (`python -m adk` always works). For the standalone `awsh` TUI, install `uv tool install awsh-tui` (or `curl -fsSL https://a30.sh/awsh | sh`). **Windows, "adk is not recognized"?** pip put the
 command in a `Scripts` folder that is not on PATH — its warning names the folder.
 Add it once, then open a new terminal:
 
@@ -134,7 +134,7 @@ each one it lacks; it installs and starts nothing.
 |---|---|---|
 | **Nothing — not even Python** | one-line installer (below) | isolated env + first-run wizard |
 | **No GPU, no API key** | `adk bonsai-local` | [Bonsai](#bonsai-an-agent-on-literally-anything) running **free, offline, on CPU or GPU** — native, no container; picks the size that fits, serves on :8090 |
-| **A GPU (6 GB+)** | `adk quickstart` | auto-detected vLLM/llama.cpp, models pulled, ready to chat |
+| **A GPU (6 GB+)** | `adk quickstart-local` | auto-detected vLLM/llama.cpp, models pulled, ready to chat |
 | **Just an API key** | `adk quickstart --cloud` | cloud inference (Anthropic / OpenAI / DeepSeek) |
 | **A whole LAN of machines** | `adk deploy grid` | [multi-machine effort-routed inference](#grid-inference-across-multiple-machines) |
 
@@ -200,7 +200,7 @@ If you only remember one thing: **`agent.chat()` is the agent.** Everything else
 | **Keep my own harness (Rust/Go/TS TUI) and take only the bricks** | **[docs/BRICKS-IN-YOUR-HARNESS.md](docs/BRICKS-IN-YOUR-HARNESS.md)** — per-brick install, MCP stdio table, no `awsh` daemon |
 | Self-host the full managed-agent experience | [QUICKSTART_SELF_HOSTED.md](QUICKSTART_SELF_HOSTED.md) — `adk onboard --quick` |
 | Operate a self-hosted node long-term | [docs/SELF_HOSTING_RUNBOOK.md](docs/SELF_HOSTING_RUNBOOK.md) |
-| Run inference across several machines | [GRID_SETUP.md](GRID_SETUP.md) |
+| Run inference across several machines | [Grid inference across multiple machines](#grid-inference-across-multiple-machines) — `adk deploy grid --help` |
 | Wire up a specific LLM provider | [docs/providers/](docs/providers/) — DeepSeek, Kimi, OpenAI-compatible, local AitherOS |
 | Give my agent a persistent identity/persona | [docs/PERSONA.md](docs/PERSONA.md) · `adk soul import|export` |
 | Understand the world-model layer | [docs/WORLD_MODEL.md](docs/WORLD_MODEL.md) |
@@ -399,11 +399,11 @@ a prompt asking it nicely.
 
 ### 1. Set up inference (one command)
 
-`adk quickstart` detects your hardware, pulls the right models, configures backends, and gets you chatting:
+`adk quickstart-local` detects your hardware, pulls the right models, configures local backends, and gets you chatting:
 
 ```bash
 pip install awdk
-adk quickstart                 # local GPU: detect → pull models → serve
+adk quickstart-local           # local GPU: detect → pull models → serve (or: adk quickstart --local)
 adk quickstart --cloud         # no GPU: enter an API key (Anthropic / OpenAI / DeepSeek)
 adk start                      # start chatting
 ```
@@ -677,7 +677,7 @@ The backbone of the ADK: it runs your agents on whatever you have, and routes ea
 
 ### Auto-detection
 
-`adk quickstart` (or `auto_setup()` in code) detects your hardware and configures the optimal backend:
+`adk quickstart-local` (or `auto_setup()` in code) detects your hardware and configures the optimal backend:
 
 1. **NVIDIA + Docker** — starts vLLM (paged attention, continuous batching, tensor parallelism)
 2. **NVIDIA DGX Spark** — auto-detected on the LAN, registered as a remote inference node
@@ -762,7 +762,7 @@ TQ4 (TurboQuant 4-bit) runs on GPUs as small as 6 GB. Bonsai 1-bit runs on **any
 
 ### Grid: inference across multiple machines
 
-Run a 3-tier effort-routed cluster — GPU desktop + Mac + CPU mini-PCs — with automatic fallback. Full guide: **[GRID_SETUP.md](GRID_SETUP.md)**.
+Run a 3-tier effort-routed cluster — GPU desktop + Mac + CPU mini-PCs — with automatic fallback. See `adk deploy grid --help` or the [rendered docs](https://aitherium.github.io/awdk/).
 
 ```
   Main PC (GPU)          Mac Mini              Mini PC Cluster
@@ -1065,8 +1065,9 @@ anyway and you want it in-process with no subprocess.
 
 ```bash
 # Getting started
-adk quickstart                 # one command: inference + auth + shell
+adk quickstart-local           # local GPU: detect → pull models → serve
 adk quickstart --cloud         # cloud inference (no GPU)
+adk quickstart                 # cloud sign-in + fleet enrollment
 adk init my-agent              # scaffold a new agent project
 adk start                      # start chatting with your codebase (zero config)
 adk run                        # start the agent server

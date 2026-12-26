@@ -186,7 +186,10 @@ mail = ["awmail>=0.1.0"]
 # as "pip install awnboard", so this is an extra rather than a hard dependency.
 pool = ["awnboard>=0.1.0"]
 # Everything the family offers, for an agent that wants the lot.
-world-model = ["awpredict>=0.3.0", "awmodel>=0.1.0", "awengine>=0.1.0"]
+# Note: awharness, awengine, and awpatch are not published on PyPI yet and are
+# intentionally omitted from extras so `pip install awdk[aw|cognition|world-model]`
+# resolves cleanly.
+world-model = ["awpredict>=0.3.0", "awmodel>=0.1.0"]
 cognition = [
     "awpredict>=0.3.0",
     "awm>=0.1.0",
@@ -197,9 +200,6 @@ cognition = [
     "awrise>=0.4.1",
     "awneuron>=0.1.0",
     "awmodel>=0.1.0",
-    "awharness>=0.1.0",
-    "awengine>=0.1.0",
-    "awpatch>=0.1.0",
 ]
 aw = [
     "awm>=0.1.0",
@@ -219,9 +219,6 @@ aw = [
     "awrise>=0.4.1",
     "awneuron>=0.1.0",
     "awmodel>=0.1.0",
-    "awharness>=0.1.0",
-    "awengine>=0.1.0",
-    "awpatch>=0.1.0",
 ]
 
 anthropic = ["anthropic>=0.18.0"]
@@ -415,8 +412,18 @@ exclude = [
     # ImportError.
     "adk/aither_bridge.py",
     "adk/shell/plugins/builtins/train_pipeline.py",
+    "adk/harnesses/blog_sync.py",
+    "adk/harnesses/editorial_ops.py",
+    "adk/harnesses/fleet_ops.py",
+    "adk/harnesses/release_checkout.py",
+    "adk/harnesses/awdesk_sync_ops.py",
     "tests/test_aither_bridge.py",
     "tests/test_encounter_keying.py",
+    "tests/test_blog_sync.py",
+    "tests/test_editorial_ops.py",
+    "tests/test_fleet_ops.py",
+    "tests/test_release_checkout.py",
+    "tests/test_awdesk_sync_ops.py",
     # Test suites and dev/example scripts that must never ship inside published wheels.
     "adk/tests/**",
     "adk/ods/tests/**",
@@ -519,3 +526,9 @@ ignore = [
     "F401", "F403", "F405", "F541", "F811", "F841",
     "I001", "W291", "W293",
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# MFP001 enforces exact AST + comment-stream parity with the gateway copy of
+# mcp_character_forge.py while forbidding the awdk copy from defining
+# gateway-only ledger helpers inside unreachable `if not _GATEWAY_COPY` branches.
+"adk/toolpacks/mediaforge/mcp_character_forge.py" = ["F821"]

@@ -1549,8 +1549,17 @@ Get-CimInstance Win32_Process |
 
 # Inherited NODE_EXTRA_CA_CERTS may point at a retired tree; repoint to the live CA or drop.
 if ($Env:NODE_EXTRA_CA_CERTS -and -not (Test-Path $Env:NODE_EXTRA_CA_CERTS)) {{
-    $Ca = 'C:\\AitherOS-Data\\Library\\Data\\tls\\ca-chain.pem'
-    if (Test-Path $Ca) {{ $Env:NODE_EXTRA_CA_CERTS = $Ca }}
+    $CaCandidates = @(
+        $Env:AITHER_CA_BUNDLE,
+        $Env:SSL_CERT_FILE,
+        (Join-Path $Env:USERPROFILE '.aither\\ca-chain.pem'),
+        (Join-Path $Env:USERPROFILE '.aither\\aithernet-ca-bundle.pem')
+    )
+    if ($Env:AITHER_DATA_DIR) {{
+        $CaCandidates += (Join-Path $Env:AITHER_DATA_DIR 'Library\\Data\\tls\\ca-chain.pem')
+    }}
+    $FoundCa = $CaCandidates | Where-Object {{ $_ -and (Test-Path $_) }} | Select-Object -First 1
+    if ($FoundCa) {{ $Env:NODE_EXTRA_CA_CERTS = $FoundCa }}
     else {{ Remove-Item Env:NODE_EXTRA_CA_CERTS -ErrorAction SilentlyContinue }}
 }}
 

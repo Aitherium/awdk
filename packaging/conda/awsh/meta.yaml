@@ -1,4 +1,9 @@
-# conda-build recipe for awsh (AitherShell CLI) -- a repackaged binary.
+# LEGACY / SUPERSEDED BINARY RECIPE:
+# The canonical MIT AitherShell (`awsh` v4.6.7+) is now maintained at
+# https://github.com/Aitherium/awsh — install via:
+#   uv tool install awsh-tui   (or: curl -fsSL https://a30.sh/awsh | sh / npm i -g @aitherium/awsh)
+#
+# conda-build recipe for legacy awsh 1.17.0 (AitherShell CLI) -- a repackaged binary.
 #
 #   conda build awdk/packaging/conda/awsh
 #

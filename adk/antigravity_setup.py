@@ -242,7 +242,7 @@ def _default_rules_markdown() -> str:
         "`awdecide`, `awask`, or MCP tools via `aitheros` / `aither-local`) before authoring "
         "ad-hoc scripts or bare background processes.\n"
         "- **Survey the 1.1T-token monorepo BEFORE building anything new.** When working in "
-        "`/var/mnt/c/AitherOS-Fresh` (especially if no workspace is set), read its root "
+        "your AitherOS workspace root (or `$AITHEROS_ROOT`), read its root "
         "`AGENTS.md`, relevant subtree docs (`awdk/AGENTS.md`, `AitherOS/CLAUDE.md`, "
         "the aw-family and code-search rules under `.claude/rules/`), and check "
         "`.claude/reference/gate-index.md` first. Before designing or authoring any new app, "

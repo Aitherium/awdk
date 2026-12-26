@@ -149,10 +149,10 @@ PROVIDER_GUIDES: Dict[str, Dict[str, object]] = {
         "label": "Aitherium gateway (hosted brain — free tier)",
         "kind": "gateway",
         "key_env": "AITHER_API_KEY",
-        "key_url": "https://gateway.aitherium.com",
+        "key_url": "https://app.aitherium.com",
         "steps": [
             "Register (free):  adk register   (or sign in with: adk login)",
-            "Or grab a key at https://gateway.aitherium.com then: export AITHER_API_KEY=aither_sk_...",
+            "Or grab a key at https://app.aitherium.com then: export AITHER_API_KEY=aither_sk_...",
             "Select:           adk backend set gateway",
             "Test:             adk backend test   (or: awsh chat -q \"hello\" --oneshot)",
         ],

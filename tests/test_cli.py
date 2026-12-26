@@ -541,3 +541,29 @@ class TestOpenBrowserQuiet:
 
         monkeypatch.setattr(cli_mod.subprocess, "Popen", _fail_popen)
         assert cli_mod._open_browser_quiet("https://idp.aitherium.com/device") is False
+
+
+class TestCmdKeysInteractive:
+    def test_cmd_keys_interactive_uses_getpass_not_input(self, monkeypatch):
+        from adk import cli as cli_mod
+
+        args = _make_args(keys_action=None)
+        prompts: list[str] = []
+
+        def _forbid_input(*_a, **_kw):
+            raise AssertionError("cmd_keys interactive mode must not call builtins.input()")
+
+        def _fake_getpass(prompt: str = "") -> str:
+            prompts.append(prompt)
+            raise EOFError
+
+        monkeypatch.setattr("builtins.input", _forbid_input)
+        monkeypatch.setattr("getpass.getpass", _fake_getpass)
+        with patch("adk.cli._load_provider_keys", return_value={}):
+            rc = cli_mod.cmd_keys(args)
+
+        assert rc == 0
+        assert len(prompts) == 1
+        assert "API key" in prompts[0]
+        assert "hidden" in prompts[0].lower()
+

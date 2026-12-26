@@ -31,11 +31,14 @@ import gzip
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import tarfile
 from dataclasses import dataclass, field
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 MANIFEST = ".toolpack.yaml"
 PACK_V2_MANIFEST = "pack.yaml"

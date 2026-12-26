@@ -1,9 +1,11 @@
-﻿<#
+<#
 .SYNOPSIS
 AitherADK bootstrap installer (Windows) — no Python required.
 
 .DESCRIPTION
-    powershell -ExecutionPolicy ByPass -c "irm https://github.com/Aitherium/awdk/releases/latest/download/install.ps1 | iex"
+    powershell -ExecutionPolicy ByPass -c "irm https://aitherium.com/install.ps1 | iex"
+    # Direct uv bootstrap:
+    # powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Aitherium/awdk/main/install/install.ps1 | iex"
 
 What it does:
   1. Installs uv (Astral) if missing — uv brings its own Python, so a system

@@ -634,7 +634,6 @@ def find_aitherzero() -> Optional[Path]:
 
     candidates.extend([
         Path.home() / "AitherOS" / "AitherZero",
-        Path.home() / "AitherOS-Fresh" / "AitherZero",
     ])
 
     for p in candidates:
@@ -653,8 +652,8 @@ def deploy_stack(profile: str, dry_run: bool = False, api_key: str = "") -> int:
         warn("AitherZero not found — cannot deploy AitherOS stack")
         print()
         print("  To deploy AitherOS, clone the repo:")
-        print(f"    {cyan('git clone https://github.com/Aitherium/AitherOS AitherOS-Fresh')}")
-        print(f"    {cyan('cd AitherOS-Fresh && aither setup --stack ' + profile)}")
+        print(f"    {cyan('git clone https://github.com/Aitherium/AitherOS')}")
+        print(f"    {cyan('cd AitherOS && adk setup --stack ' + profile)}")
         print()
         print(f"  Or set {cyan('AITHERZERO_PATH')} to your AitherZero directory.")
         return 1
@@ -789,7 +788,7 @@ def _scan_existing_infra() -> ExistingInfra:
     # vLLM: scan known ports
     for port in [8200, 8201, 8202, 8203, 8209, 8000]:
         try:
-            req = urllib.request.Request(f"http://localhost:{port}/v1/models")
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/models")
             with urllib.request.urlopen(req, timeout=2) as resp:
                 data = json.loads(resp.read())
                 models = [m["id"] for m in data.get("data", [])]
@@ -798,18 +797,12 @@ def _scan_existing_infra() -> ExistingInfra:
         except Exception:
             pass
 
-    # DGX Spark / remote vLLM
-    dgx_url = os.environ.get("AITHER_DGX_URL", "")
+    # DGX Spark / remote vLLM (opt-in only via AITHER_DGX_URL or AITHER_DGX_HOSTS)
+    dgx_url = os.environ.get("AITHER_DGX_URL", "").strip()
     if not dgx_url:
-        # Try common DGX Spark / remote inference addresses.
-        # Respects AITHER_DGX_HOSTS for custom network topologies.
-        dgx_hosts = os.environ.get(
-            "AITHER_DGX_HOSTS", "spark.local,192.168.0.33"
-        ).split(",")
+        raw_hosts = os.environ.get("AITHER_DGX_HOSTS", "").strip()
+        dgx_hosts = [h.strip() for h in raw_hosts.split(",") if h.strip()]
         for host in dgx_hosts:
-            host = host.strip()
-            if not host:
-                continue
             for port in (8000, 8120, 8200):
                 try:
                     req = urllib.request.Request(f"http://{host}:{port}/v1/models")
@@ -839,7 +832,7 @@ def _scan_existing_infra() -> ExistingInfra:
 
     # llama.cpp (the orchestrator service `adk setup llamacpp` installs on :8200)
     try:
-        req = urllib.request.Request("http://localhost:8200/v1/models")
+        req = urllib.request.Request("http://127.0.0.1:8200/v1/models")
         with urllib.request.urlopen(req, timeout=2) as resp:
             data = json.loads(resp.read())
             result.llamacpp_models = [m["id"] for m in data.get("data", [])]
@@ -849,7 +842,7 @@ def _scan_existing_infra() -> ExistingInfra:
 
     # Genesis (AitherOS orchestrator)
     try:
-        req = urllib.request.Request("http://localhost:8001/health")
+        req = urllib.request.Request("http://127.0.0.1:8001/health")
         with urllib.request.urlopen(req, timeout=2) as resp:
             result.genesis_running = resp.status == 200
     except Exception:
@@ -1015,6 +1008,8 @@ def _setup_cloud_only(args) -> int:
         "anthropic": ("ANTHROPIC_API_KEY", "Anthropic"),
         "deepseek": ("DEEPSEEK_API_KEY", "DeepSeek"),
     }
+    import getpass
+
     configured = []
     for pname, (env_name, label) in providers_info.items():
         existing = keys.get(pname, "") or os.environ.get(env_name, "")
@@ -1025,7 +1020,7 @@ def _setup_cloud_only(args) -> int:
         if args.non_interactive:
             continue
         try:
-            val = input(f"    {label} API key: ").strip()
+            val = getpass.getpass(f"    {label} API key (hidden): ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             break
@@ -1156,6 +1151,8 @@ def _setup_hybrid(args) -> int:
         except (json.JSONDecodeError, OSError):
             pass
 
+    import getpass
+
     configured = []
     for pname, env_name, label in [
         ("anthropic", "ANTHROPIC_API_KEY", "Anthropic (recommended for reasoning)"),
@@ -1170,7 +1167,7 @@ def _setup_hybrid(args) -> int:
         if args.non_interactive:
             continue
         try:
-            val = input(f"    {label} key: ").strip()
+            val = getpass.getpass(f"    {label} API key (hidden): ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             break
@@ -1657,14 +1654,18 @@ def cmd_wizard(args) -> int:
     - Optional: install llama.cpp + the orchestrator GGUF
     - License key entry (optional, validate + save)
     - Room auth token setup (create if missing)
-    - Health checks
-    - Print next steps with Room URL
+    - Persist chosen setup to ~/.aither/config.json
+    - Print health summary and accurate next steps
     """
+    from adk.config import load_saved_config, save_saved_config
     from adk.hardware_probe import detect_system, recommend_setup
     from adk.licensing import get_license_manager
-    from adk.config import save_saved_config
 
-    non_interactive = getattr(args, "yes", False)
+    non_interactive = bool(getattr(args, "yes", False))
+    stdin_tty = bool(sys.stdin is not None and getattr(sys.stdin, "isatty", lambda: False)())
+    if not non_interactive and not stdin_tty:
+        non_interactive = True
+        info("Non-interactive stdin detected — using recommended defaults (pass --yes to silence)")
 
     print()
     print(bold("  ===== AitherOS Consumer Wizard (First Run) ====="))
@@ -1716,6 +1717,7 @@ def cmd_wizard(args) -> int:
             rec.local_model = None
 
     # Step 3: Ensure llama.cpp (if local backend)
+    llamacpp_ready = bool(has_llamacpp)
     if rec.backend != "cloud":
         step(3, 5, "Setting up llama.cpp")
         install_now = non_interactive or ask(
@@ -1728,13 +1730,30 @@ def cmd_wizard(args) -> int:
 
             result = llamacpp_setup.install(service=True)
             if result.success:
+                llamacpp_ready = True
                 info(f"llama.cpp ready on :{result.port}")
             else:
+                llamacpp_ready = False
                 warn(f"llama.cpp setup failed ({result.error}); switching to cloud-only mode")
                 rec.backend = "cloud"
+                rec.local_model = None
         else:
-            info("Skipped — run `adk setup llamacpp` later")
+            info("Skipped — run `adk quickstart-local --backend llamacpp` later")
         print()
+
+    # Persist selected backend configuration so future runs honor the wizard choice.
+    try:
+        saved = load_saved_config()
+        if not isinstance(saved, dict):
+            saved = {}
+        saved["setup_backend"] = rec.backend
+        if rec.backend == "cloud":
+            saved.setdefault("cloud_mode", "cloud_first")
+        elif rec.local_model:
+            saved["local_model"] = rec.local_model
+        save_saved_config(saved)
+    except Exception as e:
+        warn(f"Could not save wizard config ({e})")
 
     # Step 4: License key (optional)
     step(4, 5, "License configuration (optional)")
@@ -1748,7 +1767,13 @@ def cmd_wizard(args) -> int:
     info(f"Current tier: {bold(current_tier)}")
 
     if not non_interactive:
-        key_input = input("  License key (or press Enter): ").strip()
+        try:
+            import getpass
+
+            key_input = getpass.getpass("  License key (hidden, or press Enter): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            key_input = ""
         if key_input:
             # Simple validation: base64-decodable
             try:
@@ -1764,6 +1789,8 @@ def cmd_wizard(args) -> int:
                     lic_path.write_text(
                         json.dumps(decoded), encoding="utf-8"
                     )
+                    if os.name == "posix":
+                        os.chmod(lic_path, 0o600)
                     info("License key saved to ~/.aither/license.json")
                 else:
                     warn("License key format invalid — proceeding with free tier")
@@ -1774,8 +1801,9 @@ def cmd_wizard(args) -> int:
     # Step 5: Room auth token
     step(5, 5, "Setting up Room auth token")
     token_path = Path.home() / ".aither" / "room_auth.txt"
+    token_ready = False
     if token_path.exists():
-        token = token_path.read_text(encoding="utf-8").strip()
+        token_ready = True
         info(f"Auth token already exists: {token_path}")
     else:
         try:
@@ -1789,31 +1817,42 @@ def cmd_wizard(args) -> int:
                 token_path.chmod(0o600)
             except Exception:
                 pass
+            token_ready = True
             info(f"Auth token created: {token_path}")
         except Exception as e:
             warn(f"Failed to create auth token: {e}")
-            token = ""
     print()
 
     # Health checks
     print(bold("  Health checks:"))
     print(f"  {green('+')} Hardware probed")
-    print(f"  {green('+')} Configuration confirmed")
+    print(f"  {green('+')} Configuration saved ({rec.backend})")
     if rec.backend != "cloud":
-        print(f"  {green('+')} llama.cpp ready")
-    print(f"  {green('+')} Auth token configured")
+        if llamacpp_ready:
+            print(f"  {green('+')} llama.cpp ready")
+        else:
+            print(
+                f"  {yellow('!')} llama.cpp not installed yet "
+                "(run `adk quickstart-local --backend llamacpp`)"
+            )
+    if token_ready:
+        print(f"  {green('+')} Auth token configured ({token_path})")
+    else:
+        print(f"  {yellow('!')} Auth token not created")
     print()
 
-    # Summary
+    # Summary (never print raw bearer tokens to stdout)
     print(bold("  Next steps:"))
-    room_url = f"http://localhost:8350?token={token}"
-    if not non_interactive:
-        print("  1. adk up                    # Start Room + llama.cpp")
-        print(f"  2. Open: {cyan(room_url)}")
-        print("  3. Chat with your first agent")
+    if rec.backend == "cloud":
+        print("  1. adk login                 # Sign in (or: adk byok set anthropic|openai)")
+        print("  2. adk doctor                # Verify backends & environment")
+        print("  3. adk up                    # Boot local AitherOS stack (or: adk init my-agent)")
     else:
-        print("  Run: adk up")
-        print(f"  Then open: {room_url}")
+        print("  1. adk up                    # Boot local AitherOS stack")
+        print("  2. adk doctor                # Verify backends & environment")
+        print("  3. adk init my-agent         # Scaffold your first agent (or: adk start)")
+    if token_ready:
+        print(f"  (Room auth token saved privately at {token_path})")
     print()
 
     return 0
