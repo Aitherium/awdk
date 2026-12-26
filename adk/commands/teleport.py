@@ -315,7 +315,7 @@ def unpack_bundle(
                 continue
             rel = member.name[len("payload/"):]
             out_file = (dest / rel).resolve()
-            if not str(out_file).startswith(str(dest)):
+            if not out_file.is_relative_to(dest):
                 return {"ok": False, "error": f"Path escape blocked: {rel}"}
             if out_file.exists() and not force:
                 skipped.append(rel)

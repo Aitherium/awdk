@@ -1144,4 +1144,79 @@ def test_t5_c9_02_mesh_ssh_enforces_strict_tls_for_remote_and_spoof_urls(
     assert tell_ctx.check_hostname is True
 
 
+# ── R7-C15-03: adk.strata.LocalBackend._resolve cross-tenant & sibling-prefix traversal ──
+
+
+def test_r7_c15_03_strata_local_backend_blocks_cross_tenant_sibling_prefix_and_symlinks(
+    tmp_path: Path,
+):
+    from adk.strata import LocalBackend
+
+    base = tmp_path / "strata_test"
+    lb = LocalBackend(base_dir=base)
+
+    # Seed legitimate tenant files
+    assert asyncio.run(lb.write("bob", "secret.txt", "BOB_SECRET_TOKEN")) is True
+    assert asyncio.run(lb.write("alice", "notes.txt", "ALICE_OWN_NOTE")) is True
+
+    # 1. Cross-tenant read/write/delete/exists/list MUST be rejected
+    with pytest.raises(ValueError, match="Path traversal detected"):
+        lb._resolve("alice", "../bob/secret.txt")
+    assert asyncio.run(lb.read("alice", "../bob/secret.txt")) is None
+    assert asyncio.run(lb.exists("alice", "../bob/secret.txt")) is False
+    assert asyncio.run(lb.write("alice", "../bob/secret.txt", "OVERWRITTEN")) is False
+    assert asyncio.run(lb.delete("alice", "../bob/secret.txt")) is False
+    assert asyncio.run(lb.read("bob", "secret.txt")) == b"BOB_SECRET_TOKEN"
+
+    # 2. Sibling-prefix directory escape MUST be rejected and create no sibling file
+    with pytest.raises(ValueError, match="Path traversal detected"):
+        lb._resolve("alice", "../../strata_pwned/evil.txt")
+    assert asyncio.run(lb.write("alice", "../../strata_pwned/evil.txt", "SIBLING_ESCAPED")) is False
+    assert not (base / "strata_pwned" / "evil.txt").exists()
+    assert not (base / "strata_pwned").exists()
+
+    # 3. Symlink inside alice/ pointing to bob/secret.txt or outside base MUST be rejected
+    alice_dir = base / "strata" / "alice"
+    bob_secret = base / "strata" / "bob" / "secret.txt"
+    outside_secret = tmp_path / "outside_secret.txt"
+    outside_secret.write_text("OUTSIDE_HOST_SECRET", encoding="utf-8")
+
+    os.symlink(str(bob_secret), alice_dir / "link_to_bob.txt")
+    os.symlink(str(outside_secret), alice_dir / "link_outside.txt")
+    os.symlink(str(base / "strata" / "bob"), alice_dir / "link_dir_bob")
+
+    for sym_path in ("link_to_bob.txt", "link_outside.txt", "link_dir_bob/secret.txt"):
+        with pytest.raises(ValueError, match="Path traversal detected"):
+            lb._resolve("alice", sym_path)
+        assert asyncio.run(lb.read("alice", sym_path)) is None
+        assert asyncio.run(lb.write("alice", sym_path, "CLOBBER")) is False
+        assert asyncio.run(lb.delete("alice", sym_path)) is False
+
+    # Listing alice must NOT expose symlink targets outside alice/ and must still show alice's file
+    listed_alice = asyncio.run(lb.list("alice"))
+    assert "notes.txt" in listed_alice
+    assert not any("bob" in entry or "outside" in entry for entry in listed_alice)
+
+    # 4. Malicious tenant names and absolute/NUL/backslash paths MUST raise ValueError
+    for bad_tenant in ("", ".", "..", "../bob", "alice/bob", "a\\b", "a\x00b", "/etc", "C:evil"):
+        with pytest.raises(ValueError, match="Invalid tenant"):
+            lb._resolve(bad_tenant, "notes.txt")
+        assert asyncio.run(lb.read(bad_tenant, "secret.txt")) is None
+        assert asyncio.run(lb.list(bad_tenant)) == []
+
+    for bad_path in ("/etc/passwd", "\\etc\\passwd", "C:\\Windows\\win.ini", "a\x00b", "..\\bob\\secret.txt"):
+        with pytest.raises(ValueError, match="Path traversal detected"):
+            lb._resolve("alice", bad_path)
+        assert asyncio.run(lb.read("alice", bad_path)) is None
+
+    # 5. Legitimate within-tenant operations continue working normally
+    assert asyncio.run(lb.write("alice", "sub/ok.txt", "OK_DATA")) is True
+    assert asyncio.run(lb.read("alice", "sub/ok.txt")) == b"OK_DATA"
+    assert asyncio.run(lb.exists("alice", "sub/ok.txt")) is True
+    assert "sub/ok.txt" in asyncio.run(lb.list("alice", prefix="sub/"))
+    assert asyncio.run(lb.delete("alice", "sub/ok.txt")) is True
+    assert asyncio.run(lb.exists("alice", "sub/ok.txt")) is False
+
+
+
 
