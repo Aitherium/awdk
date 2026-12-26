@@ -607,12 +607,19 @@ def cmd_workspace(args):
         scope = getattr(args, "scope", "fullstack")
         output = getattr(args, "output", "aitheros-devws.zip")
         print(f"Downloading workspace bundle (scope: {scope})...")
-        url = f"{tunnel_url}/tunnel/developer/workspace/bundle?scope={scope}"
-        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+        import urllib.parse as _urlparse
+        url = f"{tunnel_url}/tunnel/developer/workspace/bundle?scope={_urlparse.quote(str(scope), safe='')}"
+        req = urllib.request.Request(url, headers={
+            "Authorization": f"Bearer {token}",
+            "User-Agent": "adk-workspace",
+        })
         import ssl
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
+        _verify = tls_verify()
+        ctx = (ssl.create_default_context(cafile=_verify) if isinstance(_verify, str)
+               else ssl.create_default_context())
+        if _verify is False:
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
         try:
             with urllib.request.urlopen(req, context=ctx, timeout=60) as resp:
                 with open(output, "wb") as f:
@@ -626,6 +633,9 @@ def cmd_workspace(args):
             return 0
         except urllib.error.HTTPError as e:
             print(f"Error ({e.code}): {e.reason}")
+            return 1
+        except (urllib.error.URLError, ssl.SSLError, OSError) as e:
+            print(f"Error: {e}")
             return 1
 
     if ws_cmd == "list":
@@ -5949,11 +5959,10 @@ def _ensure_cloudflared() -> str | None:
             return None
 
         if asset.endswith(".tgz"):
-            import tarfile
             import tempfile
+            from adk.pack_manager import _safe_extract_tar
             with tempfile.TemporaryDirectory() as td:
-                with tarfile.open(tmp, "r:gz") as tf:
-                    tf.extractall(td)  # noqa: S202 — trusted cloudflare release asset
+                _safe_extract_tar(tmp, Path(td))
                 found = list(Path(td).rglob("cloudflared"))
                 if not found:
                     tmp.unlink(missing_ok=True)
@@ -8200,10 +8209,12 @@ def cmd_install(args) -> int:
         # Copy pack files
         try:
             import shutil
-            if install_dst.exists():
+            from adk.pack_install import _ensure_user_writable, _rmtree_writable
+            if install_dst.exists() or install_dst.is_symlink():
                 print(f"  Removing existing installation at {install_dst}")
-                shutil.rmtree(install_dst)
+                _rmtree_writable(install_dst)
             shutil.copytree(pack_src, install_dst)
+            _ensure_user_writable(install_dst)
             print(f"  Installed to: {install_dst}")
         except Exception as e:
             print(f"  ERROR: Failed to install pack: {e}")
@@ -11018,9 +11029,23 @@ def _grid_mesh_request(method: str, path: str, body: dict | None = None, need_ke
             return False, "Admin credential required: set AITHER_INTERNAL_SECRET or AITHER_MASTER_KEY to mint or remove nodes."
         headers["X-API-Key"] = key
     data = _json.dumps(body).encode() if body is not None else None
+    import urllib.parse as _up
+    try:
+        parsed_gw = _up.urlparse(gateway)
+    except ValueError as e:
+        return False, f"Invalid gateway URL: {e}"
+    gw_host = (parsed_gw.hostname or "").strip().lower().rstrip(".")
     req = _ur.Request(f"{gateway}{path}", data=data, method=method, headers=headers)
-    ctx = _ssl.create_default_context()
-    if gateway.startswith("https://aitheros-") or "localhost" in gateway or "127.0.0.1" in gateway:
+    _verify = tls_verify()
+    ctx = (_ssl.create_default_context(cafile=_verify) if isinstance(_verify, str)
+           else _ssl.create_default_context())
+    if _verify is False:
+        ctx.check_hostname = False
+        ctx.verify_mode = _ssl.CERT_NONE
+    elif parsed_gw.scheme.lower() == "https" and (
+        gw_host in ("localhost", "127.0.0.1", "::1")
+        or (gw_host.startswith("aitheros-") and "." not in gw_host)
+    ):
         ctx.check_hostname = False
         ctx.verify_mode = _ssl.CERT_NONE
     try:
@@ -15095,12 +15120,33 @@ def _cmd_pack(args) -> int:
 
         import httpx
         import hashlib
+        import re as _re
         import tarfile
         import shutil
         from io import BytesIO
+        from adk.pack_install import _rmtree_writable
+
+        if (
+            not pack_id
+            or pack_id in (".", "..")
+            or "/" in pack_id
+            or "\\" in pack_id
+            or "\x00" in pack_id
+            or not _re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", pack_id)
+        ):
+            print(f"Invalid pack id: {pack_id!r}")
+            return 1
 
         packs_dir = Path.home() / ".aitheros" / "packs"
         target = packs_dir / pack_id
+        if target.is_symlink():
+            print(f"Refusing symlink pack target: {target}")
+            return 1
+        packs_resolved = packs_dir.resolve()
+        target_resolved = target.resolve()
+        if target_resolved.parent != packs_resolved or not target_resolved.is_relative_to(packs_resolved):
+            print(f"Refusing pack target outside {packs_dir}: {pack_id!r}")
+            return 1
 
         try:
             # Genesis checks the pack licence against the CALLER (_verify_pack_license),
@@ -15171,8 +15217,11 @@ def _cmd_pack(args) -> int:
                 return 1
 
         # Extract
+        if target.is_symlink():
+            print(f"Refusing symlink pack target: {target}")
+            return 1
         if target.exists():
-            shutil.rmtree(target)
+            _rmtree_writable(target)
         target.mkdir(parents=True, exist_ok=True)
 
         buf = BytesIO(resp.content)
@@ -15234,14 +15283,36 @@ def _cmd_pack(args) -> int:
                                    as_json=bool(getattr(args, "json_output", False)))
 
     if sub == "remove":
-        import shutil
-        target = Path.home() / ".aitheros" / "packs" / args.pack_id
-        if not target.is_dir():
-            print(f"Pack '{args.pack_id}' is not installed")
+        import re as _re
+        from adk.pack_install import _rmtree_writable
+
+        raw_pack_id = str(getattr(args, "pack_id", "") or "")
+        if (
+            not raw_pack_id
+            or raw_pack_id in (".", "..")
+            or "/" in raw_pack_id
+            or "\\" in raw_pack_id
+            or "\x00" in raw_pack_id
+            or not _re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", raw_pack_id)
+        ):
+            print(f"Invalid pack id: {raw_pack_id!r}")
             return 1
-        shutil.rmtree(target)
+        packs_dir = Path.home() / ".aitheros" / "packs"
+        target = packs_dir / raw_pack_id
+        if target.is_symlink():
+            print(f"Refusing to remove symlink pack target: {target}")
+            return 1
+        packs_resolved = packs_dir.resolve()
+        target_resolved = target.resolve()
+        if target_resolved.parent != packs_resolved or not target_resolved.is_relative_to(packs_resolved):
+            print(f"Refusing pack path outside {packs_dir}: {raw_pack_id!r}")
+            return 1
+        if not target.is_dir():
+            print(f"Pack '{raw_pack_id}' is not installed")
+            return 1
+        _rmtree_writable(target)
         from adk.addon_lock import forget_install
-        forget_install("library", args.pack_id)
+        forget_install("library", raw_pack_id)
 
         # Trigger MCP reload so removed tools disappear without manual restart
         mcp_reloaded = False

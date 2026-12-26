@@ -158,3 +158,67 @@ def test_addons_resolve_matches_aliases(monkeypatch):
     assert hit is not None
     assert hit.id == "opencopilot-dev"
     assert down == {}
+
+
+# ── T5-C1-01: adk pack remove / install path traversal & symlink refusal ─────
+
+
+def test_t5_c1_01_pack_remove_rejects_traversal_abs_path_and_symlink(tmp_path: Path, monkeypatch):
+    import os
+    import subprocess
+    import sys
+
+    home = tmp_path / "home"
+    packs_dir = home / ".aitheros" / "packs"
+    packs_dir.mkdir(parents=True)
+
+    victim_abs = tmp_path / "victim_abs"
+    victim_abs.mkdir()
+    (victim_abs / "keep.txt").write_text("do-not-delete-abs\n", encoding="utf-8")
+
+    victim_rel = tmp_path / "victim_rel"
+    victim_rel.mkdir()
+    (victim_rel / "keep.txt").write_text("do-not-delete-rel\n", encoding="utf-8")
+
+    victim_sym = tmp_path / "victim_sym"
+    victim_sym.mkdir()
+    (victim_sym / "keep.txt").write_text("do-not-delete-sym\n", encoding="utf-8")
+    (packs_dir / "evil").symlink_to(victim_sym, target_is_directory=True)
+
+    env = {
+        **os.environ,
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": str(AWDK_ROOT),
+        "HOME": str(home),
+        "AITHER_NO_TELEMETRY": "1",
+        "AITHER_GENESIS_URL": "http://127.0.0.1:1",
+    }
+
+    for bad_target in (str(victim_abs), "../../../victim_rel", "..", ".", "evil"):
+        proc = subprocess.run(
+            [sys.executable, "-B", "-m", "adk.cli", "pack", "remove", bad_target],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode != 0, f"pack remove {bad_target!r} unexpectedly exited 0: {proc.stdout} {proc.stderr}"
+
+    assert (victim_abs / "keep.txt").read_text(encoding="utf-8") == "do-not-delete-abs\n"
+    assert (victim_rel / "keep.txt").read_text(encoding="utf-8") == "do-not-delete-rel\n"
+    assert (victim_sym / "keep.txt").read_text(encoding="utf-8") == "do-not-delete-sym\n"
+    assert (packs_dir / "evil").is_symlink()
+
+    # Also verify direct library_only=True install/remove paths refuse traversal & symlinks
+    monkeypatch.setenv("HOME", str(home))
+    import types
+
+    assert cli._cmd_pack(types.SimpleNamespace(pack_command="remove", pack_id=str(victim_abs), library_only=True)) != 0
+    assert cli._cmd_pack(types.SimpleNamespace(pack_command="remove", pack_id="../../../victim_rel", library_only=True)) != 0
+    assert cli._cmd_pack(types.SimpleNamespace(pack_command="remove", pack_id="evil", library_only=True)) != 0
+    assert cli._cmd_pack(types.SimpleNamespace(pack_command="install", pack_id="../../../victim_rel", library_only=True)) != 0
+    assert cli._cmd_pack(types.SimpleNamespace(pack_command="install", pack_id="evil", library_only=True)) != 0
+    assert (victim_abs / "keep.txt").is_file()
+    assert (victim_rel / "keep.txt").is_file()
+    assert (victim_sym / "keep.txt").is_file()
+

@@ -1244,7 +1244,19 @@ def download(pack_id, output_dir, extract, portal_url):
     aither download aither-knowledge -x          # Download and extract
     """
     import httpx
+    import re
     from pathlib import Path as P
+
+    if (
+        not pack_id
+        or pack_id in (".", "..")
+        or "/" in pack_id
+        or "\\" in pack_id
+        or "\x00" in pack_id
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", pack_id)
+    ):
+        print(f"Invalid pack id: {pack_id!r}")
+        raise SystemExit(1)
 
     base = portal_url or os.environ.get("AITHER_PORTAL_URL", "https://api.aitherium.com")
     headers = {"Content-Type": "application/json"}
@@ -1289,15 +1301,23 @@ def download(pack_id, output_dir, extract, portal_url):
 
             if extract:
                 import tarfile
+                from adk.pack_manager import AwpackError, _safe_extract_tar
+
+                extract_dir = out_path / pack_id
+                extract_dir.mkdir(parents=True, exist_ok=True)
+                try:
+                    _safe_extract_tar(filepath, extract_dir)
+                except AwpackError as exc:
+                    print(f"Refused unsafe archive: {exc}")
+                    raise SystemExit(1)
                 with tarfile.open(filepath, "r:gz") as tar:
-                    extract_dir = out_path / pack_id
-                    tar.extractall(path=str(extract_dir))
-                    print(f"Extracted to: {extract_dir}")
-                    # Show first 10 files in bundle
-                    for member in tar.getnames()[:10]:
-                        print(f"  {member}")
-                    if len(tar.getnames()) > 10:
-                        print(f"  ... and {len(tar.getnames()) - 10} more files")
+                    names = tar.getnames()
+                print(f"Extracted to: {extract_dir}")
+                # Show first 10 files in bundle
+                for member in names[:10]:
+                    print(f"  {member}")
+                if len(names) > 10:
+                    print(f"  ... and {len(names) - 10} more files")
 
             print(f"\nNext steps:")
             print(f"  cd {pack_id if extract else output_dir}")

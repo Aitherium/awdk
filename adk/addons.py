@@ -850,10 +850,21 @@ def install(
     return _install_awnode(hit)
 
 
+_SAFE_ADDON_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _is_safe_addon_id(aid: str) -> bool:
+    if not aid or aid in (".", "..") or "/" in aid or "\\" in aid or "\x00" in aid:
+        return False
+    return bool(_SAFE_ADDON_ID_RE.fullmatch(aid))
+
+
 def remove(ref: str) -> Result:
     """Remove an installed add-on through its own brick and drop its lock row."""
     from adk.addon_lock import forget_install, lookup
     kind, aid = _split(ref)
+    if not _is_safe_addon_id(aid):
+        return Result(False, kind or "library", aid, f"invalid pack id: {aid!r}")
     if kind == "skill":
         return remove_skill(aid)
     row = lookup(aid, kind)

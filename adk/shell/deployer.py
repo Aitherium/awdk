@@ -745,7 +745,7 @@ class Deployer:
 
     async def import_bundle(self, bundle_path: Path, progress_callback=None) -> bool:
         """Import an offline bundle and boot."""
-        import tarfile
+        from adk.pack_manager import _safe_extract_tar
 
         if progress_callback:
             progress_callback("import", f"Extracting {bundle_path.name}...")
@@ -753,8 +753,7 @@ class Deployer:
         extract_dir = DEPLOY_DIR / "bundle"
         extract_dir.mkdir(parents=True, exist_ok=True)
 
-        with tarfile.open(str(bundle_path), "r:gz") as tf:
-            tf.extractall(str(extract_dir))
+        _safe_extract_tar(Path(bundle_path), extract_dir)
 
         # Load images
         images_tar = extract_dir / "images.tar"
