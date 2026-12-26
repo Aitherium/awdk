@@ -616,7 +616,7 @@ class TestBrokerDelegatedPlacementProtocol:
     def test_placement_key_confinement_and_legacy_checkin_compatibility(
         self, tmp_path: Path
     ) -> None:
-        assert len(broker_mod.BROKER_VERBS) == 32
+        assert len(broker_mod.BROKER_VERBS) == 34
         fx = _setup_placement_fixture(tmp_path)
         peer = broker_mod.PeerCred(pid=os.getpid(), uid=0, gid=0)
 

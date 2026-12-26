@@ -2,10 +2,10 @@
 
 `aither` · version `4.2.11` · 10.0 KB
 
-**[Download aither-4.2.11.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.2.11/aither-4.2.11.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.2.11/aither-4.2.11.sha256)
+**[Download aither-4.2.11.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.11/aither-4.2.11.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.11/aither-4.2.11.sha256)
 
 ```bash
-curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.11/aither-4.2.11.tar.gz
+curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.11/aither-4.2.11.tar.gz
 tar xzf aither-4.2.11.tar.gz
 python aither/install.py
 ```
@@ -46,5 +46,5 @@ skills/memory-recall.md
 
 ---
 
-sha256 `51211bd36ac6d314621edde79f149a0ebd0fed94424c71b7f4d06fdf2bb70371`  
+sha256 `3ca41e85d5b5a7d5f9c8b2656116d91f9f619b49014050e7fb8053e186c2bd1a`  
 Built from `v4.2.11` (adk 4.2.11). [All packs](../packs.md)

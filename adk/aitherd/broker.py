@@ -8,7 +8,7 @@ Security architecture:
   * Authentication: kernel ``SO_PEERCRED`` on every accepted connection; fails
     closed unless ``peer.uid == 0`` or ``peer.uid == uid("aitherd")`` (or an
     explicit test allowlist).
-  * Execution: exact 32-verb literal ``argv`` allowlist with ``shell=False``,
+  * Execution: exact 34-verb literal ``argv`` allowlist with ``shell=False``,
     scrubbed ``child_env()``, zero ``/home/*`` or ``/var/home/*`` lookups,
     secrets accepted exclusively via ``stdin`` pipe and scrubbed from all
     responses and append-only audit logs (``/var/log/awnix/broker-audit.jsonl``).
@@ -42,6 +42,16 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
+from adk.aitherd.feeds_policy import (
+    DEFAULT_FEEDS_INCOMING_DIR,
+    DEFAULT_FEEDS_PUBKEY_FILE,
+    DEFAULT_FEEDS_STAGED_DIR,
+    DEFAULT_FEEDS_STATE_FILE,
+    FEED_DOMAINS,
+    FeedpackVerificationError,
+    import_incoming_feedpacks,
+    verify_and_import_feedpack,
+)
 from adk.restartable_units import UNIT_RE, restartable_units
 
 log = logging.getLogger("adk.aitherd.broker")
@@ -145,7 +155,7 @@ READ_STATUS_SECTIONS: Dict[str, Tuple[str, ...]] = {
     "fleet": ("awnix-fleet", "status", "--json"),
 }
 
-# Exact 32-verb literal argv allowlist.
+# Exact 34-verb literal argv allowlist.
 BROKER_VERBS: Dict[str, Dict[str, Any]] = {
     # 1-7: update.*
     "update.check": {
@@ -319,9 +329,20 @@ BROKER_VERBS: Dict[str, Dict[str, Any]] = {
         "secret_stdin": True,
         "timeout": 30,
     },
+    # 33-34: feeds.*
+    "feeds.sync": {
+        "argv": ("awnix-feeds", "sync", "{domain}", "--json"),
+        "params": {"domain": ("enum", FEED_DOMAINS)},
+        "timeout": 300,
+    },
+    "feeds.import": {
+        "special": "feeds-import",
+        "params": {"bundle": ("feeds-bundle",)},
+        "timeout": 120,
+    },
 }
 
-assert len(BROKER_VERBS) == 32, f"expected 32 broker verbs, got {len(BROKER_VERBS)}"
+assert len(BROKER_VERBS) == 34, f"expected 34 broker verbs, got {len(BROKER_VERBS)}"
 
 EXIT_STATUS_MAP: Dict[int, Tuple[int, str]] = {
     0: (200, "ok"),
@@ -384,6 +405,11 @@ class BrokerConfig:
     placement_key_path: str = DEFAULT_PLACEMENT_KEY
     placement_state_path: str = DEFAULT_PLACEMENT_STATE
     placement_cap_path: str = ""
+    feeds_incoming_dir: str = DEFAULT_FEEDS_INCOMING_DIR
+    feeds_staging_dir: str = DEFAULT_FEEDS_STAGED_DIR
+    feeds_pubkey_path: str = DEFAULT_FEEDS_PUBKEY_FILE
+    feeds_state_path: str = DEFAULT_FEEDS_STATE_FILE
+    feeds_allow_operator_only: bool = False
     tool_dirs: Tuple[str, ...] = DEFAULT_TOOL_DIRS
     allowed_uids: Optional[FrozenSet[int]] = None
     socket_group: str = "aitherd"
@@ -548,7 +574,7 @@ def validate_request(
     stdin_data: Any,
     config: BrokerConfig,
 ) -> Tuple[Dict[str, str], Optional[str]]:
-    """Validate verb, params, and stdin against the 32-verb schema."""
+    """Validate verb, params, and stdin against the 34-verb schema."""
     if not isinstance(verb, str) or verb not in BROKER_VERBS:
         raise BrokerValidationError(404, f"unknown broker verb: {verb!r}")
 
@@ -638,6 +664,44 @@ def validate_request(
                     403,
                     f"RSU001: unit '{val}' is not listed in {config.restartable_units_path}",
                 )
+        elif ktype == "feeds-bundle":
+            if val == "staged":
+                validated[pname] = "staged"
+                continue
+            if ".." in raw_val.split("/") or not MEDIA_PATH_RE.match(raw_val):
+                raise BrokerValidationError(422, f"'{pname}' is not a valid feedpack bundle path")
+            if not raw_val.endswith(".feedpack"):
+                raise BrokerValidationError(422, f"'{pname}' must have a .feedpack suffix")
+            if _is_forbidden_home_path(raw_val) or _is_forbidden_home_path(
+                config.feeds_incoming_dir
+            ):
+                raise BrokerValidationError(
+                    403, f"'{pname}' refuses paths under /home or /var/home"
+                )
+            norm_root = os.path.normpath(config.feeds_incoming_dir)
+            norm = os.path.normpath(raw_val)
+            if not norm.startswith(norm_root + os.sep):
+                raise BrokerValidationError(
+                    403,
+                    f"'{pname}' must reside inside {config.feeds_incoming_dir}",
+                )
+            rel_parts = os.path.relpath(norm, norm_root).split(os.sep)
+            cursor = norm_root
+            for part in rel_parts:
+                cursor = os.path.join(cursor, part)
+                if os.path.islink(cursor):
+                    raise BrokerValidationError(
+                        403,
+                        f"'{pname}' refuses symlinks inside {config.feeds_incoming_dir}",
+                    )
+            real_root = os.path.realpath(norm_root)
+            real = os.path.realpath(norm)
+            if not real.startswith(real_root + os.sep) or _is_forbidden_home_path(real):
+                raise BrokerValidationError(
+                    403,
+                    f"'{pname}' escapes {config.feeds_incoming_dir}",
+                )
+            val = real
         elif ktype == "timezone":
             if val == "auto":
                 validated[pname] = "auto"
@@ -1765,7 +1829,85 @@ def dispatch_request(
         )
         return _audit(resp, allowed=True)
 
-    # Standard literal argv verbs (1-30).
+    # Special verb 34: feeds.import -> offline Ed25519 .feedpack verification & read-only staging.
+    if special == "feeds-import":
+        bundle_arg = validated_params["bundle"]
+        for check_path in (
+            config.feeds_incoming_dir,
+            config.feeds_staging_dir,
+            config.feeds_pubkey_path,
+            config.feeds_state_path,
+        ):
+            if check_path and _is_forbidden_home_path(check_path):
+                return _audit(
+                    {
+                        "ok": False,
+                        "verb": verb,
+                        "status": 403,
+                        "state": "error",
+                        "exit": None,
+                        "result": None,
+                        "detail": "refusing feeds path under /home or /var/home",
+                    },
+                    allowed=False,
+                )
+        try:
+            if bundle_arg == "staged":
+                res_obj = import_incoming_feedpacks(
+                    config.feeds_incoming_dir,
+                    pubkey_path=config.feeds_pubkey_path,
+                    staging_dir=config.feeds_staging_dir,
+                    allow_operator_only=config.feeds_allow_operator_only,
+                    state_path=config.feeds_state_path,
+                    clock=config.clock or time.time,
+                )
+                ok_flag = bool(res_obj.get("ok", False))
+                return _audit(
+                    {
+                        "ok": ok_flag,
+                        "verb": verb,
+                        "status": 200 if ok_flag else 403,
+                        "state": "ok" if ok_flag else "refused",
+                        "exit": 0 if ok_flag else 1,
+                        "result": res_obj,
+                        "detail": "" if ok_flag else "one or more feedpacks rejected",
+                    },
+                    allowed=True,
+                )
+            imp_res = verify_and_import_feedpack(
+                bundle_arg,
+                pubkey_path=config.feeds_pubkey_path,
+                staging_dir=config.feeds_staging_dir,
+                allow_operator_only=config.feeds_allow_operator_only,
+                state_path=config.feeds_state_path,
+                clock=config.clock or time.time,
+            )
+            return _audit(
+                {
+                    "ok": True,
+                    "verb": verb,
+                    "status": 200,
+                    "state": "ok",
+                    "exit": 0,
+                    "result": dataclasses.asdict(imp_res),
+                },
+                allowed=True,
+            )
+        except FeedpackVerificationError as exc:
+            return _audit(
+                {
+                    "ok": False,
+                    "verb": verb,
+                    "status": 403,
+                    "state": "refused",
+                    "exit": 1,
+                    "result": None,
+                    "detail": redact(str(exc), secrets_to_scrub),
+                },
+                allowed=True,
+            )
+
+    # Standard literal argv verbs.
     argv: List[str] = []
     for elem in spec["argv"]:
         if elem.startswith("{") and elem.endswith("}"):
@@ -2180,6 +2322,10 @@ def _cmd_broker(args: argparse.Namespace) -> int:
         placement_dir=getattr(args, "placement_dir", DEFAULT_PLACEMENT_DIR),
         placement_key_path=getattr(args, "placement_key", DEFAULT_PLACEMENT_KEY),
         placement_state_path=getattr(args, "placement_state", DEFAULT_PLACEMENT_STATE),
+        feeds_incoming_dir=getattr(args, "feeds_incoming_dir", DEFAULT_FEEDS_INCOMING_DIR),
+        feeds_staging_dir=getattr(args, "feeds_staging_dir", DEFAULT_FEEDS_STAGED_DIR),
+        feeds_pubkey_path=getattr(args, "feeds_pubkey", DEFAULT_FEEDS_PUBKEY_FILE),
+        feeds_state_path=getattr(args, "feeds_state", DEFAULT_FEEDS_STATE_FILE),
     )
     server = BrokerServer(cfg, use_systemd_socket=bool(args.systemd_socket))
     server.bind()
@@ -2195,7 +2341,7 @@ def register_subcommand(subparsers: Any) -> None:
     """Register the ``broker`` subcommand on ``aitherd``."""
     p = subparsers.add_parser(
         "broker",
-        help="Run the privileged AF_UNIX host broker (32-verb allowlist, zero TCP/UDP)",
+        help="Run the privileged AF_UNIX host broker (34-verb allowlist, zero TCP/UDP)",
     )
     p.add_argument(
         "--socket",
@@ -2238,9 +2384,29 @@ def register_subcommand(subparsers: Any) -> None:
         help=f"Placement replay-floor state path (default: {DEFAULT_PLACEMENT_STATE})",
     )
     p.add_argument(
+        "--feeds-incoming-dir",
+        default=DEFAULT_FEEDS_INCOMING_DIR,
+        help=f"Incoming offline .feedpack drop directory (default: {DEFAULT_FEEDS_INCOMING_DIR})",
+    )
+    p.add_argument(
+        "--feeds-staging-dir",
+        default=DEFAULT_FEEDS_STAGED_DIR,
+        help=f"Verified read-only .feedpack staging root (default: {DEFAULT_FEEDS_STAGED_DIR})",
+    )
+    p.add_argument(
+        "--feeds-pubkey",
+        default=DEFAULT_FEEDS_PUBKEY_FILE,
+        help=f"Trusted Ed25519 .feedpack public key (default: {DEFAULT_FEEDS_PUBKEY_FILE})",
+    )
+    p.add_argument(
+        "--feeds-state",
+        default=DEFAULT_FEEDS_STATE_FILE,
+        help=f"Feed freshness-SLA health state JSON (default: {DEFAULT_FEEDS_STATE_FILE})",
+    )
+    p.add_argument(
         "--list-verbs",
         action="store_true",
-        help="Print the 32 allowlisted broker verbs and exit",
+        help="Print the 34 allowlisted broker verbs and exit",
     )
     p.add_argument(
         "--ux-forward-child",
@@ -2268,6 +2434,10 @@ def _module_main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--placement-dir", default=DEFAULT_PLACEMENT_DIR)
     ap.add_argument("--placement-key", default=DEFAULT_PLACEMENT_KEY)
     ap.add_argument("--placement-state", default=DEFAULT_PLACEMENT_STATE)
+    ap.add_argument("--feeds-incoming-dir", default=DEFAULT_FEEDS_INCOMING_DIR)
+    ap.add_argument("--feeds-staging-dir", default=DEFAULT_FEEDS_STAGED_DIR)
+    ap.add_argument("--feeds-pubkey", default=DEFAULT_FEEDS_PUBKEY_FILE)
+    ap.add_argument("--feeds-state", default=DEFAULT_FEEDS_STATE_FILE)
     ap.add_argument("--list-verbs", action="store_true")
     ns = ap.parse_args(list(argv) if argv is not None else sys.argv[1:])
     return _cmd_broker(ns)

@@ -282,23 +282,23 @@ a:focus-visible, .jump a:focus-visible {
     <p class="eyebrow">An agent pack for <b>persona</b></p>
     <h1>persona</h1>
     <p class="lede">Bringing real-time voice to life.</p>
-    <nav class="jump"><a href="https://github.com/xikhar/persona">Project site</a><a href="https://github.com/xikhar/persona">Source</a><a href="https://github.com/Aitherium/aither-adk/releases/download/v4.2.11/persona-4.2.11.tar.gz">Download</a></nav>
+    <nav class="jump"><a href="https://github.com/xikhar/persona">Project site</a><a href="https://github.com/xikhar/persona">Source</a><a href="https://github.com/Aitherium/awdk/releases/download/v4.2.11/persona-4.2.11.tar.gz">Download</a></nav>
   </header>
 
   <div class="lanes"><div class="lane"><span class="lane-tag">macOS / Linux</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">persona — install</span></div><pre class="term-body"><span class="c"># one command each; nothing else to configure</span>
-<span class="p">$</span> curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.11/persona-4.2.11.tar.gz
+<span class="p">$</span> curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.11/persona-4.2.11.tar.gz
 <span class="p">$</span> tar xzf persona-4.2.11.tar.gz
 <span class="p">$</span> python persona/install.py
 <span class="o">installed persona -&gt; ~/.aither/packs/persona</span>
 <span class="o">verified: adk discovers &#x27;persona&#x27;</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div><div class="lane"><span class="lane-tag">Windows</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">persona — install</span></div><pre class="term-body"><span class="c"># PowerShell. curl.exe and tar ship with Windows 10 1803+</span>
-<span class="p">$</span> curl.exe -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.11/persona-4.2.11.tar.gz
+<span class="p">$</span> curl.exe -LO https://github.com/Aitherium/awdk/releases/download/v4.2.11/persona-4.2.11.tar.gz
 <span class="p">$</span> tar -xzf persona-4.2.11.tar.gz
 <span class="p">$</span> python persona\install.py
 <span class="o">installed persona -&gt; ~\.aither\packs\persona</span>
 <span class="o">verified: adk discovers &#x27;persona&#x27;</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>
-  <dl class="spec"><div><dt>Version</dt><dd>4.2.11</dd></div><div><dt>Size</dt><dd>2 KB</dd></div><div><dt>Licence</dt><dd>MIT</dd></div><div><dt>sha256</dt><dd>f401e9a0bc931ac3…</dd></div></dl>
+  <dl class="spec"><div><dt>Version</dt><dd>4.2.11</dd></div><div><dt>Size</dt><dd>1 KB</dd></div><div><dt>Licence</dt><dd>MIT</dd></div><div><dt>sha256</dt><dd>8483e23c9a7f6f79…</dd></div></dl>
 
   <section>
     <h2>What the pack adds</h2>
@@ -314,12 +314,12 @@ not affiliated with or endorsed by them.</p></div></section>
 
   <section>
     <h2>Verify</h2>
-    <p class="sub">sha256 <code>f401e9a0bc931ac37a64b570cea787e85e5513843df1e1105268f536b3c95ed2</code></p>
+    <p class="sub">sha256 <code>8483e23c9a7f6f79a0727e3c49694bb6872b487cd16d7b2dfcc54ba7a591cc5a</code></p>
     <div class="lanes"><div class="lane"><span class="lane-tag">macOS / Linux</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># every artifact ships a checksum; check it before you trust it</span>
 <span class="p">$</span> sha256sum -c persona-4.2.11.sha256
 <span class="o">persona-4.2.11.tar.gz: OK</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div><div class="lane"><span class="lane-tag">Windows</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># there is no sha256sum on Windows; Get-FileHash is the equivalent</span>
-<span class="p">$</span> $want = &#x27;F401E9A0BC931AC37A64B570CEA787E85E5513843DF1E1105268F536B3C95ED2&#x27;
+<span class="p">$</span> $want = &#x27;8483E23C9A7F6F79A0727E3C49694BB6872B487CD16D7B2DFCC54BA7A591CC5A&#x27;
 <span class="p">$</span> (Get-FileHash persona-4.2.11.tar.gz -Algorithm SHA256).Hash -eq $want
 <span class="o">True</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>
@@ -330,7 +330,7 @@ not affiliated with or endorsed by them.</p></div></section>
   <footer>
     Built from <code>v4.2.11</code> · adk 4.2.11 ·
     <a href="../packs.html">All packs</a> ·
-    <a href="https://github.com/Aitherium/aither-adk">aither-adk</a><br>persona is an independent project. This page links to it; it does not speak for it.
+    <a href="https://github.com/Aitherium/awdk">aither-adk</a><br>persona is an independent project. This page links to it; it does not speak for it.
   <!-- aither-about:start GENERATED from the ecosystem registry built_on -->
 <p class="aither-built-on fk-built-on" style="font-size:.85rem;opacity:.75;margin:.75rem 0">Built on <a href="https://www.blender.org/" rel="noopener">Blender + Rigify</a> &middot; <a href="https://www.centos.org/centos-stream/" rel="noopener">CentOS Stream</a> &middot; <a href="https://www.chromium.org/" rel="noopener">Chromium</a> &middot; <a href="https://github.com/comfyanonymous/ComfyUI" rel="noopener">ComfyUI</a> &middot; <a href="https://github.com/discourse/discourse" rel="noopener">Discourse</a> &middot; <a href="https://github.com/moby/moby" rel="noopener">Docker</a> &middot; <a href="https://ffmpeg.org/" rel="noopener">FFmpeg</a> &middot; <a href="https://github.com/headroomlabs-ai/headroom" rel="noopener">headroom</a> &middot; <a href="https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1" rel="noopener">Hunyuan3D</a> &middot; <a href="https://github.com/lancedb/lancedb" rel="noopener">LanceDB</a> &middot; <a href="https://github.com/ggml-org/llama.cpp" rel="noopener">llama.cpp</a> &middot; <a href="https://github.com/vercel/next.js" rel="noopener">Next.js</a> &middot; <a href="https://github.com/storytold/photocraft" rel="noopener">PhotoCraft</a> &middot; <a href="https://github.com/microsoft/playwright" rel="noopener">Playwright</a> &middot; <a href="https://github.com/containers/podman" rel="noopener">Podman</a> &middot; <a href="https://github.com/morluto/rea" rel="noopener">REA (Reverse Engineer Anything)</a> &middot; <a href="https://github.com/facebook/react" rel="noopener">React</a> &middot; <a href="https://github.com/repowise-dev/repowise" rel="noopener">repowise</a> &middot; <a href="https://github.com/NVlabs/Sana" rel="noopener">SANA</a> &middot; <a href="https://github.com/vllm-project/vllm" rel="noopener">vLLM</a> &middot; <a href="https://www.wireguard.com/" rel="noopener">WireGuard</a></p>
 <!-- aither-about:end -->

@@ -37,6 +37,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlsplit
 
 from adk.aitherd.broker import BROKER_VERBS, DEFAULT_BROKER_SOCK, BrokerClient
+from adk.aitherd.feeds_policy import (
+    DEFAULT_FEEDS_STATE_FILE,
+    FeedHealthStore,
+    build_awwall_policy,
+)
 from adk.aitherd.fleet import (
     DEFAULT_AGENT_ENV,
     DEFAULT_ENDPOINT_ENV,
@@ -175,6 +180,8 @@ class HostSettings:
     agent_env: str = DEFAULT_AGENT_ENV
     endpoint_env: str = DEFAULT_ENDPOINT_ENV
     fleet_active_file: str = ""
+    feeds_state_file: str = DEFAULT_FEEDS_STATE_FILE
+    feeds_allow_operator_only: bool = False
     static_dir: str = DEFAULT_STATIC_DIR
     enable_scheduler: bool = True
     enable_fleet: bool = True
@@ -878,6 +885,29 @@ class _HostHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, fleet_status)
             return
 
+        if path == "/api/feeds/health":
+            authed, _ = self._is_authenticated()
+            if not authed:
+                self._send_json(401, {"ok": False, "detail": "authentication required"})
+                return
+            include_op = bool(self.server.settings.feeds_allow_operator_only)
+            store = FeedHealthStore(state_path=self.server.settings.feeds_state_file)
+            report = store.evaluate_health(include_operator_only=include_op)
+            report["airgap"] = self.server.airgap
+            report["outbound_sync_enabled"] = not self.server.airgap
+            report["awwall"] = build_awwall_policy(include_operator_only=include_op)
+            self._send_json(200, report)
+            return
+
+        if path == "/api/feeds/awwall":
+            authed, _ = self._is_authenticated()
+            if not authed:
+                self._send_json(401, {"ok": False, "detail": "authentication required"})
+                return
+            include_op = bool(self.server.settings.feeds_allow_operator_only)
+            self._send_json(200, build_awwall_policy(include_operator_only=include_op))
+            return
+
         if path.startswith("/api/appliance/"):
             authed, _ = self._is_authenticated()
             if not authed:
@@ -1169,6 +1199,7 @@ def _cmd_host_serve(args: argparse.Namespace) -> int:
         agent_env=args.agent_env,
         endpoint_env=args.endpoint_env,
         fleet_active_file=args.fleet_active_file,
+        feeds_state_file=args.feeds_state_file,
         static_dir=args.static_dir,
         enable_scheduler=not bool(args.no_scheduler),
         enable_fleet=not bool(args.no_fleet),
@@ -1276,6 +1307,11 @@ def register_subcommand(subparsers: Any) -> None:
         "--fleet-active-file",
         default="",
         help=f"Fleet active marker file (default: {DEFAULT_FLEET_ACTIVE_FILE})",
+    )
+    serve.add_argument(
+        "--feeds-state-file",
+        default=DEFAULT_FEEDS_STATE_FILE,
+        help=f"Feed freshness-SLA health state file (default: {DEFAULT_FEEDS_STATE_FILE})",
     )
     serve.add_argument(
         "--setup-code",

@@ -2,10 +2,10 @@
 
 `iris` · version `4.2.11` · 8.2 KB
 
-**[Download iris-4.2.11.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.2.11/iris-4.2.11.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.2.11/iris-4.2.11.sha256)
+**[Download iris-4.2.11.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.11/iris-4.2.11.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.11/iris-4.2.11.sha256)
 
 ```bash
-curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.11/iris-4.2.11.tar.gz
+curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.11/iris-4.2.11.tar.gz
 tar xzf iris-4.2.11.tar.gz
 python iris/install.py
 ```
@@ -42,5 +42,5 @@ skills/image-generation.md
 
 ---
 
-sha256 `5d619039faa39f03594be16b9ffba602e242cc24ad7fd07a2721fccd791a3bb4`  
+sha256 `50175e2d954f86f483184c607007abb2b14fa1544f66bff4e33718876349c88b`  
 Built from `v4.2.11` (adk 4.2.11). [All packs](../packs.md)

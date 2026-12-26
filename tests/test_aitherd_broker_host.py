@@ -89,6 +89,7 @@ def _setup_all_tool_stubs(bin_dir: Path) -> None:
         "awnix-fleet-checkin",
         "awnix-timezone",
         "awnix-fleet",
+        "awnix-feeds",
         "systemd-run",
         "setpriv",
     )
@@ -337,11 +338,11 @@ class TestBrokerTransportAndPeercred:
             unix_sock.close()
 
 
-# -------------------------------------------------------------- 3. 32-verb allowlist & security
+# -------------------------------------------------------------- 3. 34-verb allowlist & security
 
 
 class TestBroker32VerbsAndSecurity:
-    EXPECTED_32_VERBS = {
+    EXPECTED_34_VERBS = {
         "update.check",
         "update.apply",
         "update.rollback",
@@ -374,11 +375,13 @@ class TestBroker32VerbsAndSecurity:
         "desktop.timezone",
         "read.status",
         "desktop.ux_forward",
+        "feeds.sync",
+        "feeds.import",
     }
 
-    def test_exact_32_verbs_present_and_executable(self, tmp_path: Path) -> None:
-        assert len(broker_mod.BROKER_VERBS) == 32
-        assert set(broker_mod.BROKER_VERBS.keys()) == self.EXPECTED_32_VERBS
+    def test_exact_34_verbs_present_and_executable(self, tmp_path: Path) -> None:
+        assert len(broker_mod.BROKER_VERBS) == 34
+        assert set(broker_mod.BROKER_VERBS.keys()) == self.EXPECTED_34_VERBS
 
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
@@ -395,6 +398,10 @@ class TestBroker32VerbsAndSecurity:
             encoding="utf-8",
         )
         audit_file = tmp_path / "audit.jsonl"
+        feeds_in = tmp_path / "feeds-incoming"
+        feeds_in.mkdir()
+        feeds_stage = tmp_path / "feeds-staged"
+        feeds_state = tmp_path / "feeds-health.json"
 
         session = broker_mod.GraphicalSession(
             session_id="3", uid=1000, gid=1000, user="alice", session_type="wayland"
@@ -403,6 +410,9 @@ class TestBroker32VerbsAndSecurity:
             audit_log_path=str(audit_file),
             lock_path=str(lock_file),
             restartable_units_path=str(rsu_file),
+            feeds_incoming_dir=str(feeds_in),
+            feeds_staging_dir=str(feeds_stage),
+            feeds_state_path=str(feeds_state),
             tool_dirs=(str(bin_dir),),
             session_resolver=lambda: session,
         )
@@ -450,8 +460,10 @@ class TestBroker32VerbsAndSecurity:
                 "params": {"action": "scroll"},
                 "stdin": json.dumps({"mode": "natural"}),
             },
+            "feeds.sync": {"params": {"domain": "threat"}},
+            "feeds.import": {"params": {"bundle": "staged"}},
         }
-        assert set(sample_calls.keys()) == self.EXPECTED_32_VERBS
+        assert set(sample_calls.keys()) == self.EXPECTED_34_VERBS
 
         for verb, req_extra in sample_calls.items():
             req = {"verb": verb, **req_extra}
@@ -855,6 +867,7 @@ class TestHostAndAirgapScheduler:
         jobs = sched_mod.default_jobs(
             incoming_lic_path=str(incoming_lic),
             mesh_pending_path=str(mesh_pending),
+            feeds_incoming_dir=str(tmp_path / "feeds_in"),
         )
         fake_now = [100000.0]
         scheduler = sched_mod.HostScheduler(

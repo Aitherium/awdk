@@ -57,6 +57,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from adk.aitherd.broker import DEFAULT_TOOL_DIRS, BrokerClient, resolve_tool
+from adk.aitherd.feeds_policy import (
+    DEFAULT_FEEDS_INCOMING_DIR,
+    FEED_DOMAINS,
+    FEED_REGISTRY,
+)
 
 log = logging.getLogger("adk.aitherd.scheduler")
 
@@ -124,6 +129,8 @@ class ScheduledJob:
     interval_seconds: Optional[float] = None
     outbound: bool = True
     watch_path: Optional[str] = None
+    watch_dir: Optional[str] = None
+    watch_suffix: str = ""
     dbus_triggers: Tuple[str, ...] = ()
     oneshot: bool = False
     done_marker: Optional[str] = None
@@ -148,10 +155,12 @@ def default_jobs(
     incoming_lic_path: str = DEFAULT_INCOMING_LIC,
     mesh_pending_path: str = DEFAULT_MESH_PENDING,
     tz_auto_done_path: str = DEFAULT_TZ_AUTO_DONE,
+    feeds_incoming_dir: str = DEFAULT_FEEDS_INCOMING_DIR,
 ) -> List[ScheduledJob]:
-    """Canonical host-plane job set covering all 8 legacy timers, 2 watches,
-    wake/NM hooks, fleet-converge, and one-shot ``awnix-tz-auto``."""
-    return [
+    """Canonical host-plane job set covering all 8 legacy timers, watches,
+    wake/NM hooks, fleet-converge, airgap-gated feed syncs, offline ``.feedpack``
+    import watch, and one-shot ``awnix-tz-auto``."""
+    jobs = [
         ScheduledJob(
             name="update-check",
             verb="update.check",
@@ -232,6 +241,30 @@ def default_jobs(
             legacy_unit="awnix-tz-auto.service",
         ),
     ]
+    for domain in FEED_DOMAINS:
+        pol = FEED_REGISTRY[domain]
+        jobs.append(
+            ScheduledJob(
+                name=f"feeds-sync-{domain}",
+                verb="feeds.sync",
+                params={"domain": domain},
+                interval_seconds=pol.sync_interval_seconds,
+                outbound=True,
+            )
+        )
+    # Offline-safe airgap inotify watcher for signed `.feedpack` drops.
+    jobs.append(
+        ScheduledJob(
+            name="feeds-import-staged",
+            verb="feeds.import",
+            params={"bundle": "staged"},
+            interval_seconds=None,
+            outbound=False,
+            watch_dir=feeds_incoming_dir,
+            watch_suffix=".feedpack",
+        )
+    )
+    return jobs
 
 
 class _InotifyBridge:
@@ -785,6 +818,8 @@ class HostScheduler:
                         "enabled": not (self.airgap and j.outbound),
                         "interval_seconds": j.interval_seconds,
                         "watch_path": j.watch_path,
+                        "watch_dir": j.watch_dir,
+                        "watch_suffix": j.watch_suffix,
                         "dbus_triggers": list(j.dbus_triggers),
                         "in_flight": j.name in self._in_flight,
                         "dirty_watch": j.name in self._dirty_watch,
@@ -1142,20 +1177,67 @@ class HostScheduler:
         for job in jobs_for_path:
             self._submit_async(job.name, reason=reason, is_watch=True)
 
+    def _check_existing_dir_spool(
+        self,
+        norm_dir: str,
+        jobs_for_dir: Sequence[ScheduledJob],
+        *,
+        reason: str,
+    ) -> None:
+        """If ``norm_dir`` already contains matching non-empty files, trigger its jobs."""
+        try:
+            entries = sorted(os.listdir(norm_dir))
+        except FileNotFoundError:
+            return
+        except PermissionError as exc:
+            self._record_watch_eacces(norm_dir, exc.errno or errno.EACCES)
+            return
+        except OSError:
+            return
+
+        for job in jobs_for_dir:
+            suffix = job.watch_suffix
+            matched_any = False
+            for name in entries:
+                if name.startswith("."):
+                    continue
+                if suffix and not name.endswith(suffix):
+                    continue
+                full = os.path.join(norm_dir, name)
+                exists_nonempty, perm_err = _is_nonempty_file(full)
+                if perm_err is not None:
+                    self._record_watch_eacces(norm_dir, perm_err)
+                    continue
+                if not exists_nonempty:
+                    continue
+                with suppress(OSError):
+                    st = os.stat(full)
+                    self._mtime_cache[full] = (int(st.st_mtime_ns), int(st.st_size))
+                matched_any = True
+            if matched_any:
+                self._submit_async(job.name, reason=reason, is_watch=True)
+
     def _watch_loop(self) -> None:
         watched: Dict[str, List[ScheduledJob]] = {}
         by_dir: Dict[str, List[str]] = {}
+        dir_jobs: Dict[str, List[ScheduledJob]] = {}
+        all_watch_dirs: Set[str] = set()
+
         for job in self._jobs.values():
-            if not job.watch_path:
-                continue
             if self.airgap and job.outbound:
                 continue
-            norm = os.path.normpath(job.watch_path)
-            watched.setdefault(norm, []).append(job)
-            parent = os.path.dirname(norm)
-            by_dir.setdefault(parent, []).append(norm)
+            if job.watch_path:
+                norm = os.path.normpath(job.watch_path)
+                watched.setdefault(norm, []).append(job)
+                parent = os.path.dirname(norm)
+                by_dir.setdefault(parent, []).append(norm)
+                all_watch_dirs.add(parent)
+            if job.watch_dir:
+                norm_d = os.path.normpath(job.watch_dir)
+                dir_jobs.setdefault(norm_d, []).append(job)
+                all_watch_dirs.add(norm_d)
 
-        if not watched:
+        if not watched and not dir_jobs:
             return
 
         bridge = self._inotify
@@ -1163,22 +1245,28 @@ class HostScheduler:
 
         # Initial watch attach + boot-time spool pickup (non-empty pre-existing files).
         if bridge is not None and bridge.available:
-            for parent, paths in by_dir.items():
+            for parent in sorted(all_watch_dirs):
                 state, err_no = bridge.watch_dir(parent)
                 if state == "eacces":
                     eacces_dirs.add(parent)
                     self._record_watch_eacces(parent, err_no)
                     continue
                 if state == "attached":
-                    for norm in paths:
+                    for norm in by_dir.get(parent, ()):
                         self._check_existing_spool(norm, watched[norm], reason="boot-spool")
+                    if parent in dir_jobs:
+                        self._check_existing_dir_spool(
+                            parent, dir_jobs[parent], reason="boot-spool"
+                        )
         else:
             for norm, jobs_for_path in watched.items():
                 self._check_existing_spool(norm, jobs_for_path, reason="boot-spool")
+            for norm_d, jobs_for_dir in dir_jobs.items():
+                self._check_existing_dir_spool(norm_d, jobs_for_dir, reason="boot-spool")
 
         while not self._stop_event.is_set():
             if bridge is not None and bridge.available:
-                for parent, paths in by_dir.items():
+                for parent in sorted(all_watch_dirs):
                     if parent in eacces_dirs:
                         continue
                     state, err_no = bridge.watch_dir(parent)
@@ -1188,15 +1276,25 @@ class HostScheduler:
                     elif state == "attached":
                         # Post-attach existence check closes the race where dir + file
                         # were created within a single poll interval.
-                        for norm in paths:
+                        for norm in by_dir.get(parent, ()):
                             self._check_existing_spool(
                                 norm, watched[norm], reason="inotify:post-attach"
+                            )
+                        if parent in dir_jobs:
+                            self._check_existing_dir_spool(
+                                parent, dir_jobs[parent], reason="inotify:post-attach"
                             )
 
                 for changed_path in bridge.poll_changed_paths(timeout=0.25):
                     norm = os.path.normpath(changed_path)
                     for job in watched.get(norm, ()):
                         self._submit_async(job.name, reason="inotify", is_watch=True)
+                    parent_d = os.path.dirname(norm)
+                    base_name = os.path.basename(norm)
+                    if not base_name.startswith("."):
+                        for job in dir_jobs.get(parent_d, ()):
+                            if not job.watch_suffix or base_name.endswith(job.watch_suffix):
+                                self._submit_async(job.name, reason="inotify", is_watch=True)
             else:
                 for norm, jobs_for_path in watched.items():
                     parent = os.path.dirname(norm)
@@ -1217,6 +1315,37 @@ class HostScheduler:
                     if prev != sig and sig[1] > 0:
                         self._mtime_cache[norm] = sig
                         for job in jobs_for_path:
+                            self._submit_async(job.name, reason="watch-poll", is_watch=True)
+                for norm_d, jobs_for_dir in dir_jobs.items():
+                    if norm_d in eacces_dirs:
+                        continue
+                    try:
+                        entries = sorted(os.listdir(norm_d))
+                    except FileNotFoundError:
+                        continue
+                    except PermissionError as exc:
+                        eacces_dirs.add(norm_d)
+                        self._record_watch_eacces(norm_d, exc.errno or errno.EACCES)
+                        continue
+                    except OSError:
+                        continue
+                    for job in jobs_for_dir:
+                        triggered = False
+                        for name in entries:
+                            if name.startswith("."):
+                                continue
+                            if job.watch_suffix and not name.endswith(job.watch_suffix):
+                                continue
+                            full = os.path.join(norm_d, name)
+                            try:
+                                st = os.stat(full)
+                                sig = (int(st.st_mtime_ns), int(st.st_size))
+                            except OSError:
+                                continue
+                            if self._mtime_cache.get(full) != sig and sig[1] > 0:
+                                self._mtime_cache[full] = sig
+                                triggered = True
+                        if triggered:
                             self._submit_async(job.name, reason="watch-poll", is_watch=True)
                 self._stop_event.wait(min(self.tick_seconds, 0.5))
 
@@ -1239,9 +1368,11 @@ class HostScheduler:
                 if not job.oneshot:
                     self._last_run.setdefault(job.name, now)
 
-        if self.enable_inotify and not (
-            self.airgap and all(j.outbound for j in self._jobs.values() if j.watch_path)
-        ):
+        has_active_watches = any(
+            (j.watch_path or j.watch_dir) and not (self.airgap and j.outbound)
+            for j in self._jobs.values()
+        )
+        if self.enable_inotify and has_active_watches:
             bridge = _InotifyBridge()
             self._inotify = bridge
             self._inotify_mode = "inotify" if bridge.available else "poll-fallback"

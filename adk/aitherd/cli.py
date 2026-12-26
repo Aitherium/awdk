@@ -33,6 +33,7 @@ _BUILTIN_MODULES = (
     "adk.aitherd.broker",
     "adk.aitherd.host",
     "adk.aitherd.fleet",
+    "adk.aitherd.feeds_policy",
     "adk.aitherd.agent",
 )
 _OPTIONAL_PEER_MODULES = (

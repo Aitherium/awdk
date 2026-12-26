@@ -2,10 +2,10 @@
 
 `hermes` · version `4.2.11` · 6.2 KB
 
-**[Download hermes-4.2.11.tar.gz](https://github.com/Aitherium/aither-adk/releases/download/v4.2.11/hermes-4.2.11.tar.gz)** · [checksum](https://github.com/Aitherium/aither-adk/releases/download/v4.2.11/hermes-4.2.11.sha256)
+**[Download hermes-4.2.11.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.11/hermes-4.2.11.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.11/hermes-4.2.11.sha256)
 
 ```bash
-curl -LO https://github.com/Aitherium/aither-adk/releases/download/v4.2.11/hermes-4.2.11.tar.gz
+curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.11/hermes-4.2.11.tar.gz
 tar xzf hermes-4.2.11.tar.gz
 python hermes/install.py
 ```
@@ -45,5 +45,5 @@ tui.py
 
 ---
 
-sha256 `1b0a49eb70d101ae2d19e2229697f61f983f6edb4d9f535aade74ba642c07196`  
+sha256 `6c322a1b543a36d49349f17b5be49f7053e6d6449029a705334771dda5f1e77b`  
 Built from `v4.2.11` (adk 4.2.11). [All packs](../packs.md)
