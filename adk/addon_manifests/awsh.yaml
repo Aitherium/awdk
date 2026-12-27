@@ -4,7 +4,7 @@ id: awsh
 brick: awsh
 name: awsh
 type: process
-command: aither harness serve --host 127.0.0.1 --port {port}
+command: adk harness serve --host 127.0.0.1 --port {port}
 default_port: 8362
 description: The AitherShell harness daemon -- sessions, decisions, the terminal app's
   backend.

@@ -231,8 +231,7 @@ def _microscheduler_ssl_context():
     already use (see `switch_backend("vllm", ...)` in adk/llm/__init__.py).
 
     Found live 2026-08-24 while adding this: a hand-rolled version had a
-    HARDCODED CA path (`C:/AitherOS-Data/Library/Data/tls/ca-chain.pem`,
-    dated 2026-03-16) that diverged from what `tls_verify()` actually
+    HARDCODED legacy CA path that diverged from what `tls_verify()` actually
     resolves on this host (`~/.aither/aithernet-ca-bundle.pem`, dated
     2026-08-06 — newer, and the one every other adk LLM call already trusts).
     Both files happen to exist here, so the divergence was silent; on a host
@@ -622,7 +621,13 @@ def codegen_diagnose_failure(status: str, error: str) -> dict:
 # .PLANS/bonsai-27b-awdk-coder-2026-08-22.md phases 4c/10/11.
 
 _QWEN_MODEL_PATH = "/models/Qwen3.8-27B-UD-IQ1_S.gguf"
-_QWEN_LIBRARY_MOUNT = "/mnt/c/AitherOS-Data/Library/qwen38-27b:/models:ro"
+_DEFAULT_AITHER_DATA_DIR = os.environ.get(
+    "AITHER_DATA_DIR", str(Path.home() / ".aither")
+)
+_QWEN_LIBRARY_MOUNT = os.environ.get(
+    "AITHER_QWEN_LIBRARY_MOUNT",
+    f"{_DEFAULT_AITHER_DATA_DIR}/models/qwen38-27b:/models:ro",
+)
 _QWEN_ALIAS = "qwen38-27b-iq1s"
 _QWEN_PORT = 8092
 _QWEN_CONTAINER = "qwen38-codegen-bridge"

@@ -24,7 +24,7 @@ name = "awdk"
 #
 # Continue the existing line, never restart it: a user moving across a
 # downgrade gets a silently older package.
-version = "4.2.9"
+version = "4.2.12"
 description = "Build AI agents with real memory + faculties on any backend, local or cloud. Open-core: free local runtime with typed memory, knowledge graph, code graph and ReAct; paid tiers (api.aitherium.com) unlock fleets, channels, reasoning and marketplace packs."
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -136,6 +136,9 @@ dependencies = [
     # "ptyprocess is required for terminal sessions: pip install ptyprocess".
     "ptyprocess>=0.7.0; sys_platform != 'win32'",
     "pywinpty>=2.0.10; sys_platform == 'win32'",
+    # Pure-Python D-Bus client for aitherd-host scheduler login1.PrepareForSleep
+    # and NetworkManager.StateChanged system-bus signal subscriptions.
+    "jeepney>=0.8.0",
 ]
 
 [project.optional-dependencies]
@@ -409,8 +412,18 @@ exclude = [
     # ImportError.
     "adk/aither_bridge.py",
     "adk/shell/plugins/builtins/train_pipeline.py",
+    "adk/harnesses/blog_sync.py",
+    "adk/harnesses/editorial_ops.py",
+    "adk/harnesses/fleet_ops.py",
+    "adk/harnesses/release_checkout.py",
+    "adk/harnesses/awdesk_sync_ops.py",
     "tests/test_aither_bridge.py",
     "tests/test_encounter_keying.py",
+    "tests/test_blog_sync.py",
+    "tests/test_editorial_ops.py",
+    "tests/test_fleet_ops.py",
+    "tests/test_release_checkout.py",
+    "tests/test_awdesk_sync_ops.py",
     # Test suites and dev/example scripts that must never ship inside published wheels.
     "adk/tests/**",
     "adk/ods/tests/**",
@@ -513,3 +526,9 @@ ignore = [
     "F401", "F403", "F405", "F541", "F811", "F841",
     "I001", "W291", "W293",
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# MFP001 enforces exact AST + comment-stream parity with the gateway copy of
+# mcp_character_forge.py while forbidding the awdk copy from defining
+# gateway-only ledger helpers inside unreachable `if not _GATEWAY_COPY` branches.
+"adk/toolpacks/mediaforge/mcp_character_forge.py" = ["F821"]

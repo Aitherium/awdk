@@ -2,10 +2,15 @@
 /**
  * AitherADK CLI wrapper for local npm testing.
  *
- * Delegates to the installed Python `adk` / `awdk` CLI (never recursively
- * invoking `aither`). If not yet installed, runs the PEP 668-safe installer.
+ * Delegates to the installed Python `adk` / `awdk` CLI (avoiding any `aither`
+ * binary collision with `@aitherium/awsh` / `awsh-tui`). If not yet installed,
+ * runs the PEP 668-safe installer.
  *
  * Canonical install: uv tool install awdk  (or: pip install awdk)
+ *
+ * Usage:
+ *   adk init my-agent
+ *   awdk up
  */
 
 const { execFileSync } = require("child_process");

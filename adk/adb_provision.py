@@ -76,25 +76,38 @@ def recommend_bonsai_model(ram_gb: float) -> BonsaiFit:
 
 
 def find_adb() -> Optional[str]:
-    """Locate `adb` on PATH or common WSL2 Windows Android SDK locations."""
+    """Locate `adb` on PATH, ANDROID_HOME/ANDROID_SDK_ROOT, or common WSL2 SDK paths."""
     found = shutil.which("adb")
     if found:
         return found
     for env_key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
-        sdk_root = os.environ.get(env_key, "").strip()
+        sdk_root = (os.environ.get(env_key) or "").strip()
         if sdk_root:
-            for name in ("adb", "adb.exe"):
-                p = Path(sdk_root) / "platform-tools" / name
-                if p.is_file():
-                    return str(p)
-    win_default = Path("/mnt/c/platform-tools/adb.exe")
-    if win_default.is_file():
-        return str(win_default)
-    users_root = Path("/mnt/c/Users")
-    if users_root.is_dir():
-        for candidate in sorted(users_root.glob("*/AppData/Local/Android/Sdk/platform-tools/adb.exe")):
-            if candidate.is_file():
-                return str(candidate)
+            for bin_name in ("adb", "adb.exe"):
+                cand = Path(sdk_root).expanduser() / "platform-tools" / bin_name
+                if cand.is_file():
+                    return str(cand)
+    home_adb = Path.home() / "Android" / "Sdk" / "platform-tools" / "adb"
+    if home_adb.is_file():
+        return str(home_adb)
+    for candidate in ("/mnt/c/platform-tools/adb.exe", "/var/mnt/c/platform-tools/adb.exe"):
+        if Path(candidate).is_file():
+            return candidate
+    for users_root in (Path("/mnt/c/Users"), Path("/var/mnt/c/Users")):
+        if not users_root.is_dir():
+            continue
+        try:
+            for user_dir in sorted(users_root.iterdir()):
+                if user_dir.name in ("Public", "Default", "Default User", "All Users"):
+                    continue
+                cand = (
+                    user_dir / "AppData" / "Local" / "Android" / "Sdk"
+                    / "platform-tools" / "adb.exe"
+                )
+                if cand.is_file():
+                    return str(cand)
+        except OSError:
+            continue
     return None
 
 

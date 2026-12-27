@@ -59,10 +59,38 @@ def sandbox(tmp_path, monkeypatch):
     return home, proj
 
 
-def _run(api_key: str = FAKE_KEY) -> int:
-    args = argparse.Namespace(agent=None, tenant=None, quick=False, webgpu=False,
-                              discord=False, api_key=api_key)
+def _run(api_key: str = FAKE_KEY, *, write_mcp: bool = True) -> int:
+    args = argparse.Namespace(
+        agent=None,
+        tenant=None,
+        quick=False,
+        webgpu=False,
+        discord=False,
+        api_key=api_key,
+        write_mcp=write_mcp,
+        non_interactive=False,
+    )
     return cli.cmd_onboard(args)
+
+
+def test_onboard_does_not_mutate_cwd_without_write_mcp(sandbox, monkeypatch, capsys):
+    import io
+
+    home, proj = sandbox
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    existing_vscode = {"servers": {"keep-me": {"command": "existing-tool"}}}
+    (proj / ".vscode" / "mcp.json").write_text(json.dumps(existing_vscode), encoding="utf-8")
+
+    rc = _run(write_mcp=False)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert not (proj / ".mcp.json").exists(), (
+        "onboard must not create .mcp.json without --write-mcp"
+    )
+    actual_vscode = json.loads((proj / ".vscode" / "mcp.json").read_text(encoding="utf-8"))
+    assert actual_vscode == existing_vscode
+    assert not (home / ".cursor" / "mcp.json").exists()
+    assert "--write-mcp" in out
 
 
 def test_onboard_writes_only_real_endpoints(sandbox, capsys):

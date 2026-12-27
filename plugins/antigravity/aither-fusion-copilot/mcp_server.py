@@ -36,7 +36,16 @@ DEFAULT_CLOUD_GATEWAY_URL = "https://mcp.aitherium.com"
 LOCAL_CPU_PORTS: tuple[int, ...] = (8080, 8090, 8200, 8209, 11434)
 _TAILNET_NET = ipaddress.ip_network("100.64.0.0/10")
 
-_REPO_ROOT_CANDIDATES: list[Path] = []
+_REPO_ROOT_CANDIDATES = [
+    p
+    for p in (
+        Path(os.environ["AITHEROS_ROOT"]).expanduser() if os.environ.get("AITHEROS_ROOT") else None,
+        Path(os.environ["AITHEROS_REPO"]).expanduser() if os.environ.get("AITHEROS_REPO") else None,
+        Path(__file__).resolve().parents[4] if len(Path(__file__).resolve().parents) > 4 else None,
+        Path.cwd(),
+    )
+    if p is not None
+]
 
 
 def _looks_like_repo_root(p: Path) -> bool:

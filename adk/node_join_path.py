@@ -138,7 +138,18 @@ def remember_peer_id(onboard_response: Mapping[str, Any],
             return peer
         data["peer_id"] = peer
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        payload = json.dumps(data, indent=2).encode("utf-8")
+        if os.name != "nt":
+            tmp = p.with_suffix(p.suffix + f".{os.getpid()}.tmp")
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                os.write(fd, payload)
+            finally:
+                os.close(fd)
+            os.replace(tmp, p)
+        else:
+            p.write_bytes(payload)
         return peer
     except Exception as exc:  # noqa: BLE001
         logger.warning("could not save the mesh peer id: %s", exc)

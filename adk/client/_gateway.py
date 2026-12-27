@@ -16,7 +16,7 @@ import httpx
 
 logger = logging.getLogger("adk.client.gateway")
 
-DEFAULT_GATEWAY = "https://gateway.aitherium.com"
+DEFAULT_GATEWAY = "https://api.aitherium.com"
 
 
 class GatewayClient:

@@ -62,3 +62,23 @@ def test_missing_ownership_marker_fails_even_when_versions_match(tree):
     readme.write_text("# awdk\n", encoding="utf-8")
     version = json.loads((tree / "server.json").read_text(encoding="utf-8"))["version"]
     assert sync_versions.sync_server_json(version, check=True) is False
+
+
+def test_real_entries_carry_canonical_pypi_identifier():
+    pkg_name = sync_versions.get_package_name()
+    for rel in ENTRIES:
+        doc = json.loads((ROOT / rel).read_text(encoding="utf-8"))
+        assert doc["packages"][0]["identifier"] == pkg_name, rel
+
+
+def test_stale_pypi_identifier_fails_check_and_is_repaired(tree):
+    root_entry = tree / "server.json"
+    doc = json.loads(root_entry.read_text(encoding="utf-8"))
+    version = doc["version"]
+    doc["packages"][0]["identifier"] = "aither-adk"
+    root_entry.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+    assert sync_versions.sync_server_json(version, check=True) is False
+    assert sync_versions.sync_server_json(version, check=False) is True
+    repaired = json.loads(root_entry.read_text(encoding="utf-8"))
+    assert repaired["packages"][0]["identifier"] == sync_versions.get_package_name()

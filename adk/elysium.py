@@ -55,11 +55,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("adk.elysium")
 
-# Elysium endpoints — both route to awnode MCP Gateway
-# gateway.aitherium.com = auth + billing + inference (unified)
-# mcp.aitherium.com = legacy inference-only path (still works)
-_GATEWAY_URL = "https://gateway.aitherium.com"
-_INFERENCE_URL = "https://gateway.aitherium.com/v1"
+# Elysium endpoints — REST/auth via api.aitherium.com, inference via mcp.aitherium.com/v1
+_GATEWAY_URL = "https://api.aitherium.com"
+_INFERENCE_URL = "https://mcp.aitherium.com/v1"
 
 
 @dataclass

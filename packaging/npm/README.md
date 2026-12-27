@@ -22,4 +22,4 @@ uv tool install awsh-tui
 
 ## PEP 668 Safety
 
-If you test this wrapper locally (`scripts/postinstall.js` / `bin/aither.js`), it installs `awdk` using a PEP 668-safe ladder (`uv tool install` → `pipx install` → isolated virtualenv `~/.aither/venvs/awdk`) rather than running bare `pip install` against an externally managed system Python.
+If you test this wrapper locally (`scripts/postinstall.js` / `bin/adk.js`), it installs `awdk` using a PEP 668-safe ladder (`uv tool install` → `pipx install` → isolated virtualenv `~/.aither/venvs/awdk`) rather than running bare `pip install` against an externally managed system Python.

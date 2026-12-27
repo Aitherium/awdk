@@ -317,16 +317,16 @@ class Config:
     # General API key (for gateway or fallback)
     aither_api_key: str = field(default_factory=lambda: os.getenv("AITHER_API_KEY", ""))
 
-    # Server
+    # Server (loopback by default — pass --host 0.0.0.0 with AITHER_SERVER_API_KEY to expose)
     server_port: int = field(default_factory=lambda: int(os.getenv("AITHER_PORT", "8080")))
-    server_host: str = field(default_factory=lambda: os.getenv("AITHER_HOST", "0.0.0.0"))
+    server_host: str = field(default_factory=lambda: os.getenv("AITHER_HOST", "127.0.0.1"))
 
     # Phonehome (opt-in)
     phonehome_enabled: bool = field(
         default_factory=lambda: os.getenv("AITHER_PHONEHOME", "").lower() in ("true", "1", "yes")
     )
     gateway_url: str = field(
-        default_factory=lambda: os.getenv("AITHER_GATEWAY_URL", "https://gateway.aitherium.com")
+        default_factory=lambda: os.getenv("AITHER_GATEWAY_URL", "https://api.aitherium.com")
     )
 
     # Prefer local inference over gateway even when AITHER_API_KEY is set

@@ -129,8 +129,11 @@ async def pair_with_code(code: str, portal_url: str,
         }
     except Exception as e:  # noqa: BLE001 — CLI surface; the message IS the product
         log.warning("Pairing failed: %s", e)
+        is_transport = _is_transport_error(e)
         return {"paired": False, "error": str(e) or type(e).__name__,
-                "transient": _is_transport_error(e)}
+                "transient": is_transport,
+                "transport_error": is_transport,
+                "code_spent": False if is_transport else None}
 
 
 def _is_transport_error(exc: BaseException) -> bool:
@@ -162,6 +165,15 @@ def cmd_pair(args: Any) -> int:
     code = (getattr(args, "code", "") or "").strip()
     if getattr(args, "join", False):
         # No code to type: ask to join, the owner approves by number (adk/node_join.py).
+        try:
+            import awseal  # noqa: F401
+        except ImportError:
+            print(
+                "  ✗ `adk pair --join` requires awseal for device-key signing.\n"
+                "    Install it with: pip install 'awdk[seal]'",
+                file=__import__("sys").stderr,
+            )
+            return 4
         from adk.devices import enroll_base
         from adk.node_join import approved_code
 
@@ -189,6 +201,10 @@ def cmd_pair(args: Any) -> int:
 
     if not result.get("paired"):
         print(f"  ✗ Pairing failed: {result.get('error', 'unknown error')}")
+        if result.get("transport_error"):
+            print("    Could not reach the server; your join code was NOT spent. "
+                  "Check your network connection and retry `adk pair` with the same code.")
+            return EXIT_TRANSIENT
         if result.get("transient"):
             print("    The platform was briefly unavailable; this code is spent. "
                   "Mint a fresh code and run `adk pair` again in a minute.")
@@ -207,11 +223,25 @@ def cmd_pair(args: Any) -> int:
         else:
             print(f"    Heartbeat: NOT installed ({auto.get('detail', auto.get('autostart'))});"
                   " run `python -m adk.node_beat` to keep this machine online")
-    # Its files, indexed in Strata as THIS registered node, with no setup of its own
-    # (owner 2026-11-07). --no-autostart skips it like the heartbeat.
-    from adk import file_index
-
-    print(f"    {file_index.summary_line(file_index.install(args))}")
+    # File indexing is OPT-IN on `adk pair` (default OFF). Enable via --index-files
+    # or AITHER_PAIR_FILE_INDEX=1; AITHER_NO_FILE_INDEX=1 / --no-autostart always disables.
+    _env_index = os.environ.get("AITHER_PAIR_FILE_INDEX", "").strip().lower()
+    _want_index = (
+        bool(getattr(args, "index_files", False))
+        or _env_index in ("1", "true", "yes", "on")
+    )
+    _blocked_index = (
+        bool(getattr(args, "no_autostart", False))
+        or os.environ.get("AITHER_NO_FILE_INDEX") == "1"
+    )
+    if _want_index and not _blocked_index:
+        from adk import file_index
+        print(f"    {file_index.summary_line(file_index.install(args))}")
+    else:
+        print(
+            "    File index: off "
+            "(opt-in; pass --index-files or set AITHER_PAIR_FILE_INDEX=1 to enable)"
+        )
     if result.get("public_url"):
         print(f"    Reachable via {result['public_url']}")
     if not result.get("cert_enrolled"):

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import subprocess
@@ -85,7 +86,11 @@ from adk.llm import LLMBackendUnreachable
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
+from tools import get_status, search_docs
+
 agent = AitherAgent("{name}")
+agent.tool(search_docs)
+agent.tool(get_status)
 
 
 @agent.tool
@@ -183,15 +188,22 @@ def cmd_init(args):
         _TOOLS_TEMPLATE, encoding="utf-8"
     )
 
+    # Detect isolated uv tool venv (or non-default Python) so the printed command
+    # never fails with `ModuleNotFoundError: No module named 'adk'` (P1-6/A6).
+    _exe = sys.executable or "python"
+    _exe_norm = _exe.replace("\\", "/")
+    _in_uv_tool = ("uv/tools" in _exe_norm) or ("pipx/venvs" in _exe_norm)
+    _direct_cmd = f"{_exe} agent.py" if _in_uv_tool else "python agent.py"
+
     print(f"Created AitherADK project at {target}/")
-    print("  agent.py   — Your agent definition")
+    print("  agent.py   — Your agent definition (imports tools.py)")
     print("  config.yaml — Configuration")
     print("  tools.py   — Custom tools")
     print()
     print("Next steps:")
     print(f"  cd {target}")
-    print("  adk run              # Start the server")
-    print("  python agent.py      # Run directly")
+    print("  adk run              # Start the server (recommended)")
+    print(f"  {_direct_cmd:<20s} # Run directly")
     print()
     print("Using an AI agent? Run `adk agent-prompt` for a copy-paste setup guide.")
 
@@ -731,6 +743,8 @@ def cmd_run(args):
         sys_args += ["--port", str(args.port)]
     if args.host:
         sys_args += ["--host", args.host]
+    if getattr(args, "allow_unauthenticated", False):
+        sys_args += ["--allow-unauthenticated"]
     if args.backend:
         sys_args += ["--backend", args.backend]
     if args.model:
@@ -2136,17 +2150,24 @@ def cmd_bonsai_local(args) -> int:
             print("  [+] Local model removed." if had else "  [=] Nothing was installed.")
         return 0
     if getattr(args, "stop", False):
-        autostarts = bool((bn.read_state() or {}).get("autostart"))
+        _st = bn.read_state()
+        autostarts = bool((_st or {}).get("autostart"))
+        if not _st:
+            if as_json:
+                print(_json.dumps({"ok": True, "stopped": False, "installed": False}))
+            else:
+                print("  [=] No native bonsai-local is installed (a container: add --container).")
+            return 0
         stopped = bn.stop()
         if as_json:
-            print(_json.dumps({"ok": True, "stopped": stopped}))
+            print(_json.dumps({"ok": bool(stopped), "stopped": bool(stopped), "installed": True}))
         elif stopped:
             print("  [+] Stopped." + (" It starts again at your next sign-in "
                                       "(adk bonsai-local --remove stops that)."
                                       if autostarts else ""))
         else:
-            print("  [=] No native bonsai-local is installed (a container: add --container).")
-        return 0
+            print("  [-] ERROR: bonsai-local server did not exit (still running).", file=sys.stderr)
+        return 0 if stopped else 1
 
     model = getattr(args, "model", "") or ""
     if model and model not in bn.BONSAI_SIZES:
@@ -3770,7 +3791,7 @@ def cmd_balance(args) -> int:
         print("  Error: Not logged in. Run: adk login")
         return 1
     gateway = (getattr(args, "gateway", None) or os.environ.get("AITHER_GATEWAY_URL")
-               or saved.get("gateway_url") or "https://gateway.aitherium.com").rstrip("/")
+               or saved.get("gateway_url") or "https://api.aitherium.com").rstrip("/")
     headers = {"Authorization": f"Bearer {api_key}", "User-Agent": "awdk"}
 
     def _get(path: str, **params):
@@ -4027,10 +4048,13 @@ def cmd_connect(args):
                 async with httpx.AsyncClient(timeout=5.0, headers={
                     "Authorization": f"Bearer {api_key}",
                 }) as client:
-                    resp = await client.get("https://gateway.aitherium.com/health")
+                    gw_health_base = (
+                        os.environ.get("AITHER_GATEWAY_URL") or "https://api.aitherium.com"
+                    ).rstrip("/")
+                    resp = await client.get(f"{gw_health_base}/health")
                     if resp.status_code == 200:
                         gateway_ok = True
-                        print("  [OK] Gateway: gateway.aitherium.com")
+                        print(f"  [OK] Gateway: {gw_health_base}")
 
                     # gateway.aitherium.com answers 404 for /v1/* — the v1 API
                     # plane lives on mcp.aitherium.com (measured 2026-08-31:
@@ -4126,7 +4150,7 @@ def cmd_connect(args):
         # ── 5. Save config ─────────────────────────────────────────
         if args.save:
             save_data = {
-                "gateway_url": "https://gateway.aitherium.com",
+                "gateway_url": os.environ.get("AITHER_GATEWAY_URL", "https://api.aitherium.com"),
                 "gateway_inference_url": "https://mcp.aitherium.com/v1",
             }
             # Same rule as _persist_workspace_endpoints: a user-set local backend
@@ -4835,7 +4859,11 @@ def cmd_deploy(args):
 
         print(f"  Agent: {agent_name}")
 
-        gateway = getattr(args, "gateway", None) or "https://gateway.aitherium.com"
+        gateway = (
+            getattr(args, "gateway", None)
+            or os.environ.get("AITHER_GATEWAY_URL")
+            or "https://api.aitherium.com"
+        )
         if getattr(args, "dry_run", False):
             print(f"  [DRY RUN] Would package {project_dir} and deploy to {gateway}")
             return 0
@@ -5323,12 +5351,12 @@ def cmd_onboard(args):
         products = []
 
         # ADK
-        aither_bin = shutil.which("aither")
+        aither_bin = shutil.which("adk") or shutil.which("awdk") or shutil.which("aither")
         if aither_bin:
             products.append("awdk")
-            print("  [OK] AitherADK — installed")
+            print(f"  [OK] AitherADK — installed ({aither_bin})")
         else:
-            print("  [--] AitherADK — not found (you're running it though!)")
+            print("  [--] AitherADK — not found on PATH (running via python -m adk)")
 
         # Config
         config = {}
@@ -5452,7 +5480,7 @@ def cmd_onboard(args):
             print("     -> adk publish")
             step_num += 1
 
-        # ── 3. Auto-configure IDE MCP servers ────────────────
+        # ── 3. Configure IDE MCP servers (opt-in via --write-mcp or interactive confirm) ──
         print()
         print("  CONFIGURING MCP SERVERS")
         print("  ───────────────────────")
@@ -5465,74 +5493,95 @@ def cmd_onboard(args):
             is_broken_entry,
         )
 
-        mcp_configured = []
-        local_node = awnode_entry()
+        should_write_mcp = bool(getattr(args, "write_mcp", False))
+        if not should_write_mcp:
+            is_tty = bool(sys.stdin is not None and getattr(sys.stdin, "isatty", lambda: False)())
+            if not getattr(args, "non_interactive", False) and is_tty:
+                try:
+                    ans = input(
+                        "  Write/update MCP configs "
+                        "(.mcp.json, .vscode/mcp.json, IDE configs)? [y/N]: "
+                    ).strip().lower()
+                    should_write_mcp = ans in ("y", "yes")
+                except (EOFError, KeyboardInterrupt):
+                    print()
+                    should_write_mcp = False
 
-        def _merge_servers(target: Path, key: str, servers: dict, label: str) -> bool:
-            """Merge ``servers`` into ``target[key]``; repair entries an older awdk broke."""
-            try:
-                existing = {}
-                if target.exists():
-                    existing = _json.loads(target.read_text(encoding="utf-8") or "{}")
-                current = existing.setdefault(key, {})
-                changed = []
-                for name, entry in servers.items():
-                    if name not in current or is_broken_entry(current[name]):
-                        current[name] = entry
-                        changed.append(name)
-                if changed:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(_json.dumps(existing, indent=2), encoding="utf-8")
-                    print(f"  [OK] {label} — {', '.join(changed)} written to {target}")
-                else:
-                    print(f"  [OK] {label} — AitherOS MCP already configured")
-                return True
-            except Exception as e:
-                print(f"  [!!] {label} — failed: {e}")
-                return False
-
-        def _servers_for(client: str) -> dict:
-            servers = {"aitheros": hosted_entry(client)}
-            if local_node:
-                servers["awnode"] = local_node
-            return servers
-
-        # Claude Code — .mcp.json in the PROJECT ROOT (CWD); Claude Code reads it there.
-        if _merge_servers(Path.cwd() / ".mcp.json", "mcpServers",
-                          _servers_for("claude-code"), "Claude Code (project)"):
-            mcp_configured.append("claude-code")
-
-        # Cursor — ~/.cursor/mcp.json
-        cursor_dir = home / ".cursor"
-        if cursor_dir.exists():
-            if _merge_servers(cursor_dir / "mcp.json", "mcpServers",
-                              _servers_for("cursor"), "Cursor"):
-                mcp_configured.append("cursor")
+        if not should_write_mcp:
+            print("  [SKIP] MCP config write skipped (no CWD files modified).")
+            print(
+                "         Re-run with `adk onboard --write-mcp` "
+                "to write .mcp.json / IDE MCP configs."
+            )
         else:
-            print("  [--] Cursor — not detected (~/.cursor/ not found)")
+            mcp_configured = []
+            local_node = awnode_entry()
 
-        # OpenClaw
-        if openclaw_detected and not aither_integrated:
-            oc_config_path = openclaw_dir / "openclaw.json"
-            if oc_config_path.exists() and _merge_servers(
-                    oc_config_path, "mcpServers", _servers_for("openclaw"), "OpenClaw"):
+            def _merge_servers(target: Path, key: str, servers: dict, label: str) -> bool:
+                """Merge ``servers`` into ``target[key]``; repair entries an older awdk broke."""
+                try:
+                    existing = {}
+                    if target.exists():
+                        existing = _json.loads(target.read_text(encoding="utf-8") or "{}")
+                    current = existing.setdefault(key, {})
+                    changed = []
+                    for name, entry in servers.items():
+                        if name not in current or is_broken_entry(current[name]):
+                            current[name] = entry
+                            changed.append(name)
+                    if changed:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_text(_json.dumps(existing, indent=2), encoding="utf-8")
+                        print(f"  [OK] {label} — {', '.join(changed)} written to {target}")
+                    else:
+                        print(f"  [OK] {label} — AitherOS MCP already configured")
+                    return True
+                except Exception as e:
+                    print(f"  [!!] {label} — failed: {e}")
+                    return False
+
+            def _servers_for(client: str) -> dict:
+                servers = {"aitheros": hosted_entry(client)}
+                if local_node:
+                    servers["awnode"] = local_node
+                return servers
+
+            # Claude Code — .mcp.json in the PROJECT ROOT (CWD); Claude Code reads it there.
+            if _merge_servers(Path.cwd() / ".mcp.json", "mcpServers",
+                              _servers_for("claude-code"), "Claude Code (project)"):
+                mcp_configured.append("claude-code")
+
+            # Cursor — ~/.cursor/mcp.json
+            cursor_dir = home / ".cursor"
+            if cursor_dir.exists():
+                if _merge_servers(cursor_dir / "mcp.json", "mcpServers",
+                                  _servers_for("cursor"), "Cursor"):
+                    mcp_configured.append("cursor")
+            else:
+                print("  [--] Cursor — not detected (~/.cursor/ not found)")
+
+            # OpenClaw
+            if openclaw_detected and not aither_integrated:
+                oc_config_path = openclaw_dir / "openclaw.json"
+                if oc_config_path.exists() and _merge_servers(
+                        oc_config_path, "mcpServers", _servers_for("openclaw"), "OpenClaw"):
+                    mcp_configured.append("openclaw")
+            elif openclaw_detected and aither_integrated:
+                print("  [OK] OpenClaw — already integrated")
                 mcp_configured.append("openclaw")
-        elif openclaw_detected and aither_integrated:
-            print("  [OK] OpenClaw — already integrated")
-            mcp_configured.append("openclaw")
 
-        # VS Code — .vscode/mcp.json in the current dir
-        if (Path.cwd() / ".vscode").exists():
-            if _merge_servers(Path.cwd() / ".vscode" / "mcp.json", "servers",
-                              _servers_for("vscode"), "VS Code"):
-                mcp_configured.append("vscode")
+            # VS Code — .vscode/mcp.json in the current dir
+            if (Path.cwd() / ".vscode").exists():
+                if _merge_servers(Path.cwd() / ".vscode" / "mcp.json", "servers",
+                                  _servers_for("vscode"), "VS Code"):
+                    mcp_configured.append("vscode")
 
-        if not mcp_configured:
-            print("  [--] No IDE detected — configure manually:")
-            print(f"       MCP server URL: {HOSTED_MCP_URL}  (streamable HTTP)")
-        if not os.environ.get(API_KEY_ENV):
-            print(f"  [!!] The MCP entry reads your key from ${API_KEY_ENV}; set it in your")
-            print("       shell profile (the key itself is never written into these files).")
+            if not mcp_configured:
+                print("  [--] No IDE detected — configure manually:")
+                print(f"       MCP server URL: {HOSTED_MCP_URL}  (streamable HTTP)")
+            if not os.environ.get(API_KEY_ENV):
+                print(f"  [!!] The MCP entry reads your key from ${API_KEY_ENV}; set it in your")
+                print("       shell profile (the key itself is never written into these files).")
 
         # ── 4. Quick actions ──────────────────────────────────
         print()
@@ -9278,6 +9327,8 @@ def cmd_keys(args):
 
     else:
         # Interactive mode — prompt for each provider
+        import getpass
+
         print("\n  Cloud Provider API Key Setup")
         print("  " + "=" * 40)
         print("  Enter API keys for your cloud providers.")
@@ -9294,7 +9345,7 @@ def cmd_keys(args):
                 status = "(not set)"
 
             try:
-                val = input(f"  {info['label']} API key {status}: ").strip()
+                val = getpass.getpass(f"  {info['label']} API key {status} (hidden): ").strip()
             except (EOFError, KeyboardInterrupt):
                 print()
                 break
@@ -9424,8 +9475,15 @@ def _mesh_join_signed_in(args) -> int:
 
     def _joined(st: dict) -> int:
         print(f"  Joined your mesh: {st.get('tailnet_ip')} (tailscale {st.get('backend_state')})")
-        # Auto-converge N×N SSH trust & ~/.ssh/config on join (fail-soft, never blocks join).
-        if not os.getenv("AITHER_SKIP_MESH_SSH_SYNC"):
+        # SSH key exchange/sync is OPT-IN (default OFF) so joining a mesh never silently
+        # modifies ~/.ssh/authorized_keys or distributes SSH keys without consent.
+        # Honors both --sync-ssh-keys / AITHER_MESH_SSH_SYNC=1 and AITHER_SKIP_MESH_SSH_SYNC=1.
+        _want_ssh_sync = (
+            bool(getattr(args, "sync_ssh_keys", False))
+            or os.getenv("AITHER_MESH_SSH_SYNC", "").strip().lower() in ("1", "true", "yes", "on")
+        )
+        _skip_ssh_sync = bool(os.getenv("AITHER_SKIP_MESH_SSH_SYNC", "").strip())
+        if _want_ssh_sync and not _skip_ssh_sync:
             try:
                 from adk.mesh_ssh import sync_mesh_ssh
                 ssh_rep = sync_mesh_ssh(verify_ssh=False)
@@ -9433,14 +9491,46 @@ def _mesh_join_signed_in(args) -> int:
                     print(f"  Mesh SSH synced across {ssh_rep.get('reachable_count', 1)} endpoint(s)")
             except Exception:  # noqa: BLE001
                 pass
+        elif not _skip_ssh_sync:
+            print(
+                "  Mesh SSH key sync is off by default "
+                "(pass --sync-ssh-keys or set AITHER_MESH_SSH_SYNC=1 to enable)."
+            )
         return 0
 
     st = _mesh.overlay_status(hs_url)
     if st["joined"]:
         return _joined(st)
     if st["code"] == "tailscale_missing" and not getattr(args, "no_install_client", False):
-        # The join installs its own client, as the installers do: telling a signed-in
-        # user to go install Tailscale by hand was the step people stopped at.
+        # Installing Tailscale modifies system packages/services — require explicit --yes
+        # or interactive confirmation instead of installing silently.
+        _auto_ts = os.getenv("AITHER_AUTO_INSTALL_TAILSCALE", "").strip().lower()
+        _auto_yes = (
+            bool(getattr(args, "yes", False))
+            or os.getenv("AITHER_YES", "").strip().lower() in ("1", "true", "yes", "on")
+            or _auto_ts in ("1", "true", "yes", "on")
+        )
+        _confirmed = _auto_yes
+        if not _confirmed:
+            if sys.stdin.isatty():
+                try:
+                    prompt = (
+                        "  Tailscale is required for AitherMesh and is not installed. "
+                        "Install Tailscale now? [y/N] "
+                    )
+                    ans = input(prompt).strip().lower()
+                    _confirmed = ans in ("y", "yes")
+                except EOFError:
+                    _confirmed = False
+            else:
+                return _mesh_join_fail(
+                    f"Tailscale is not installed ({_mesh.TAILSCALE_INSTALL_URL}). "
+                    "Refusing to install Tailscale non-interactively without --yes.",
+                    "adk mesh join --yes", code=3)
+        if not _confirmed:
+            return _mesh_join_fail(
+                "Tailscale installation declined by user.",
+                "install Tailscale manually or run: adk mesh join --yes", code=3)
         print("  Installing the mesh client (Tailscale)...")
         ok, detail = _mesh.install_tailscale()
         print(f"  Tailscale: {detail}")
@@ -9462,19 +9552,38 @@ def _mesh_join_signed_in(args) -> int:
         return _mesh_join_fail(st["detail"], "tailscale logout ; adk mesh join", code=4)
 
     from adk.auth import AuthStore
-    prof = AuthStore().get_active_profile() or {}
-    token = str(prof.get("access_token") or "")
-    if not token or prof.get("token_type") == "local" or prof.get("endpoint") == "local":
-        return _mesh_join_fail("this device is not signed in to an Aitherium account.",
-                               "adk login ; adk mesh join", code=5)
     from adk.server import (
         _remember_node_registration,
         _update_node_record,
         identity_base_for_profile,
     )
-    idp = identity_base_for_profile(prof)
+    prof = AuthStore().get_active_profile() or {}
+    token = str(prof.get("access_token") or "")
+    using_node_token = False
+    node_auth = _load_node_auth()
+    if not token or prof.get("token_type") == "local" or prof.get("endpoint") == "local":
+        # Allow a device already paired via `adk pair` to join the mesh using its own
+        # device bearer_token from ~/.aither/node_auth.json without a separate user login.
+        _node_tok = str(node_auth.get("bearer_token") or "").strip()
+        if _node_tok:
+            token = _node_tok
+            using_node_token = True
+        else:
+            return _mesh_join_fail(
+                "this device is not signed in to an Aitherium account "
+                "(and has no paired device token in ~/.aither/node_auth.json).",
+                "adk login ; adk mesh join  (or: adk pair <CODE> ; adk mesh join)", code=5)
+    if using_node_token:
+        from adk.devices import enroll_base as _enroll_base
+        idp = (
+            str(node_auth.get("enroll_base") or "").strip()
+            or os.getenv("AITHER_IDENTITY_URL", "").strip()
+            or _enroll_base()
+        ).rstrip("/")
+    else:
+        idp = identity_base_for_profile(prof)
     # The node `adk pair`/`adk enroll` registered stays the node: one machine, one entry.
-    node_id = (str(_load_node_auth().get("node_id") or "")
+    node_id = (str(node_auth.get("node_id") or "")
                or os.getenv("AITHER_NODE_NAME", "") or _platform.node())
     conductor = (getattr(args, "conductor", "") or os.getenv("AITHER_CONDUCTOR_URL", "")
                  or "https://conductor.aitherium.com").rstrip("/")
@@ -9483,11 +9592,23 @@ def _mesh_join_signed_in(args) -> int:
         async with httpx.AsyncClient(timeout=15.0) as client:
             r = await client.post(f"{idp}/v1/mesh-keys/issue",
                                   headers={"Authorization": f"Bearer {token}"})
+            if using_node_token and r.status_code in (401, 403, 404):
+                # Fallback to device-authenticated mesh key endpoint when paired via code
+                r_dev = await client.post(
+                    f"{idp}/v1/nodes/device/mesh-key",
+                    headers={"Authorization": f"Bearer {token}"},
+                    json={"node_id": node_id},
+                )
+                if r_dev.status_code == 200:
+                    r = r_dev
         refusal = enrollment.classify_refusal(r.status_code, r.text)
         if refusal:
             return 7, f"the platform refused a mesh key ({refusal['code']}): {refusal.get('hint') or ''}"
         if r.status_code == 401:
-            return 5, "this device's sign-in has expired (run: adk login)"
+            return 5, (
+                "this device's pairing token was rejected (re-run: adk pair <CODE> or adk login)"
+                if using_node_token else "this device's sign-in has expired (run: adk login)"
+            )
         if r.status_code == 403:
             return 7, "your account has no workspace yet -- create or join one first"
         if r.status_code != 200:
@@ -9495,21 +9616,31 @@ def _mesh_join_signed_in(args) -> int:
         mesh_key = str((r.json() or {}).get("mesh_key") or "")
         if not mesh_key:
             return 2, "Identity returned no mesh key"
-        enroll = await enrollment.rich_enroll(idp, token, node_id, enable_heartbeat=False,
-                                              node_class=node_class)
-        if not enroll.get("enrolled"):
-            refusal = enrollment.classify_refusal(enroll.get("http_status"), enroll.get("body", ""))
-            why = (refusal or {}).get("code") or enroll.get("error") or "unknown"
-            return 7, f"registering this device failed: {why}"
-        _remember_node_registration(node_id, idp, enroll)
-        bearer = str(enroll.get("bearer_token") or "")
-        if not bearer:
-            return 2, "Identity returned no node capability token; the Conductor cannot admit this node"
+        if using_node_token:
+            bearer = token
+            tenant_id = str(node_auth.get("tenant_id") or "")
+        else:
+            enroll = await enrollment.rich_enroll(idp, token, node_id, enable_heartbeat=False,
+                                                  node_class=node_class)
+            if not enroll.get("enrolled"):
+                refusal = enrollment.classify_refusal(
+                    enroll.get("http_status"), enroll.get("body", "")
+                )
+                why = (refusal or {}).get("code") or enroll.get("error") or "unknown"
+                return 7, f"registering this device failed: {why}"
+            _remember_node_registration(node_id, idp, enroll)
+            bearer = str(enroll.get("bearer_token") or "")
+            tenant_id = str(enroll.get("tenant_id") or "")
+            if not bearer:
+                return 2, (
+                    "Identity returned no node capability token; "
+                    "the Conductor cannot admit this node"
+                )
         try:
             result = await _mesh.join(
                 conductor, node_id, role="worker", headscale=True,
                 headscale_auth_key=mesh_key, psk=bearer,
-                tenant_id=str(enroll.get("tenant_id") or ""), node_class=node_class,
+                tenant_id=tenant_id, node_class=node_class,
                 headscale_url=hs_url, wireguard_fallback=False,
             )
         except (RuntimeError, httpx.HTTPError) as exc:
@@ -10707,7 +10838,10 @@ def cmd_grid(args) -> int:
                 # Fallback: try direct gateway API
                 try:
                     import httpx
-                    gateway = saved.get("gateway_url", "https://gateway.aitherium.com")
+                    gateway = saved.get(
+                        "gateway_url",
+                        os.environ.get("AITHER_GATEWAY_URL", "https://api.aitherium.com"),
+                    )
                     async with httpx.AsyncClient(timeout=10.0) as client:
                         resp = await client.put(
                             f"{gateway}/api/v1/config/grid",
@@ -10746,7 +10880,10 @@ def cmd_grid(args) -> int:
             # Fallback: try gateway API
             try:
                 import httpx
-                gateway = saved.get("gateway_url", "https://gateway.aitherium.com")
+                gateway = saved.get(
+                    "gateway_url",
+                    os.environ.get("AITHER_GATEWAY_URL", "https://api.aitherium.com"),
+                )
                 async with httpx.AsyncClient(timeout=10.0) as client:
                     resp = await client.get(
                         f"{gateway}/api/v1/config/grid",
@@ -12063,7 +12200,16 @@ def _quickstart_enroll(args) -> int:
 
 
 def cmd_quickstart(args):
-    """Quickstart: sign in + enrol + show (default), or BYOK provider keys (--cloud)."""
+    """Quickstart: sign in + enrol (default), local inference (--local), or BYOK (--cloud)."""
+    if getattr(args, "local", False):
+        local_args = argparse.Namespace(
+            backend=getattr(args, "backend", "auto"),
+            model=getattr(args, "model", None),
+            port=getattr(args, "port", 8209),  # embedder-direct-ok: local quickstart default port
+            dry_run=getattr(args, "dry_run", False),
+            api_key=getattr(args, "api_key", None),
+        )
+        return cmd_quickstart_local(local_args)
 
     cloud_mode = getattr(args, "cloud", False)
 
@@ -12135,7 +12281,9 @@ def cmd_quickstart(args):
                 configured_providers.append(pname)
                 continue
             try:
-                val = input(f"  {info['label']} API key: ").strip()
+                import getpass as _getpass
+
+                val = _getpass.getpass(f"  {info['label']} API key (hidden): ").strip()
             except (EOFError, KeyboardInterrupt):
                 print()
                 break
@@ -12190,7 +12338,9 @@ def cmd_quickstart(args):
         print()
         print("  Step 2.5: Cloud Memory")
         print("  " + "-" * 38)
-        gateway_url = "https://gateway.aitherium.com"
+        gateway_url = (
+            os.environ.get("AITHER_GATEWAY_URL") or "https://api.aitherium.com"
+        ).rstrip("/")
         try:
             import httpx as _httpx
             _mem_resp = _httpx.post(
@@ -12299,19 +12449,37 @@ def cmd_quickstart_local(args):
     # Step 2: Pick backend
     print()
     print("  [2/5] Selecting backend...")
+    prefer_backend = getattr(args, "backend", "auto") or "auto"
+    requested_model = (getattr(args, "model", None) or "").strip()
     backend = pick_backend(
         accel,
-        prefer=getattr(args, "backend", "auto"),
+        prefer=prefer_backend,
         docker_available_override=docker_available(),
     )
-    # Bonsai without Docker (2026-10-14, a customer's Windows PC): the weights and the
-    # llama-server that install-bonsai.ps1 installed are on disk, so start THAT server
-    # natively; only with neither a native server nor Docker fall to plain llama.cpp.
-    # This used to go straight to the Docker-only `adk bonsai-local` and fail.
+    # Bonsai without Docker: native `adk bonsai-local` (adk.bonsai_native) installs and
+    # serves Bonsai sizes (bonsai2-2b/4b/9b, bonsai-1.7b/4b/8b) directly without Docker.
+    # Never silently downgrade an explicit `--backend bonsai` to llama.cpp (which would
+    # download the 5 GB aither-orchestrator instead of the requested Bonsai model, N25).
+    from adk import bonsai_native as _bn
     from adk import local_model_server as _lms
     native_server = _lms.find_local_model_server() if backend == "bonsai" else None
-    if backend == "bonsai" and native_server is None and not docker_available():
-        print("  (Bonsai needs its installed server or Docker; neither is here -> llama.cpp)")
+    if (
+        native_server is not None
+        and requested_model
+        and str(native_server.get("model") or "").strip().lower() != requested_model.lower()
+    ):
+        native_server = None
+    _bonsai_is_native_size = (
+        (not requested_model) or (requested_model in _bn.BONSAI_SIZES)
+    )
+    if (
+        backend == "bonsai"
+        and prefer_backend == "auto"
+        and native_server is None
+        and not _bonsai_is_native_size
+        and not docker_available()
+    ):
+        print("  (Bonsai container model needs Docker; not here -> llama.cpp)")
         backend = "llamacpp"
     print(f"  Backend: {backend}")
     if backend == "aithercore":
@@ -12396,28 +12564,44 @@ def cmd_quickstart_local(args):
         endpoint = native_server["inference_url"]
         model_name = native_server["model"]
     elif backend == "bonsai":
-        # pick_backend returns "bonsai" on a CPU-only box with Docker; this
-        # branch did not exist, so quickstart-local printed "unknown backend
-        # bonsai" for the very backend it had just chosen (2026-09-12).
         _requested_model = (
-            getattr(args, "model", None)
-            or os.environ.get("AITHER_BONSAI_MODEL")
-            or "bonsai2-27b"
+            requested_model
+            or os.environ.get("AITHER_BONSAI_MODEL", "").strip()
         )
+        _use_container = bool(
+            _requested_model and _requested_model in BONSAI_LOCAL_MODELS
+        )
+        if not _requested_model and docker_available() and prefer_backend == "auto":
+            _use_container = False
+        _b_port = getattr(args, "port", None) or BONSAI_LOCAL_PORT
+
         class _BArgs:
-            port = getattr(args, "port", None) or BONSAI_LOCAL_PORT
+            port = _b_port
             dry_run = getattr(args, "dry_run", False)
             stop = False
-            container = True  # this branch is the Docker one; see pick_backend
+            status = False
+            remove = False
+            json = False
+            container = _use_container
             model = _requested_model
+            auto = not bool(_requested_model)
+            backend = ""
+            quant = ""
+            no_autostart = False
+            no_smoke = False
+            no_configure = False
+
         rc = cmd_bonsai_local(_BArgs())
         if rc != 0:
-            print("  ERROR: adk bonsai-local failed (see above). Without the Docker image, "
-                  "run:  curl -fsSL https://aitherium.com/install-bonsai.sh | sh -s -- --with-adk",
-                  file=sys.stderr)
+            print(
+                "  ERROR: adk bonsai-local failed (see above). "
+                "Retry with:  adk bonsai-local --model "
+                + (_requested_model or "bonsai2-4b"),
+                file=sys.stderr,
+            )
             return 1
-        endpoint = f"http://127.0.0.1:{_BArgs.port}/v1"
-        model_name = _requested_model
+        endpoint = f"http://127.0.0.1:{_b_port}/v1"
+        model_name = _requested_model or _bn.SERVED_NAME
     else:
         print(f"  ERROR: unknown backend {backend}", file=sys.stderr)
         return 1
@@ -12442,7 +12626,10 @@ def cmd_quickstart_local(args):
                 time.sleep(2)
             ok = llamacpp_setup.smoke_test(port=verify_port)
         else:  # bonsai
-            ok = llamacpp_setup.smoke_test(port=int(endpoint.rsplit(":", 1)[1].split("/")[0]))
+            ok = llamacpp_setup.smoke_test(
+                port=int(endpoint.rsplit(":", 1)[1].split("/")[0]),
+                model=model_name,
+            )
         if not ok:
             print(
                 "  ERROR: Smoke test failed — the endpoint did not return a valid "
@@ -12455,16 +12642,14 @@ def cmd_quickstart_local(args):
 
     # Step 5: Persist config (skipped on --dry-run; zero writes)
     print()
+    _default_backend_name = "bonsai-local" if backend == "bonsai" else backend
     _persist = {
+        "default_backend": _default_backend_name,
         "setup_backend": backend,
         "inference_url": endpoint,
         "inference_model": model_name,
+        "default_model": model_name,
     }
-    if backend == "bonsai":
-        # Make it the explicit backend too, so the router's explicit branch
-        # (not just the desktop/inference_url sniff) selects it.
-        _persist["default_backend"] = "bonsai-local"
-        _persist["default_model"] = model_name
     if getattr(args, "dry_run", False):
         print("  [5/5] Configuration (dry-run — no files written)...")
         print("  [DRY] Would write to ~/.aither/config.json:")
@@ -12497,6 +12682,103 @@ def cmd_quickstart_local(args):
     print("    adk doctor             Check system health")
     print()
 
+    return 0
+
+
+def cmd_uninstall(args):
+    """Remove ~/.aither cache/models/settings and print shell rc + package removal steps."""
+    import shutil
+
+    full = bool(getattr(args, "full", False))
+    dry_run = bool(getattr(args, "dry_run", False))
+    yes = bool(getattr(args, "yes", False))
+
+    home = Path.home()
+    aither_dir = home / ".aither"
+    aitherium_bonsai = home / ".aitherium" / "bonsai"
+
+    targets: list[Path] = []
+    if full:
+        if aither_dir.exists():
+            targets.append(aither_dir)
+        if aitherium_bonsai.exists():
+            targets.append(aitherium_bonsai)
+    else:
+        for subname in ("cache", "logs", "models", "bonsai", "tmp", "sessions", "conversations"):
+            p = aither_dir / subname
+            if p.exists():
+                targets.append(p)
+        if aitherium_bonsai.exists():
+            targets.append(aitherium_bonsai)
+
+    # Detect shell rc files that contain AITHER_* lines
+    rc_hits: list[Path] = []
+    for rc_name in (".bashrc", ".zshrc", ".profile", ".bash_profile"):
+        rc_path = home / rc_name
+        try:
+            if rc_path.is_file():
+                rc_text = rc_path.read_text(encoding="utf-8", errors="ignore")
+                if "AITHER_" in rc_text:
+                    rc_hits.append(rc_path)
+        except OSError as exc:
+            logging.getLogger(__name__).debug("could not inspect %s: %s", rc_path, exc)
+
+    if not targets:
+        suffix = " or ~/.aitherium/bonsai." if full else " (cache/models/logs)."
+        print("Nothing to remove under ~/.aither" + suffix)
+    else:
+        verb = "Would remove" if dry_run else "Will remove"
+        scope_desc = (
+            "full" if full else "cache/models/logs — pass --full to include config/auth"
+        )
+        print(f"{verb} ({scope_desc}):")
+        for t in targets:
+            print(f"  - {t}")
+
+    if not dry_run and targets:
+        if not yes:
+            try:
+                ans = input("Proceed with removal? [y/N] ").strip().lower()
+            except EOFError:
+                ans = ""
+            if ans not in ("y", "yes"):
+                print("Cancelled.")
+                return 1
+        # Stop local bonsai server if running before deleting binaries/models
+        try:
+            from adk.bonsai_native import stop_server as _stop_bonsai
+            _stop_bonsai()
+        except Exception as exc:
+            logging.getLogger(__name__).debug("could not stop local bonsai server: %s", exc)
+        removed = 0
+        for t in targets:
+            try:
+                if t.is_dir() and not t.is_symlink():
+                    shutil.rmtree(t)
+                else:
+                    t.unlink(missing_ok=True)
+                removed += 1
+            except OSError as exc:
+                print(f"  warning: could not remove {t}: {exc}", file=sys.stderr)
+        print(f"Removed {removed} path(s).")
+
+    # Print package & shell rc cleanup guidance
+    print()
+    print("Remaining cleanup steps:")
+    exe_norm = (sys.executable or "").replace("\\", "/")
+    if "uv/tools" in exe_norm:
+        print("  Package (uv):   uv tool uninstall awdk")
+        print("                  uv tool uninstall awsh-tui   # if installed")
+    elif "pipx/venvs" in exe_norm:
+        print("  Package (pipx): pipx uninstall awdk")
+    else:
+        print("  Package (pip):  pip uninstall -y awdk")
+    if rc_hits:
+        print("  Shell rc files with AITHER_* exports (review and remove lines):")
+        for rc in rc_hits:
+            print(f"    - {rc}")
+    if not full and aither_dir.exists():
+        print("  Config/auth kept in ~/.aither — pass --full to remove everything.")
     return 0
 
 
@@ -12559,7 +12841,7 @@ def cmd_status(args):
             "Genesis": os.environ.get("AITHER_URL", "http://localhost:8001"),
             "vLLM": os.environ.get("AITHER_VLLM_URL", os.environ.get("VLLM_URL", "http://localhost:8209")),
             "awnode": "http://localhost:8090",
-            "Gateway": os.environ.get("AITHER_GATEWAY_URL", "https://gateway.aitherium.com"),
+            "Gateway": os.environ.get("AITHER_GATEWAY_URL", "https://api.aitherium.com"),
         }
 
         # Add Qdrant if configured
@@ -12675,6 +12957,18 @@ def cmd_status(args):
     return 0
 
 
+_WORKSPACE_SCAN_EXCLUDE_DIRS: frozenset[str] = frozenset({
+    ".git", "__pycache__", "node_modules", ".venv", "venv",
+    ".tox", "dist", "build", ".mypy_cache", ".pytest_cache",
+    ".ruff_cache", "site-packages",
+    # Home/kit/toolchain directories that must never be indexed when running
+    # `adk start` from $HOME (N24).
+    ".aither", ".aitherium", ".aitheros", ".local", ".cache",
+    ".npm", ".cargo", ".rustup", ".config", ".ssh", ".gnupg",
+    ".pyenv", ".nvm", ".conda",
+})
+
+
 def cmd_start(args):
     """Zero-config agent start — index, connect, chat. Works for anyone."""
     import asyncio
@@ -12690,8 +12984,7 @@ def cmd_start(args):
     print()
 
     # ── Step 1: Detect project ──────────────────────────────────────
-    skip_dirs = {".git", "__pycache__", "node_modules", ".venv", "venv",
-                 ".tox", "dist", "build", ".mypy_cache", "site-packages"}
+    skip_dirs = _WORKSPACE_SCAN_EXCLUDE_DIRS
 
     def _count_files(root, ext):
         count = 0
@@ -14062,10 +14355,25 @@ def _local_pack_manifests() -> dict:
         return {}
 
 
-def _addons_install(ref: str, *, replace: bool = False, allow_community: bool = False):
+def _addons_install(
+    ref: str,
+    *,
+    replace: bool = False,
+    allow_community: bool = False,
+    registry_url: str | None = None,
+    public_key_hex: str | None = None,
+    dest_dir: str | Path | None = None,
+):
     """adk.addons.install -- the one resolver every surface uses (seam for tests)."""
     from adk import addons
-    return addons.install(ref, replace=replace, allow_community=allow_community)
+    return addons.install(
+        ref,
+        replace=replace,
+        allow_community=allow_community,
+        registry_url=registry_url,
+        public_key_hex=public_key_hex,
+        dest_dir=dest_dir,
+    )
 
 
 def _print_addon_result(res, as_json: bool = False) -> int:
@@ -15092,12 +15400,38 @@ def _cmd_pack(args) -> int:
                 as_json=bool(getattr(args, "json_output", False)),
             )
 
+        # Gracefully normalize legacy copy-pasted checkout paths like
+        # `./awpack/packs/smb-invoicing` or `awpack/packs/smb-invoicing` when no
+        # local checkout exists at that path.
+        _norm_ref = pack_id.replace("\\", "/").strip()
+        for _legacy_prefix in ("./awpack/packs/", "awpack/packs/"):
+            if _norm_ref.startswith(_legacy_prefix) and not Path(pack_id).exists():
+                _bare = _norm_ref[len(_legacy_prefix):].strip("/")
+                if _bare and "/" not in _bare:
+                    if not getattr(args, "json_output", False):
+                        print(f"  Note: resolving {pack_id!r} as first-party pack {_bare!r}")
+                    pack_id = _bare
+                break
+
         if not getattr(args, "library_only", False):
-            # One resolver for every surface: awpack -> Library -> awnode ext (adk.addons).
-            return _print_addon_result(_addons_install(
-                pack_id, replace=bool(getattr(args, "replace", False)),
-                allow_community=bool(getattr(args, "allow_community", False))),
-                as_json=bool(getattr(args, "json_output", False)))
+            # One resolver for every surface: awpack -> Library -> signed registry ->
+            # Aitherium/awpack -> awnode ext (adk.addons).
+            _extra_kw: dict[str, object] = {}
+            if getattr(args, "registry_url", None) is not None:
+                _extra_kw["registry_url"] = getattr(args, "registry_url")
+            if getattr(args, "public_key", None) is not None:
+                _extra_kw["public_key_hex"] = getattr(args, "public_key")
+            if getattr(args, "dest", None) is not None:
+                _extra_kw["dest_dir"] = getattr(args, "dest")
+            return _print_addon_result(
+                _addons_install(
+                    pack_id,
+                    replace=bool(getattr(args, "replace", False)),
+                    allow_community=bool(getattr(args, "allow_community", False)),
+                    **_extra_kw,
+                ),
+                as_json=bool(getattr(args, "json_output", False)),
+            )
 
         if pack_id.startswith("community:"):
             return _cmd_pack_install_community(pack_id[len("community:"):], genesis_url)
@@ -15118,21 +15452,23 @@ def _cmd_pack(args) -> int:
             from adk.deploy import cmd_deploy_component
             return cmd_deploy_component(args)
 
-        import httpx
         import hashlib
-        import re as _re
+        import re as _pack_re
         import tarfile
-        import shutil
         from io import BytesIO
         from adk.pack_install import _rmtree_writable
 
+        import httpx
+
         if (
-            not pack_id
+            not isinstance(pack_id, str)
+            or not pack_id
             or pack_id in (".", "..")
+            or ".." in pack_id
             or "/" in pack_id
             or "\\" in pack_id
             or "\x00" in pack_id
-            or not _re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", pack_id)
+            or not _pack_re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", pack_id)
         ):
             print(f"Invalid pack id: {pack_id!r}")
             return 1
@@ -15216,21 +15552,69 @@ def _cmd_pack(args) -> int:
                 print(f"Signature check failed for '{pack_id}': {vmsg}")
                 return 1
 
-        # Extract
-        if target.is_symlink():
-            print(f"Refusing symlink pack target: {target}")
-            return 1
-        if target.exists():
-            _rmtree_writable(target)
-        target.mkdir(parents=True, exist_ok=True)
-
+        # Validate all archive members BEFORE touching target on disk, then extract safely
+        # member-by-member (Python 3.10.0-3.10.11 compatible; rejects links, devices, traversal).
+        _pack_max_files = 5000
+        _pack_max_bytes = 256 * 1024 * 1024
         buf = BytesIO(resp.content)
         with tarfile.open(fileobj=buf, mode="r:gz") as tar:
-            for member in tar.getmembers():
-                if member.name.startswith("/") or ".." in member.name:
+            members = tar.getmembers()
+            if len(members) > _pack_max_files:
+                print(f"Archive exceeds maximum entry count ({_pack_max_files})")
+                return 1
+            validated_members = []
+            planned_bytes = 0
+            for member in members:
+                if member.issym() or member.islnk():
+                    print(f"Unsafe link in archive: {member.name}")
+                    return 1
+                if not (member.isfile() or member.isdir()):
+                    print(f"Unsupported archive entry type: {member.name}")
+                    return 1
+                if "\\" in member.name or member.name.startswith("/"):
                     print(f"Unsafe path in archive: {member.name}")
                     return 1
-            tar.extractall(target, filter="data")
+                parts = [p for p in member.name.split("/") if p and p != "."]
+                if any(p == ".." or ":" in p for p in parts):
+                    print(f"Unsafe path in archive: {member.name}")
+                    return 1
+                if member.isfile():
+                    if member.size < 0 or planned_bytes + member.size > _pack_max_bytes:
+                        print(f"Archive exceeds maximum extracted size ({_pack_max_bytes} bytes)")
+                        return 1
+                    planned_bytes += member.size
+                validated_members.append((member, parts))
+
+            if target.is_symlink():
+                print(f"Refusing symlink pack target: {target}")
+                return 1
+            if target.exists():
+                _rmtree_writable(target)
+            target.mkdir(parents=True, exist_ok=True)
+            target_resolved = target.resolve()
+            extracted_bytes = 0
+            for member, parts in validated_members:
+                if not parts:
+                    continue
+                out_path = (target_resolved / Path(*parts)).resolve()
+                try:
+                    out_path.relative_to(target_resolved)
+                except ValueError:
+                    print(f"Unsafe path escaping target dir: {member.name}")
+                    return 1
+                if member.isdir():
+                    out_path.mkdir(parents=True, exist_ok=True)
+                else:
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    fobj = tar.extractfile(member)
+                    if fobj is None:
+                        continue
+                    data = fobj.read(_pack_max_bytes - extracted_bytes + 1)
+                    if extracted_bytes + len(data) > _pack_max_bytes:
+                        print(f"Archive exceeds maximum extracted size ({_pack_max_bytes} bytes)")
+                        return 1
+                    out_path.write_bytes(data)
+                    extracted_bytes += len(data)
         # Genesis nests every member under `<pack>-<version>/`; the loader reads
         # `<pack>/.toolpack.yaml` one level down, so flatten what was extracted.
         pack_remote.hoist_single_root(target)
@@ -16624,17 +17008,17 @@ _CLI_HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Local Models, Memory & Knowledge", (
         "models", "backend", "awrouter", "router", "awzeal", "zeals", "image", "voice",
         "memory", "kb", "embed", "ingest", "graph", "index", "patterns", "spec",
-        "routing", "brain", "tier", "free-cloud", "gpu", "inference", "kvholder",
+        "routing", "brain", "tier", "fairies", "free-cloud", "gpu", "inference", "kvholder",
     )),
     ("Mesh, Grid & Sync", (
         "mesh", "grid", "pool", "join", "link", "pair", "pair-mode", "awconnect",
         "relay", "mail", "listen", "sync", "storage", "family-drive", "backup",
         "devices", "discover", "catalog", "lookout", "mothership", "mobile",
         "desk", "home", "ui", "workspace", "rc", "ssh", "ssh-cert", "fleet",
-        "fleet-host", "instance", "volunteer", "intel", "ambient", "x-session",
+        "fleet-host", "enterprise", "instance", "volunteer", "intel", "ambient", "x-session",
     )),
     ("Auth, Security & Diagnostics", (
-        "auth", "login", "logout", "register", "reregister", "whoami", "keys", "secret",
+        "auth", "login", "logout", "register", "reregister", "whoami", "keys", "byok", "secret",
         "vault", "license", "balance", "wallet", "costs", "spend", "crypto",
         "tenant", "operator", "host", "admin", "status", "doctor", "upgrade",
         "autoupdate", "connect", "disconnect", "deploy", "gateway", "integrate",
@@ -16855,7 +17239,9 @@ def _register_commands(sub):
     run_p = sub.add_parser("run", help="Start the agent server")
     run_p.add_argument("-i", "--identity", help="Agent identity")
     run_p.add_argument("-p", "--port", type=int, help="Server port")
-    run_p.add_argument("--host", help="Server host")
+    run_p.add_argument("--host", help="Server host (default: 127.0.0.1)")
+    run_p.add_argument("--allow-unauthenticated", action="store_true",
+                       help="Allow non-loopback bind without AITHER_SERVER_API_KEY")
     run_p.add_argument("-b", "--backend", help="LLM backend")
     run_p.add_argument("-m", "--model", help="Model name")
     run_p.add_argument("-f", "--fleet", help="Fleet YAML config")
@@ -17160,9 +17546,36 @@ def _register_commands(sub):
         "--no-autostart", action="store_true",
         help="Do not install the per-user heartbeat autostart (python -m adk.node_beat)")
     pair_p.add_argument(
+        "--index-files", action="store_true",
+        help="Opt in to installing and scheduling local file indexing in Strata (off by default)")
+    pair_p.add_argument(
         "--join", action="store_true",
         help="No code: ask to join and approve on your phone by matching a six-digit "
              "number (not signed in here: shows a code/QR a member approves)")
+
+    # adk uninstall — cleanly remove ~/.aither state/cache/models and show rc/package removal steps
+    uninstall_p = sub.add_parser(
+        "uninstall",
+        help="Remove local ~/.aither cache/models/settings and print package & shell cleanup steps",
+    )
+    uninstall_p.add_argument(
+        "--full",
+        action="store_true",
+        help=(
+            "Remove all ~/.aither data including config, credentials, models, "
+            "and ~/.aitherium/bonsai"
+        ),
+    )
+    uninstall_p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show what would be removed without deleting anything",
+    )
+    uninstall_p.add_argument(
+        "-y", "--yes",
+        action="store_true",
+        help="Skip confirmation prompt",
+    )
 
     # adk pair-mode — advertise on the LAN so a member's device can approve this one
     from adk.lan_pair import add_parser as _add_pair_mode
@@ -17196,7 +17609,7 @@ def _register_commands(sub):
         _bp.add_argument("--ledger", type=int, default=0, metavar="N",
                          help="Also show the last N ledger rows")
         _bp.add_argument("--json", action="store_true", help="Machine-readable output")
-        _bp.add_argument("--gateway", default=None, help="Gateway URL (default gateway.aitherium.com)")
+        _bp.add_argument("--gateway", default=None, help="Gateway URL (default api.aitherium.com)")
 
     # adk ambient — terminal sensor for the ambient expertise loop
     ambient_p = sub.add_parser(
@@ -18030,7 +18443,7 @@ def _register_commands(sub):
     d_agent.add_argument("name", nargs="?", help="Agent name/slug (e.g. my-agent)")
     d_agent.add_argument("-d", "--directory", help="Project directory (default: .)")
     d_agent.add_argument("--api-key", help="AITHER_API_KEY")
-    d_agent.add_argument("--gateway", help="Gateway URL (default: gateway.aitherium.com)")
+    d_agent.add_argument("--gateway", help="Gateway URL (default: api.aitherium.com)")
     d_agent.add_argument("--capabilities", help="Comma-separated capabilities")
     d_agent.add_argument("--description", help="Agent description")
     d_agent.add_argument("--version", help="Agent version")
@@ -18102,6 +18515,14 @@ def _register_commands(sub):
     onboard_p.add_argument("--tenant", help="Tenant slug to associate this node with")
     onboard_p.add_argument("--agent", help="Register a running agent with the portal fleet")
     onboard_p.add_argument("--non-interactive", action="store_true", help="Skip prompts, use defaults")
+    onboard_p.add_argument(
+        "--write-mcp",
+        action="store_true",
+        help=(
+            "Write/update MCP server entries in project "
+            "(.mcp.json, .vscode/mcp.json) and IDE configs"
+        ),
+    )
     onboard_p.add_argument("--quick", action="store_true",
                            help="One-command: auto-run inference, install default pack, enroll")
     onboard_p.add_argument("--pack", default="openclaw", help="Pack to install (default: openclaw)")
@@ -18435,7 +18856,7 @@ def _register_commands(sub):
     publish_p.add_argument("name", nargs="?", help="Agent name (default: from config.yaml)")
     publish_p.add_argument("-d", "--directory", help="Project directory (default: .)")
     publish_p.add_argument("--api-key", help="AITHER_API_KEY")
-    publish_p.add_argument("--gateway", help="Gateway URL (default: gateway.aitherium.com)")
+    publish_p.add_argument("--gateway", help="Gateway URL (default: api.aitherium.com)")
     publish_p.add_argument("--description", help="Agent description for marketplace")
     publish_p.add_argument("--capabilities", help="Comma-separated capabilities")
     publish_p.add_argument("--version", help="Agent version (default: 0.1.0)")
@@ -18794,6 +19215,12 @@ def _register_commands(sub):
         "--no-install-client", action="store_true",
         help="Do not install Tailscale when it is missing (fail instead)")
     mesh_join_p.add_argument(
+        "-y", "--yes", action="store_true",
+        help="Confirm Tailscale installation non-interactively if it is missing")
+    mesh_join_p.add_argument(
+        "--sync-ssh-keys", action="store_true",
+        help="Opt in to exchanging and syncing SSH keys across mesh peers (off by default)")
+    mesh_join_p.add_argument(
         "--conductor", default=os.getenv("AITHER_CONDUCTOR_URL", "https://conductor.aitherium.com"),
         help="Conductor URL (default: $AITHER_CONDUCTOR_URL or conductor.aitherium.com)")
     mesh_join_p.add_argument(
@@ -18860,7 +19287,7 @@ def _register_commands(sub):
     mesh_ls_p = mesh_sub.add_parser("ls", help="List peer agents in the mesh and their A2A services")
     mesh_ls_p.add_argument(
         "--mesh-url",
-        default=os.getenv("AITHER_MESH_URL", "https://gateway.aitherium.com"),
+        default=os.getenv("AITHER_MESH_URL", "https://api.aitherium.com"),
         help="AitherMesh directory URL (default: $AITHER_MESH_URL or internal)")
     mesh_ls_p.add_argument(
         "--format",
@@ -18901,12 +19328,12 @@ def _register_commands(sub):
     )
     mesh_provide_p.add_argument(
         "--strata-url",
-        default=os.getenv("AITHER_STRATA_URL", "https://gateway.aitherium.com"),
+        default=os.getenv("AITHER_STRATA_URL", "https://api.aitherium.com"),
         help="Strata endpoint override"
     )
     mesh_provide_p.add_argument(
         "--conductor-url",
-        default=os.getenv("AITHER_CONDUCTOR_URL", "https://gateway.aitherium.com"),
+        default=os.getenv("AITHER_CONDUCTOR_URL", "https://api.aitherium.com"),
         help="Conductor endpoint override"
     )
     mesh_provide_p.add_argument(
@@ -18989,7 +19416,7 @@ def _register_commands(sub):
     )
     mesh_leave_p.add_argument(
         "--conductor-url",
-        default=os.getenv("AITHER_CONDUCTOR_URL", "https://gateway.aitherium.com"),
+        default=os.getenv("AITHER_CONDUCTOR_URL", "https://api.aitherium.com"),
         help="Conductor endpoint override"
     )
     mesh_leave_p.add_argument(
@@ -19010,7 +19437,7 @@ def _register_commands(sub):
     )
     mesh_fedtok_p.add_argument(
         "--conductor-url",
-        default=os.getenv("AITHER_CONDUCTOR_URL", "https://gateway.aitherium.com"),
+        default=os.getenv("AITHER_CONDUCTOR_URL", "https://api.aitherium.com"),
         help="Conductor endpoint override"
     )
     mesh_fedtok_p.add_argument(
@@ -19073,7 +19500,7 @@ def _register_commands(sub):
     )
     mesh_create_p.add_argument(
         "--conductor-url",
-        default=os.getenv("AITHER_CONDUCTOR_URL", "https://gateway.aitherium.com"),
+        default=os.getenv("AITHER_CONDUCTOR_URL", "https://api.aitherium.com"),
         help="Conductor endpoint (default: $AITHER_CONDUCTOR_URL)"
     )
     mesh_create_p.add_argument(
@@ -19098,7 +19525,7 @@ def _register_commands(sub):
         _p.add_argument("--tenant-id", default=os.getenv("AITHER_TENANT_ID", ""),
                         help="Your authenticated tenant ID (fail-closed; must match your token)")
         _p.add_argument("--conductor-url",
-                        default=os.getenv("AITHER_CONDUCTOR_URL", "https://gateway.aitherium.com"),
+                        default=os.getenv("AITHER_CONDUCTOR_URL", "https://api.aitherium.com"),
                         help="Conductor endpoint (default: $AITHER_CONDUCTOR_URL)")
         _p.add_argument("--auth-token", default=os.getenv("AITHER_AUTH_TOKEN", ""),
                         help="Bearer token (auto-resolved from ~/.aither/config.json if not given)")
@@ -19313,8 +19740,11 @@ def _register_commands(sub):
     # adk quickstart — unified first-run wizard
     quickstart_p = sub.add_parser(
         "quickstart",
-        help="Sign in, enrol this device and show it in your fleet (--cloud: BYOK provider keys)")
+        help="Sign in, enrol this device (--local: local GPU setup, --cloud: BYOK provider keys)")
     quickstart_p.add_argument("--api-key", help="AITHER_API_KEY (headless sign-in)")
+    quickstart_p.add_argument(
+        "--local", action="store_true",
+        help="Local inference quickstart (delegates to `adk quickstart-local`)")
     quickstart_p.add_argument(
         "--cloud", action="store_true",
         help="Bring-your-own provider keys (OpenAI/Anthropic/DeepSeek) instead of enrolling; "
@@ -19659,12 +20089,16 @@ def _register_commands(sub):
                                help="Expected awseal Ed25519 public key hex")
     pack_search_p.add_argument("--json", dest="json_output", action="store_true", help="JSON output")
     pack_install_p = pack_sub.add_parser(
-        "install", help="Install a pack (<org>/<pack> from signed registry, "
-                        "community:<listing-id>, or a local <path>.tar.gz)")
-    pack_install_p.add_argument("pack_id",
-                                help="Remote slug (<org>/<pack>, e.g. aitherium/smb-invoicing), "
-                                     "Pack ID (awpack/Library/awnode ext), "
-                                     "<kind>:<id>, community:<listing-id>, or a .tar.gz bundle path")
+        "install", help="Install a pack by name (e.g. smb-invoicing, openaw, app-factory), "
+                        "<org>/<pack> slug, community:<listing-id>, or local .tar.gz bundle")
+    pack_install_p.add_argument(
+        "pack_id",
+        help=(
+            "First-party pack name (e.g. smb-invoicing, openaw, app-factory), "
+            "remote slug (<org>/<pack>), <kind>:<id>, "
+            "community:<listing-id>, or a .tar.gz bundle path"
+        ),
+    )
     pack_install_p.add_argument("--registry-url", dest="registry_url", default=None,
                                 help="Signed registry.json URL (default: AITHER_PACK_REGISTRY_URL)")
     pack_install_p.add_argument("--public-key", dest="public_key", default=None,
@@ -20434,6 +20868,10 @@ def _register_commands(sub):
     # adk fleet-host — the awnix fleet host (adk/commands/fleet_host.py)
     from adk.commands.fleet_host import register_parser as _register_fleet_host
     _register_fleet_host(sub)
+
+    # adk enterprise — turnkey self-hosted openAW + OccupySaaS stack (adk/commands/enterprise.py)
+    from adk.commands.enterprise import register_parser as _register_enterprise
+    _register_enterprise(sub)
     from adk.commands.fleet_verbs import register_gpu_parser as _register_gpu
     _register_gpu(sub)
     from adk.commands.fleet_verbs import register_inference_parser as _register_inference
@@ -22735,6 +23173,8 @@ def main():
     elif args.command == "pair":
         from adk.node_pairing import cmd_pair
         sys.exit(cmd_pair(args))
+    elif args.command == "uninstall":
+        sys.exit(cmd_uninstall(args))
     elif args.command == "pair-mode":
         from adk.lan_pair import cmd_pair_mode
         sys.exit(cmd_pair_mode(args))
@@ -23173,6 +23613,9 @@ def main():
     elif args.command == "tier":
         from adk.model_forge_cli import dispatch_tier
         sys.exit(dispatch_tier(args))
+    elif args.command == "fairies":
+        from adk.model_forge_cli import dispatch_fairies
+        sys.exit(dispatch_fairies(args))
     elif args.command in ("awzeal", "zeals"):
         from adk.awzeal_cli import run as _run_awzeal
         sys.exit(_run_awzeal(args))
@@ -23224,6 +23667,9 @@ def main():
     elif args.command == "fleet-host":
         from adk.commands.fleet_host import cmd_fleet_host
         sys.exit(cmd_fleet_host(args))
+    elif args.command == "enterprise":
+        from adk.commands.enterprise import cmd_enterprise
+        sys.exit(cmd_enterprise(args))
     elif args.command == "wm":
         wm_cmd = getattr(args, "wm_command", None)
         if wm_cmd == "status":

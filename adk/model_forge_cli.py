@@ -18,8 +18,8 @@ reused by ``awzeal lora``:
 
 Security invariants (fail-closed):
   - Strict trusted-host SSRF guard on all internal/hotload/mint endpoints: unwraps
-    IPv4-mapped IPv6 addresses BEFORE checking allowlists/blocklists; blocks Garg
-    production peers (``100.64.0.6``, ``100.64.0.7``, ``garg-jason``, ``awnix-garg``),
+    IPv4-mapped IPv6 addresses BEFORE checking allowlists/blocklists; blocks protected
+    production peers (``100.64.0.6``, ``100.64.0.7``, and hashed peer hostnames),
     link-local/metadata (``169.254.0.0/16``), and RFC 5737 documentation IPs
     (``203.0.113.0/24`` etc.); never attaches internal host secrets to untrusted URLs.
   - ``sandbox-mint --out <path>`` writes ``0600`` owner-only files via ``O_CREAT|O_EXCL|O_NOFOLLOW``
@@ -151,7 +151,6 @@ PROTECTED_PROD_TENANTS: frozenset[str] = frozenset({
     "tnt_aitherium",
 })
 
-
 def _protected_prod_tenants() -> frozenset[str]:
     extra = {
         t.strip().lower()
@@ -160,18 +159,53 @@ def _protected_prod_tenants() -> frozenset[str]:
     }
     return PROTECTED_PROD_TENANTS | extra
 
-#: Protected production Garg peers blocked from all Model Forge / awzeal CLI traffic.
+
+#: SHA-256 digests of additional protected production tenant IDs (hashed so
+#: customer identifiers are never shipped in plaintext inside the PyPI wheel).
+_PROTECTED_PROD_TENANT_SHA256: frozenset[str] = frozenset({
+    "7f4d9a308edec2397fc36b58ffe0ca41853fa7b963de794ff460754ac1d3e3b6",
+})
+
+#: Protected production peers blocked from all Model Forge / awzeal CLI traffic.
 BLOCKED_PEER_IPS: frozenset[str] = frozenset({
     "100.64.0.6",
     "100.64.0.7",
 })
 
 BLOCKED_PEER_HOSTNAMES: frozenset[str] = frozenset({
-    "garg-jason",
-    "awnix-garg",
     "metadata.google.internal",
     "metadata.aws.internal",
 })
+
+#: SHA-256 digests of protected peer hostname labels (hashed so customer hostnames
+#: are never shipped in plaintext inside the PyPI wheel).
+_BLOCKED_PEER_HOSTNAME_SHA256: frozenset[str] = frozenset({
+    "de60b6bd2858df52a224e47e3bfa603f81e304723ed91dadeb3afb6e8b6aceb5",
+    "e2e95088257d7781ee5bd30e85692b6168e1d4cd4442afd333d7482aa8975386",
+})
+
+
+def _sha256_lower(value: str) -> str:
+    return hashlib.sha256(value.strip().lower().encode("utf-8")).hexdigest()
+
+
+def _is_protected_prod_tenant(tenant_id: str) -> bool:
+    low = (tenant_id or "").strip().lower()
+    if not low:
+        return False
+    return low in _protected_prod_tenants() or _sha256_lower(low) in _PROTECTED_PROD_TENANT_SHA256
+
+
+def _is_blocked_peer_hostname(clean: str) -> bool:
+    if clean in BLOCKED_PEER_HOSTNAMES or any(
+        clean.startswith(f"{peer}.") for peer in BLOCKED_PEER_HOSTNAMES
+    ):
+        return True
+    first_label = clean.split(".", 1)[0]
+    return (
+        _sha256_lower(clean) in _BLOCKED_PEER_HOSTNAME_SHA256
+        or _sha256_lower(first_label) in _BLOCKED_PEER_HOSTNAME_SHA256
+    )
 
 _BLOCKED_CIDRS = (
     ipaddress.ip_network("0.0.0.0/8"),
@@ -292,9 +326,7 @@ def _is_blocked_host(host: str) -> Optional[str]:
     clean = host.strip().strip("[]").rstrip(".").lower()
     if not clean:
         return "empty host"
-    if clean in BLOCKED_PEER_HOSTNAMES or any(
-        clean.startswith(f"{peer}.") for peer in BLOCKED_PEER_HOSTNAMES
-    ):
+    if _is_blocked_peer_hostname(clean):
         return f"protected or blocked host {clean!r}"
 
     ip = _parse_ip_unwrapped(clean)
@@ -889,8 +921,9 @@ def validate_lora_path_and_seal(
             f"CROSS_TENANT_LORA_FORBIDDEN: path belongs to {path_owner!r}, "
             f"not tenant {eff_tenant!r}"
         )
-    protected_tenants = _protected_prod_tenants()
-    if eff_tenant and eff_tenant.lower() not in protected_tenants and path_owner in protected_tenants:
+    if eff_tenant and not _is_protected_prod_tenant(eff_tenant) and _is_protected_prod_tenant(
+        path_owner or ""
+    ):
         raise PermissionError(
             f"CROSS_TENANT_LORA_FORBIDDEN: protected tenant artifact {path_owner!r}"
         )
@@ -1287,9 +1320,7 @@ def cmd_forge_build(args: argparse.Namespace) -> int:
     try:
         base = _forge_base_url(args)
         tenant = _normalize_tenant_id(getattr(args, "tenant", ""))
-        os_tier = (
-            normalize_os_tier(args.os_tier) if getattr(args, "os_tier", "") else ""
-        )
+        os_tier = normalize_os_tier(args.os_tier) if getattr(args, "os_tier", "") else ""
         hdrs = _service_headers(
             base,
             tenant_id=tenant,
@@ -1556,7 +1587,7 @@ def cmd_forge_sandbox_mint(args: argparse.Namespace) -> int:
         tenant = _normalize_tenant_id(args.tenant)
         if not tenant:
             raise ValueError("--tenant is required")
-        if tenant.lower() in _protected_prod_tenants():
+        if _is_protected_prod_tenant(tenant):
             raise PermissionError(
                 f"Refusing to mint sandbox token for protected tenant {tenant!r}"
             )
@@ -1646,9 +1677,14 @@ def _compile_company_brain_local(args: argparse.Namespace, tenant: str) -> Dict[
                 sys.path.insert(0, str(cand))
             break
 
-    from lib.knowledge.company_brain_compiler import (  # type: ignore[import-not-found]
-        CompanyBrainCompiler,
-    )
+    try:
+        from lib.knowledge.company_brain_compiler import (  # type: ignore[import-not-found]
+            CompanyBrainCompiler,
+        )
+    except ImportError as exc:
+        raise RuntimeError(
+            "CompanyBrainCompiler requires an AitherOS monorepo checkout on PYTHONPATH"
+        ) from exc
 
     out_dir = getattr(args, "output_dir", "") or ""
     compiler = CompanyBrainCompiler(
@@ -2237,6 +2273,412 @@ def register_parsers(sub: Any) -> None:
     tp_p.add_argument("--offline", action="store_true", help="Use offline canonical profiles only")
     tp_p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
 
+    # 4. adk fairies (domains | catalog | plan | shard-bench | status)
+    fr_p = sub.add_parser(
+        "fairies",
+        help="FAIRIES AI/LLM/Inference mesh training & sharded eval scheduler (default AI domain)",
+    )
+    fr_sub = fr_p.add_subparsers(dest="fairies_command")
+
+    def _add_fairies_common_flags(
+        p: argparse.ArgumentParser, *, allow_offline: bool = True
+    ) -> None:
+        p.add_argument("--forge-url", default="", help="Model Forge URL")
+        p.add_argument("--tenant", default="", help="Optional tenant ID scope")
+        p.add_argument("--token-file", default="", help="Path to sandbox/bearer token file")
+        p.add_argument("--allow-remote", action="store_true", help="Allow non-loopback Forge URL")
+        if allow_offline:
+            p.add_argument("--offline", action="store_true", help="Run locally without Forge HTTP")
+        p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+
+    fd_p = fr_sub.add_parser(
+        "domains",
+        help="Show canonical 4-domain ownership (fairies|uprizeos|aitheros|homeos)",
+    )
+    _add_fairies_common_flags(fd_p, allow_offline=True)
+
+    fc_p = fr_sub.add_parser(
+        "catalog",
+        help="List farmable QAT recipes & LoRA cartridges grouped by FAIRIES VRAM lane",
+    )
+    _add_fairies_common_flags(fc_p, allow_offline=True)
+
+    fp_p = fr_sub.add_parser(
+        "plan",
+        help="Dry-run VRAM-tiered FAIRIES mesh training schedule across owned GPUs",
+    )
+    fp_p.add_argument("--nodes-json", required=True, help="JSON file of mesh GPU nodes")
+    fp_p.add_argument("--jobs-json", required=True, help="JSON file of FAIRIES jobs")
+    fp_p.add_argument("--enforce-capacity", action="store_true", help="Cap active jobs per node")
+    _add_fairies_common_flags(fp_p, allow_offline=True)
+
+    fs_p = fr_sub.add_parser(
+        "shard-bench",
+        help="Build throughput-weighted sharded AitherBench plan across eligible mesh GPUs",
+    )
+    fs_p.add_argument("--nodes-json", required=True, help="JSON file of mesh GPU nodes")
+    fs_p.add_argument("--model", required=True, help="Served model ID (e.g. aitherzeal-35b-v2.2)")
+    fs_p.add_argument("--min-vram-gb", type=float, default=9.5, help="Min VRAM per shard node")
+    fs_p.add_argument("--output-dir", default="/tmp/fairies_aitherbench", help="Shard output dir")
+    _add_fairies_common_flags(fs_p, allow_offline=True)
+
+    fst_p = fr_sub.add_parser("status", help="Inspect live FAIRIES mesh node pool & job queue")
+    _add_fairies_common_flags(fst_p, allow_offline=False)
+
+
+def _load_fairies_monorepo_module(module_name: str, rel_parts: Tuple[str, ...]) -> Any:
+    """Probe AitherOS monorepo roots before dynamically importing an optional local module."""
+    import importlib
+
+    aitheros_root = (os.environ.get("AITHEROS_ROOT") or "").strip()
+    candidates = [
+        Path(aitheros_root) if aitheros_root else None,
+        Path(__file__).resolve().parents[2] / "AitherOS",
+        Path("/opt/AitherOS"),
+    ]
+    for cand in candidates:
+        if cand is not None and cand.joinpath(*rel_parts).is_file():
+            if str(cand) not in sys.path:
+                sys.path.insert(0, str(cand))
+            break
+    return importlib.import_module(module_name)
+
+
+def _try_fairies_live_request(
+    args: argparse.Namespace,
+    method: str,
+    path: str,
+    *,
+    payload: Optional[Dict[str, Any]] = None,
+    timeout: float = 6.0,
+) -> Tuple[str, int, Any]:
+    """Call live Model Forge fail-closed on SSRF/HTTP errors.
+
+    Allows offline fallback ONLY on dial/network errors. Returns ``(outcome, status_code, body)``
+    where ``outcome`` is one of:
+      - ``"ok"``: live server returned 2xx JSON dict
+      - ``"http_error"``: live server answered with non-2xx (MUST NOT fall back offline)
+      - ``"unreachable"``: network/dial error (caller may fall back offline)
+    Raises ``PermissionError`` / ``ValueError`` directly on SSRF or invalid URL/tenant.
+    """
+    # Validate URL & tenant OUTSIDE the network-error catch so SSRF/protected-peer
+    # rejections fail closed instead of silently falling back to offline mode.
+    base = _forge_base_url(args)
+    tenant = _normalize_tenant_id(getattr(args, "tenant", ""))
+    hdrs = _service_headers(
+        base,
+        tenant_id=tenant,
+        token_file=getattr(args, "token_file", ""),
+        os_tier="fairies",
+    )
+    try:
+        code, resp = http_json_request(
+            method, f"{base}{path}", payload=payload, headers=hdrs, timeout=timeout
+        )
+    except (OSError, urllib.error.URLError) as exc:
+        logger.debug("live %s unreachable, eligible for offline fallback: %s", path, exc)
+        return "unreachable", 0, None
+    if 200 <= code < 300 and isinstance(resp, dict):
+        return "ok", code, resp
+    if code == 0:
+        return "unreachable", 0, None
+    return "http_error", code, resp
+
+
+def _offline_fairies_domains() -> Dict[str, Any]:
+    try:
+        otp = _load_fairies_monorepo_module(
+            "lib.cognitive.os_tier_profiles", ("lib", "cognitive", "os_tier_profiles.py")
+        )
+        return {"ok": True, **otp.get_product_domain_ownership()}
+    except ImportError:
+        return {
+            "ok": True,
+            "schema_version": "aitheros.product_domains.v1",
+            "default_ai_inference_tier": "fairies",
+            "domains": {
+                "fairies": {
+                    "tier_id": "fairies",
+                    "display_name": "FAIRIES",
+                    "audience": "AI / LLM / Inference / Training / Mesh GPU Compute",
+                    "default_for_llm_ai_inference": True,
+                },
+                "uprizeos": {
+                    "tier_id": "uprizeos",
+                    "display_name": "UprizeOS",
+                    "audience": "Enterprise Services & Apps",
+                    "default_for_llm_ai_inference": False,
+                },
+                "aitheros": {
+                    "tier_id": "aitheros",
+                    "display_name": "AitherOS",
+                    "audience": "Developer Services & Apps, awdk, awsh",
+                    "default_for_llm_ai_inference": False,
+                },
+                "homeos": {
+                    "tier_id": "homeos",
+                    "display_name": "HomeOS",
+                    "audience": "Personal Services & Apps, Families",
+                    "default_for_llm_ai_inference": False,
+                },
+            },
+        }
+
+
+def cmd_fairies_domains(args: argparse.Namespace) -> int:
+    as_json = bool(getattr(args, "json", False))
+    body: Optional[Dict[str, Any]] = None
+    if not getattr(args, "offline", False):
+        try:
+            outcome, code, resp = _try_fairies_live_request(
+                args, "GET", "/api/fairies/domains", timeout=4.0
+            )
+        except Exception as exc:
+            _emit({"ok": False, "error": str(exc)}, as_json=as_json, text_lines=[f"Error: {exc}"])
+            return 1
+        if outcome == "ok":
+            body = resp
+        elif outcome == "http_error":
+            _emit(
+                resp if isinstance(resp, dict) else {"ok": False, "status": code, "error": resp},
+                as_json=as_json,
+                text_lines=[f"Error (HTTP {code}): {redact_secrets(resp)}"],
+            )
+            return 1
+    if body is None:
+        body = _offline_fairies_domains()
+    domains = body.get("domains") if isinstance(body.get("domains"), dict) else {}
+    lines = [
+        f"Default LLM/AI/Inference Tier: {body.get('default_ai_inference_tier', 'fairies')}"
+    ]
+    for tid in ("fairies", "uprizeos", "aitheros", "homeos"):
+        d = domains.get(tid) or {}
+        lines.append(f"  {tid:<10} | {d.get('audience', '-')}")
+    _emit(body, as_json=as_json, text_lines=lines)
+    return 0
+
+
+def cmd_fairies_catalog(args: argparse.Namespace) -> int:
+    as_json = bool(getattr(args, "json", False))
+    body: Optional[Dict[str, Any]] = None
+    if not getattr(args, "offline", False):
+        try:
+            outcome, code, resp = _try_fairies_live_request(
+                args, "GET", "/api/fairies/mesh/catalog", timeout=6.0
+            )
+        except Exception as exc:
+            _emit({"ok": False, "error": str(exc)}, as_json=as_json, text_lines=[f"Error: {exc}"])
+            return 1
+        if outcome == "ok":
+            body = resp
+        elif outcome == "http_error":
+            _emit(
+                resp if isinstance(resp, dict) else {"ok": False, "status": code, "error": resp},
+                as_json=as_json,
+                text_lines=[f"Error (HTTP {code}): {redact_secrets(resp)}"],
+            )
+            return 1
+    if body is None:
+        try:
+            fms = _load_fairies_monorepo_module(
+                "lib.training.fairies_mesh_scheduler",
+                ("lib", "training", "fairies_mesh_scheduler.py"),
+            )
+            body = {"ok": True, **fms.discover_farmable_catalog()}
+        except ImportError as exc:
+            err_msg = (
+                "Offline catalog requires an AitherOS monorepo checkout (set AITHEROS_ROOT) "
+                f"or a live Model Forge server (--forge-url): {exc}"
+            )
+            _emit(
+                {"ok": False, "error": err_msg},
+                as_json=as_json,
+                text_lines=[f"Error: {err_msg}"],
+            )
+            return 2
+    lines = [
+        f"FAIRIES Catalog (owner={body.get('owner_tier', 'fairies')}, "
+        f"recipes={body.get('recipes_scanned', 0)}, "
+        f"cartridges={body.get('cartridges_scanned', 0)})"
+    ]
+    for lane in body.get("lanes") or []:
+        lines.append(
+            f"  {lane.get('lane', '-'):<20} count={lane.get('count', 0)}"
+        )
+    _emit(body, as_json=as_json, text_lines=lines)
+    return 0
+
+
+def cmd_fairies_plan(args: argparse.Namespace) -> int:
+    as_json = bool(getattr(args, "json", False))
+    try:
+        nodes = json.loads(Path(args.nodes_json).read_text(encoding="utf-8"))
+        jobs = json.loads(Path(args.jobs_json).read_text(encoding="utf-8"))
+        payload = {
+            "nodes": nodes,
+            "jobs": jobs,
+            "enforce_capacity": bool(getattr(args, "enforce_capacity", False)),
+        }
+        body: Optional[Dict[str, Any]] = None
+        if not getattr(args, "offline", False):
+            outcome, code, resp = _try_fairies_live_request(
+                args, "POST", "/api/fairies/mesh/plan", payload=payload, timeout=10.0
+            )
+            if outcome == "ok":
+                body = resp
+            elif outcome == "http_error":
+                err_obj = (
+                    resp
+                    if isinstance(resp, dict)
+                    else {"ok": False, "status": code, "error": resp}
+                )
+                _emit(
+                    err_obj,
+                    as_json=as_json,
+                    text_lines=[f"Error (HTTP {code}): {redact_secrets(resp)}"],
+                )
+                return 1
+        if body is None:
+            try:
+                fms = _load_fairies_monorepo_module(
+                    "lib.training.fairies_mesh_scheduler",
+                    ("lib", "training", "fairies_mesh_scheduler.py"),
+                )
+            except ImportError as exc:
+                err_msg = (
+                    "Offline FAIRIES planning requires an AitherOS monorepo checkout "
+                    f"(set AITHEROS_ROOT) or a live Model Forge server (--forge-url): {exc}"
+                )
+                _emit(
+                    {"ok": False, "error": err_msg},
+                    as_json=as_json,
+                    text_lines=[f"Error: {err_msg}"],
+                )
+                return 2
+            plan = fms.plan_fairies_mesh_schedule(
+                jobs,
+                nodes,
+                enforce_capacity=bool(getattr(args, "enforce_capacity", False)),
+            )
+            body = {"ok": True, **plan.to_dict()}
+    except Exception as exc:
+        _emit({"ok": False, "error": str(exc)}, as_json=as_json, text_lines=[f"Error: {exc}"])
+        return 1
+    lines = [
+        f"FAIRIES Mesh Plan: assigned={body.get('assigned_count', 0)} "
+        f"unassigned={body.get('unassigned_count', 0)} "
+        f"spend=${body.get('total_hourly_spend_usd', 0.0):.2f}/hr"
+    ]
+    for asgn in body.get("assignments") or []:
+        lines.append(
+            f"  {asgn.get('job_id')} [{asgn.get('vram_lane')}] -> "
+            f"{asgn.get('node_id')} ({asgn.get('node_gpu_name')}, {asgn.get('node_vram_gb')}GB)"
+        )
+    _emit(body, as_json=as_json, text_lines=lines)
+    return 0
+
+
+def cmd_fairies_shard_bench(args: argparse.Namespace) -> int:
+    as_json = bool(getattr(args, "json", False))
+    try:
+        nodes = json.loads(Path(args.nodes_json).read_text(encoding="utf-8"))
+        payload = {
+            "nodes": nodes,
+            "model": args.model,
+            "min_vram_gb": float(args.min_vram_gb),
+            "output_dir": args.output_dir,
+            "raw_weights": True,
+        }
+        body: Optional[Dict[str, Any]] = None
+        if not getattr(args, "offline", False):
+            outcome, code, resp = _try_fairies_live_request(
+                args, "POST", "/api/fairies/mesh/shard-bench", payload=payload, timeout=10.0
+            )
+            if outcome == "ok":
+                body = resp
+            elif outcome == "http_error":
+                err_obj = (
+                    resp
+                    if isinstance(resp, dict)
+                    else {"ok": False, "status": code, "error": resp}
+                )
+                _emit(
+                    err_obj,
+                    as_json=as_json,
+                    text_lines=[f"Error (HTTP {code}): {redact_secrets(resp)}"],
+                )
+                return 1
+        if body is None:
+            try:
+                fms = _load_fairies_monorepo_module(
+                    "lib.training.fairies_mesh_scheduler",
+                    ("lib", "training", "fairies_mesh_scheduler.py"),
+                )
+            except ImportError as exc:
+                err_msg = (
+                    "Offline sharded AitherBench planning requires an AitherOS monorepo checkout "
+                    f"(set AITHEROS_ROOT) or a live Model Forge server (--forge-url): {exc}"
+                )
+                _emit(
+                    {"ok": False, "error": err_msg},
+                    as_json=as_json,
+                    text_lines=[f"Error: {err_msg}"],
+                )
+                return 2
+            splan = fms.plan_sharded_aitherbench(
+                nodes,
+                model=args.model,
+                min_vram_gb=float(args.min_vram_gb),
+                output_dir=args.output_dir,
+            )
+            body = {"ok": True, **splan.to_dict()}
+    except Exception as exc:
+        _emit({"ok": False, "error": str(exc)}, as_json=as_json, text_lines=[f"Error: {exc}"])
+        return 1
+    shards = body.get("shards") or []
+    lines = [
+        f"FAIRIES Sharded AitherBench: model={body.get('model')} "
+        f"items={body.get('total_items')} shards={len(shards)} "
+        f"fp={body.get('suite_fingerprint') or '-'}"
+    ]
+    for sh in shards:
+        lines.append(
+            f"  shard {sh.get('shard_index')}: {sh.get('node_id')} "
+            f"({sh.get('item_count')} items, weight={sh.get('tps_weight')})"
+        )
+    _emit(body, as_json=as_json, text_lines=lines)
+    return 0 if shards else 2
+
+
+def cmd_fairies_status(args: argparse.Namespace) -> int:
+    as_json = bool(getattr(args, "json", False))
+    try:
+        base = _forge_base_url(args)
+        tenant = _normalize_tenant_id(getattr(args, "tenant", ""))
+        hdrs = _service_headers(
+            base,
+            tenant_id=tenant,
+            token_file=getattr(args, "token_file", ""),
+            os_tier="fairies",
+        )
+        code, body = http_json_request(
+            "GET", f"{base}/api/fairies/mesh/status", headers=hdrs, timeout=6.0
+        )
+    except Exception as exc:
+        _emit({"ok": False, "error": str(exc)}, as_json=as_json, text_lines=[f"Error: {exc}"])
+        return 1
+    ok = 200 <= code < 300 and isinstance(body, dict)
+    lines = (
+        [
+            f"FAIRIES Mesh Status: online_nodes={body.get('nodes_online', 0)}/"
+            f"{body.get('nodes_total', 0)} jobs={body.get('job_counts', {})}"
+        ]
+        if ok
+        else [f"Error (HTTP {code}): {redact_secrets(body)}"]
+    )
+    _emit(body, as_json=as_json, text_lines=lines)
+    return 0 if ok else 1
+
 
 def dispatch_forge(args: argparse.Namespace, legacy_dispatch_fn: Any) -> int:
     """Route ``adk forge <subcommand>`` to Model Forge or legacy Agent Forge."""
@@ -2285,5 +2727,25 @@ def dispatch_tier(args: argparse.Namespace) -> int:
         return cmd_tier_set(args)
     if subcmd == "plan":
         return cmd_tier_plan(args)
-    print("Usage: adk tier {get | set <homeos|aitheros|upriseos|fairies> | plan}", file=sys.stderr)
+    print("Usage: adk tier {get | set <homeos|aitheros|uprizeos|fairies> | plan}", file=sys.stderr)
     return 1
+
+
+def dispatch_fairies(args: argparse.Namespace) -> int:
+    """Route ``adk fairies <domains|catalog|plan|shard-bench|status>``."""
+    subcmd = getattr(args, "fairies_command", None)
+    handlers = {
+        "domains": cmd_fairies_domains,
+        "catalog": cmd_fairies_catalog,
+        "plan": cmd_fairies_plan,
+        "shard-bench": cmd_fairies_shard_bench,
+        "status": cmd_fairies_status,
+    }
+    handler = handlers.get(subcmd or "")
+    if handler is None:
+        print(
+            "Usage: adk fairies {domains|catalog|plan|shard-bench|status}",
+            file=sys.stderr,
+        )
+        return 1
+    return handler(args)

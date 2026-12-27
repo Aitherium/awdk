@@ -35,8 +35,8 @@ class Awdk < Formula
   # does not exist until .github/workflows/pypi-publish.yml uploads it. That
   # workflow's "Fill the brew sha256 from the published sdist" step then commits the
   # real digest (packaging/sync_versions.py --digests). Do not hand-edit it.
-  url "https://files.pythonhosted.org/packages/source/a/awdk/awdk-4.2.9.tar.gz"
-  sha256 "d0550a2274bde20ab9113be5f5b2810a3574f07cbdc9d3260eac2fd6480228ce" # replaced after upload by pypi-publish.yml step "Fill the brew sha256 from the published sdist"; RH002 (check_adk_release_health.py) fails a release where it survives
+  url "https://files.pythonhosted.org/packages/source/a/awdk/awdk-4.2.12.tar.gz"
+  sha256 "c45e3b2e50148e3aa9fa8b8a0df0a2e09fece78e86707a16ce099d109da49bbf" # replaced after upload by pypi-publish.yml step "Fill the brew sha256 from the published sdist"; RH002 (check_adk_release_health.py) fails a release where it survives
   # SPDX. "Proprietary" is not an SPDX identifier and `brew audit` rejects it;
   # the LICENSE file is Business Source License 1.1.
   license "BUSL-1.1"
@@ -141,6 +141,11 @@ class Awdk < Formula
   resource "idna" do
     url "https://files.pythonhosted.org/packages/cd/63/9496c57188a2ee585e0f1db071d75089a11e98aa86eb99d9d7618fc1edce/idna-3.18.tar.gz"
     sha256 "ffb385a7e039654cef1ab9ef32c6fafe283c0c0467bba1d9029738ce4a14a848"
+  end
+
+  resource "jeepney" do
+    url "https://files.pythonhosted.org/packages/7b/6f/357efd7602486741aa73ffc0617fb310a29b588ed0fd69c2399acbb85b0c/jeepney-0.9.0.tar.gz"
+    sha256 "cf0e9e845622b81e4a28df94c40345400256ec608d0e55bb8a3feaa9163f5732"
   end
 
   resource "jinja2" do

@@ -31,11 +31,14 @@ import gzip
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import tarfile
 from dataclasses import dataclass, field
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 MANIFEST = ".toolpack.yaml"
 PACK_V2_MANIFEST = "pack.yaml"
@@ -491,6 +494,23 @@ def validate(pack_dir: str | Path, *, community: bool = True) -> Report:
     except Exception as exc:  # noqa: BLE001 -- any parse failure is the finding
         rep.add("PKA001", f"{mf.name} does not parse: {type(exc).__name__}: {exc}")
         return rep
+
+    # First-party awpack shelf packages ship a legacy v1 shelf `pack.yaml`
+    # (id/version/summary/runtime/tools, no `schema`/`apiVersion`) alongside
+    # `.toolpack.yaml`. When `.toolpack.yaml` is present and `pack.yaml` does
+    # not declare a v2 schema, validate `.toolpack.yaml` as a v1 toolpack.
+    if (
+        is_v2
+        and tool_mf.is_file()
+        and not str(data.get("schema") or data.get("apiVersion") or "").strip()
+    ):
+        is_v2 = False
+        mf = tool_mf
+        try:
+            data = _load_yaml(mf)
+        except Exception as exc:  # noqa: BLE001 -- any parse failure is the finding
+            rep.add("PKA001", f"{mf.name} does not parse: {type(exc).__name__}: {exc}")
+            return rep
     rep.manifest = data
 
     kind = "toolpack"

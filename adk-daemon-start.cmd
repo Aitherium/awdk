@@ -27,17 +27,34 @@ REM
 REM Override AITHER_LLM_BACKEND, AITHER_LLM_BASE_URL, AITHER_MODEL, or
 REM AITHER_CA_BUNDLE before invoking this script to point at a custom router
 REM or internal CA bundle.
-if not defined AITHER_LLM_BACKEND set "AITHER_LLM_BACKEND=auto"
-if not defined AITHER_LLM_BASE_URL set "AITHER_LLM_BASE_URL=http://127.0.0.1:8000/v1"
+REM
+REM Default backend is set EXPLICITLY to "vllm", NOT "auto": config.py only
+REM consults saved config when llm_backend == "auto", so pinning a concrete
+REM local provider prevents ~/.aither/config.json from routing to cloud.
+if not defined AITHER_LLM_BACKEND set "AITHER_LLM_BACKEND=vllm"
+if not defined AITHER_LLM_BASE_URL set "AITHER_LLM_BASE_URL=https://127.0.0.1:8150/v1"
 if not defined AITHER_MODEL set "AITHER_MODEL=aither-orchestrator"
 if defined AITHER_CA_BUNDLE (
     if exist "%AITHER_CA_BUNDLE%" (
         if not defined SSL_CERT_FILE set "SSL_CERT_FILE=%AITHER_CA_BUNDLE%"
         if not defined REQUESTS_CA_BUNDLE set "REQUESTS_CA_BUNDLE=%AITHER_CA_BUNDLE%"
     )
-) else if exist "%USERPROFILE%\.aither\certs\aithernet-ca-bundle.pem" (
-    if not defined SSL_CERT_FILE set "SSL_CERT_FILE=%USERPROFILE%\.aither\certs\aithernet-ca-bundle.pem"
-    if not defined REQUESTS_CA_BUNDLE set "REQUESTS_CA_BUNDLE=%USERPROFILE%\.aither\certs\aithernet-ca-bundle.pem"
+)
+if not defined SSL_CERT_FILE (
+    if exist "%~dp0..\AitherOS\config\certs\aithernet-ca-bundle.pem" (
+        set "SSL_CERT_FILE=%~dp0..\AitherOS\config\certs\aithernet-ca-bundle.pem"
+    ) else if exist "%USERPROFILE%\.aither\certs\aithernet-ca-bundle.pem" (
+        set "SSL_CERT_FILE=%USERPROFILE%\.aither\certs\aithernet-ca-bundle.pem"
+    ) else if exist "%USERPROFILE%\.aither\aithernet-ca-bundle.pem" (
+        set "SSL_CERT_FILE=%USERPROFILE%\.aither\aithernet-ca-bundle.pem"
+    ) else if exist "%USERPROFILE%\.aither\ca-chain.pem" (
+        set "SSL_CERT_FILE=%USERPROFILE%\.aither\ca-chain.pem"
+    )
+)
+if defined SSL_CERT_FILE (
+    if exist "%SSL_CERT_FILE%" (
+        if not defined REQUESTS_CA_BUNDLE set "REQUESTS_CA_BUNDLE=%SSL_CERT_FILE%"
+    )
 )
 REM Sovereign mode (adk/server.py:377): skip ALL cloud registration at startup — gateway
 REM MCP, secrets sync, AitherNet mesh join, IdP enrolment, relays. Without this the

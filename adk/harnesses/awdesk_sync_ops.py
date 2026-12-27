@@ -1,12 +1,12 @@
 """Autonomous AitherDesk Additive Mirror Sync Ops Lane (Plane-3 Ops).
 
 Deterministic, zero-LLM loopback HTTP endpoint on ``adk.harnesses.daemon``
-(``127.0.0.1:8362``) so ``awrise --executor http`` keeps ``/var/mnt/d/desk``
-synchronized from ``/var/mnt/d/aitheros-ui/apps/desk`` every 15 minutes.
+(``127.0.0.1:8362``) so ``awrise --executor http`` keeps the local desk
+mirror synchronized from ``aitheros-ui/apps/desk`` every 15 minutes.
 
 Design guarantees:
 * **Strictly additive-and-update-only:** NEVER deletes untracked or runtime
-  artifacts in ``D:\\desk`` (``characters/``, ``_staging-shorts/``,
+  artifacts in the desk target directory (``characters/``, ``_staging-shorts/``,
   ``desk-start.cmd``, ``.git/``, ``node_modules/``, ``*.vrm``, ``*.glb``,
   ``*.log``, etc.).
 * **SHA-256 content comparison + atomic ``os.replace``:** only writes files
@@ -55,8 +55,14 @@ from typing import Any, Callable, Optional
 log = logging.getLogger("adk.harnesses.awdesk_sync_ops")
 
 AWRISE_JOB_NAME = "awdesk-auto-sync"
-DEFAULT_SOURCE_DIR = Path("/var/mnt/d/aitheros-ui/apps/desk")
-DEFAULT_TARGET_DIR = Path("/var/mnt/d/desk")
+DEFAULT_SOURCE_DIR = (
+    Path(os.environ.get("AITHER_UI_REPO_DIR", "/var/lib/aither/aitheros-ui")).expanduser()
+    / "apps"
+    / "desk"
+)
+DEFAULT_TARGET_DIR = Path(
+    os.environ.get("AITHER_DESK_DIR", str(Path.home() / ".aither" / "desk"))
+).expanduser()
 DEFAULT_OPT_AWDESK_DIR = Path("/opt/aitheros/awdesk")
 
 EXCLUDED_DIRS: frozenset[str] = frozenset(
@@ -238,7 +244,7 @@ def run_awdesk_sync(
     dry_run: bool = False,
     opt_dir: Path = DEFAULT_OPT_AWDESK_DIR,
 ) -> dict[str, Any]:
-    """Run one additive SHA-256 sync from ``aitheros-ui/apps/desk`` -> ``D:\\desk``."""
+    """Run one additive SHA-256 sync from ``aitheros-ui/apps/desk`` to the target desk dir."""
     src = resolve_source_dir(source_dir)
     dst = resolve_target_dir(target_dir)
     rpath = receipt_path or receipt_path_default()

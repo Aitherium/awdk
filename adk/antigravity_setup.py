@@ -26,6 +26,8 @@ doctor (checker contract: exit 0 clean, 1 violation, 2 unjudged)
     AGD004  hook bridge dry-run failed or returned invalid Antigravity JSON
     AGD005  local AitherOS endpoints (gateway :8182, hookd :8369, aw-hub :47933) health
     AGD006  awsettings / awskills / awgit CLI availability (warning if absent)
+    AGD007  ergonomics & latency hygiene (routed MCP bridge + scoped hook matchers)
+    AGD008  Antigravity Desktop/CLI version skew against reachable AitherMesh peers
 """
 
 from __future__ import annotations
@@ -43,7 +45,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 DEFAULT_PLUGIN_NAME = "aitheros"
 DEFAULT_PERSONA_PLUGIN_NAME = "aither-persona"
@@ -242,7 +244,7 @@ def _default_rules_markdown() -> str:
         "`awdecide`, `awask`, or MCP tools via `aitheros` / `aither-local`) before authoring "
         "ad-hoc scripts or bare background processes.\n"
         "- **Survey the workspace BEFORE building anything new.** When working in "
-        "`<your-workspace-root>` (especially if no workspace is set), read its root "
+        "your AitherOS workspace root (or `$AITHEROS_ROOT`), read its root "
         "`AGENTS.md`, relevant subtree docs (`awdk/AGENTS.md`, `AitherOS/CLAUDE.md`, "
         "the aw-family and code-search rules under `.claude/rules/`), and check "
         "`.claude/reference/gate-index.md` first. Before designing or authoring any new app, "
@@ -687,19 +689,84 @@ def _probe_http(url: str, timeout: float = 1.5) -> tuple[bool, str]:
         return False, str(getattr(exc, "reason", exc))[:80]
 
 
+def _check_antigravity_version_skew(
+    rep: Report,
+    *,
+    run_live: bool,
+    peers: Optional[list[str]] = None,
+    check_mesh_versions: Optional[bool] = None,
+    local_version_fn: Optional[Callable[[], Any]] = None,
+    peer_version_fn: Optional[Callable[[Optional[list[str]]], list[Any]]] = None,
+) -> None:
+    """Record local Antigravity version and flag AGD008 skew against reachable AitherMesh peers."""
+    from adk.antigravity_handoff import (
+        detect_local_antigravity_version,
+        evaluate_version_skew,
+        probe_mesh_antigravity_versions,
+    )
+
+    local_ver = (
+        local_version_fn()
+        if local_version_fn is not None
+        else detect_local_antigravity_version(run_cli=run_live)
+    )
+    d_lbl = local_ver.desktop_version or "not-installed"
+    c_lbl = local_ver.cli_version or ("skipped-offline" if not run_live else "not-installed")
+    rep.notes.append(f"antigravity version (local {local_ver.host}): desktop={d_lbl}, cli={c_lbl}")
+
+    skip_env = bool(os.environ.get("ANTIGRAVITY_DOCTOR_SKIP_MESH", "").strip())
+    do_mesh = (
+        run_live
+        and (check_mesh_versions is not False)
+        and (not skip_env or peers is not None or peer_version_fn is not None)
+    )
+    if not do_mesh:
+        return
+
+    peer_vers = (
+        peer_version_fn(peers)
+        if peer_version_fn is not None
+        else probe_mesh_antigravity_versions(peers=peers)
+    )
+    for pv in peer_vers:
+        if pv.reachable and (pv.desktop_version or pv.cli_version):
+            pd = pv.desktop_version or "not-installed"
+            pc = pv.cli_version or "not-installed"
+            rep.notes.append(f"antigravity version (peer {pv.host}): desktop={pd}, cli={pc}")
+
+    summary = evaluate_version_skew(local_ver, peer_vers)
+    for skew in summary["skews"]:
+        rep.add("AGD008", skew["message"], severity="warning")
+    if not summary["skews"] and summary["matched_peers"]:
+        peers_str = ", ".join(summary["matched_peers"])
+        rep.notes.append(f"antigravity version parity ok across mesh peers: {peers_str}")
+
+
 def doctor_antigravity(
     config_dir: Optional[Path] = None,
     *,
     plugin_name: str = DEFAULT_PLUGIN_NAME,
     run_live: bool = True,
+    peers: Optional[list[str]] = None,
+    check_mesh_versions: Optional[bool] = None,
+    local_version_fn: Optional[Callable[[], Any]] = None,
+    peer_version_fn: Optional[Callable[[Optional[list[str]]], list[Any]]] = None,
 ) -> Report:
-    """Audit an Antigravity AitherOS setup (AGD001-AGD006)."""
+    """Audit an Antigravity AitherOS setup (AGD001-AGD008)."""
     rep = Report()
     cfg = Path(config_dir) if config_dir else default_config_dir()
     pdir = cfg / "plugins" / plugin_name
 
     if not pdir.is_dir():
         rep.add("AGD001", f"plugin directory missing: {pdir} (run `adk antigravity setup`)")
+        _check_antigravity_version_skew(
+            rep,
+            run_live=run_live,
+            peers=peers,
+            check_mesh_versions=check_mesh_versions,
+            local_version_fn=local_version_fn,
+            peer_version_fn=peer_version_fn,
+        )
         return rep
 
     # AGD001: manifest + mcp_config + hooks.json parse cleanly
@@ -854,6 +921,16 @@ def doctor_antigravity(
                         severity="warning",
                     )
 
+    # AGD008: local Antigravity version & AitherMesh peer version-skew check
+    _check_antigravity_version_skew(
+        rep,
+        run_live=run_live,
+        peers=peers,
+        check_mesh_versions=check_mesh_versions,
+        local_version_fn=local_version_fn,
+        peer_version_fn=peer_version_fn,
+    )
+
     return rep
 
 
@@ -875,7 +952,7 @@ def self_test() -> int:
         cfg_clean = root / "clean"
         res = setup_antigravity(cfg_clean, include_bundled_skills=False)
         check("setup_antigravity succeeds", res["ok"] is True)
-        r2 = doctor_antigravity(cfg_clean, run_live=True)
+        r2 = doctor_antigravity(cfg_clean, run_live=True, check_mesh_versions=False)
         bad_codes = [f.code for f in r2.findings if f.severity == "violation"]
         check(f"clean setup has no violations (got {bad_codes})", not bad_codes)
 
@@ -1048,8 +1125,39 @@ def add_parsers(ag_sub: Any) -> None:
     doc.add_argument("--config-dir", default="", help="Override ~/.gemini/config")
     doc.add_argument("--plugin-name", default=DEFAULT_PLUGIN_NAME)
     doc.add_argument("--offline", action="store_true", help="Skip live HTTP/subprocess probes")
+    doc.add_argument(
+        "--peers",
+        default="",
+        help="Comma-separated AitherMesh SSH peers to compare Antigravity versions against",
+    )
+    doc.add_argument(
+        "--no-mesh-versions",
+        action="store_true",
+        help="Skip SSH Antigravity version-skew probes across mesh peers",
+    )
     doc.add_argument("--self-test", action="store_true", help="Run doctor fixture self-test")
     doc.add_argument("--json", dest="json_output", action="store_true")
+
+    ho = ag_sub.add_parser(
+        "handoff",
+        help="Export a Markdown handoff brief from a local or mesh-peer Antigravity session",
+    )
+    ho.add_argument("conv_id", help="Antigravity conversation UUID or unambiguous prefix")
+    ho.add_argument(
+        "--from",
+        dest="source_peer",
+        default="local",
+        help="AitherMesh SSH peer hostname (e.g. peer-host) or 'local' (default)",
+    )
+    ho.add_argument("--out", default="", help="Write Markdown handoff brief to this file path")
+    ho.add_argument(
+        "--max-messages",
+        type=int,
+        default=20,
+        help="Maximum recent board messages and transcript turns to include (default 20)",
+    )
+    ho.add_argument("--brain-dir", default="", help="Override Antigravity brain root directory")
+    ho.add_argument("--json", dest="json_output", action="store_true")
 
     loc = ag_sub.add_parser(
         "local",
@@ -1172,10 +1280,14 @@ def cmd_antigravity(args: Any) -> int:
         if getattr(args, "self_test", False):
             return self_test()
         cfg = Path(args.config_dir) if getattr(args, "config_dir", "") else None
+        raw_peers = str(getattr(args, "peers", "") or "").strip()
+        peer_list = [p.strip() for p in raw_peers.split(",") if p.strip()] if raw_peers else None
         rep = doctor_antigravity(
             cfg,
             plugin_name=getattr(args, "plugin_name", DEFAULT_PLUGIN_NAME),
             run_live=not bool(getattr(args, "offline", False)),
+            peers=peer_list,
+            check_mesh_versions=not bool(getattr(args, "no_mesh_versions", False)),
         )
         if getattr(args, "json_output", False):
             print(
@@ -1197,6 +1309,32 @@ def cmd_antigravity(args: Any) -> int:
             if rep.exit_code == 0:
                 print("antigravity doctor: CLEAN")
         return rep.exit_code
+
+    if sub == "handoff":
+        from adk.antigravity_handoff import generate_handoff
+
+        out_raw = str(getattr(args, "out", "") or "").strip()
+        res = generate_handoff(
+            str(getattr(args, "conv_id", "")),
+            source_peer=str(getattr(args, "source_peer", "local") or "local"),
+            out_path=Path(out_raw) if out_raw else None,
+            max_messages=int(getattr(args, "max_messages", 20)),
+            brain_dir=str(getattr(args, "brain_dir", "") or "").strip() or None,
+        )
+        if getattr(args, "json_output", False):
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("ok") else 1
+        if not res.get("ok"):
+            print(f"antigravity handoff error: {res.get('error')}", file=sys.stderr)
+            return 1
+        if res.get("out_path"):
+            print(
+                f"Wrote Antigravity handoff brief for {res['conv_id']} "
+                f"(source={res['source']}) to {res['out_path']}"
+            )
+        else:
+            print(res["markdown"])
+        return 0
 
     if sub == "triage":
         from adk.harnesses import antigravity_conversations as ac
@@ -1244,7 +1382,7 @@ def cmd_antigravity(args: Any) -> int:
             print(f"  {d['conversation_id'][:8]} [{d['verdict']:13s} -> {act:12s}] {d['proposed_title']}")
         return 0
 
-    print("usage: adk antigravity {setup|doctor|local|triage}", file=sys.stderr)
+    print("usage: adk antigravity {setup|doctor|local|triage|handoff}", file=sys.stderr)
     return 2
 
 

@@ -71,13 +71,19 @@ _REASONER_MARK = "REASONER ("
 _STEP_LIMIT_TEXT = "reached step limit"
 
 
-async def graph_block(agent: Any, message: str, limit: int = 5) -> str:
+async def graph_block(
+    agent: Any,
+    message: str,
+    limit: int = 5,
+    session_id: str | None = None,
+) -> str:
     """Knowledge-graph memory relevant to ``message``, as one system block.
 
     Args:
         agent: the ``AitherAgent`` running the turn (read its graph/memory planes).
         message: the user's message for this turn.
         limit: at most this many graph nodes in the block.
+        session_id: current session scope (isolates session facts by default).
 
     Returns a block of at most ``GRAPH_BLOCK_MAX_CHARS`` characters, or "" when the
     graph is absent, empty, or raised (fail open, logged).
@@ -85,11 +91,33 @@ async def graph_block(agent: Any, message: str, limit: int = 5) -> str:
     graph = getattr(agent, "_graph", None)
     if graph is None or not (message or "").strip():
         return ""
+    sid = (session_id or getattr(agent, "_session_id", "") or "").strip() or None
+    allow_cross = bool(getattr(agent, "shared_memory", False))
+    if not allow_cross:
+        import os as _os
+        allow_cross = (
+            _os.environ.get("AITHER_CROSS_SESSION_MEMORY", "").strip().lower()
+            in ("1", "true", "yes", "on")
+        )
     try:
-        nodes = await _graph_search(graph, message, max(1, int(limit)))
+        nodes = await _graph_search(
+            graph,
+            message,
+            max(1, int(limit)),
+            session_id=sid,
+            allow_cross_session=allow_cross,
+        )
     except Exception as exc:  # noqa: BLE001 -- fail open: a graph fault never kills a turn
         logger.warning("[TURN-MEMORY] graph recall failed: %s", exc)
         return ""
+    try:
+        from adk.graph_memory import node_visible_to_session
+        nodes = [
+            n for n in (nodes or [])
+            if node_visible_to_session(n, sid, allow_cross_session=allow_cross)
+        ]
+    except Exception as exc:  # noqa: BLE001 -- fail closed on filter helper only if unavailable
+        logger.debug("[TURN-MEMORY] session visibility filter skipped: %s", exc)
     header = ("[MEMORY GRAPH] Facts you already know. Answer from these; if a detail is "
               "not here, say you don't have it on record.")
     lines: list[str] = []
@@ -109,7 +137,14 @@ async def graph_block(agent: Any, message: str, limit: int = 5) -> str:
     return header + "\n" + "\n".join(lines) if lines else ""
 
 
-async def _graph_search(graph: Any, message: str, limit: int) -> list:
+async def _graph_search(
+    graph: Any,
+    message: str,
+    limit: int,
+    *,
+    session_id: str | None = None,
+    allow_cross_session: bool = False,
+) -> list:
     """The same recall ``chat()`` runs: activation recall when unified memory is on."""
     try:
         from adk.graph_memory import unified_memory_mode
@@ -118,8 +153,24 @@ async def _graph_search(graph: Any, message: str, limit: int) -> list:
         logger.debug("[TURN-MEMORY] unified-memory flag unreadable: %s", exc)
         unified = False
     if unified and hasattr(graph, "recall_with_activation"):
-        return await graph.recall_with_activation(message, limit=limit)
-    return await graph.search(message, limit=limit)
+        try:
+            return await graph.recall_with_activation(
+                message,
+                limit=limit,
+                session_id=session_id,
+                allow_cross_session=allow_cross_session,
+            )
+        except TypeError:
+            return await graph.recall_with_activation(message, limit=limit)
+    try:
+        return await graph.search(
+            message,
+            limit=limit,
+            session_id=session_id,
+            allow_cross_session=allow_cross_session,
+        )
+    except TypeError:
+        return await graph.search(message, limit=limit)
 
 
 def _skill_tokens(message: str) -> set[str]:

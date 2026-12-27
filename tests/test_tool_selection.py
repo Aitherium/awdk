@@ -132,6 +132,8 @@ def test_core_set_is_small():
 
 def _agent_with(llm, reg) -> AitherAgent:
     agent = AitherAgent("toolsel-test", llm=llm, tools=[reg], builtin_tools=False)
+    # _registry() simulates builtin/gateway tools, not developer custom tools (N3).
+    agent._user_tool_names.clear()
     agent._graph = None
     agent._typed = None
     agent._skills = None

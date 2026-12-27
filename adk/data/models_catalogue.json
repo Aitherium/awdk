@@ -125,14 +125,14 @@
       "family": "AitherApex",
       "kv_quant": "tq2",
       "max_ctx": 131072,
-      "licence_id": "aitherapex-mit",
+      "licence_id": "aitherapex-552b",
       "licence": {
-        "record": "aitherapex-mit",
-        "name": "MIT",
-        "url": "https://opensource.org/licenses/MIT",
+        "record": "aitherapex-552b",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
-        "attribution_required": false
+        "attribution_required": true
       },
       "size_bytes": 65713574336,
       "min_vram_mb": 65536,
@@ -179,14 +179,14 @@
         "AitherApex-552B-PTQ1_0-Pruned192.gguf",
         "AitherApex-552B-1214-PTQ1_0-Full384"
       ],
-      "licence_id": "aitherapex-mit",
+      "licence_id": "aitherapex-552b",
       "licence": {
-        "record": "aitherapex-mit",
-        "name": "MIT",
-        "url": "https://opensource.org/licenses/MIT",
+        "record": "aitherapex-552b",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
-        "attribution_required": false
+        "attribution_required": true
       },
       "size_bytes": 65713574336,
       "min_vram_mb": 65536,
@@ -265,8 +265,8 @@
       "licence_id": "aitherbits-4b-v2",
       "licence": {
         "record": "aitherbits-4b-v2",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherBits-4B-v2-PTQ1_0/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -309,8 +309,8 @@
       "licence_id": "aitherbits-4b-v2",
       "licence": {
         "record": "aitherbits-4b-v2",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherBits-4B-v2-PTQ1_0/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -356,8 +356,8 @@
       "licence_id": "aitherbits-4b-v3-omni",
       "licence": {
         "record": "aitherbits-4b-v3-omni",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherBits-4B-v3-Omni/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -400,8 +400,8 @@
       "licence_id": "aithercore-14b",
       "licence": {
         "record": "aithercore-14b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherCore-14B-Hadamard-PTQ2_A32/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -442,8 +442,8 @@
       "licence_id": "aithercore-14b",
       "licence": {
         "record": "aithercore-14b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherCore-14B-Hadamard-PTQ2_A32/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -492,8 +492,8 @@
       "licence_id": "aithercore-14b",
       "licence": {
         "record": "aithercore-14b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherCore-14B-Hadamard-PTQ2_A32/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -533,8 +533,8 @@
       "licence_id": "aithercore-3b",
       "licence": {
         "record": "aithercore-3b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherCore-3B-Hadamard-PTQ2_A32/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -576,8 +576,8 @@
       "licence_id": "aithercore-3b",
       "licence": {
         "record": "aithercore-3b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherCore-3B-Hadamard-PTQ2_A32/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -620,8 +620,8 @@
       "licence_id": "aithercore-8b",
       "licence": {
         "record": "aithercore-8b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherCore-8B-Hadamard-PTQ2_A32/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -662,8 +662,8 @@
       "licence_id": "aithercore-8b",
       "licence": {
         "record": "aithercore-8b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherCore-8B-Hadamard-PTQ2_A32/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -801,8 +801,8 @@
       "licence_id": "aitherzeal-35b",
       "licence": {
         "record": "aitherzeal-35b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherZeal-35B-Orchestrator-v2-PTQ1_0-MoTE/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -862,8 +862,8 @@
       "licence_id": "aitherzeal-35b",
       "licence": {
         "record": "aitherzeal-35b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherZeal-35B-Orchestrator-v2-PTQ1_0-MoTE/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -921,8 +921,8 @@
       "licence_id": "aitherzeal-35b-v2-128e",
       "licence": {
         "record": "aitherzeal-35b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherZeal-35B-Orchestrator-v2-PTQ1_0-MoTE/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -978,8 +978,8 @@
       "licence_id": "aitherzeal-35b",
       "licence": {
         "record": "aitherzeal-35b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherZeal-35B-Orchestrator-v2-PTQ1_0-MoTE/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -1027,8 +1027,8 @@
       "licence_id": "aitherzeal-35b",
       "licence": {
         "record": "aitherzeal-35b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherZeal-35B-Orchestrator-v2-PTQ1_0-MoTE/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -1073,8 +1073,8 @@
       "licence_id": "aitherzeal-35b",
       "licence": {
         "record": "aitherzeal-35b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherZeal-35B-Orchestrator-v2-PTQ1_0-MoTE/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -1760,6 +1760,120 @@
       "min_vram_mb": 17500,
       "min_ram_mb": 20000,
       "min_disk_mb": 17000
+    },
+    "superintelligence-1-f16": {
+      "id": "superintelligence-1-f16",
+      "role": "chat",
+      "file": "Superintelligence-1-F16.gguf",
+      "size_mb": 139,
+      "parts": 0,
+      "join": false,
+      "urls": [
+        "https://huggingface.co/plasmova/Superintelligence-1-GGUF/resolve/main/Superintelligence-1-F16.gguf"
+      ],
+      "opt_in": true,
+      "on_ladder": false,
+      "quant": "F16",
+      "purpose": "AitherCore-Nano Tier 0 full-precision F16 reference checkpoint (72.9M, 139.8 MiB, Apache-2.0).",
+      "runtime": "awzeal-superintelligence",
+      "licence_id": "superintelligence-1",
+      "licence": {
+        "record": "superintelligence-1",
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "redistribution_ok": true,
+        "commercial_ok": true,
+        "attribution_required": true
+      },
+      "size_bytes": 146640864,
+      "sha256": "4bba4a78d2a5f2b76885d59e2ec03f0112ff4e4163e7ab0b3fe292a4584a41b1",
+      "min_vram_mb": 384,
+      "min_ram_mb": 768,
+      "min_disk_mb": 256,
+      "roles": [
+        "edge",
+        "chat",
+        "reflex"
+      ],
+      "supports_tools": false,
+      "supports_vision": false,
+      "supports_thinking": true
+    },
+    "superintelligence-1-q4": {
+      "id": "superintelligence-1-q4",
+      "role": "chat",
+      "file": "Superintelligence-1-Q4_K_M.gguf",
+      "size_mb": 48,
+      "parts": 0,
+      "join": false,
+      "urls": [
+        "https://huggingface.co/plasmova/Superintelligence-1-GGUF/resolve/main/Superintelligence-1-Q4_K_M.gguf"
+      ],
+      "opt_in": true,
+      "on_ladder": false,
+      "quant": "Q4_K_M",
+      "purpose": "AitherCore-Nano Tier 0 ultra-light dense edge-reasoning model (72.9M Q4_K_M, 48.5 MiB, Apache-2.0) for low-RAM CPU/edge nodes.",
+      "runtime": "awzeal-superintelligence",
+      "licence_id": "superintelligence-1",
+      "licence": {
+        "record": "superintelligence-1",
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "redistribution_ok": true,
+        "commercial_ok": true,
+        "attribution_required": true
+      },
+      "size_bytes": 50818080,
+      "sha256": "27dda5fd5c33a48975f37e8c9f767d706c5dbfe7fce4405491afe414f7da0bc2",
+      "min_vram_mb": 192,
+      "min_ram_mb": 384,
+      "min_disk_mb": 96,
+      "roles": [
+        "edge",
+        "chat",
+        "reflex"
+      ],
+      "supports_tools": false,
+      "supports_vision": false,
+      "supports_thinking": true
+    },
+    "superintelligence-1-q8": {
+      "id": "superintelligence-1-q8",
+      "role": "chat",
+      "file": "Superintelligence-1-Q8_0.gguf",
+      "size_mb": 74,
+      "parts": 0,
+      "join": false,
+      "urls": [
+        "https://huggingface.co/plasmova/Superintelligence-1-GGUF/resolve/main/Superintelligence-1-Q8_0.gguf"
+      ],
+      "opt_in": true,
+      "on_ladder": false,
+      "quant": "Q8_0",
+      "purpose": "AitherCore-Nano Tier 0 dense edge-reasoning model (72.9M Q8_0, 74.7 MiB, Apache-2.0) for CPU/edge reflex & <think> reasoning.",
+      "runtime": "awzeal-superintelligence",
+      "licence_id": "superintelligence-1",
+      "licence": {
+        "record": "superintelligence-1",
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "redistribution_ok": true,
+        "commercial_ok": true,
+        "attribution_required": true
+      },
+      "size_bytes": 78340896,
+      "sha256": "9d826d3e620ebff1f0a158f1ba787153ff40a552f8b5ff2a5f4c1ea3acd310b8",
+      "min_vram_mb": 256,
+      "min_ram_mb": 512,
+      "min_disk_mb": 128,
+      "roles": [
+        "edge",
+        "chat",
+        "reflex"
+      ],
+      "supports_tools": false,
+      "supports_vision": false,
+      "supports_thinking": true
     }
   },
   "attachments": {

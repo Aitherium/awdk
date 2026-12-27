@@ -31,13 +31,71 @@ def __getattr__(name):
     # Re-exported from openai_compat on first access (PEP 562): that module needs
     # httpx at import, and httpx is a third of the 150 ms cold-start budget the
     # stranger-install gate holds ``import adk`` to.
-    if name in ("LLMBackendUnreachable", "backend_unreachable_message"):
+    if name in ("LLMBackendUnreachable", "NoLLMBackendError", "backend_unreachable_message"):
         from . import openai_compat
 
         value = getattr(openai_compat, name)
         globals()[name] = value
         return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _gated_cloud_key_hint(config=None) -> str:
+    """Return an explicit remediation note when cloud API keys are present but
+    gated behind ``ADK_ALLOW_PAID_CLOUD=1``."""
+    if (os.getenv("ADK_ALLOW_PAID_CLOUD") or "").strip().lower() in ("1", "true", "yes", "on"):
+        return ""
+    found: list[str] = []
+    for env_name in (
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "MOONSHOT_API_KEY",
+    ):
+        if (os.getenv(env_name) or "").strip():
+            found.append(env_name)
+    if config is not None:
+        for attr, label in (
+            ("anthropic_api_key", "ANTHROPIC_API_KEY"),
+            ("openai_api_key", "OPENAI_API_KEY"),
+            ("moonshot_api_key", "MOONSHOT_API_KEY"),
+        ):
+            if (getattr(config, attr, "") or "").strip() and label not in found:
+                found.append(label)
+    try:
+        import json as _json
+        from pathlib import Path
+
+        data_dir = (
+            getattr(config, "data_dir", None)
+            or os.environ.get("AITHER_DATA_DIR")
+            or os.path.expanduser("~/.aither")
+        )
+        pk_path = Path(data_dir) / "provider_keys.json"
+        if pk_path.is_file():
+            pk_data = _json.loads(pk_path.read_text(encoding="utf-8"))
+            if isinstance(pk_data, dict):
+                for prov, label in (
+                    ("anthropic", "anthropic (provider_keys.json)"),
+                    ("openai", "openai (provider_keys.json)"),
+                    ("deepseek", "deepseek (provider_keys.json)"),
+                    ("moonshot", "moonshot (provider_keys.json)"),
+                ):
+                    val = pk_data.get(prov)
+                    if isinstance(val, str) and val.strip():
+                        if label not in found:
+                            found.append(label)
+    except Exception as exc:
+        logger.debug("could not read provider_keys.json for cloud key hint: %s", exc)
+    if not found:
+        return ""
+    keys_str = ", ".join(found)
+    return (
+        f"Note: Found configured cloud API key(s) ({keys_str}), "
+        "but paid cloud spend is gated by default.\n"
+        "  Enable paid cloud:  export ADK_ALLOW_PAID_CLOUD=1\n"
+        "  Or configure cloud: adk setup --mode cloud   (or: adk backend set anthropic|openai)\n\n"
+    )
 
 
 def _onboarding_menu() -> str:
@@ -52,6 +110,7 @@ def _onboarding_menu() -> str:
 __all__ = [
     "DegenerationDetector",
     "LLMBackendUnreachable",
+    "NoLLMBackendError",
     "backend_unreachable_message",
     "LLMProvider",
     "LLMResponse",
@@ -981,7 +1040,9 @@ class LLMRouter:
                 from ..freellmapi import resolve_api_key as _fl_key
                 api_key = api_key or _fl_key()
                 if not api_key:
-                    raise ConnectionError(
+                    from .openai_compat import NoLLMBackendError
+
+                    raise NoLLMBackendError(
                         "Backend 'freellmapi' needs your FreeLLMAPI unified key.\n\n"
                         "  Copy it from the dashboard's Keys page, then:\n"
                         "    adk keys set freellmapi\n"
@@ -991,7 +1052,9 @@ class LLMRouter:
             # the exact setup steps instead of silently falling back.
             if not api_key and explicit in key_for:
                 from .onboarding import missing_key_message
-                raise ConnectionError(missing_key_message(explicit))
+                from .openai_compat import NoLLMBackendError
+
+                raise NoLLMBackendError(missing_key_message(explicit))
             # Self-hosted OpenAI-compatible backends (llamacpp/vllm/lmstudio) need a
             # base_url pointing at the operator's OWN server — otherwise
             # _create_provider falls back to _COMPAT_URLS' openai.com default and
@@ -1038,7 +1101,9 @@ class LLMRouter:
             if provider:
                 return provider
             if cloud_mode == "cloud_only":
-                raise ConnectionError(
+                from .openai_compat import NoLLMBackendError
+
+                raise NoLLMBackendError(
                     "Cloud-only mode but no cloud API keys configured.\n\n"
                     "  Set keys:   adk keys set openai sk-...\n"
                     "  Or switch:  adk setup --mode auto\n"
@@ -1153,11 +1218,15 @@ class LLMRouter:
                 pass
 
         # 6. No backend available
-        raise ConnectionError(
+        from .openai_compat import NoLLMBackendError
+
+        gated_hint = _gated_cloud_key_hint(self._config)
+        raise NoLLMBackendError(
             "No LLM backend available.\n\n"
-            "  Run setup:        python -m adk.setup\n"
-            f"  Try the demo:     {_DEMO_URL}\n"
-            "  Get an API key:   https://gateway.aitherium.com\n\n"
+            + gated_hint
+            + "  Run setup:        adk setup  (or: adk quickstart-local / python -m adk.setup)\n"
+            + f"  Try the demo:     {_DEMO_URL}\n"
+            + "  Get an API key:   https://app.aitherium.com  (or run: adk login)\n\n"
             + _onboarding_menu()
         )
 

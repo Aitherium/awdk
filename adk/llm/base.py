@@ -674,6 +674,8 @@ def llm_retry(
                 try:
                     return await fn(*args, **kwargs)
                 except _retryable_exceptions() as exc:
+                    if getattr(exc, "retryable", True) is False:
+                        raise
                     last_exc = exc
                     if attempt >= max_retries:
                         logger.warning(

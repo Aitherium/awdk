@@ -807,16 +807,43 @@ def fit_matrix(
 
 
 # Empirically verified CPU-only priority (tool-capable models first):
-# - 8+ GB RAM: aithercore-8b-mixed (verified chat + stream + native tool_calls, 262K tq2)
-# - 2-6 GB RAM: bonsai2-4b (verified chat + stream + native tool_calls + prism vision, 2.6-2.8 tok/s)
-# - Fallbacks (chat-only on CPU): aitherbits-4b-v3-omni, aithercore-3b-mixed
+# - 8+ GB RAM WITH awzeal runtime installed: aithercore-8b-mixed (PTQ2_A32 type 145)
+# - Without awzeal runtime (standard pip / CPU box): bonsai2-4b / bonsai2-2b (prism-llama.cpp,
+#   natively runnable via `adk bonsai-local` without hitting `invalid ggml type 145`).
+# - Fallbacks (awzeal-only): aitherbits-4b-v3-omni, aithercore-3b-mixed
 _CPU_AITHER_PREFERENCE = (
     "aithercore-8b-mixed",
     "bonsai2-4b",
+    "bonsai2-2b",
     "aitherbits-4b-v3-omni",
     "aithercore-3b-mixed",
 )
 _CPU_AITHER_MAX_MB = 4500
+
+
+def awzeal_runtime_available() -> bool:
+    """True when an awzeal engine capable of PTQ2_A32 / ggml type 145 is present on this host."""
+    import shutil
+
+    override = os.environ.get("AITHER_AWZEAL_AVAILABLE", "").strip().lower()
+    if override in ("1", "true", "yes", "on"):
+        return True
+    if override in ("0", "false", "no", "off"):
+        return False
+    if Path("/opt/awzeal/awzeal_serve.py").is_file():
+        return True
+    for binary in ("awzeal-d", "awzeal-server", "awzeal-llama-server"):
+        if shutil.which(binary):
+            return True
+    return False
+
+
+def _runtime_available_on_cpu(model: Dict[str, Any], *, awzeal_ok: Optional[bool] = None) -> bool:
+    """Whether ``model``'s required runtime can actually execute on a CPU-only machine."""
+    rt = str(model.get("runtime") or "llama.cpp").strip().lower()
+    if rt.startswith("awzeal"):
+        return awzeal_runtime_available() if awzeal_ok is None else bool(awzeal_ok)
+    return True
 
 
 def recommend_aither(
@@ -827,18 +854,26 @@ def recommend_aither(
     cpu_only: bool = False,
     preset: str = "flagship",
     dirs: Optional[Iterable[Path]] = None,
+    awzeal_available: Optional[bool] = None,
 ) -> Optional[str]:
     """Recommend the best pullable, empirically verified model for *budget_mb*."""
     if budget_mb <= 0:
         return None
     if cpu_only:
         models = cat.get("models") or {}
+        awzeal_ok = (
+            awzeal_runtime_available()
+            if awzeal_available is None
+            else bool(awzeal_available)
+        )
         eligible: List[str] = []
         for mid in _CPU_AITHER_PREFERENCE:
             m = models.get(mid)
             if not m or m.get("role", "chat") != "chat":
                 continue
             if is_deprecated(m) or is_gpu_only(m) or not is_pullable(m):
+                continue
+            if not _runtime_available_on_cpu(m, awzeal_ok=awzeal_ok):
                 continue
             size_mb = int(m.get("size_mb") or 0)
             min_ram = int(m.get("min_ram_mb") or floor_mb(cat, m, cpu_only=True))
@@ -874,6 +909,7 @@ def aither_candidates(
     cpu_only: bool = False,
     preset: str = "flagship",
     dirs: Optional[Iterable[Path]] = None,
+    awzeal_available: Optional[bool] = None,
 ) -> List[str]:
     """Return fitting pullable Aither choices best-first (falling back to ladder when no presets)."""
     if budget_mb <= 0:
@@ -882,6 +918,11 @@ def aither_candidates(
         return candidates(cat, budget_mb, cpu_only=cpu_only)
     models = cat.get("models") or {}
     if cpu_only:
+        awzeal_ok = (
+            awzeal_runtime_available()
+            if awzeal_available is None
+            else bool(awzeal_available)
+        )
         out: List[str] = []
         for mid in _CPU_AITHER_PREFERENCE:
             m = models.get(mid)
@@ -889,11 +930,14 @@ def aither_candidates(
                 m
                 and not is_deprecated(m)
                 and is_pullable(m)
+                and _runtime_available_on_cpu(m, awzeal_ok=awzeal_ok)
                 and fits(cat, m, budget_mb, cpu_only=True)
             ):
                 out.append(mid)
         for mid in candidates(cat, budget_mb, cpu_only=True):
-            if mid not in out:
+            if mid not in out and _runtime_available_on_cpu(
+                models.get(mid) or {}, awzeal_ok=awzeal_ok
+            ):
                 out.append(mid)
         return out
 

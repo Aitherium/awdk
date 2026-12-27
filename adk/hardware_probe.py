@@ -315,22 +315,34 @@ def recommend_setup(system: SystemInfo) -> Recommendation:
             rec.warnings.append("Memory limited; cloud API key recommended")
             return rec
 
-    # CPU-only path
-    if system.ram_gb >= 16:
-        rec.backend = "local-3b"
-        rec.local_model = "qwen2:3b"
-        rec.local_model_gb = 4.0
+    # CPU-only path: Ternary Bonsai 2 models run natively on CPU without Docker or GPU
+    if system.ram_gb >= 8:
+        rec.backend = "bonsai-local"
+        rec.local_model = "bonsai2-4b"
+        rec.local_model_gb = 1.0
         rec.rationale = (
-            f"CPU-only system ({system.cpu_cores} cores, {system.ram_gb:.0f}GB RAM). "
-            "Local 3B model will work; recommend cloud API key for reasoning and complex tasks."
+            f"CPU-only system ({system.cpu_cores} cores, {system.ram_gb:.1f}GB RAM). "
+            "Local Bonsai 2 4B (`adk bonsai-local --model bonsai2-4b`) fits comfortably in RAM "
+            "with native tool calling; add a cloud API key if you want faster reasoning."
         )
-        rec.warnings.append("CPU inference is slow; cloud API key strongly recommended")
+        rec.warnings.append("CPU inference is slower than GPU; add a cloud API key for heavy tasks")
+        return rec
+    if system.ram_gb >= 4:
+        rec.backend = "bonsai-local"
+        rec.local_model = "bonsai2-2b"
+        rec.local_model_gb = 0.6
+        rec.rationale = (
+            f"CPU-only system ({system.cpu_cores} cores, {system.ram_gb:.1f}GB RAM). "
+            "Local Bonsai 2 2B (`adk bonsai-local --model bonsai2-2b`) fits in RAM; "
+            "add a cloud API key for larger tasks."
+        )
+        rec.warnings.append("Limited RAM on CPU; cloud API key suggested for complex tasks")
         return rec
 
-    # Fallback: cloud-only
+    # Fallback: cloud-only (< 4 GB RAM)
     rec.backend = "cloud"
     rec.rationale = (
-        f"System has {system.ram_gb:.0f}GB RAM, {system.cpu_cores} cores. "
+        f"System has {system.ram_gb:.1f}GB RAM, {system.cpu_cores} cores. "
         "Cloud-only backend recommended. Provide an API key."
     )
     rec.warnings.append("Local models won't fit; cloud API key required")

@@ -245,3 +245,86 @@ def test_register_parser_hooks_into_a_parent_cli():
     home_cli.register_parser(p.add_subparsers(dest="command"))
     args = p.parse_args(["home", "join", "saga+http://x?world=elysium", "--steps", "3"])
     assert (args.command, args.home_command, args.steps) == ("home", "join", 3)
+
+
+@pytest.mark.parametrize(
+    "raw_license",
+    [
+        None,  # missing license.json
+        "",  # empty 0-byte license.json
+        "{}",  # empty object
+        json.dumps({  # legacy unsigned free-tier cache written by TUI/awsh
+            "plan": "free",
+            "tier": "free",
+            "user_id": "",
+            "tenant_id": "",
+            "token_balance": 0,
+            "features": [],
+            "validated_at": 1798202377.0,
+            "expires_at": 0.0,
+            "active": True,
+        }),
+    ],
+)
+def test_home_status_emits_zero_stderr_warnings_for_community_or_legacy_license(
+    home, tmp_path, monkeypatch, capsys, caplog, raw_license,
+):
+    """Community/legacy license state emits clean JSON and zero stderr warnings."""
+    import logging
+
+    lf = tmp_path / "license.json"
+    if raw_license is None:
+        lf.unlink(missing_ok=True)
+    else:
+        lf.write_text(raw_license, encoding="utf-8")
+    monkeypatch.setenv("AITHER_LICENSE_FILE", str(lf))
+
+    with caplog.at_level(logging.WARNING, logger="adk.licensing"):
+        rc = home_cli.main(["status"])
+
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert captured.err == ""
+    assert caplog.records == []
+
+    out = json.loads(captured.out)
+    assert out["edition"] == "HomeOS (Free Community)"
+    assert out["license"]["edition"] == "HomeOS (Free Community)"
+    assert out["license"]["base_price"] == "$0 Free"
+    assert out["license"]["owned"] is False
+    assert out["license"]["tier"] == "community"
+    addons = out["license"]["optional_addons"]
+    assert len(addons) == 1
+    assert addons[0]["sku"] == "agent_home_kit"
+    assert addons[0]["pack"] == "agent-home"
+    assert addons[0]["price"] == "$19 one-time"
+    assert addons[0]["owned"] is False
+    assert entitlement.has_pack() is False  # fail-closed preserved
+
+
+def test_entitlement_status_resolves_license_manager_once(home, monkeypatch):
+    """entitlement.status() must not instantiate LicenseManager twice."""
+    calls = 0
+    real_manager = entitlement._manager
+
+    def _counting_manager():
+        nonlocal calls
+        calls += 1
+        return real_manager()
+
+    monkeypatch.setattr(entitlement, "_manager", _counting_manager)
+    st = entitlement.status()
+    assert calls == 1
+    assert st["edition"] == "HomeOS (Free Community)"
+
+
+def test_home_status_shows_pro_pack_when_owned(home, signing_key, capsys):
+    entitlement.install_license(json.dumps(_envelope(signing_key, ["agent-home"])))
+    capsys.readouterr()
+    assert home_cli.main(["status"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    out = json.loads(captured.out)
+    assert out["edition"] == "HomeOS (Free Community) + Hearth Pro Pack"
+    assert out["license"]["owned"] is True
+    assert out["license"]["optional_addons"][0]["owned"] is True

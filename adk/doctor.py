@@ -55,20 +55,28 @@ def check_python() -> bool:
 
 def check_llamacpp() -> tuple[bool, list[str]]:
     """A local llama-server (AITHER_LLAMACPP_URL, default :8200 — never the agent's :8080)."""
-    import os
     import urllib.error
     import urllib.request
 
     # Default :8200 (where `adk setup llamacpp` starts llama-server), NOT :8080,
-    # which is the ADK agent server's own default port.
+    # which is the ADK agent server's own default port. Validate the OpenAI
+    # /v1/models `data` list so a non-LLM service (e.g. media-forge) on :8200 is
+    # not misclassified as llama.cpp.
     base = (os.environ.get("AITHER_LLAMACPP_URL") or "http://127.0.0.1:8200").rstrip("/")
     if base.endswith("/v1"):
         base = base[: -len("/v1")]
     try:
         req = urllib.request.Request(f"{base}/v1/models")
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with urllib.request.urlopen(req, timeout=2) as resp:
             data = json.loads(resp.read())
-            models = [m.get("id", "") for m in data.get("data", []) if isinstance(m, dict)]
+            raw_models = data.get("data") if isinstance(data, dict) else None
+            if not isinstance(raw_models, list):
+                _warn(
+                    f"llama.cpp: {base} responded but is not an OpenAI /v1/models server "
+                    "(set AITHER_LLAMACPP_URL if llama-server uses another port)"
+                )
+                return False, []
+            models = [m.get("id", "") for m in raw_models if isinstance(m, dict) and m.get("id")]
             _ok(f"llama.cpp: {len(models)} model(s) served at {base}")
             for m in models[:8]:
                 print(f"         - {m}")
@@ -90,9 +98,9 @@ def _embed_lane_port() -> int:
 
 def check_vllm() -> tuple[bool, list[str]]:
     import urllib.request
-    import urllib.error
 
-    ports = [8000, 8201, 8202, 8203, 8209]   # not 8200: that's media-forge, not an LLM
+    # :8200 is probed separately by check_llamacpp (and may host media-forge on AitherOS fleets).
+    ports = [8000, 8201, 8202, 8203, 8209]
     # The embed lane this install actually uses (`adk models use aither-code-embed`
     # serves :8229); probing only :8209 left the code-embed lane invisible.
     if _embed_lane_port() not in ports:
@@ -113,8 +121,8 @@ def check_vllm() -> tuple[bool, list[str]]:
     found = []
     for port in ports:
         try:
-            req = urllib.request.Request(f"http://localhost:{port}/v1/models")
-            with urllib.request.urlopen(req, timeout=3) as resp:
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/models")
+            with urllib.request.urlopen(req, timeout=2) as resp:
                 data = json.loads(resp.read())
                 models = [m["id"] for m in data.get("data", [])]
                 found.extend(models)
@@ -129,11 +137,14 @@ def check_vllm() -> tuple[bool, list[str]]:
 
 
 def check_dgx() -> tuple[bool, list[str]]:
-    """Check DGX Spark / remote vLLM endpoints."""
-    import urllib.request
-    import urllib.error
+    """Check explicitly configured DGX Spark / remote vLLM endpoints.
 
-    dgx_url = os.environ.get("AITHER_DGX_URL", "")
+    Never scans unsolicited LAN IPs or mDNS hostnames unless ``AITHER_DGX_URL``
+    or ``AITHER_DGX_HOSTS`` is explicitly configured.
+    """
+    import urllib.request
+
+    dgx_url = os.environ.get("AITHER_DGX_URL", "").strip()
     found = []
 
     # Check explicit URL
@@ -153,28 +164,32 @@ def check_dgx() -> tuple[bool, list[str]]:
             _warn(f"DGX/Remote: {dgx_url} — unreachable")
             return False, []
 
-    # Probe explicit remote hosts only when configured via AITHER_DGX_HOSTS
-    raw_hosts = os.environ.get("AITHER_DGX_HOSTS", "")
-    for host in (h.strip() for h in raw_hosts.split(",") if h.strip()):
-        for port in dict.fromkeys((8000, 8120, 8209, _embed_lane_port())):
-            try:
-                req = urllib.request.Request(f"http://{host}:{port}/v1/models")
-                with urllib.request.urlopen(req, timeout=2) as resp:
-                    data = json.loads(resp.read())
-                    models = [m["id"] for m in data.get("data", [])]
-                    if models:
-                        found.extend(models)
-                        _ok(f"DGX/Remote: {host}:{port} — {', '.join(models)}")
-                        return True, found
-            except Exception:
-                pass
+    # Check opt-in host list (AITHER_DGX_HOSTS=host1,host2)
+    raw_hosts = os.environ.get("AITHER_DGX_HOSTS", "").strip()
+    if raw_hosts:
+        for host in (h.strip() for h in raw_hosts.split(",") if h.strip()):
+            for port in dict.fromkeys((8000, 8120, 8209, _embed_lane_port())):
+                try:
+                    req = urllib.request.Request(f"http://{host}:{port}/v1/models")
+                    with urllib.request.urlopen(req, timeout=2) as resp:
+                        data = json.loads(resp.read())
+                        models = [m["id"] for m in data.get("data", [])]
+                        if models:
+                            found.extend(models)
+                            _ok(f"DGX/Remote: {host}:{port} — {', '.join(models)}")
+                            return True, found
+                except Exception as exc:
+                    logger.debug("DGX/Remote probe %s:%s failed: %s", host, port, exc)
+        _warn(f"DGX/Remote: configured hosts ({raw_hosts}) unreachable")
+        return False, []
 
     # Not configured and not found. This is a perfectly normal state, but it
-    # must still SAY so: run_doctor counts 11 checks, and a check that returns
-    # falsy while printing nothing is invisible — the user is told "8/11" with
-    # only one visible problem and no way to find the other two. A diagnostic
-    # whose own summary disagrees with its output teaches people to ignore it.
-    _warn("DGX/Remote: none configured (set AITHER_DGX_URL or AITHER_DGX_HOSTS if you have one)")
+    # must still SAY so: run_doctor counts checks, and a check that returns
+    # falsy while printing nothing is invisible.
+    _warn(
+        "DGX/Remote: none configured "
+        "(set AITHER_DGX_URL or AITHER_DGX_HOSTS if you have one)"
+    )
     return False, []
 
 
@@ -183,20 +198,48 @@ def check_cloud_keys() -> bool:
     keys_found = []
     for name, env in [("Anthropic", "ANTHROPIC_API_KEY"), ("OpenAI", "OPENAI_API_KEY"),
                       ("DeepSeek", "DEEPSEEK_API_KEY")]:
-        if os.environ.get(env):
+        if (os.environ.get(env) or "").strip():
             keys_found.append(name)
 
-    # Also check saved config
+    # Also check saved config & BYOK provider_keys.json
+    cloud_mode = (os.environ.get("AITHER_CLOUD_MODE") or "").strip().lower()
     try:
         config_path = Path.home() / ".aither" / "config.json"
         if config_path.exists():
-            saved = json.loads(config_path.read_text())
-            if saved.get("reasoning_backend"):
-                keys_found.append(f"reasoning:{saved['reasoning_backend']}")
+            saved = json.loads(config_path.read_text(encoding="utf-8"))
+            if isinstance(saved, dict):
+                if saved.get("reasoning_backend"):
+                    keys_found.append(f"reasoning:{saved['reasoning_backend']}")
+                if not cloud_mode and saved.get("cloud_mode"):
+                    cloud_mode = str(saved["cloud_mode"]).strip().lower()
+    except Exception as exc:
+        logger.debug("Failed to read %s: %s", config_path, exc)
+    try:
+        pk_path = Path.home() / ".aither" / "provider_keys.json"
+        if pk_path.is_file():
+            pk_data = json.loads(pk_path.read_text(encoding="utf-8"))
+            if isinstance(pk_data, dict):
+                for prov, label in (
+                    ("anthropic", "Anthropic"),
+                    ("openai", "OpenAI"),
+                    ("deepseek", "DeepSeek"),
+                ):
+                    val = pk_data.get(prov)
+                    if isinstance(val, str) and val.strip() and label not in keys_found:
+                        keys_found.append(label)
     except Exception:
         pass
 
     if keys_found:
+        allow_paid = (os.environ.get("ADK_ALLOW_PAID_CLOUD") or "").strip().lower() in (
+            "1", "true", "yes", "on",
+        )
+        if not allow_paid and cloud_mode not in ("cloud_first", "cloud_only"):
+            msg = f"Cloud APIs: {', '.join(keys_found)} gated — set ADK_ALLOW_PAID_CLOUD=1"
+            if len(msg) > 72:
+                msg = f"Cloud APIs: gated — set ADK_ALLOW_PAID_CLOUD=1 ({', '.join(keys_found)})"
+            _fail(msg)
+            return False
         _ok(f"Cloud APIs: {', '.join(keys_found)}")
         return True
     # Same rule as check_dgx: a counted check must be visible. Silent absence
@@ -207,21 +250,32 @@ def check_cloud_keys() -> bool:
 
 def check_docker() -> bool:
     docker = shutil.which("docker")
-    if not docker:
-        _fail("Docker: not installed")
+    podman = shutil.which("podman")
+    if not docker and not podman:
+        _fail("Docker/Podman: neither docker nor podman is installed")
         return False
 
-    version = _run(["docker", "info", "--format", "{{.ServerVersion}}"])
-    if not version:
-        _warn("Docker: installed but daemon not running")
+    if docker:
+        version = _run(["docker", "info", "--format", "{{.ServerVersion}}"])
+        if version:
+            gpu_runtime = _run(["docker", "info", "--format", "{{.Runtimes}}"])
+            has_gpu = gpu_runtime and "nvidia" in gpu_runtime.lower() if gpu_runtime else False
+            gpu_label = " + NVIDIA GPU runtime" if has_gpu else ""
+            _ok(f"Docker: {version}{gpu_label}")
+            return True
+
+    if podman:
+        podman_ver = _run(["podman", "info", "--format", "{{.Version.Version}}"]) or _run(
+            ["podman", "--version"]
+        )
+        if podman_ver:
+            _ok(f"Container runtime: Podman ({podman_ver})")
+            return True
+        _warn("Podman: installed but runtime not responding")
         return False
 
-    # Check GPU runtime
-    gpu_runtime = _run(["docker", "info", "--format", "{{.Runtimes}}"])
-    has_gpu = gpu_runtime and "nvidia" in gpu_runtime.lower() if gpu_runtime else False
-    gpu_label = " + NVIDIA GPU runtime" if has_gpu else ""
-    _ok(f"Docker: {version}{gpu_label}")
-    return True
+    _warn("Docker: installed but daemon not running")
+    return False
 
 
 def check_gpu() -> bool:
@@ -229,8 +283,8 @@ def check_gpu() -> bool:
 
     gpu = detect_gpu()
     if gpu.vendor == "none":
-        _warn("GPU: none detected")
-        return False
+        _warn("GPU: none detected (CPU inference mode — local Bonsai models supported)")
+        return True
 
     vram = gpu.vram_mb / 1024 if gpu.vram_mb else 0
     extra = ""
@@ -261,8 +315,9 @@ def check_api_key() -> bool:
     import urllib.error
 
     try:
+        gw_base = (os.environ.get("AITHER_GATEWAY_URL") or "https://api.aitherium.com").rstrip("/")
         req = urllib.request.Request(
-            "https://gateway.aitherium.com/v1/auth/me",
+            f"{gw_base}/v1/auth/me",
             headers={"Authorization": f"Bearer {key}"},
         )
         with urllib.request.urlopen(req, timeout=5) as resp:
@@ -348,49 +403,78 @@ def check_version() -> bool:
 
 
 def check_packs() -> bool:
-    """Check installed tool packs and their health."""
-    packs_dir = Path.home() / ".aitheros" / "packs"
-    if not packs_dir.is_dir():
+    """Check installed tool packs and their health across ~/.aitheros/packs and ~/.aither/packs."""
+    candidate_dirs: list[Path] = []
+    env_dir = (os.environ.get("AITHER_PACKS_DIR") or "").strip()
+    if env_dir:
+        candidate_dirs.append(Path(env_dir).expanduser())
+    candidate_dirs.append(Path.home() / ".aitheros" / "packs")
+    candidate_dirs.append(Path.home() / ".aither" / "packs")
+
+    seen_dirs: set[Path] = set()
+    existing_dirs: list[Path] = []
+    for d in candidate_dirs:
+        try:
+            resolved = d.resolve()
+        except OSError:
+            resolved = d
+        if resolved not in seen_dirs and d.is_dir():
+            seen_dirs.add(resolved)
+            existing_dirs.append(d)
+
+    if not existing_dirs:
         _ok("Packs: none installed (directory does not exist)")
         return True
 
-    installed = []
-    broken = []
-    for child in sorted(packs_dir.iterdir()):
-        if not child.is_dir():
-            continue
-        manifest_path = child / ".toolpack.yaml"
-        if not manifest_path.exists():
-            broken.append(child.name)
-            continue
-        # Verify YAML parses
-        try:
-            import yaml
-            with open(manifest_path, "r", encoding="utf-8") as f:
-                yaml.safe_load(f)
-            installed.append(child.name)
-        except ImportError:
-            # yaml not available, file exists so count it
-            installed.append(child.name)
-        except Exception:
-            broken.append(child.name)
+    manifest_names = (
+        ".toolpack.yaml",
+        "pack.yaml",
+        "pack.aither.yaml",
+        "brain_pack.yaml",
+        "agent.yaml",
+    )
+    installed: list[str] = []
+    broken: list[str] = []
+    seen_packs: set[str] = set()
+    for packs_dir in existing_dirs:
+        for child in sorted(packs_dir.iterdir()):
+            if not child.is_dir() or child.name in seen_packs:
+                continue
+            seen_packs.add(child.name)
+            manifest_path = next((child / m for m in manifest_names if (child / m).exists()), None)
+            if manifest_path is None:
+                broken.append(child.name)
+                continue
+            # Verify YAML parses
+            try:
+                import yaml
+                with open(manifest_path, "r", encoding="utf-8") as f:
+                    yaml.safe_load(f)
+                installed.append(child.name)
+            except ImportError:
+                # yaml not available, file exists so count it
+                installed.append(child.name)
+            except Exception:
+                broken.append(child.name)
 
     # Check entitlement cache for licensed status
-    licensed_count = 0
-    try:
-        ent_path = Path.home() / ".aitheros" / "entitlement.json"
-        if ent_path.exists():
-            ent_data = json.loads(ent_path.read_text())
-            licensed_packs = set(ent_data.get("licensed_packs", []))
-            licensed_count = len(licensed_packs & set(installed))
-    except Exception:
-        pass
-
+    licensed_packs: set[str] = set()
+    for ent_path in (
+        Path.home() / ".aitheros" / "entitlement.json",
+        Path.home() / ".aither" / "entitlement.json",
+    ):
+        try:
+            if ent_path.exists():
+                ent_data = json.loads(ent_path.read_text(encoding="utf-8"))
+                licensed_packs.update(ent_data.get("licensed_packs", []))
+        except Exception as exc:
+            logger.debug("Failed to read %s: %s", ent_path, exc)
+    licensed_count = len(licensed_packs & set(installed))
     unlicensed_count = len(installed) - licensed_count
 
     if broken:
         for b in broken:
-            _fail(f"Packs: {b} — missing or invalid .toolpack.yaml")
+            _fail(f"Packs: {b} — missing or invalid pack manifest")
 
     if installed:
         parts = [f"{len(installed)} installed"]
@@ -400,15 +484,7 @@ def check_packs() -> bool:
             parts.append(f"{unlicensed_count} unlicensed")
         _ok(f"Packs: {', '.join(parts)}")
         for name in installed[:10]:
-            suffix = ""
-            try:
-                ent_path = Path.home() / ".aitheros" / "entitlement.json"
-                if ent_path.exists():
-                    ent_data = json.loads(ent_path.read_text())
-                    if name in ent_data.get("licensed_packs", []):
-                        suffix = " (licensed)"
-            except Exception:
-                pass
+            suffix = " (licensed)" if name in licensed_packs else ""
             print(f"         - {name}{suffix}")
         if len(installed) > 10:
             print(f"         ... and {len(installed) - 10} more")
@@ -492,7 +568,48 @@ def check_brain() -> bool:
         ok = await provider.health_check()
         name = router.provider_name or type(provider).__name__
         where = getattr(provider, "base_url", "") or ""
-        return ok, f"{name} {where}".strip()
+        label = f"{name} {where}".strip()
+        auth_err = ""
+        # P2-1: a remote/hosted endpoint (e.g. mcp.aitherium.com/v1) can answer 200 on
+        # GET /v1/models while returning 401 on POST /v1/chat/completions when no bearer
+        # token is configured. Verify chat auth on non-loopback endpoints before reporting [OK].
+        if ok and where and not any(
+            h in where.lower() for h in ("127.0.0.1", "localhost", "[::1]", "0.0.0.0")
+        ):
+            try:
+                import httpx
+
+                from adk._tls import ssl_context
+                base = where.rstrip("/")
+                chat_url = (
+                    f"{base}/chat/completions"
+                    if base.endswith("/v1")
+                    else f"{base}/v1/chat/completions"
+                )
+                headers = {"Content-Type": "application/json"}
+                api_key = getattr(provider, "api_key", "") or ""
+                if api_key:
+                    headers["Authorization"] = f"Bearer {api_key}"
+                probe_model = getattr(provider, "default_model", "") or "default"
+                async with httpx.AsyncClient(verify=ssl_context(True), timeout=5.0) as client:
+                    resp = await client.post(
+                        chat_url,
+                        headers=headers,
+                        json={
+                            "model": probe_model,
+                            "messages": [{"role": "user", "content": "hi"}],
+                            "max_tokens": 1,
+                        },
+                    )
+                    if resp.status_code in (401, 403):
+                        ok = False
+                        auth_err = (
+                            f"HTTP {resp.status_code} (authentication required — "
+                            "run `adk login` or start a local model with `adk bonsai-local`)"
+                        )
+            except Exception as _probe_exc:  # noqa: BLE001 -- health_check already succeeded
+                logger.debug("doctor brain auth probe skipped: %s", _probe_exc)
+        return ok, label, auth_err
 
     def _run():
         return asyncio.run(asyncio.wait_for(_probe(), 20))
@@ -501,18 +618,27 @@ def check_brain() -> bool:
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            ok, label = _run()  # normal CLI path: no loop running
+            ok, label, auth_err = _run()  # normal CLI path: no loop running
         else:  # called from async code: asyncio.run would refuse here
             import concurrent.futures
             with concurrent.futures.ThreadPoolExecutor(1) as pool:
-                ok, label = pool.submit(_run).result()
+                ok, label, auth_err = pool.submit(_run).result()
     except Exception as e:  # noqa: BLE001 -- unreachable is the answer, not a crash
-        _fail(f"Brain: no backend answers ({type(e).__name__}: {e})")
+        if "ADK_ALLOW_PAID_CLOUD=1" in str(e):
+            _fail(
+                "Brain: no backend answers "
+                "(cloud key gated — set ADK_ALLOW_PAID_CLOUD=1)"
+            )
+        else:
+            _fail(f"Brain: no backend answers ({type(e).__name__}: {e})")
         return False
     if ok:
         _ok(f"Brain: {label} answers")
         return True
-    _fail(f"Brain: {label} did not pass its health check")
+    if auth_err:
+        _fail(f"Brain: {label} returned {auth_err}")
+    else:
+        _fail(f"Brain: {label} did not pass its health check")
     return False
 
 
@@ -547,12 +673,14 @@ DOCTOR_REMEDIES: dict[str, str] = {
     "Brain": "run `adk setup`, then `adk backend test`",
     "Version": "run `pip install --upgrade awdk`",
     "GPU": "run `adk setup` (it picks a CPU or cloud backend)",
-    "Docker": "install Docker and start its daemon",
+    "Docker": "install Docker or Podman and start its daemon",
     "llama.cpp": "run `adk setup`",
     "vLLM": "run `adk setup`",
-    "DGX/Remote": "set AITHER_DGX_URL (skip if you have no remote GPU)",
+    "DGX/Remote": "set AITHER_DGX_URL or AITHER_DGX_HOSTS (skip if you have no remote GPU)",
     "API Key": "run `adk login`",
-    "Cloud APIs": "set ANTHROPIC_API_KEY, OPENAI_API_KEY or DEEPSEEK_API_KEY",
+    "Cloud APIs": (
+        "set API key + ADK_ALLOW_PAID_CLOUD=1 or run `adk setup --mode cloud`"
+    ),
     "Disk": "free space under ~/.aither",
     "Packs": "run `adk pack remove <name>`, then reinstall it",
     "Graph sync": "check the sync target is reachable, then run `adk doctor`",
@@ -599,6 +727,8 @@ def _run_check(name: str, fn) -> dict:
         remedy = _ERROR_REMEDY
     elif name == "Docker" and "daemon not running" in summary:
         remedy = "start the Docker daemon"
+    elif name in ("Brain", "Cloud APIs") and "ADK_ALLOW_PAID_CLOUD=1" in summary:
+        remedy = "export ADK_ALLOW_PAID_CLOUD=1 or run `adk setup --mode cloud`"
     else:
         remedy = DOCTOR_REMEDIES.get(name, _GENERIC_REMEDY)
     return {"name": name, "passed": passed, "warned": bool(passed and severity == 1),
@@ -675,4 +805,8 @@ def cmd_doctor(_args=None) -> int:
         [_run_check(name, fn) for name, fn in DOCTOR_CHECKS])
     for line in render_doctor(results, __version__, show_all=show_all):
         print(line)
-    return 0
+    has_hard_failure = any(
+        (not r["passed"]) and (r["severity"] >= 2 or r["name"] in ("Brain", "Python"))
+        for r in results
+    )
+    return 1 if has_hard_failure else 0

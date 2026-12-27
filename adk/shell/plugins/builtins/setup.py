@@ -742,7 +742,7 @@ class SetupPlugin(SlashCommand):
             return (
                 "❌ Can't find a local AitherZero / AitherOS repo root. Clone the public automation repo first:\n"
                 "  `git clone https://github.com/Aitherium/AitherZero`\n"
-                "  and set `AITHERZERO_PATH` / `AITHEROS_REPO`, or run self-contained `adk up` / `adk setup`."
+                "  and set `AITHERZERO_PATH` / `AITHEROS_ROOT` / `AITHEROS_REPO`, or run self-contained `adk up` / `adk setup`."
             )
 
         lines = ["🚀 **AitherOS Full Platform Setup**\n"]

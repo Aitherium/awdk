@@ -311,7 +311,10 @@ class ContextBus:
 
     async def _read_hypr_socket2(self, sock_path: Path) -> None:
         try:
-            reader, writer = await asyncio.open_unix_connection(str(sock_path))
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_unix_connection(str(sock_path)),
+                timeout=2.0,
+            )
             try:
                 while True:
                     line = await reader.readline()
@@ -329,11 +332,11 @@ class ContextBus:
                         self.publish(f"hypr.{evt_type}", {"raw": payload}, source="hyprland")
             finally:
                 writer.close()
-                with suppress(OSError):
-                    await writer.wait_closed()
+                with suppress(OSError, asyncio.TimeoutError):
+                    await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
         except asyncio.CancelledError:
             raise
-        except OSError as exc:
+        except (OSError, asyncio.TimeoutError) as exc:
             logger.debug("Hyprland socket2 closed: %s", exc)
         finally:
             self.hyprland_attached = False

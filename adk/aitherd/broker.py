@@ -8,7 +8,7 @@ Security architecture:
   * Authentication: kernel ``SO_PEERCRED`` on every accepted connection; fails
     closed unless ``peer.uid == 0`` or ``peer.uid == uid("aitherd")`` (or an
     explicit test allowlist).
-  * Execution: exact 32-verb literal ``argv`` allowlist with ``shell=False``,
+  * Execution: exact 34-verb literal ``argv`` allowlist with ``shell=False``,
     scrubbed ``child_env()``, zero ``/home/*`` or ``/var/home/*`` lookups,
     secrets accepted exclusively via ``stdin`` pipe and scrubbed from all
     responses and append-only audit logs (``/var/log/awnix/broker-audit.jsonl``).
@@ -25,6 +25,8 @@ import argparse
 import dataclasses
 import datetime
 import errno
+import hashlib
+import hmac
 import http.client
 import json
 import logging
@@ -40,6 +42,16 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
+from adk.aitherd.feeds_policy import (
+    DEFAULT_FEEDS_INCOMING_DIR,
+    DEFAULT_FEEDS_PUBKEY_FILE,
+    DEFAULT_FEEDS_STAGED_DIR,
+    DEFAULT_FEEDS_STATE_FILE,
+    FEED_DOMAINS,
+    FeedpackVerificationError,
+    import_incoming_feedpacks,
+    verify_and_import_feedpack,
+)
 from adk.restartable_units import UNIT_RE, restartable_units
 
 log = logging.getLogger("adk.aitherd.broker")
@@ -48,6 +60,17 @@ DEFAULT_BROKER_SOCK = "/run/aitherd/broker.sock"
 DEFAULT_AUDIT_LOG = "/var/log/awnix/broker-audit.jsonl"
 DEFAULT_LOCK_PATH = "/usr/share/awnix/components.lock.json"
 DEFAULT_RESTARTABLE_UNITS = "/etc/aither/restartable-units"
+DEFAULT_PLACEMENT_DIR = "/etc/aither/placement"
+DEFAULT_PLACEMENT_KEY = "/etc/aither/placement/node.key"
+DEFAULT_PLACEMENT_STATE = "/var/lib/aitherd/placement-state.json"
+PLACEMENT_SCHEMA = "aither-placement/v1"
+PLACEMENT_MODES: Tuple[str, ...] = ("observe", "enforce-absent", "enforce-edge", "enforce")
+PLACEMENT_SIGN_ROUTES: Dict[str, Tuple[str, ...]] = {
+    "GET": ("/manifest", "/bundle", "/secrets"),
+    "POST": ("/report", "/heartbeat"),
+}
+PLACEMENT_TIMESTAMP_SKEW_S = 300
+PLACEMENT_OPS: FrozenSet[str] = frozenset({"sign_request", "verify_manifest", "converge"})
 DEFAULT_TOOL_DIRS: Tuple[str, ...] = (
     "/usr/libexec/awnix",
     "/usr/local/bin",
@@ -71,6 +94,9 @@ MEDIA_PATH_RE = re.compile(r"^/[A-Za-z0-9._/@+-]{1,1024}$")
 LICENSE_RE = re.compile(r"^AITHER1\.[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]+={0,2}$")
 EULA_DECISION_RE = re.compile(r"^(?:decline|accept:[0-9a-f]{64})$")
 TZ_RE = re.compile(r"^[A-Za-z0-9_+][A-Za-z0-9_+.-]*(?:/[A-Za-z0-9_+][A-Za-z0-9_+.-]*){0,2}$")
+NODE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+HEX_64_RE = re.compile(r"^[0-9a-f]{64}$")
+PLACEMENT_PATH_RE = re.compile(r"^/[A-Za-z0-9._/@:-]{0,512}$")
 SHELL_META_RE = re.compile(r"[;&|`$()<>\\\"'*?\[\]{}~!\x00-\x1f\x7f]")
 
 _SENSITIVE_PARAM_KEYS: FrozenSet[str] = frozenset(
@@ -129,7 +155,7 @@ READ_STATUS_SECTIONS: Dict[str, Tuple[str, ...]] = {
     "fleet": ("awnix-fleet", "status", "--json"),
 }
 
-# Exact 32-verb literal argv allowlist.
+# Exact 34-verb literal argv allowlist.
 BROKER_VERBS: Dict[str, Dict[str, Any]] = {
     # 1-7: update.*
     "update.check": {
@@ -276,7 +302,10 @@ BROKER_VERBS: Dict[str, Dict[str, Any]] = {
         "timeout": 60,
     },
     "fleet.converge": {
-        "argv": ("awnix-fleet-checkin", "run"),
+        "special": "fleet-converge",
+        "stdin_kind": "json-object",
+        "stdin_required": False,
+        "secret_stdin": True,
         "timeout": 300,
     },
     # 30: desktop.timezone
@@ -300,9 +329,20 @@ BROKER_VERBS: Dict[str, Dict[str, Any]] = {
         "secret_stdin": True,
         "timeout": 30,
     },
+    # 33-34: feeds.*
+    "feeds.sync": {
+        "argv": ("awnix-feeds", "sync", "{domain}", "--json"),
+        "params": {"domain": ("enum", FEED_DOMAINS)},
+        "timeout": 300,
+    },
+    "feeds.import": {
+        "special": "feeds-import",
+        "params": {"bundle": ("feeds-bundle",)},
+        "timeout": 120,
+    },
 }
 
-assert len(BROKER_VERBS) == 32, f"expected 32 broker verbs, got {len(BROKER_VERBS)}"
+assert len(BROKER_VERBS) == 34, f"expected 34 broker verbs, got {len(BROKER_VERBS)}"
 
 EXIT_STATUS_MAP: Dict[int, Tuple[int, str]] = {
     0: (200, "ok"),
@@ -361,6 +401,15 @@ class BrokerConfig:
     audit_log_path: str = DEFAULT_AUDIT_LOG
     lock_path: str = DEFAULT_LOCK_PATH
     restartable_units_path: str = DEFAULT_RESTARTABLE_UNITS
+    placement_dir: str = DEFAULT_PLACEMENT_DIR
+    placement_key_path: str = DEFAULT_PLACEMENT_KEY
+    placement_state_path: str = DEFAULT_PLACEMENT_STATE
+    placement_cap_path: str = ""
+    feeds_incoming_dir: str = DEFAULT_FEEDS_INCOMING_DIR
+    feeds_staging_dir: str = DEFAULT_FEEDS_STAGED_DIR
+    feeds_pubkey_path: str = DEFAULT_FEEDS_PUBKEY_FILE
+    feeds_state_path: str = DEFAULT_FEEDS_STATE_FILE
+    feeds_allow_operator_only: bool = False
     tool_dirs: Tuple[str, ...] = DEFAULT_TOOL_DIRS
     allowed_uids: Optional[FrozenSet[int]] = None
     socket_group: str = "aitherd"
@@ -370,6 +419,7 @@ class BrokerConfig:
     session_resolver: Optional[Callable[[], Optional[GraphicalSession]]] = None
     ux_socket_template: str = "/run/user/{uid}/aither/user.sock"
     subprocess_runner: Optional[Callable[..., subprocess.CompletedProcess[str]]] = None
+    clock: Optional[Callable[[], float]] = None
 
 
 def _is_sensitive_key(key: str) -> bool:
@@ -524,7 +574,7 @@ def validate_request(
     stdin_data: Any,
     config: BrokerConfig,
 ) -> Tuple[Dict[str, str], Optional[str]]:
-    """Validate verb, params, and stdin against the 32-verb schema."""
+    """Validate verb, params, and stdin against the 34-verb schema."""
     if not isinstance(verb, str) or verb not in BROKER_VERBS:
         raise BrokerValidationError(404, f"unknown broker verb: {verb!r}")
 
@@ -614,6 +664,44 @@ def validate_request(
                     403,
                     f"RSU001: unit '{val}' is not listed in {config.restartable_units_path}",
                 )
+        elif ktype == "feeds-bundle":
+            if val == "staged":
+                validated[pname] = "staged"
+                continue
+            if ".." in raw_val.split("/") or not MEDIA_PATH_RE.match(raw_val):
+                raise BrokerValidationError(422, f"'{pname}' is not a valid feedpack bundle path")
+            if not raw_val.endswith(".feedpack"):
+                raise BrokerValidationError(422, f"'{pname}' must have a .feedpack suffix")
+            if _is_forbidden_home_path(raw_val) or _is_forbidden_home_path(
+                config.feeds_incoming_dir
+            ):
+                raise BrokerValidationError(
+                    403, f"'{pname}' refuses paths under /home or /var/home"
+                )
+            norm_root = os.path.normpath(config.feeds_incoming_dir)
+            norm = os.path.normpath(raw_val)
+            if not norm.startswith(norm_root + os.sep):
+                raise BrokerValidationError(
+                    403,
+                    f"'{pname}' must reside inside {config.feeds_incoming_dir}",
+                )
+            rel_parts = os.path.relpath(norm, norm_root).split(os.sep)
+            cursor = norm_root
+            for part in rel_parts:
+                cursor = os.path.join(cursor, part)
+                if os.path.islink(cursor):
+                    raise BrokerValidationError(
+                        403,
+                        f"'{pname}' refuses symlinks inside {config.feeds_incoming_dir}",
+                    )
+            real_root = os.path.realpath(norm_root)
+            real = os.path.realpath(norm)
+            if not real.startswith(real_root + os.sep) or _is_forbidden_home_path(real):
+                raise BrokerValidationError(
+                    403,
+                    f"'{pname}' escapes {config.feeds_incoming_dir}",
+                )
+            val = real
         elif ktype == "timezone":
             if val == "auto":
                 validated[pname] = "auto"
@@ -919,6 +1007,497 @@ def _parse_json_stdout(text: str) -> Any:
             return None
 
 
+_PLACEMENT_STATE_LOCK = threading.Lock()
+
+
+def _effective_placement_mode(*values: Optional[str]) -> str:
+    rank = len(PLACEMENT_MODES) - 1
+    for val in values:
+        if val is None:
+            continue
+        clean = str(val).strip().lower()
+        rank = min(rank, PLACEMENT_MODES.index(clean) if clean in PLACEMENT_MODES else 0)
+    return PLACEMENT_MODES[rank]
+
+
+def _resolve_confined_placement_path(path: str, root_dir: str) -> str:
+    """Resolve a placement file path and refuse home paths or symlink escapes."""
+    if not path or not root_dir:
+        raise BrokerValidationError(403, "placement path is not configured")
+    if _is_forbidden_home_path(path) or _is_forbidden_home_path(root_dir):
+        raise BrokerValidationError(403, "refusing placement key/config under /home or /var/home")
+    real_root = os.path.realpath(root_dir)
+    real_path = os.path.realpath(path)
+    if real_path != real_root and not real_path.startswith(real_root + os.sep):
+        raise BrokerValidationError(
+            403, "placement file escapes configured placement directory"
+        )
+    return real_path
+
+
+def _load_placement_key(config: BrokerConfig, secrets_to_scrub: List[str]) -> bytes:
+    """Load the host placement HMAC key strictly inside ``aitherd-broker``."""
+    real_key = _resolve_confined_placement_path(config.placement_key_path, config.placement_dir)
+    if not os.path.isfile(real_key):
+        raise BrokerValidationError(503, "placement node key is not provisioned")
+    try:
+        raw = Path(real_key).read_bytes().strip()
+    except OSError as exc:
+        raise BrokerValidationError(503, f"placement node key is unreadable: {exc}") from exc
+    if len(raw) < 16:
+        raise BrokerValidationError(500, "placement node key is empty or too short")
+    decoded = raw.decode("utf-8", errors="replace")
+    if decoded:
+        secrets_to_scrub.append(decoded)
+    return raw
+
+
+def _read_placement_cap_mode(config: BrokerConfig) -> Optional[str]:
+    cap_path = config.placement_cap_path or os.path.join(config.placement_dir, "mode.cap")
+    if not cap_path or not os.path.exists(cap_path):
+        return None
+    try:
+        real_cap = _resolve_confined_placement_path(cap_path, config.placement_dir)
+        text = Path(real_cap).read_text(encoding="utf-8", errors="replace")
+    except (BrokerValidationError, OSError):
+        return "observe"
+    for line in text.splitlines():
+        clean = line.strip().lower()
+        if clean and not clean.startswith("#"):
+            return clean if clean in PLACEMENT_MODES else "observe"
+    return None
+
+
+def _check_replay_floor_unlocked(
+    state_path: str,
+    generation: int,
+    sig_hex: str,
+) -> None:
+    """Verify monotonic manifest generation against broker-owned replay state (read-only)."""
+    if _is_forbidden_home_path(state_path):
+        raise BrokerValidationError(403, "refusing placement state under /home or /var/home")
+    floor_gen: Optional[int] = None
+    floor_sig = ""
+    if os.path.isfile(state_path):
+        try:
+            state = json.loads(Path(state_path).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise BrokerValidationError(
+                503, f"placement replay state unreadable: {exc}"
+            ) from exc
+        if isinstance(state, dict) and isinstance(state.get("floor_generation"), int):
+            floor_gen = int(state["floor_generation"])
+            floor_sig = str(state.get("floor_sig") or "")
+
+    if floor_gen is not None:
+        if generation < floor_gen:
+            raise BrokerValidationError(
+                403,
+                f"manifest generation {generation} rejected (replay floor is {floor_gen})",
+            )
+        if (
+            generation == floor_gen
+            and floor_sig
+            and not hmac.compare_digest(floor_sig.lower(), sig_hex.lower())
+        ):
+            raise BrokerValidationError(
+                403,
+                f"manifest generation {generation} rejected (conflicting signature)",
+            )
+
+
+def _check_replay_floor(
+    state_path: str,
+    generation: int,
+    sig_hex: str,
+) -> None:
+    """Read-only replay floor check without mutating ``placement-state.json``."""
+    with _PLACEMENT_STATE_LOCK:
+        _check_replay_floor_unlocked(state_path, generation, sig_hex)
+
+
+def _commit_replay_floor(
+    state_path: str,
+    node_id: str,
+    generation: int,
+    sig_hex: str,
+) -> None:
+    """Atomically re-verify and persist monotonic replay floor (mode ``0600``)."""
+    with _PLACEMENT_STATE_LOCK:
+        _check_replay_floor_unlocked(state_path, generation, sig_hex)
+        if generation <= 0:
+            return
+        parent = os.path.dirname(state_path)
+        if parent:
+            os.makedirs(parent, mode=0o750, exist_ok=True)
+        tmp = f"{state_path}.tmp.{os.getpid()}.{threading.get_ident()}"
+        payload = {
+            "floor_generation": generation,
+            "floor_sig": sig_hex.lower(),
+            "node_id": node_id,
+            "updated_at": _now_iso(),
+        }
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(
+                fd,
+                (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode(
+                    "utf-8"
+                ),
+            )
+        finally:
+            os.close(fd)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, state_path)
+
+
+def _validate_rsu001_unit(raw_unit: Any, config: BrokerConfig) -> str:
+    """Validate a unit against RSU002 syntax, protected denylist, and RSU001 allowlist."""
+    if not isinstance(raw_unit, str) or not raw_unit.strip():
+        raise BrokerValidationError(422, "RSU002: unit name must be a non-empty string")
+    val = raw_unit.strip()
+    _reject_shell_metachars("unit", raw_unit)
+    if not UNIT_RE.match(val):
+        raise BrokerValidationError(
+            422, f"RSU002: '{val}' is not a valid systemd service unit"
+        )
+    if val in NEVER_RESTARTABLE_UNITS:
+        raise BrokerValidationError(
+            403, f"RSU001: unit '{val}' is protected and never restartable"
+        )
+    allowed_units = restartable_units(Path(config.restartable_units_path))
+    if val not in allowed_units:
+        raise BrokerValidationError(
+            403,
+            f"RSU001: unit '{val}' is not listed in {config.restartable_units_path}",
+        )
+    return val
+
+
+def _handle_fleet_converge(
+    validated_stdin: Optional[str],
+    config: BrokerConfig,
+    timeout: int,
+    secrets_to_scrub: List[str],
+) -> Dict[str, Any]:
+    """Handle ``fleet.converge``: legacy checkin OR broker-signed placement ops."""
+    payload: Dict[str, Any] = json.loads(validated_stdin) if validated_stdin else {}
+
+    # Empty stdin preserves exact Phase 1/2 behavior: `awnix-fleet-checkin run`.
+    if not payload:
+        prefix = resolve_tool("awnix-fleet-checkin", config.tool_dirs)
+        if prefix is None:
+            return {
+                "ok": False,
+                "verb": "fleet.converge",
+                "status": 501,
+                "state": "unavailable",
+                "exit": None,
+                "result": None,
+                "available": False,
+                "detail": "awnix-fleet-checkin is not installed",
+            }
+        return _execute_subprocess(
+            "fleet.converge",
+            prefix + ["run"],
+            timeout=timeout,
+            stdin_data=None,
+            env=child_env(),
+            secret_values=secrets_to_scrub,
+            runner=config.subprocess_runner,
+        )
+
+    op = payload.get("op")
+    if not isinstance(op, str) or op not in PLACEMENT_OPS:
+        raise BrokerValidationError(
+            422,
+            f"fleet.converge 'op' must be one of {', '.join(sorted(PLACEMENT_OPS))}",
+        )
+
+    key_bytes = _load_placement_key(config, secrets_to_scrub)
+    key_secrets = [key_bytes.decode("utf-8", errors="replace")]
+
+    if op == "sign_request":
+        allowed_keys = {"op", "node_id", "method", "path", "timestamp", "body_sha256"}
+        extra = sorted(set(payload.keys()) - allowed_keys)
+        if extra:
+            raise BrokerValidationError(422, f"unexpected sign_request fields: {', '.join(extra)}")
+        node_id = payload.get("node_id")
+        if not isinstance(node_id, str) or not NODE_ID_RE.match(node_id):
+            raise BrokerValidationError(422, "invalid placement node_id")
+        method = payload.get("method")
+        if not isinstance(method, str) or not method.strip():
+            raise BrokerValidationError(422, "invalid placement HTTP method")
+        method_up = method.strip().upper()
+        allowed_suffixes = PLACEMENT_SIGN_ROUTES.get(method_up)
+        if allowed_suffixes is None:
+            raise BrokerValidationError(
+                403,
+                f"sign_request HTTP method {method_up!r} is not permitted for placement signing",
+            )
+        path = payload.get("path")
+        if (
+            not isinstance(path, str)
+            or not PLACEMENT_PATH_RE.match(path)
+            or ".." in path.split("/")
+        ):
+            raise BrokerValidationError(422, "invalid placement HTTP path")
+        if not any(path == sfx or path.endswith(sfx) for sfx in allowed_suffixes):
+            raise BrokerValidationError(
+                403,
+                f"sign_request route ({method_up} {path!r}) is outside placement allowlist",
+            )
+        now_ts = int((config.clock or time.time)())
+        raw_ts = payload.get("timestamp")
+        if raw_ts is None:
+            ts = now_ts
+        else:
+            if isinstance(raw_ts, bool) or not isinstance(raw_ts, int) or raw_ts <= 0:
+                raise BrokerValidationError(422, "timestamp must be a positive integer")
+            if abs(raw_ts - now_ts) > PLACEMENT_TIMESTAMP_SKEW_S:
+                raise BrokerValidationError(
+                    403,
+                    f"sign_request timestamp outside allowed +/-{PLACEMENT_TIMESTAMP_SKEW_S}s skew",
+                )
+            ts = raw_ts
+        body_sha = payload.get("body_sha256")
+        if not isinstance(body_sha, str) or not HEX_64_RE.match(body_sha.lower()):
+            raise BrokerValidationError(422, "body_sha256 must be a 64-character hex digest")
+
+        to_sign = "\n".join([method_up, path, str(ts), body_sha.lower()]).encode("utf-8")
+        sig = hmac.new(key_bytes, to_sign, hashlib.sha256).hexdigest()
+        return {
+            "ok": True,
+            "verb": "fleet.converge",
+            "status": 200,
+            "state": "ok",
+            "exit": 0,
+            "result": {
+                "op": "sign_request",
+                "headers": {
+                    "X-Aither-Node": node_id,
+                    "X-Aither-Timestamp": str(ts),
+                    "X-Aither-Signature": sig,
+                },
+            },
+        }
+
+    # verify_manifest / converge (unsigned caller restart_units are strictly forbidden)
+    allowed_keys = (
+        {"op", "node_id", "mode", "manifest"}
+        if op == "verify_manifest"
+        else {"op", "node_id", "mode", "manifest", "run_checkin"}
+    )
+    extra = sorted(set(payload.keys()) - allowed_keys)
+    if extra:
+        raise BrokerValidationError(422, f"unexpected {op} fields: {', '.join(extra)}")
+
+    node_id = payload.get("node_id")
+    if not isinstance(node_id, str) or not NODE_ID_RE.match(node_id):
+        raise BrokerValidationError(422, "invalid placement node_id")
+
+    manifest = payload.get("manifest")
+    if not isinstance(manifest, dict):
+        raise BrokerValidationError(422, "manifest must be a JSON object")
+
+    if manifest.get("schema") != PLACEMENT_SCHEMA:
+        raise BrokerValidationError(
+            422, f"manifest schema must be {PLACEMENT_SCHEMA!r}"
+        )
+
+    if manifest.get("node") != node_id:
+        raise BrokerValidationError(403, "manifest node mismatch")
+
+    actual_sig = manifest.get("sig")
+    if not isinstance(actual_sig, str) or not HEX_64_RE.match(actual_sig.lower()):
+        raise BrokerValidationError(403, "manifest signature missing or malformed")
+
+    canonical = json.dumps(
+        {k: v for k, v in manifest.items() if k != "sig"},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("ascii")
+    expected_sig = hmac.new(key_bytes, canonical, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(actual_sig.lower(), expected_sig.lower()):
+        raise BrokerValidationError(403, "manifest HMAC signature verification failed")
+
+    gen = manifest.get("generation")
+    if isinstance(gen, bool) or not isinstance(gen, int) or gen < 0:
+        raise BrokerValidationError(422, "manifest generation must be a non-negative integer")
+
+    # Read-only replay check first; never mutate replay state before full validation passes.
+    _check_replay_floor(config.placement_state_path, gen, actual_sig)
+
+    caller_mode = payload.get("mode")
+    manifest_mode = manifest.get("mode") if isinstance(manifest.get("mode"), str) else None
+    cap_mode = _read_placement_cap_mode(config)
+    eff_mode = _effective_placement_mode(
+        caller_mode if isinstance(caller_mode, str) else "observe",
+        manifest_mode,
+        cap_mode,
+    )
+
+    if op == "verify_manifest":
+        return {
+            "ok": True,
+            "verb": "fleet.converge",
+            "status": 200,
+            "state": "ok",
+            "exit": 0,
+            "result": {
+                "op": "verify_manifest",
+                "verified": True,
+                "node_id": node_id,
+                "generation": gen,
+                "effective_mode": eff_mode,
+                "converged": False,
+                "restarted": [],
+            },
+        }
+
+    # Read restart_units strictly from the HMAC-verified manifest (never caller payload).
+    raw_units: List[Any] = []
+    man_units = manifest.get("restart_units")
+    if man_units is not None:
+        if not isinstance(man_units, list):
+            raise BrokerValidationError(422, "manifest restart_units must be a list of unit names")
+        raw_units.extend(man_units)
+
+    # Deduplicate preserving order.
+    dedup_units: List[Any] = []
+    seen_units: set[str] = set()
+    for item in raw_units:
+        key_item = item.strip() if isinstance(item, str) else repr(item)
+        if key_item not in seen_units:
+            seen_units.add(key_item)
+            dedup_units.append(item)
+
+    if eff_mode == "observe":
+        _commit_replay_floor(config.placement_state_path, node_id, gen, actual_sig)
+        return {
+            "ok": True,
+            "verb": "fleet.converge",
+            "status": 200,
+            "state": "ok",
+            "exit": 0,
+            "result": {
+                "op": "converge",
+                "verified": True,
+                "node_id": node_id,
+                "generation": gen,
+                "effective_mode": "observe",
+                "converged": False,
+                "restarted": [],
+                "planned_restarts": [str(u) for u in dedup_units],
+            },
+        }
+
+    # Fail-closed RSU001 validation across EVERY unit BEFORE committing replay floor or mutating.
+    validated_units = [_validate_rsu001_unit(u, config) for u in dedup_units]
+    _commit_replay_floor(config.placement_state_path, node_id, gen, actual_sig)
+
+    restarted: List[str] = []
+    if eff_mode == "enforce" and validated_units:
+        systemctl = resolve_tool("systemctl", config.tool_dirs)
+        if systemctl is None:
+            return {
+                "ok": False,
+                "verb": "fleet.converge",
+                "status": 501,
+                "state": "unavailable",
+                "exit": None,
+                "result": {
+                    "verified": True,
+                    "generation": gen,
+                    "effective_mode": eff_mode,
+                    "restarted": restarted,
+                },
+                "available": False,
+                "detail": "systemctl is not installed",
+            }
+        for unit in validated_units:
+            r_resp = _execute_subprocess(
+                "fleet.converge",
+                systemctl + ["restart", unit],
+                timeout=min(timeout, 60),
+                stdin_data=None,
+                env=child_env(),
+                secret_values=key_secrets,
+                runner=config.subprocess_runner,
+            )
+            if not r_resp.get("ok"):
+                return {
+                    "ok": False,
+                    "verb": "fleet.converge",
+                    "status": int(r_resp.get("status", 500)),
+                    "state": str(r_resp.get("state", "error")),
+                    "exit": r_resp.get("exit"),
+                    "result": {
+                        "verified": True,
+                        "generation": gen,
+                        "effective_mode": eff_mode,
+                        "restarted": restarted,
+                        "failed_unit": unit,
+                    },
+                    "detail": redact(
+                        str(r_resp.get("detail") or f"failed to restart {unit}"),
+                        key_secrets,
+                    ),
+                }
+            restarted.append(unit)
+
+    checkin_res: Optional[Dict[str, Any]] = None
+    if bool(payload.get("run_checkin", False)):
+        prefix = resolve_tool("awnix-fleet-checkin", config.tool_dirs)
+        if prefix is None:
+            return {
+                "ok": False,
+                "verb": "fleet.converge",
+                "status": 501,
+                "state": "unavailable",
+                "exit": None,
+                "result": {
+                    "verified": True,
+                    "generation": gen,
+                    "effective_mode": eff_mode,
+                    "restarted": restarted,
+                },
+                "available": False,
+                "detail": "awnix-fleet-checkin is not installed",
+            }
+        c_resp = _execute_subprocess(
+            "fleet.converge",
+            prefix + ["run"],
+            timeout=timeout,
+            stdin_data=None,
+            env=child_env(),
+            secret_values=key_secrets,
+            runner=config.subprocess_runner,
+        )
+        if not c_resp.get("ok"):
+            return c_resp
+        checkin_res = c_resp.get("result")
+
+    return {
+        "ok": True,
+        "verb": "fleet.converge",
+        "status": 200,
+        "state": "ok",
+        "exit": 0,
+        "result": {
+            "op": "converge",
+            "verified": True,
+            "node_id": node_id,
+            "generation": gen,
+            "effective_mode": eff_mode,
+            "converged": True,
+            "restarted": restarted,
+            "checkin": checkin_res,
+        },
+    }
+
+
 def _execute_subprocess(
     verb: str,
     cmd: List[str],
@@ -1095,6 +1674,30 @@ def dispatch_request(
     timeout = int(spec.get("timeout", 60))
     special = spec.get("special")
 
+    # Special verb 29: fleet.converge -> legacy checkin OR broker-signed placement ops.
+    if special == "fleet-converge":
+        try:
+            resp = _handle_fleet_converge(
+                validated_stdin,
+                config,
+                timeout,
+                secrets_to_scrub,
+            )
+        except BrokerValidationError as exc:
+            return _audit(
+                {
+                    "ok": False,
+                    "verb": verb,
+                    "status": exc.status,
+                    "state": "unavailable" if exc.status == 503 else "error",
+                    "exit": None,
+                    "result": None,
+                    "detail": redact(exc.detail, secrets_to_scrub),
+                },
+                allowed=False,
+            )
+        return _audit(resp, allowed=True)
+
     # Special verb 30: desktop.timezone -> literal `awnix-tz-auto` for "auto",
     # or `awnix-timezone set <IANA-tz>` for an explicit validated timezone.
     if special == "desktop-timezone":
@@ -1226,7 +1829,85 @@ def dispatch_request(
         )
         return _audit(resp, allowed=True)
 
-    # Standard literal argv verbs (1-30).
+    # Special verb 34: feeds.import -> offline Ed25519 .feedpack verification & read-only staging.
+    if special == "feeds-import":
+        bundle_arg = validated_params["bundle"]
+        for check_path in (
+            config.feeds_incoming_dir,
+            config.feeds_staging_dir,
+            config.feeds_pubkey_path,
+            config.feeds_state_path,
+        ):
+            if check_path and _is_forbidden_home_path(check_path):
+                return _audit(
+                    {
+                        "ok": False,
+                        "verb": verb,
+                        "status": 403,
+                        "state": "error",
+                        "exit": None,
+                        "result": None,
+                        "detail": "refusing feeds path under /home or /var/home",
+                    },
+                    allowed=False,
+                )
+        try:
+            if bundle_arg == "staged":
+                res_obj = import_incoming_feedpacks(
+                    config.feeds_incoming_dir,
+                    pubkey_path=config.feeds_pubkey_path,
+                    staging_dir=config.feeds_staging_dir,
+                    allow_operator_only=config.feeds_allow_operator_only,
+                    state_path=config.feeds_state_path,
+                    clock=config.clock or time.time,
+                )
+                ok_flag = bool(res_obj.get("ok", False))
+                return _audit(
+                    {
+                        "ok": ok_flag,
+                        "verb": verb,
+                        "status": 200 if ok_flag else 403,
+                        "state": "ok" if ok_flag else "refused",
+                        "exit": 0 if ok_flag else 1,
+                        "result": res_obj,
+                        "detail": "" if ok_flag else "one or more feedpacks rejected",
+                    },
+                    allowed=True,
+                )
+            imp_res = verify_and_import_feedpack(
+                bundle_arg,
+                pubkey_path=config.feeds_pubkey_path,
+                staging_dir=config.feeds_staging_dir,
+                allow_operator_only=config.feeds_allow_operator_only,
+                state_path=config.feeds_state_path,
+                clock=config.clock or time.time,
+            )
+            return _audit(
+                {
+                    "ok": True,
+                    "verb": verb,
+                    "status": 200,
+                    "state": "ok",
+                    "exit": 0,
+                    "result": dataclasses.asdict(imp_res),
+                },
+                allowed=True,
+            )
+        except FeedpackVerificationError as exc:
+            return _audit(
+                {
+                    "ok": False,
+                    "verb": verb,
+                    "status": 403,
+                    "state": "refused",
+                    "exit": 1,
+                    "result": None,
+                    "detail": redact(str(exc), secrets_to_scrub),
+                },
+                allowed=True,
+            )
+
+    # Standard literal argv verbs.
     argv: List[str] = []
     for elem in spec["argv"]:
         if elem.startswith("{") and elem.endswith("}"):
@@ -1638,6 +2319,13 @@ def _cmd_broker(args: argparse.Namespace) -> int:
         audit_log_path=args.audit_log,
         lock_path=args.lock_path,
         restartable_units_path=args.restartable_units,
+        placement_dir=getattr(args, "placement_dir", DEFAULT_PLACEMENT_DIR),
+        placement_key_path=getattr(args, "placement_key", DEFAULT_PLACEMENT_KEY),
+        placement_state_path=getattr(args, "placement_state", DEFAULT_PLACEMENT_STATE),
+        feeds_incoming_dir=getattr(args, "feeds_incoming_dir", DEFAULT_FEEDS_INCOMING_DIR),
+        feeds_staging_dir=getattr(args, "feeds_staging_dir", DEFAULT_FEEDS_STAGED_DIR),
+        feeds_pubkey_path=getattr(args, "feeds_pubkey", DEFAULT_FEEDS_PUBKEY_FILE),
+        feeds_state_path=getattr(args, "feeds_state", DEFAULT_FEEDS_STATE_FILE),
     )
     server = BrokerServer(cfg, use_systemd_socket=bool(args.systemd_socket))
     server.bind()
@@ -1653,7 +2341,7 @@ def register_subcommand(subparsers: Any) -> None:
     """Register the ``broker`` subcommand on ``aitherd``."""
     p = subparsers.add_parser(
         "broker",
-        help="Run the privileged AF_UNIX host broker (32-verb allowlist, zero TCP/UDP)",
+        help="Run the privileged AF_UNIX host broker (34-verb allowlist, zero TCP/UDP)",
     )
     p.add_argument(
         "--socket",
@@ -1681,9 +2369,44 @@ def register_subcommand(subparsers: Any) -> None:
         help=f"RSU001 restartable units allowlist (default: {DEFAULT_RESTARTABLE_UNITS})",
     )
     p.add_argument(
+        "--placement-dir",
+        default=DEFAULT_PLACEMENT_DIR,
+        help=f"Placement config/key root directory (default: {DEFAULT_PLACEMENT_DIR})",
+    )
+    p.add_argument(
+        "--placement-key",
+        default=DEFAULT_PLACEMENT_KEY,
+        help=f"Placement HMAC key path (default: {DEFAULT_PLACEMENT_KEY})",
+    )
+    p.add_argument(
+        "--placement-state",
+        default=DEFAULT_PLACEMENT_STATE,
+        help=f"Placement replay-floor state path (default: {DEFAULT_PLACEMENT_STATE})",
+    )
+    p.add_argument(
+        "--feeds-incoming-dir",
+        default=DEFAULT_FEEDS_INCOMING_DIR,
+        help=f"Incoming offline .feedpack drop directory (default: {DEFAULT_FEEDS_INCOMING_DIR})",
+    )
+    p.add_argument(
+        "--feeds-staging-dir",
+        default=DEFAULT_FEEDS_STAGED_DIR,
+        help=f"Verified read-only .feedpack staging root (default: {DEFAULT_FEEDS_STAGED_DIR})",
+    )
+    p.add_argument(
+        "--feeds-pubkey",
+        default=DEFAULT_FEEDS_PUBKEY_FILE,
+        help=f"Trusted Ed25519 .feedpack public key (default: {DEFAULT_FEEDS_PUBKEY_FILE})",
+    )
+    p.add_argument(
+        "--feeds-state",
+        default=DEFAULT_FEEDS_STATE_FILE,
+        help=f"Feed freshness-SLA health state JSON (default: {DEFAULT_FEEDS_STATE_FILE})",
+    )
+    p.add_argument(
         "--list-verbs",
         action="store_true",
-        help="Print the 32 allowlisted broker verbs and exit",
+        help="Print the 34 allowlisted broker verbs and exit",
     )
     p.add_argument(
         "--ux-forward-child",
@@ -1708,6 +2431,13 @@ def _module_main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--audit-log", default=DEFAULT_AUDIT_LOG)
     ap.add_argument("--lock-path", default=DEFAULT_LOCK_PATH)
     ap.add_argument("--restartable-units", default=DEFAULT_RESTARTABLE_UNITS)
+    ap.add_argument("--placement-dir", default=DEFAULT_PLACEMENT_DIR)
+    ap.add_argument("--placement-key", default=DEFAULT_PLACEMENT_KEY)
+    ap.add_argument("--placement-state", default=DEFAULT_PLACEMENT_STATE)
+    ap.add_argument("--feeds-incoming-dir", default=DEFAULT_FEEDS_INCOMING_DIR)
+    ap.add_argument("--feeds-staging-dir", default=DEFAULT_FEEDS_STAGED_DIR)
+    ap.add_argument("--feeds-pubkey", default=DEFAULT_FEEDS_PUBKEY_FILE)
+    ap.add_argument("--feeds-state", default=DEFAULT_FEEDS_STATE_FILE)
     ap.add_argument("--list-verbs", action="store_true")
     ns = ap.parse_args(list(argv) if argv is not None else sys.argv[1:])
     return _cmd_broker(ns)

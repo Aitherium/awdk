@@ -2069,7 +2069,7 @@ def _collect_agent_sources(
                         if s:
                             return s
             except Exception as exc:
-                logger.debug("could not read agent manifest %s: %s", mf, exc)
+                logger.debug("could not read agent manifest %s: %s", ay, exc)
         return _safe_pack_component(root.name) if root != bundle_root else default_pack_id
 
     # Explicit provides.agents

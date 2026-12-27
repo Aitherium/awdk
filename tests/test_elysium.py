@@ -12,8 +12,8 @@ from adk.elysium import Elysium, ElysiumStatus
 class TestElysiumCreation:
     def test_create_default(self):
         e = Elysium()
-        assert "gateway.aitherium.com" in e.inference_url
-        assert "gateway.aitherium.com" in e.gateway_url
+        assert "mcp.aitherium.com" in e.inference_url
+        assert "api.aitherium.com" in e.gateway_url
 
     def test_create_with_api_key(self):
         e = Elysium(api_key="aither_sk_live_test123")
@@ -330,7 +330,7 @@ class TestElysiumPreflight:
         e = Elysium(api_key="test_key")
 
         async def mock_get(url, **kwargs):
-            if "gateway" in url:
+            if e.gateway_url in url:
                 raise ConnectionError("gateway down")
             resp = MagicMock()
             resp.status_code = 200

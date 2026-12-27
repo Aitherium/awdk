@@ -64,7 +64,7 @@ _SESSION_TTL_SECONDS = 15 * 60  # a PIN unlock lasts 15 min
 # loopback fleet address; a logged-in end user reaches the same secrets through the
 # authenticated public gateway (federation entry), per the AitherMesh onboarding model.
 _DEFAULT_URL = "https://127.0.0.1:8111"
-_PUBLIC_GATEWAY = "https://gateway.aitherium.com"
+_PUBLIC_GATEWAY = os.environ.get("AITHER_GATEWAY_URL", "https://api.aitherium.com")
 
 
 # ── keychain plumbing ────────────────────────────────────────────────────────

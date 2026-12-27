@@ -422,7 +422,9 @@ def _print_report(rep: dict[str, Any]) -> None:
             print(f"  {d['id']:10s} {d['action']} (pid={d.get('pid')})")
         return
 
-    print(f"awdk 4.0 stack ({rep['mode']}):")
+    from adk import __version__ as _adk_version
+
+    print(f"awdk {_adk_version} stack ({rep['mode']}):")
     bricks = rep.get("bricks") or []
     present = [b for b in bricks if b["installed"]]
     missing = [b for b in bricks if not b["installed"]]

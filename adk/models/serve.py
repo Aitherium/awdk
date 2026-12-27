@@ -109,8 +109,34 @@ def find_model_file(
 
 
 def server_binary(root: Optional[Path] = None) -> Path:
+    """Locate ``llama-server`` in ``root/bin`` or the native ``adk bonsai-local`` install dir.
+
+    ``adk bonsai-local`` installs PrismML llama.cpp under
+    ``~/.aither/bonsai/prism-*/llama-prism-*/llama-server`` (or ``prism-*/llama-server``).
+    Search that path too when no isolated ``root``/``AITHER_BONSAI_ROOT`` override is active
+    so ``adk models use`` finds the engine ``adk bonsai-local`` already installed.
+    """
     name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
-    return (root or install_root()) / "bin" / name
+    base = root or install_root()
+    primary = base / "bin" / name
+    if primary.is_file():
+        return primary
+    # Search inside the resolved root first (supports isolated roots / tests)
+    for pattern in (f"prism-*/llama-prism-*/{name}", f"prism-*/{name}"):
+        hits = sorted(base.glob(pattern), reverse=True)
+        for hit in hits:
+            if hit.is_file():
+                return hit
+    # When not explicitly isolated via root arg or AITHER_BONSAI_ROOT, also check
+    # ~/.aither/bonsai (where `adk bonsai-local` installs prism llama-server).
+    if root is None and not os.environ.get("AITHER_BONSAI_ROOT", "").strip():
+        aither_bonsai = Path.home() / ".aither" / "bonsai"
+        for pattern in (f"prism-*/llama-prism-*/{name}", f"prism-*/{name}", f"bin/{name}"):
+            hits = sorted(aither_bonsai.glob(pattern), reverse=True)
+            for hit in hits:
+                if hit.is_file():
+                    return hit
+    return primary
 
 
 def server_args(model: Dict[str, Any], gguf: Path, port: int) -> List[str]:

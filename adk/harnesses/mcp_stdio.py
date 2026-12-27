@@ -62,11 +62,21 @@ from urllib.parse import quote
 
 HOST = os.environ.get("AITHER_HARNESS_HOST", "127.0.0.1")
 _EXPLICIT_HARNESS_PORT = bool((os.environ.get("AITHER_HARNESS_PORT") or "").strip())
-PORT = int(os.environ.get("AITHER_HARNESS_PORT") or os.environ.get("AWNIX_HARNESS_PORT") or "8362")
-_FALLBACK_PORTS = (8362, 10002)
+PORT = int(
+    os.environ.get("AITHER_HARNESS_PORT")
+    or os.environ.get("AWNIX_USER_PORT")
+    or os.environ.get("AWNIX_HARNESS_PORT")
+    or "8362"
+)
+_FALLBACK_PORTS = (8362, 10001, 10002)
 TOKEN_PATH = Path(os.environ.get("AITHER_HARNESS_TOKEN_FILE",
                                  os.path.expanduser("~/.aither/harness_token")))
-HUB_PORT = int(os.environ.get("AW_HUB_PORT") or os.environ.get("AWNIX_HUB_PORT") or "47933")
+HUB_PORT = int(
+    os.environ.get("AW_HUB_PORT")
+    or os.environ.get("AWNIX_USER_PORT")
+    or os.environ.get("AWNIX_HUB_PORT")
+    or "47933"
+)
 HUB_HOME = Path(os.environ.get("AW_HUB_HOME") or os.path.expanduser("~/.aither/aw-hub"))
 
 #: Identifies the SENDING session in an injected message. Claude Code sets no
@@ -233,36 +243,91 @@ def _req(method: str, path: str, body: Any = None, timeout: float = 20.0,
     unreachable = {"fix": "start it: adk shell serve --host 0.0.0.0 --port 8362 "
                           "(or python -m adk.harnesses.daemon)"}
     # Connect on a SHORT budget and judge it separately from the answer: only a failed
-    # connect means "unreachable". When PORT came from bootc AWNIX_HARNESS_PORT (:10002)
-    # rather than an explicit AITHER_HARNESS_PORT override, transparently probe :8362
-    # so live adk-harness.service is never stranded behind stale session env.
+    # connect means "unreachable". Prefer the validated per-UID user.sock first when
+    # targeting loopback without an explicit AITHER_HARNESS_PORT override, then fall back
+    # cleanly to loopback TCP ports.
     global PORT
-    candidate_ports = [PORT]
-    if not _EXPLICIT_HARNESS_PORT and HOST in _LOOPBACK_HOSTS:
-        for fp in _FALLBACK_PORTS:
-            if fp not in candidate_ports:
-                candidate_ports.append(fp)
     conn = None
-    last_exc: Optional[OSError] = None
-    for cand_port in candidate_ports:
-        c = http.client.HTTPConnection(HOST, cand_port, timeout=min(timeout, 5.0))
-        try:
-            c.connect()
-            conn = c
-            if cand_port != PORT:
-                PORT = cand_port
-            break
-        except OSError as exc:
-            c.close()
-            last_exc = exc
+    used_uds = False
+    req_path = path
+    last_exc: OSError | None = None
+    if not _EXPLICIT_HARNESS_PORT and HOST in _LOOPBACK_HOSTS:
+        from adk.aitherd.client import (
+            UnixHTTPConnection,
+            default_user_sock_path,
+            is_unsafe_sock_reason,
+            validate_user_sock,
+        )
+
+        sock_path = default_user_sock_path()
+        sock_ok, sock_reason = validate_user_sock(sock_path)
+        if is_unsafe_sock_reason(sock_reason):
+            return {"error": f"refusing unsafe user.sock {sock_path}: {sock_reason}"}
+        if sock_ok:
+            uconn = UnixHTTPConnection(sock_path, timeout=min(timeout, 5.0))
+            try:
+                uconn.connect()
+                conn = uconn
+                used_uds = True
+                req_path = (
+                    path
+                    if (path == "/harness" or path.startswith("/harness/"))
+                    else f"/harness{path}"
+                )
+            except OSError as exc:
+                uconn.close()
+                last_exc = exc
+
+    if conn is None:
+        raw_user_port = (os.environ.get("AWNIX_USER_PORT") or "").strip()
+        user_port_env = int(raw_user_port) if raw_user_port.isdigit() else 0
+        candidate_ports = [PORT]
+        if not _EXPLICIT_HARNESS_PORT and HOST in _LOOPBACK_HOSTS:
+            if user_port_env and user_port_env not in candidate_ports:
+                candidate_ports.insert(0, user_port_env)
+            for fp in _FALLBACK_PORTS:
+                if fp not in candidate_ports:
+                    candidate_ports.append(fp)
+        for cand_port in candidate_ports:
+            c = http.client.HTTPConnection(HOST, cand_port, timeout=min(timeout, 5.0))
+            try:
+                c.connect()
+                conn = c
+                if cand_port != PORT:
+                    PORT = cand_port
+                if (
+                    user_port_env
+                    and cand_port == user_port_env
+                    and not (path == "/harness" or path.startswith("/harness/"))
+                ):
+                    req_path = f"/harness{path}"
+                break
+            except OSError as exc:
+                c.close()
+                last_exc = exc
     if conn is None:
         return dict(unreachable, error="harness daemon unreachable at %s:%d: %s"
                                        % (HOST, PORT, last_exc))
     try:
         conn.sock.settimeout(timeout)
-        conn.request(method, path, body=payload, headers=headers)
+        conn.request(method, req_path, body=payload, headers=headers)
         r = conn.getresponse()
         raw = r.read().decode("utf-8", "replace")
+        if not used_uds and r.status == 404:
+            alt_path = ""
+            if req_path != path and req_path.startswith("/harness/"):
+                alt_path = path
+            elif (
+                not (path == "/harness" or path.startswith("/harness/"))
+                and "not_found" in raw
+            ):
+                alt_path = f"/harness{path}"
+            if alt_path:
+                conn.close()
+                conn = http.client.HTTPConnection(HOST, PORT, timeout=timeout)
+                conn.request(method, alt_path, body=payload, headers=headers)
+                r = conn.getresponse()
+                raw = r.read().decode("utf-8", "replace")
         if r.status == 403 and "invalid token" in raw and not _retried:
             _recover_from_invalid_token(tok)
             return _req(method, path, body, timeout, _retried=True)
@@ -2147,8 +2212,43 @@ TOOLS += [
 ]
 
 def _aw_hub_health(_a: dict) -> dict:
-    """Probe the local aw-hub (/health) and report installed bricks & tool count."""
-    port = int(os.environ.get("AW_HUB_PORT") or os.environ.get("AWNIX_HUB_PORT") or str(HUB_PORT))
+    """Probe the local aw-hub (/health) over user.sock first, then loopback TCP."""
+    from adk.aitherd.client import (
+        UnixHTTPConnection,
+        default_user_sock_path,
+        is_unsafe_sock_reason,
+        validate_user_sock,
+    )
+
+    sock_path = default_user_sock_path()
+    sock_ok, sock_reason = validate_user_sock(sock_path)
+    if is_unsafe_sock_reason(sock_reason):
+        return {"ok": False, "socket": str(sock_path), "error": f"unsafe user.sock: {sock_reason}"}
+    if sock_ok:
+        uconn = UnixHTTPConnection(sock_path, timeout=3.0)
+        try:
+            uconn.request("GET", "/health", headers={"Host": "localhost"})
+            uresp = uconn.getresponse()
+            uraw = uresp.read().decode("utf-8", "replace")
+            if uresp.status == 200:
+                udata = json.loads(uraw)
+                if isinstance(udata, dict):
+                    udata.setdefault("transport", "uds")
+                    udata.setdefault("socket", str(sock_path))
+                    return udata
+                return {"ok": True, "transport": "uds", "socket": str(sock_path), "raw": udata}
+        except (OSError, http.client.HTTPException, ValueError) as _uds_exc:
+            # Stale socket; fall back cleanly to loopback TCP.
+            _ = _uds_exc
+        finally:
+            uconn.close()
+
+    port = int(
+        os.environ.get("AW_HUB_PORT")
+        or os.environ.get("AWNIX_USER_PORT")
+        or os.environ.get("AWNIX_HUB_PORT")
+        or str(HUB_PORT)
+    )
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3.0)
     try:
         conn.request("GET", "/health")

@@ -496,5 +496,5 @@ class TestGatewayModeContract:
     def test_gateway_mcp_client_targets_the_gateway_host(self):
         fed = self._fed()
         gw = fed._gateway_mcp()
-        assert gw.gateway_url == "https://gateway.aitherium.com"
+        assert gw.gateway_url == "https://api.aitherium.com"
         assert gw.api_key == "aither_sk_test"

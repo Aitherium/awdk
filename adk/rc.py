@@ -299,16 +299,17 @@ def default_harness_url() -> str:
     if explicit:
         return explicit.rstrip("/")
     aither_port = (os.environ.get("AITHER_HARNESS_PORT") or "").strip()
+    user_port = (os.environ.get("AWNIX_USER_PORT") or "").strip()
     awnix_port = (os.environ.get("AWNIX_HARNESS_PORT") or "").strip()
     if aither_port and aither_port != str(DEFAULT_HARNESS_PORT):
-        port = aither_port
-    elif awnix_port:
-        port = awnix_port
-    elif aither_port:
-        port = aither_port
-    else:
-        port = str(DEFAULT_HARNESS_PORT)
-    return f"http://127.0.0.1:{port}"
+        return f"http://127.0.0.1:{aither_port}"
+    if user_port:
+        return f"http://127.0.0.1:{user_port}/harness"
+    if awnix_port:
+        return f"http://127.0.0.1:{awnix_port}"
+    if aither_port:
+        return f"http://127.0.0.1:{aither_port}"
+    return f"http://127.0.0.1:{DEFAULT_HARNESS_PORT}"
 
 
 def probe_harness(base: str, token: str = "", timeout: float = 3.0) -> Tuple[bool, str]:

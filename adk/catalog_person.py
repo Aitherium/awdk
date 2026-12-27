@@ -86,8 +86,11 @@ INSTALLER_COMPONENTS: Tuple[Dict[str, Any], ...] = (
      "remove_note": "remove awcopilot from your browser's extensions page"},
     {"id": "mesh", "kind": "brick", "component": "mesh",
      "title": "Household devices and mesh",
-     "what": "Adds this computer to your household device list and joins your private mesh.",
-     "requires": ["signed in", "Tailscale (installed for you)"],
+     "what": (
+         "Adds this computer to your household device list and joins your private mesh "
+         "(installs Tailscale if not present)."
+     ),
+     "requires": ["signed in or paired device", "Tailscale (installed with confirmation or --yes)"],
      "see": "adk mesh status",
      "remove_note": "leave with: tailscale logout"},
     {"id": "agent", "kind": "brick", "component": "agent",

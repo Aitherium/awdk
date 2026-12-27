@@ -36,8 +36,8 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-REPO = Path(__file__).resolve().parents[2]
-AWDK = REPO / "awdk"
+AWDK = Path(__file__).resolve().parent.parent
+REPO = AWDK.parent
 if str(AWDK) not in sys.path:
     sys.path.insert(0, str(AWDK))
 
@@ -149,23 +149,25 @@ def test_user_cli_plugin_contract_and_units():
         UserSessionDaemon(bind_host="0.0.0.0")
 
     # Verify aitherd-user.service directives & AWH007 seccomp deny-list
+    # (present in the AitherOS monorepo; absent in the standalone awdk mirror).
     user_unit = REPO / ".DEPLOYMENT" / "standalone" / "bootc" / "awsh" / "aitherd-user.service"
-    raw_u = user_unit.read_bytes()
-    assert b"\r" not in raw_u
-    txt_u = raw_u.decode("utf-8")
-    assert "WantedBy=default.target" in txt_u
-    assert "PartOf=graphical-session.target" not in txt_u
-    assert "After=default.target" not in txt_u
-    assert "Type=notify" in txt_u
-    assert "WatchdogSec=30s" in txt_u
-    assert "NoNewPrivileges=yes" in txt_u
-    assert "PrivateTmp=yes" in txt_u
-    assert "OOMScoreAdjust=-100" in txt_u
-    assert "Environment=PYTHONUSERBASE=/nonexistent" in txt_u
-    seccomp = "SystemCallFilter=~@module @reboot @swap @obsolete:ENOSYS @cpu-emulation @raw-io"
-    assert seccomp in txt_u
-    assert "SystemCallErrorNumber=EPERM" in txt_u
-    assert "SystemCallArchitectures=native" in txt_u
+    if user_unit.is_file():
+        raw_u = user_unit.read_bytes()
+        assert b"\r" not in raw_u
+        txt_u = raw_u.decode("utf-8")
+        assert "WantedBy=default.target" in txt_u
+        assert "PartOf=graphical-session.target" not in txt_u
+        assert "After=default.target" not in txt_u
+        assert "Type=notify" in txt_u
+        assert "WatchdogSec=30s" in txt_u
+        assert "NoNewPrivileges=yes" in txt_u
+        assert "PrivateTmp=yes" in txt_u
+        assert "OOMScoreAdjust=-100" in txt_u
+        assert "Environment=PYTHONUSERBASE=/nonexistent" in txt_u
+        seccomp = "SystemCallFilter=~@module @reboot @swap @obsolete:ENOSYS @cpu-emulation @raw-io"
+        assert seccomp in txt_u
+        assert "SystemCallErrorNumber=EPERM" in txt_u
+        assert "SystemCallArchitectures=native" in txt_u
 
     # Verify narrowed aitherd-a2a-tailnet.service
     a2a_unit = (
@@ -177,12 +179,13 @@ def test_user_cli_plugin_contract_and_units():
         / "units"
         / "aitherd-a2a-tailnet.service"
     )
-    raw_a = a2a_unit.read_bytes()
-    assert b"\r" not in raw_a
-    txt_a = raw_a.decode("utf-8")
-    assert "AITHER_A2A_REQUIRE_TRUST=true" in txt_a
-    assert "a2a-tailnet" in txt_a
-    assert "After=aitherd-user.service" in txt_a
+    if a2a_unit.is_file():
+        raw_a = a2a_unit.read_bytes()
+        assert b"\r" not in raw_a
+        txt_a = raw_a.decode("utf-8")
+        assert "AITHER_A2A_REQUIRE_TRUST=true" in txt_a
+        assert "a2a-tailnet" in txt_a
+        assert "After=aitherd-user.service" in txt_a
 
     # Verify all 8 external MCP stdio bricks are declared
     assert set(DEFAULT_MCP_BRICKS.keys()) == {

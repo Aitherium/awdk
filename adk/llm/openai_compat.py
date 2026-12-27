@@ -10,7 +10,7 @@ import logging
 import os
 import re
 import time
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 from urllib.parse import urlparse
 
 import httpx
@@ -152,9 +152,30 @@ class LLMBackendUnreachable(httpx.ConnectError):
     instead of a transport traceback, and ``endpoint`` is the URL that was tried.
     """
 
-    def __init__(self, endpoint: str, *, request=None):
-        super().__init__(backend_unreachable_message(endpoint), request=request)
+    def __init__(
+        self,
+        endpoint: str = "",
+        *,
+        request=None,
+        message: str | None = None,
+        retryable: bool = True,
+    ):
+        text = message if message is not None else backend_unreachable_message(endpoint)
+        super().__init__(text, request=request)
         self.endpoint = str(endpoint or "")
+        self.retryable = bool(retryable)
+
+
+class NoLLMBackendError(LLMBackendUnreachable, ConnectionError):
+    """No LLM backend is configured or reachable during auto-detection.
+
+    Subclasses both ``LLMBackendUnreachable`` and ``ConnectionError`` with
+    ``retryable = False`` so callers catch it cleanly and ``llm_retry`` fails
+    fast instead of sleeping through backoff retries.
+    """
+
+    def __init__(self, message: str, *, endpoint: str = "", request=None):
+        super().__init__(endpoint, request=request, message=message, retryable=False)
 
 
 def _overflow_from_body(body: str) -> tuple[bool, int, int]:
@@ -373,6 +394,7 @@ def _read_cached_tokens(usage: dict, timings: dict | None = None) -> int:
 
 
 _DEFAULT_TIMEOUT_S = 120.0
+_LOCAL_DEFAULT_TIMEOUT_S = 300.0
 _DEFAULT_TEMPERATURE = 0.7
 _DEFAULT_MAX_TOKENS = 4096
 _DEFAULT_TOOL_MAX_TOKENS = 8192
@@ -779,13 +801,13 @@ def _is_local_endpoint(base_url: str) -> bool:
     return host.endswith((".local", ".internal", ".lan", ".home.arpa"))
 
 
-def _resolve_timeout(timeout: float | None) -> float:
-    """An explicit timeout wins; else ``AITHER_LLM_TIMEOUT`` (seconds); else 120 s.
-
-    A server whose model lane is contended (a GPU job holding the card) needs a
-    longer read timeout than an interactive client, and must get it from its unit
-    file rather than from a code patch.
+def _resolve_timeout(timeout: float | None, *, base_url: str = "") -> float:
+    """An explicit timeout wins; else ``AITHER_LLM_TIMEOUT`` (seconds); else 300 s for
+    local loopback/LAN endpoints (so 4B CPU turns don't thrash into retry loops at 120 s)
+    or 120 s for remote cloud endpoints.
     """
+    is_local = bool(base_url and _is_local_endpoint(base_url))
+    default_s = _LOCAL_DEFAULT_TIMEOUT_S if is_local else _DEFAULT_TIMEOUT_S
     if timeout is not None:
         return float(timeout)
     raw = os.environ.get("AITHER_LLM_TIMEOUT", "").strip()
@@ -794,13 +816,13 @@ def _resolve_timeout(timeout: float | None) -> float:
             value = float(raw)
         except ValueError:
             logger.warning("AITHER_LLM_TIMEOUT=%r is not a number; using %.0f s",
-                           raw, _DEFAULT_TIMEOUT_S)
+                           raw, default_s)
         else:
             if value > 0:
                 return value
             logger.warning("AITHER_LLM_TIMEOUT=%r must be positive; using %.0f s",
-                           raw, _DEFAULT_TIMEOUT_S)
-    return _DEFAULT_TIMEOUT_S
+                           raw, default_s)
+    return default_s
 
 
 def _resolve_chunk_idle_timeout(timeout: float, override: float | None = None) -> float:
@@ -1103,7 +1125,7 @@ class OpenAIProvider(LLMProvider):
             )
         else:
             self.default_model = default_model
-        self._timeout = _resolve_timeout(timeout)
+        self._timeout = _resolve_timeout(timeout, base_url=self.base_url)
         self._deadline_monotonic: float | None = None
         self._stream_chat = stream_chat
         self._chunk_idle_timeout_override = chunk_idle_timeout

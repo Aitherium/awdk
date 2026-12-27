@@ -115,6 +115,17 @@ def enabled() -> bool:
         "0", "off", "false", "no")
 
 
+def auto_resume_enabled() -> bool:
+    """Startup auto-resume is opt-in (``AITHER_RESUME_INTERRUPTED=1``).
+
+    Silently re-executing interrupted turns on daemon boot occupies the local
+    model and can replay prompts without the user's knowledge (N18).
+    """
+    return os.environ.get("AITHER_RESUME_INTERRUPTED", "").strip().lower() in (
+        "1", "true", "yes", "on",
+    )
+
+
 def max_attempts() -> int:
     try:
         return max(1, int(os.environ.get("AITHER_TURN_RESUME_ATTEMPTS", "2")))
@@ -1174,12 +1185,19 @@ async def _resume_one(agent: Any, turn: TurnState) -> None:
                        type(exc).__name__, exc)
 
 
-async def resume_open_turns(get_agent: Callable[..., Awaitable[Any]],
-                            *, wait: bool = False) -> dict[str, Any]:
+async def resume_open_turns(
+    get_agent: Callable[..., Awaitable[Any]],
+    *,
+    wait: bool = False,
+    auto_resume: bool = True,
+) -> dict[str, Any]:
     """Find turns a dead process left open and run them to a terminal outcome.
 
     ``get_agent(name=None)`` is the server's agent lookup. Every ``*.db`` beside
     the default agent's memory is scanned, so a fleet's agents are covered.
+    When ``auto_resume`` is False (the default on daemon startup unless
+    ``AITHER_RESUME_INTERRUPTED=1``), stale in-flight turns are marked
+    ``abandoned`` instead of silently occupying the local model.
     Returns what it did; with ``wait`` it returns after the resumed turns end.
     """
     report: dict[str, Any] = {"resumed": [], "abandoned": [], "waiting": [], "skipped": []}
@@ -1229,6 +1247,26 @@ async def resume_open_turns(get_agent: Callable[..., Awaitable[Any]],
                     reason=f"resume attempts exhausted ({turn.attempts})")
                 await _emit_outcome(default, turn.turn_id, turn.session_id, ABANDONED,
                                     "resume attempts exhausted", turn.attempts)
+                report["abandoned"] += [brief]
+                continue
+            if not auto_resume:
+                _abandon_reason = (
+                    "interrupted before restart (auto-resume disabled; "
+                    "set AITHER_RESUME_INTERRUPTED=1 to opt in)"
+                )
+                await asyncio.to_thread(
+                    journal.finish, turn, turn.session_id, ABANDONED,
+                    reason=_abandon_reason,
+                )
+                await _emit_outcome(
+                    default, turn.turn_id, turn.session_id, ABANDONED,
+                    _abandon_reason, turn.attempts,
+                )
+                logger.info(
+                    "turn %s (session %s) marked abandoned on startup "
+                    "(set AITHER_RESUME_INTERRUPTED=1 to auto-resume)",
+                    turn.turn_id, turn.session_id,
+                )
                 report["abandoned"] += [brief]
                 continue
             if turn.auth_bound:

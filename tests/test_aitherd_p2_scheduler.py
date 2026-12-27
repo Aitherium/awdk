@@ -162,7 +162,7 @@ class TestPhase2SchedulerCatalogAndBrokerDispatch:
             t.join(timeout=2.0)
 
     def test_broker_desktop_timezone_auto_and_validation(self, tmp_path: Path) -> None:
-        assert len(broker_mod.BROKER_VERBS) == 32
+        assert len(broker_mod.BROKER_VERBS) == 34
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
         _setup_scheduler_stubs(bin_dir)
@@ -729,6 +729,7 @@ class TestAirgapAndActiveMarkerHardening:
                 incoming_lic_path=str(tmp_path / "incoming.lic"),
                 mesh_pending_path=str(tmp_path / "pending.json"),
                 tz_auto_done_path=str(tmp_path / "tz-auto.done"),
+                feeds_incoming_dir=str(tmp_path / "feeds-in"),
             ),
             profile_file=str(tmp_path / "no-profile"),
             active_file=str(active_file),
@@ -749,7 +750,7 @@ class TestAirgapAndActiveMarkerHardening:
             marker = json.loads(active_file.read_text(encoding="utf-8"))
             assert marker["airgap"] is True
             assert marker["outbound_enabled"] is False
-            assert marker["jobs_enabled"] == ["license-evaluate"]
+            assert marker["jobs_enabled"] == ["license-evaluate", "feeds-import-staged"]
         finally:
             os.umask(old_umask)
 

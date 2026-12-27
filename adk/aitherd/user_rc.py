@@ -76,11 +76,18 @@ class UserRCManager:
         self._env = dict(os.environ if env is None else env)
         self._home = Path(home) if home is not None else Path.home()
         self.auth_json_path = resolve_auth_json_path(home=self._home, env=self._env)
-        h_port = (self._env.get("AWNIX_HARNESS_PORT") or "10002").strip() or "10002"
+        user_port = (self._env.get("AWNIX_USER_PORT") or "").strip()
+        legacy_harness_port = (self._env.get("AWNIX_HARNESS_PORT") or "").strip()
+        if user_port:
+            default_url = f"http://127.0.0.1:{user_port}/harness"
+        elif legacy_harness_port:
+            default_url = f"http://127.0.0.1:{legacy_harness_port}"
+        else:
+            default_url = "http://127.0.0.1:10001/harness"
         self.harness_url = (
             harness_url.strip()
             or (self._env.get("AITHER_HARNESS_URL") or "").strip()
-            or f"http://127.0.0.1:{h_port}"
+            or default_url
         )
         self._command: Optional[Tuple[str, ...]] = tuple(command) if command else None
         self.enabled = bool(enabled)

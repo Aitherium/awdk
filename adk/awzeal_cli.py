@@ -44,11 +44,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from adk._private_file import restrict_owner_only, write_private_text
-from adk.harnesses.local_bridge import (
-    anthropic_to_openai_request,
-    iter_openai_sse_to_anthropic_sse,
-    openai_to_anthropic_response,
-)
 from adk.models import download as model_download
 from adk.models import probe as hw_probe
 
@@ -1414,6 +1409,12 @@ def make_frontdoor_handler(rt: FrontdoorRuntime) -> type[BaseHTTPRequestHandler]
                 return
 
             if path in ("/v1/messages", "/anthropic/v1/messages"):
+                from adk.harnesses.local_bridge import (
+                    anthropic_to_openai_request,
+                    iter_openai_sse_to_anthropic_sse,
+                    openai_to_anthropic_response,
+                )
+
                 req_model = str(body.get("model") or rt.model)
                 want_stream = bool(body.get("stream", False))
                 oai_req = anthropic_to_openai_request(body, target_model=rt.model)

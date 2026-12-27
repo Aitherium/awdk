@@ -2,7 +2,7 @@
 name: aither-mail
 description: >-
   Read, search, triage, sync, and send email via sovereign AitherMail + Proton Mail
-  Bridge (https://127.0.0.1:8205, IMAP :1143 / SMTP :1025) through the native
+  Bridge (https://127.0.0.1:8202, IMAP :1143 / SMTP :1025) through the native
   `aither-mail` MCP server (`adk.harnesses.mail_mcp`). ALWAYS use this instead of
   the third-party Google `gmail` plugin for reading, searching, or sending email.
 ---
@@ -17,7 +17,7 @@ inbox reads, searches, archiving, triage, and outbound sends.
 - **MCP stdio server:** `python3.11 -m adk.harnesses.mail_mcp` (stdlib-only, zero
   secrets in `mcp_config.json`; resolves `AITHER_INTERNAL_SECRET` lazily via
   `AitherSecrets` or `adk` Bearer auth).
-- **Backend:** Host-published `CommunicationCore` / `AitherMail` (`https://127.0.0.1:8205`),
+- **Backend:** Host-published `MailCore` / `AitherMail` (`https://127.0.0.1:8202`),
   backed by **Proton Mail Bridge** (`10.89.2.1:1143` IMAP / `:1025` SMTP) and the
   shared Postgres mail queue (`provider: protonmail`).
 

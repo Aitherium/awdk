@@ -11,6 +11,7 @@ Phase 2: Gateway exchanges API key → scoped GHCR token.
 
 import json
 import logging
+import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,7 +20,7 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 GHCR_TOKEN_FILE = Path.home() / ".aither" / "ghcr-token.json"
-GATEWAY_URL = "https://gateway.aitherium.com"
+GATEWAY_URL = os.environ.get("AITHER_GATEWAY_URL", "https://api.aitherium.com")
 
 
 class GHCRCredentials:

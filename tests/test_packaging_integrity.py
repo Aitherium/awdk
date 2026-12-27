@@ -279,14 +279,14 @@ def test_m04_npm_wrapper_private_pep668_safe_and_valid_js():
     assert (AWDK_ROOT / "packaging" / "npm" / "README.md").is_file()
 
     postinstall = (AWDK_ROOT / "packaging" / "npm" / "scripts" / "postinstall.js").read_text(encoding="utf-8")
-    aither_bin = (AWDK_ROOT / "packaging" / "npm" / "bin" / "aither.js").read_text(encoding="utf-8")
+    adk_bin = (AWDK_ROOT / "packaging" / "npm" / "bin" / "adk.js").read_text(encoding="utf-8")
 
     assert "uv" in postinstall and "pipx" in postinstall and "venv" in postinstall
     assert "externally-managed-environment" in postinstall
-    assert 'execSync("aither --help")' not in aither_bin
-    assert "installAwdk" in aither_bin
+    assert 'execSync("aither --help")' not in adk_bin
+    assert "installAwdk" in adk_bin
 
     if shutil.which("node"):
-        for rel in ("packaging/npm/scripts/postinstall.js", "packaging/npm/bin/aither.js"):
+        for rel in ("packaging/npm/scripts/postinstall.js", "packaging/npm/bin/adk.js"):
             res = subprocess.run(["node", "--check", str(AWDK_ROOT / rel)], capture_output=True, text=True)
             assert res.returncode == 0, f"node --check failed for {rel}: {res.stderr}"

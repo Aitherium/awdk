@@ -26,6 +26,7 @@ import html
 import http.client
 import ipaddress
 import json
+import logging
 import os
 import re
 import ssl
@@ -212,7 +213,8 @@ def _ssl_context(host: str) -> ssl.SSLContext:
         from adk._tls import tls_verify
 
         verify = tls_verify()
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger(__name__).debug("adk._tls tls_verify unavailable: %s", exc)
         flag = (os.environ.get("AITHER_TLS_VERIFY") or "true").strip().lower()
         verify = False if flag in ("false", "0", "no", "off") else True
 

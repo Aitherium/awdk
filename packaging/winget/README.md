@@ -1,6 +1,10 @@
-# winget manifests (retired for AitherShell v1.16.0)
+# winget manifests (retired for AitherShell v1.x)
 
-The legacy `Aitherium.AitherShell` (`v1.16.0`, `shell-v1.16.0/aither-shell-win64.exe`)
+> **Superseded for new installs:** The canonical MIT AitherShell (`awsh` v4.6.7+)
+> lives at [Aitherium/awsh](https://github.com/Aitherium/awsh). On Windows, prefer
+> `irm https://a30.run/awsh | iex`, `uv tool install awsh-tui`, or `npm i -g @aitherium/awsh`.
+
+The legacy `Aitherium.AitherShell` (`v1.16.0`–`v1.17.0`, standalone `.exe`)
 winget manifests were retired when `awsh` moved to its canonical open-source
 repository at [Aitherium/awsh](https://github.com/Aitherium/awsh) (`v4.6.7+`, MIT).
 

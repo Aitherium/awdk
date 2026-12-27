@@ -48,12 +48,42 @@ def resolve_daemon_url() -> str:
             return url.rstrip("/")
     except (OSError, ValueError):
         pass
-    awnix_port = os.environ.get("AWNIX_AGENT_PORT", "").strip()
-    if awnix_port.isdigit():
-        port_num = int(awnix_port)
-        if 1 <= port_num <= 65535:
-            return f"http://{DEFAULT_HOST}:{port_num}"
+    user_port_raw = os.environ.get("AWNIX_USER_PORT", "").strip()
+    agent_port_raw = os.environ.get("AWNIX_AGENT_PORT", "").strip()
+    user_port = int(user_port_raw) if user_port_raw.isdigit() else 0
+    agent_port = int(agent_port_raw) if agent_port_raw.isdigit() else 0
+    user_ok = 1 <= user_port <= 65535
+    agent_ok = 1 <= agent_port <= 65535
+    if user_ok and agent_ok and user_port != agent_port:
+        if _is_listening(DEFAULT_HOST, agent_port) and not _is_listening(DEFAULT_HOST, user_port):
+            return f"http://{DEFAULT_HOST}:{agent_port}"
+        return f"http://{DEFAULT_HOST}:{user_port}"
+    if user_ok:
+        return f"http://{DEFAULT_HOST}:{user_port}"
+    if agent_ok:
+        return f"http://{DEFAULT_HOST}:{agent_port}"
     return DEFAULT_URL
+
+
+def resolve_user_socket(*, strict: bool = True) -> Path | None:
+    """Return the validated ``aitherd user`` Unix socket if present, else ``None``.
+
+    When ``strict=True`` (default), a socket that exists on disk with unsafe
+    permissions, symlink target, or foreign UID raises ``PermissionError``.
+    """
+    from adk.aitherd.client import (
+        default_user_sock_path,
+        is_unsafe_sock_reason,
+        validate_user_sock,
+    )
+
+    sock_path = default_user_sock_path()
+    valid, reason = validate_user_sock(sock_path)
+    if valid:
+        return sock_path
+    if strict and is_unsafe_sock_reason(reason):
+        raise PermissionError(f"refusing unsafe user.sock {sock_path}: {reason}")
+    return None
 
 
 def _is_listening(host: str, port: object) -> bool:

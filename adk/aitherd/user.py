@@ -66,7 +66,9 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -88,7 +90,13 @@ from adk.aitherd.user_context import ContextBus as ContextBus
 from adk.aitherd.user_context import validate_context_state_updates
 from adk.aitherd.user_execd import DEFAULT_MAIL_URL, UserExecd
 from adk.aitherd.user_rc import UserRCManager
-from adk.aitherd.user_ui import UserUIRouter
+from adk.aitherd.user_ui import (
+    UserUIRouter,
+    _NoRedirectHandler,
+    _resolve_console_tls_context,
+    preserve_set_cookie_headers,
+    validate_loopback_console_backend,
+)
 
 logger = logging.getLogger("adk.aitherd.user")
 
@@ -783,6 +791,416 @@ def _format_http_response(resp: HttpResponse) -> bytes:
 # ── UserSessionDaemon (aitherd user) ─────────────────────────────────────────
 
 
+_BLOCKED_PROXY_HEADERS: frozenset[str] = frozenset(
+    {"content-length", "transfer-encoding", "connection", "content-type", "host"}
+)
+
+
+def _optional_loopback_backend(raw: Optional[str]) -> Optional[str]:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    return validate_loopback_console_backend(text)
+
+
+def _proxy_loopback_http(
+    *,
+    method: str,
+    base_url: str,
+    sub_path: str,
+    query: str,
+    headers: Mapping[str, str],
+    body: bytes,
+    timeout: float = 15.0,
+) -> HttpResponse:
+    """Proxy an HTTP request strictly to a validated loopback backend."""
+    clean_base = validate_loopback_console_backend(base_url)
+    rel = sub_path if sub_path.startswith("/") else f"/{sub_path}"
+    if any(ch in rel for ch in ("\r", "\n", "\x00", "\\")) or ".." in rel.split("/"):
+        return HttpResponse.json(400, {"error": "invalid_upstream_path"})
+    url = f"{clean_base}{rel}"
+    if query:
+        url = f"{url}?{query}"
+
+    fwd_headers: Dict[str, str] = {}
+    for k, v in headers.items():
+        lk = str(k or "").strip().lower()
+        if not lk or lk in ("host", "origin", "connection", "content-length", "transfer-encoding"):
+            continue
+        if any(ch in v for ch in ("\r", "\n", "\x00")):
+            continue
+        fwd_headers[k] = v
+
+    req = urllib.request.Request(
+        url,
+        data=body if body else None,
+        headers=fwd_headers,
+        method=method.upper(),
+    )
+    handlers: List[Any] = [_NoRedirectHandler()]
+    if url.startswith("https://"):
+        handlers.append(urllib.request.HTTPSHandler(context=_resolve_console_tls_context()))
+    opener = urllib.request.build_opener(*handlers)
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read()
+            ctype = resp.headers.get("Content-Type") or "application/json"
+            extra: List[Tuple[str, str]] = []
+            for k, v in resp.headers.items():
+                lk = k.lower()
+                if lk == "set-cookie":
+                    continue
+                if lk not in _BLOCKED_PROXY_HEADERS and not any(ch in v for ch in ("\r", "\n")):
+                    extra.append((k, v))
+            extra.extend(preserve_set_cookie_headers(resp.headers.get_all("Set-Cookie") or []))
+            return HttpResponse(
+                status=int(resp.status),
+                body=raw,
+                content_type=ctype,
+                extra_headers=extra,
+            )
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        ctype = (
+            exc.headers.get("Content-Type") if exc.headers is not None else None
+        ) or "application/json"
+        extra_err: List[Tuple[str, str]] = []
+        if exc.headers is not None:
+            extra_err.extend(
+                preserve_set_cookie_headers(exc.headers.get_all("Set-Cookie") or [])
+            )
+        return HttpResponse(
+            status=int(exc.code),
+            body=raw,
+            content_type=ctype,
+            extra_headers=extra_err,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return HttpResponse.json(502, {"error": "upstream_unreachable", "detail": str(exc)})
+
+
+async def _dispatch_asgi(
+    app: Any,
+    *,
+    method: str,
+    path: str,
+    query: str,
+    headers: Mapping[str, str],
+    body: bytes,
+) -> HttpResponse:
+    """Invoke an in-process ASGI 3.0 callable (e.g. FastAPI ``adk.server``) directly."""
+    raw_headers: List[Tuple[bytes, bytes]] = []
+    for k, v in headers.items():
+        lk = str(k or "").strip().lower()
+        if lk in ("host", "origin", "content-length", "transfer-encoding"):
+            continue
+        raw_headers.append((lk.encode("latin-1"), str(v).encode("latin-1")))
+    raw_headers.append((b"host", b"127.0.0.1"))
+    if body:
+        raw_headers.append((b"content-length", str(len(body)).encode("ascii")))
+
+    scope: Dict[str, Any] = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": method.upper(),
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("utf-8"),
+        "query_string": query.encode("utf-8"),
+        "headers": raw_headers,
+        "client": ("127.0.0.1", 0),
+        "server": ("127.0.0.1", 0),
+    }
+    body_sent = False
+
+    async def _receive() -> Dict[str, Any]:
+        nonlocal body_sent
+        if not body_sent:
+            body_sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    status_code = 500
+    resp_headers: List[Tuple[str, str]] = []
+    chunks: List[bytes] = []
+
+    async def _send(event: Dict[str, Any]) -> None:
+        nonlocal status_code
+        ev_type = event.get("type")
+        if ev_type == "http.response.start":
+            status_code = int(event.get("status", 200))
+            for rk, rv in event.get("headers") or ():
+                resp_headers.append((rk.decode("latin-1"), rv.decode("latin-1")))
+        elif ev_type == "http.response.body":
+            chunk = event.get("body") or b""
+            if chunk:
+                chunks.append(bytes(chunk))
+
+    await app(scope, _receive, _send)
+    ctype = "application/json"
+    extra: List[Tuple[str, str]] = []
+    raw_cookies: List[str] = []
+    for k, v in resp_headers:
+        lk = k.lower()
+        if lk == "content-type":
+            ctype = v
+        elif lk == "set-cookie":
+            raw_cookies.append(v)
+        elif lk not in _BLOCKED_PROXY_HEADERS:
+            extra.append((k, v))
+    extra.extend(preserve_set_cookie_headers(raw_cookies))
+    return HttpResponse(
+        status=status_code,
+        body=b"".join(chunks),
+        content_type=ctype,
+        extra_headers=extra,
+    )
+
+
+class DefaultDesktopUxDispatcher:
+    """Default ``/desktop-ux/*`` dispatcher forwarding to the loopback shell contract bridge."""
+
+    def __init__(
+        self,
+        context_bus: ContextBus,
+        *,
+        bridge_url: Optional[str] = None,
+        timeout_s: float = 0.4,
+    ) -> None:
+        self._context_bus = context_bus
+        self.bridge_url = _optional_loopback_backend(bridge_url)
+        self.timeout_s = max(0.05, float(timeout_s))
+
+    def _post_bridge(self, action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        assert self.bridge_url is not None
+        req_body = json.dumps(
+            {
+                "action": action,
+                "cmd": action,
+                "source": "aitherd-user",
+                "payload": payload,
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            self.bridge_url,
+            data=req_body,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        handlers: List[Any] = [_NoRedirectHandler()]
+        if self.bridge_url.startswith("https://"):
+            handlers.append(urllib.request.HTTPSHandler(context=_resolve_console_tls_context()))
+        opener = urllib.request.build_opener(*handlers)
+        try:
+            with opener.open(req, timeout=self.timeout_s) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                try:
+                    parsed: Any = json.loads(raw) if raw.strip() else {}
+                except ValueError:
+                    parsed = {"raw": raw[:300]}
+                return {
+                    "dispatched": 200 <= int(resp.status) < 300,
+                    "bridge_status": int(resp.status),
+                    "bridge_response": parsed,
+                }
+        except urllib.error.HTTPError as exc:
+            return {
+                "dispatched": False,
+                "bridge_status": int(exc.code),
+                "bridge_error": exc.read().decode("utf-8", errors="replace")[:200],
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "dispatched": False,
+                "bridge_status": None,
+                "bridge_error": str(exc),
+            }
+
+    async def dispatch(self, action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        ts = time.time()
+        if action == "posture":
+            mode = payload.get("mode") or payload.get("posture")
+            if isinstance(mode, str) and mode.strip() and len(mode) <= 64:
+                self._context_bus.update_state(posture=mode.strip())
+        receipt: Dict[str, Any] = {
+            "ok": True,
+            "action": action,
+            "accepted": True,
+            "event_ts": ts,
+            "bridge_url": self.bridge_url or "",
+            "dispatched": False,
+        }
+        if self.bridge_url is not None:
+            bridge_res = await asyncio.to_thread(self._post_bridge, action, payload)
+            receipt.update(bridge_res)
+        return receipt
+
+
+class _LocalHarnessRuntime:
+    """In-process session/decision/harness state store when no external harness app is attached."""
+
+    def __init__(self, home: Path, context_bus: ContextBus) -> None:
+        self._home = home
+        self._context_bus = context_bus
+        self._sessions: Dict[str, Dict[str, Any]] = {}
+        self._decisions: List[Dict[str, Any]] = []
+
+    def _read_disk_sessions(self) -> List[Dict[str, Any]]:
+        path = self._home / ".aither" / "harness_sessions.json"
+        if not path.is_file():
+            return []
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if isinstance(doc, list):
+            return [row for row in doc if isinstance(row, dict)]
+        if isinstance(doc, dict) and isinstance(doc.get("sessions"), list):
+            return [row for row in doc["sessions"] if isinstance(row, dict)]
+        return []
+
+    def _read_profiles(self) -> List[Dict[str, Any]]:
+        cfg_path = self._home / ".aither" / "config.json"
+        if not cfg_path.is_file():
+            return []
+        try:
+            doc = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if not isinstance(doc, dict):
+            return []
+        return [
+            {
+                "name": str(doc.get("profile") or "default"),
+                "signed_in": bool(str(doc.get("api_key") or "").strip()),
+                "endpoint": str(doc.get("endpoint") or ""),
+            }
+        ]
+
+    @staticmethod
+    def _discover_harnesses() -> List[Dict[str, Any]]:
+        found: List[Dict[str, Any]] = []
+        for name in ("awsh", "claude", "codex", "gemini"):
+            exe = shutil.which(name)
+            found.append({"name": name, "available": bool(exe), "path": exe or ""})
+        return found
+
+    async def dispatch(
+        self,
+        *,
+        method: str,
+        sub_path: str,
+        body: bytes,
+        principal: str,
+        scoped: bool,
+    ) -> HttpResponse:
+        base_meta: Dict[str, Any] = {
+            "ok": True,
+            "namespace": "harness",
+            "principal": principal,
+        }
+        if scoped:
+            base_meta["scoped"] = True
+
+        if sub_path == "/health" and method == "GET":
+            return HttpResponse.json(
+                200,
+                {
+                    **base_meta,
+                    "service": "aitherd-user-harness",
+                    "sessions_count": len(self._sessions),
+                    "decisions_count": len(self._decisions),
+                },
+            )
+
+        if sub_path in ("/sessions", "/sessions/unified") and method == "GET":
+            disk_rows = await asyncio.to_thread(self._read_disk_sessions)
+            merged: Dict[str, Dict[str, Any]] = {}
+            for row in disk_rows:
+                sid = str(row.get("id") or "")
+                if sid:
+                    merged[sid] = row
+            merged.update(self._sessions)
+            return HttpResponse.json(
+                200,
+                {**base_meta, "sessions": list(merged.values()), "count": len(merged)},
+            )
+
+        if sub_path == "/sessions" and method == "POST":
+            try:
+                doc = json.loads(body.decode("utf-8")) if body else {}
+            except (UnicodeDecodeError, ValueError) as exc:
+                return HttpResponse.json(400, {"error": "invalid_json", "detail": str(exc)})
+            if not isinstance(doc, dict):
+                return HttpResponse.json(400, {"error": "invalid_json"})
+            sid = str(doc.get("id") or f"sess-{secrets.token_hex(6)}")
+            rec = {
+                "id": sid,
+                "harness": str(doc.get("harness") or "awsh"),
+                "cwd": str(doc.get("cwd") or ""),
+                "status": "running",
+                "created_at": time.time(),
+                "inputs": [],
+            }
+            self._sessions[sid] = rec
+            self._context_bus.publish("harness.session_created", {"id": sid}, source="harness")
+            return HttpResponse.json(200, {**base_meta, "session": rec})
+
+        if sub_path.startswith("/sessions/") and sub_path.endswith("/input") and method == "POST":
+            sid = sub_path[len("/sessions/") : -len("/input")].strip("/")
+            try:
+                doc = json.loads(body.decode("utf-8")) if body else {}
+            except (UnicodeDecodeError, ValueError) as exc:
+                return HttpResponse.json(400, {"error": "invalid_json", "detail": str(exc)})
+            text_in = (
+                str(doc.get("text") or doc.get("input") or "") if isinstance(doc, dict) else ""
+            )
+            sess = self._sessions.setdefault(
+                sid,
+                {"id": sid, "harness": "awsh", "status": "running", "inputs": []},
+            )
+            sess.setdefault("inputs", []).append({"text": text_in, "ts": time.time()})
+            self._context_bus.publish(
+                "harness.session_input", {"id": sid, "bytes": len(text_in)}, source="harness"
+            )
+            return HttpResponse.json(
+                200,
+                {**base_meta, "session_id": sid, "delivered": True, "bytes": len(text_in)},
+            )
+
+        if sub_path == "/decisions" and method == "GET":
+            return HttpResponse.json(
+                200,
+                {**base_meta, "decisions": list(self._decisions), "count": len(self._decisions)},
+            )
+
+        if (sub_path == "/decisions" or sub_path.startswith("/decisions/")) and method == "POST":
+            try:
+                doc = json.loads(body.decode("utf-8")) if body else {}
+            except (UnicodeDecodeError, ValueError) as exc:
+                return HttpResponse.json(400, {"error": "invalid_json", "detail": str(exc)})
+            if not isinstance(doc, dict):
+                return HttpResponse.json(400, {"error": "invalid_json"})
+            card_id = str(doc.get("id") or f"dec-{secrets.token_hex(6)}")
+            entry = {"id": card_id, "ts": time.time(), **doc}
+            self._decisions.append(entry)
+            self._context_bus.publish("harness.decision", {"id": card_id}, source="harness")
+            return HttpResponse.json(200, {**base_meta, "decision": entry})
+
+        if sub_path == "/harnesses" and method == "GET":
+            harnesses = await asyncio.to_thread(self._discover_harnesses)
+            return HttpResponse.json(200, {**base_meta, "harnesses": harnesses})
+
+        if sub_path == "/profiles" and method == "GET":
+            profiles = await asyncio.to_thread(self._read_profiles)
+            return HttpResponse.json(200, {**base_meta, "profiles": profiles})
+
+        return HttpResponse.json(
+            404, {"error": "harness_route_not_found", "sub_path": sub_path, "method": method}
+        )
+
+
 class UserSessionDaemon:
     """Per-UID Unix-first session daemon serving all domain-separated namespaces."""
 
@@ -799,6 +1217,13 @@ class UserSessionDaemon:
         idle_ttl_s: float = 300.0,
         notify_socket: Optional[str] = None,
         desktop_ux_handler: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None,
+        shell_contract_url: Optional[str] = None,
+        agent_app: Any = None,
+        agent_backend: Optional[str] = None,
+        harness_app: Any = None,
+        harness_backend: Optional[str] = None,
+        a2a_agent: Any = None,
+        a2a_server: Any = None,
         home: Optional[Path] = None,
         env: Optional[Mapping[str, str]] = None,
         execd_db_path: Optional[Path] = None,
@@ -817,6 +1242,12 @@ class UserSessionDaemon:
         rc_command: Optional[Sequence[str]] = None,
         strata_root: Optional[Path] = None,
         console_backend: Optional[str] = None,
+        strata_backend: Optional[str] = None,
+        mission_backend: Optional[str] = None,
+        console_ui_dir: Optional[Path] = None,
+        strata_ui_dir: Optional[Path] = None,
+        mission_ui_dir: Optional[Path] = None,
+        intel_feeds_url: Optional[str] = None,
         console_proxy_fn: Optional[
             Callable[
                 [str, str, bytes, Mapping[str, str]], Tuple[int, bytes, str, List[Tuple[str, str]]]
@@ -905,14 +1336,55 @@ class UserSessionDaemon:
             env=self._env,
             strata_root=strata_root if strata_root is not None else self._home,
             console_backend=console_backend,
+            strata_backend=strata_backend,
+            mission_backend=mission_backend,
+            console_ui_dir=console_ui_dir,
+            strata_ui_dir=strata_ui_dir,
+            mission_ui_dir=mission_ui_dir,
             console_proxy_fn=console_proxy_fn,
             snapshot_provider=self._build_ui_snapshot,
+        )
+
+        self._agent_app = agent_app
+        self._agent_backend = _optional_loopback_backend(
+            agent_backend
+            if agent_backend is not None
+            else self._env.get("AWNIX_AGENT_BACKEND")
+        )
+        self._intel_feeds_backend = _optional_loopback_backend(
+            intel_feeds_url
+            if intel_feeds_url is not None
+            else (
+                self._env.get("AWNIX_INTEL_FEEDS_URL")
+                or self._env.get("AITHER_INTEL_FEEDS_URL")
+                or "http://127.0.0.1:8248"
+            )
+        )
+        self._harness_app = harness_app
+        self._harness_backend = _optional_loopback_backend(
+            harness_backend
+            if harness_backend is not None
+            else self._env.get("AWNIX_HARNESS_BACKEND")
+        )
+        self._local_harness = _LocalHarnessRuntime(self._home, self.context_bus)
+        self._a2a_agent = a2a_agent
+        self._a2a_server = a2a_server
+
+        eff_shell_url = (
+            shell_contract_url
+            if shell_contract_url is not None
+            else (self._env.get("AWNIX_SHELL_CONTRACT_URL") or "").strip()
+        )
+        self._default_ux_dispatcher = DefaultDesktopUxDispatcher(
+            self.context_bus,
+            bridge_url=eff_shell_url or None,
         )
 
         self.a2a_verifier = A2AVerifier(self.creds)
         self._desktop_ux_handler = desktop_ux_handler
         self._desktop_ux_log: List[Dict[str, Any]] = []
         self._servers: List[asyncio.AbstractServer] = []
+        self._active_writers: Set[asyncio.StreamWriter] = set()
         self.bound_tcp_ports: List[int] = []
         self._hypr_retry_interval_s: float = max(0.02, float(hypr_retry_interval_s))
         self._hypr_retry_task: Optional[asyncio.Task[None]] = None
@@ -970,7 +1442,23 @@ class UserSessionDaemon:
                 },
             )
 
-        # 1. /agent/* (+ legacy /chat, /chat/*, /cli/*)
+        # Public A2A discovery card (/.well-known/agent.json) — strict loopback Host guard
+        if path == "/.well-known/agent.json" and req.method == "GET":
+            host_hdr = req.headers.get("host", "")
+            if (req.transport == "tcp" and not is_loopback_host(host_hdr)) or (
+                host_hdr and not is_loopback_host(host_hdr)
+            ):
+                return HttpResponse.json(
+                    403,
+                    {
+                        "error": "host_forbidden",
+                        "detail": f"non-loopback Host header {host_hdr!r} refused",
+                    },
+                )
+            card = await asyncio.to_thread(self._build_a2a_card)
+            return HttpResponse.json(200, card)
+
+        # 1. /agent/* (+ legacy /chat, /chat/*, /cli/*, /identity/*)
         if (
             path == "/agent"
             or path.startswith("/agent/")
@@ -978,6 +1466,8 @@ class UserSessionDaemon:
             or path.startswith("/chat/")
             or path == "/cli"
             or path.startswith("/cli/")
+            or path == "/identity"
+            or path.startswith("/identity/")
         ):
             return await self._handle_agent(req)
 
@@ -1011,12 +1501,66 @@ class UserSessionDaemon:
 
         return HttpResponse.json(404, {"error": "not_found", "path": path})
 
+    def _read_local_identity_summary(self) -> Dict[str, Any]:
+        """Read non-secret active identity metadata from ~/.aither/config.json or auth.json."""
+        aither_dir = self._home / ".aither"
+        for fname in ("auth.json", "config.json"):
+            p = aither_dir / fname
+            if not p.is_file():
+                continue
+            try:
+                doc = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            user_doc = doc.get("user") if isinstance(doc.get("user"), dict) else {}
+            has_cred = bool(
+                str(doc.get("access_token") or doc.get("api_key") or doc.get("token") or "").strip()
+            )
+            if has_cred or user_doc:
+                return {
+                    "ok": True,
+                    "namespace": "agent",
+                    "authenticated": has_cred,
+                    "username": str(user_doc.get("username") or doc.get("username") or ""),
+                    "email": str(user_doc.get("email") or doc.get("email") or ""),
+                    "endpoint": str(doc.get("endpoint") or ""),
+                }
+        return {
+            "ok": True,
+            "namespace": "agent",
+            "authenticated": False,
+            "mode": "offline",
+        }
+
+    def _get_a2a_server(self) -> Any:
+        if self._a2a_server is None:
+            from adk.a2a import A2AServer
+
+            port = self.bound_tcp_ports[0] if self.bound_tcp_ports else 10001
+            self._a2a_server = A2AServer(
+                agent=self._a2a_agent,
+                base_url=f"http://127.0.0.1:{port}",
+                server_name="aitherd-user",
+                task_store_path=self._home / ".aither" / "a2a-tasks.jsonl",
+            )
+        return self._a2a_server
+
+    def _build_a2a_card(self) -> Dict[str, Any]:
+        srv = self._get_a2a_server()
+        card = dict(srv.build_agent_card())
+        card.setdefault("service", "aitherd-user")
+        return card
+
     async def _handle_agent(self, req: HttpRequest) -> HttpResponse:
-        """Namespace 1: ``/agent/*``, ``/chat``, ``/cli/*``.
+        """Namespace 1: ``/agent/*``, ``/chat``, ``/cli/*``, ``/identity/*``.
 
         Strictly requires ``X-Aither-Local-Token`` (``~/.aither/daemon-token``).
         NEVER admitted in CORS (any ``Origin`` header or OPTIONS preflight
         seeking ``X-Aither-Local-Token`` is refused with 403 and zero CORS headers).
+        Dispatches to attached in-process ASGI ``adk.server`` app, validated
+        loopback ``AWNIX_AGENT_BACKEND``, or in-process local runtime handlers.
         """
         if "origin" in req.headers:
             return HttpResponse.json(
@@ -1037,11 +1581,138 @@ class UserSessionDaemon:
                 403, {"error": "forbidden", "detail": "invalid X-Aither-Local-Token"}
             )
 
-        if req.path in ("/agent/health", "/agent/status"):
-            return HttpResponse.json(200, {"ok": True, "namespace": "agent", "path": req.path})
+        target_path = (
+            req.path[len("/agent") :] or "/"
+            if (req.path == "/agent" or req.path.startswith("/agent/"))
+            else req.path
+        )
+        if self._agent_app is not None:
+            return await _dispatch_asgi(
+                self._agent_app,
+                method=req.method,
+                path=target_path,
+                query=req.query,
+                headers=req.headers,
+                body=req.body,
+            )
+        if self._agent_backend is not None:
+            return await asyncio.to_thread(
+                _proxy_loopback_http,
+                method=req.method,
+                base_url=self._agent_backend,
+                sub_path=target_path,
+                query=req.query,
+                headers=req.headers,
+                body=req.body,
+            )
+
+        if target_path in ("/health", "/status", "/") and req.method == "GET":
+            raw_mport = (self._env.get("AWNIX_MODEL_PORT") or "10000").strip()
+            model_port = int(raw_mport) if raw_mport.isdigit() else 10000
+            return HttpResponse.json(
+                200,
+                {
+                    "ok": True,
+                    "namespace": "agent",
+                    "service": "aitherd-user",
+                    "path": req.path,
+                    "mode": "inprocess",
+                    "offline": self.execd.status().get("offline", True),
+                    "model_port": model_port,
+                    "mcp_bricks": list(self.mcp_pool.registered_bricks),
+                    "context": self.context_bus.snapshot()["state"],
+                },
+            )
+        if target_path == "/identity/whoami" and req.method == "GET":
+            summary = await asyncio.to_thread(self._read_local_identity_summary)
+            return HttpResponse.json(200, summary)
+        if target_path == "/identity/handoff" and req.method == "POST":
+            return HttpResponse.json(
+                503,
+                {
+                    "ok": False,
+                    "error": "agent_backend_unconfigured",
+                    "detail": "configure AWNIX_AGENT_BACKEND or in-process agent_app for handoff",
+                },
+            )
+        if target_path in ("/chat", "/v1/chat/completions") and req.method == "POST":
+            try:
+                doc = json.loads(req.body.decode("utf-8")) if req.body else {}
+            except (UnicodeDecodeError, ValueError) as exc:
+                return HttpResponse.json(400, {"error": "invalid_json", "detail": str(exc)})
+            if not isinstance(doc, dict):
+                return HttpResponse.json(400, {"error": "invalid_json"})
+            msgs = doc.get("messages") if isinstance(doc.get("messages"), list) else []
+            prompt = str(doc.get("message") or doc.get("prompt") or "")
+            session_id = str(doc.get("session_id") or f"local-{secrets.token_hex(6)}")
+            self.context_bus.publish(
+                "agent.chat",
+                {"session_id": session_id, "message_count": len(msgs) or (1 if prompt else 0)},
+                source="agent",
+            )
+            mport = (self._env.get("AWNIX_MODEL_PORT") or "10000").strip()
+            return HttpResponse.json(
+                200,
+                {
+                    "ok": True,
+                    "namespace": "agent",
+                    "mode": "inprocess",
+                    "session_id": session_id,
+                    "received_messages": len(msgs) or (1 if prompt else 0),
+                    "model_url": f"http://127.0.0.1:{mport}/v1",
+                },
+            )
+        if target_path.startswith("/cli") and req.method == "POST":
+            try:
+                doc = json.loads(req.body.decode("utf-8")) if req.body else {}
+            except (UnicodeDecodeError, ValueError) as exc:
+                return HttpResponse.json(400, {"error": "invalid_json", "detail": str(exc)})
+            if not isinstance(doc, dict):
+                return HttpResponse.json(400, {"error": "invalid_json"})
+            cmd = str(doc.get("command") or doc.get("cmd") or "").strip()
+            self.context_bus.publish("agent.cli", {"command": cmd}, source="agent")
+            return HttpResponse.json(
+                200,
+                {
+                    "ok": True,
+                    "namespace": "agent",
+                    "mode": "inprocess",
+                    "command": cmd,
+                    "accepted": True,
+                },
+            )
         return HttpResponse.json(
-            200,
-            {"ok": True, "namespace": "agent", "method": req.method, "path": req.path},
+            404, {"error": "agent_route_not_found", "path": req.path, "method": req.method}
+        )
+
+    async def _dispatch_harness_request(
+        self, req: HttpRequest, *, sub_path: str, principal: str, scoped: bool
+    ) -> HttpResponse:
+        if self._harness_app is not None:
+            return await _dispatch_asgi(
+                self._harness_app,
+                method=req.method,
+                path=sub_path,
+                query=req.query,
+                headers=req.headers,
+                body=req.body,
+            )
+        if self._harness_backend is not None:
+            return await asyncio.to_thread(
+                _proxy_loopback_http,
+                method=req.method,
+                base_url=self._harness_backend,
+                sub_path=sub_path,
+                query=req.query,
+                headers=req.headers,
+                body=req.body,
+            )
+        return await self._local_harness.dispatch(
+            method=req.method,
+            sub_path=sub_path,
+            body=req.body,
+            principal=principal,
+            scoped=scoped,
         )
 
     async def _handle_harness(self, req: HttpRequest) -> HttpResponse:
@@ -1081,15 +1752,8 @@ class UserSessionDaemon:
                 snap = await self.rc.turn_off(reason="stopped_by_owner_harness")
                 snap.update({"namespace": "harness", "principal": "owner"})
                 return HttpResponse.json(200, snap)
-            return HttpResponse.json(
-                200,
-                {
-                    "ok": True,
-                    "namespace": "harness",
-                    "principal": "owner",
-                    "method": req.method,
-                    "sub_path": sub_path,
-                },
+            return await self._dispatch_harness_request(
+                req, sub_path=sub_path, principal="owner", scoped=False
             )
 
         scoped = self.creds.lookup_awconnect_principal(token)
@@ -1116,26 +1780,19 @@ class UserSessionDaemon:
                         "detail": f"awconnect token not permitted for {req.method} {sub_path}",
                     },
                 )
+            principal = str(scoped.get("principal") or "awconnect")
             if sub_path == "/rc/status" and req.method == "GET":
                 snap = self.rc.status()
                 snap.update(
                     {
                         "namespace": "harness",
-                        "principal": str(scoped.get("principal") or "awconnect"),
+                        "principal": principal,
                         "scoped": True,
                     }
                 )
                 return HttpResponse.json(200, snap)
-            return HttpResponse.json(
-                200,
-                {
-                    "ok": True,
-                    "namespace": "harness",
-                    "principal": str(scoped.get("principal") or "awconnect"),
-                    "scoped": True,
-                    "method": req.method,
-                    "sub_path": sub_path,
-                },
+            return await self._dispatch_harness_request(
+                req, sub_path=sub_path, principal=principal, scoped=True
             )
 
         return HttpResponse.json(
@@ -1329,6 +1986,9 @@ class UserSessionDaemon:
         if req.path == "/context/awrise" and req.method == "GET":
             return HttpResponse.json(200, self.awrise.status())
 
+        if req.path == "/context/feeds" or req.path.startswith("/context/feeds/"):
+            return await self._proxy_context_feeds(req)
+
         if req.method == "POST" and req.path in ("/context/event", "/context/events"):
             try:
                 doc = json.loads(req.body.decode("utf-8")) if req.body else {}
@@ -1342,6 +2002,97 @@ class UserSessionDaemon:
             return HttpResponse.json(200, {"ok": True, "event": evt})
 
         return HttpResponse.json(200, self.context_bus.snapshot())
+
+    async def _proxy_context_feeds(self, req: HttpRequest) -> HttpResponse:
+        """Read-only proxy from ``/context/feeds*`` to verified ``intel-feeds`` items ONLY.
+
+        Never forwards mutations, never exposes raw quarantined items, strips
+        operator-review query parameters/headers, and filters returned items to
+        ``status == 'verified'`` and ``trust_tier == 'verified_knowledge'``.
+        """
+        if req.method != "GET":
+            return HttpResponse.json(
+                405,
+                {
+                    "error": "method_not_allowed",
+                    "detail": "/context/feeds* is strictly read-only",
+                },
+            )
+        if not self._intel_feeds_backend:
+            return HttpResponse.json(
+                503,
+                {"error": "intel_feeds_unconfigured"},
+            )
+        tail = req.path[len("/context/feeds") :] or ""
+        if tail in ("", "/", "/items"):
+            upstream_path = "/feeds/items"
+        elif tail == "/as-of":
+            upstream_path = "/feeds/as-of"
+        elif tail == "/health":
+            upstream_path = "/feeds/health"
+        else:
+            return HttpResponse.json(
+                404,
+                {"error": "feeds_route_not_found", "path": req.path},
+            )
+
+        # Strip any quarantine/operator bypass query params and headers unconditionally.
+        filtered_pairs = [
+            (k, v)
+            for k, v in urllib.parse.parse_qsl(req.query, keep_blank_values=False)
+            if k.strip().lower() not in ("include_quarantined", "operator_review")
+        ]
+        safe_query = urllib.parse.urlencode(filtered_pairs)
+        safe_headers = {
+            k: v
+            for k, v in req.headers.items()
+            if k.lower() not in ("x-operator-reviewer", "x-internal-key", "authorization")
+        }
+        resp = await asyncio.to_thread(
+            _proxy_loopback_http,
+            method="GET",
+            base_url=self._intel_feeds_backend,
+            sub_path=upstream_path,
+            query=safe_query,
+            headers=safe_headers,
+            body=b"",
+            timeout=5.0,
+        )
+        if resp.status == 200 and upstream_path == "/feeds/items":
+            try:
+                doc = json.loads(resp.body.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                return HttpResponse.json(502, {"error": "invalid_intel_feeds_response"})
+            if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
+                return HttpResponse.json(502, {"error": "unexpected_intel_feeds_shape"})
+            verified_only = [
+                it
+                for it in doc["items"]
+                if isinstance(it, dict)
+                and it.get("status") == "verified"
+                and it.get("trust_tier") == "verified_knowledge"
+            ]
+            doc["items"] = verified_only
+            doc["count"] = len(verified_only)
+            doc["include_quarantined"] = False
+            return HttpResponse.json(200, doc)
+        if resp.status == 200 and upstream_path == "/feeds/as-of":
+            try:
+                doc = json.loads(resp.body.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                return HttpResponse.json(502, {"error": "invalid_intel_feeds_response"})
+            if not isinstance(doc, dict) or not isinstance(doc.get("records"), list):
+                return HttpResponse.json(502, {"error": "unexpected_intel_feeds_shape"})
+            verified_recs = [
+                rec
+                for rec in doc["records"]
+                if isinstance(rec, dict)
+                and rec.get("trust_tier") == "verified_knowledge"
+            ]
+            doc["records"] = verified_recs
+            doc["count"] = len(verified_recs)
+            return HttpResponse.json(200, doc)
+        return resp
 
     async def _handle_desktop_ux(self, req: HttpRequest) -> HttpResponse:
         """Namespace 5: ``/desktop-ux/*`` — strictly ``user.sock`` (``0600``) ONLY.
@@ -1393,28 +2144,93 @@ class UserSessionDaemon:
         if self._desktop_ux_handler is not None:
             result = self._desktop_ux_handler(action, payload)
         else:
-            result = {"ok": True, "action": action, "accepted": True}
+            result = await self._default_ux_dispatcher.dispatch(action, payload)
         return HttpResponse.json(200, result)
 
     async def _handle_a2a(self, req: HttpRequest) -> HttpResponse:
-        """Namespace 6: ``/a2a/*`` — Ed25519 peer signature + trust verification (fail-closed)."""
+        """Namespace 6: ``/a2a/*`` — Ed25519 verification + real ``adk.a2a.A2AServer`` dispatch."""
         ok, reason = self.a2a_verifier.verify(req.body, req.headers)
         if not ok:
             return HttpResponse.json(403, {"error": "a2a_untrusted", "detail": reason})
+
+        sub_path = req.path[len("/a2a") :] or "/"
+        node_id = req.headers.get("x-node-id", "")
+        caller_pk = req.headers.get("x-public-key", "")
+
+        if sub_path in ("/.well-known/agent.json", "/card") and req.method == "GET":
+            card = await asyncio.to_thread(self._build_a2a_card)
+            return HttpResponse.json(
+                200,
+                {**card, "namespace": "a2a", "verified": True, "node_id": node_id},
+            )
+
+        if sub_path.startswith("/tasks/") and req.method == "GET":
+            task_id = sub_path[len("/tasks/") :].strip("/")
+            srv = await asyncio.to_thread(self._get_a2a_server)
+            task = srv._tasks.get_task(task_id)
+            if task is None:
+                return HttpResponse.json(404, {"error": "task_not_found", "task_id": task_id})
+            return HttpResponse.json(
+                200,
+                {
+                    "ok": True,
+                    "namespace": "a2a",
+                    "verified": True,
+                    "task": task.to_dict(),
+                },
+            )
+
         try:
             payload = json.loads(req.body.decode("utf-8")) if req.body else {}
-        except (UnicodeDecodeError, ValueError):
-            payload = {}
-        return HttpResponse.json(
-            200,
-            {
-                "ok": True,
-                "namespace": "a2a",
-                "verified": True,
-                "node_id": req.headers.get("x-node-id", ""),
-                "method": payload.get("method") if isinstance(payload, dict) else None,
-            },
+        except (UnicodeDecodeError, ValueError) as exc:
+            return HttpResponse.json(400, {"error": "invalid_json", "detail": str(exc)})
+        if not isinstance(payload, dict):
+            return HttpResponse.json(400, {"error": "invalid_json"})
+
+        method = str(payload.get("method") or "").strip()
+        srv = await asyncio.to_thread(self._get_a2a_server)
+        if method == "agent/card":
+            card = srv.build_agent_card()
+            return HttpResponse.json(
+                200,
+                {
+                    "jsonrpc": "2.0",
+                    "id": payload.get("id"),
+                    "verified": True,
+                    "node_id": node_id,
+                    "result": card,
+                },
+            )
+        if method in ("ping", "hello"):
+            card = srv.build_agent_card()
+            return HttpResponse.json(
+                200,
+                {
+                    "jsonrpc": "2.0",
+                    "id": payload.get("id"),
+                    "ok": True,
+                    "namespace": "a2a",
+                    "verified": True,
+                    "node_id": node_id,
+                    "method": method,
+                    "card": {
+                        "name": card.get("name"),
+                        "version": card.get("version"),
+                        "protocolVersion": card.get("protocolVersion"),
+                    },
+                },
+            )
+
+        rpc_reply = await srv.handle_jsonrpc(
+            payload,
+            caller_public_key=caller_pk or None,
+            caller_trusted=True,
         )
+        rpc_out = dict(rpc_reply)
+        rpc_out.setdefault("verified", True)
+        rpc_out.setdefault("node_id", node_id)
+        rpc_out.setdefault("namespace", "a2a")
+        return HttpResponse.json(200, rpc_out)
 
     async def _handle_rc(self, req: HttpRequest) -> HttpResponse:
         """Namespace 7: ``/rc/status`` and ``/rc/off`` (Phase 2 Track B).
@@ -1598,6 +2414,7 @@ class UserSessionDaemon:
         *,
         transport: str,
     ) -> None:
+        self._active_writers.add(writer)
         try:
             peer_cred: Optional[Tuple[int, int, int]] = None
             if transport == "uds":
@@ -1651,9 +2468,10 @@ class UserSessionDaemon:
                 writer.write(_format_http_response(resp))
                 await writer.drain()
         finally:
-            with suppress(OSError):
+            self._active_writers.discard(writer)
+            with suppress(OSError, asyncio.TimeoutError):
                 writer.close()
-                await writer.wait_closed()
+                await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
 
     async def start(self) -> None:
         """Bind primary ``user.sock`` (``0600``), compat loopback ports, and emit ``READY=1``."""
@@ -1774,9 +2592,19 @@ class UserSessionDaemon:
         await self.context_bus.close()
         await self.mcp_pool.shutdown()
 
+        for w in list(self._active_writers):
+            with suppress(OSError):
+                w.close()
+        self._active_writers.clear()
+
         for srv in list(self._servers):
             srv.close()
-            await srv.wait_closed()
+            close_clients = getattr(srv, "close_clients", None)
+            if callable(close_clients):
+                with suppress(OSError):
+                    close_clients()
+            with suppress(asyncio.TimeoutError, OSError):
+                await asyncio.wait_for(srv.wait_closed(), timeout=2.0)
         self._servers.clear()
         with suppress(OSError):
             if self.socket_path.exists() and not self.socket_path.is_symlink():
@@ -1843,6 +2671,7 @@ class A2ATailnetForwarder:
         self.bind_port = int(bind_port)
         self.user_sock = Path(user_sock)
         self._server: Optional[asyncio.AbstractServer] = None
+        self._active_writers: Set[asyncio.StreamWriter] = set()
         self.bound_port: int = 0
 
     @staticmethod
@@ -1871,6 +2700,7 @@ class A2ATailnetForwarder:
     async def _handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
+        self._active_writers.add(writer)
         try:
             try:
                 req = await asyncio.wait_for(
@@ -1945,9 +2775,10 @@ class A2ATailnetForwarder:
                 writer.write(_format_http_response(resp))
                 await writer.drain()
         finally:
-            with suppress(OSError):
+            self._active_writers.discard(writer)
+            with suppress(OSError, asyncio.TimeoutError):
                 writer.close()
-                await writer.wait_closed()
+                await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(
@@ -1959,44 +2790,104 @@ class A2ATailnetForwarder:
             self.bound_port = int(self._server.sockets[0].getsockname()[1])
 
     async def stop(self) -> None:
+        for w in list(self._active_writers):
+            with suppress(OSError):
+                w.close()
+        self._active_writers.clear()
         if self._server is not None:
             self._server.close()
-            await self._server.wait_closed()
+            close_clients = getattr(self._server, "close_clients", None)
+            if callable(close_clients):
+                with suppress(OSError):
+                    close_clients()
+            with suppress(asyncio.TimeoutError, OSError):
+                await asyncio.wait_for(self._server.wait_closed(), timeout=2.0)
             self._server = None
 
 
 # ── CLI Registration (matches awdk/adk/aitherd/cli.py plugin contract) ───────
 
 
-def _parse_opt_port(explicit: int, env_key: str) -> int:
+def _compat_listeners_enabled(args: Any, env: Mapping[str, str]) -> bool:
+    """True when legacy extra loopback listeners (base+2/+3) are explicitly enabled.
+
+    Phase 3 defaults to Unix-first + single loopback port (``AWNIX_USER_PORT``):
+    ``AWNIX_COMPAT_LISTENERS=0`` drops ``AWNIX_HARNESS_PORT`` and
+    ``AWNIX_HUB_PORT`` from env unless ``AWNIX_COMPAT_LISTENERS=1`` or
+    ``--compat-listeners`` is explicitly requested for rollback/transition.
+    """
+    if bool(getattr(args, "compat_listeners", False)):
+        return True
+    raw = (env.get("AWNIX_COMPAT_LISTENERS") or "0").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def _parse_opt_port(
+    explicit: int, env_key: str, env: Optional[Mapping[str, str]] = None
+) -> int:
     if explicit and 1 <= int(explicit) <= 65535:
         return int(explicit)
-    raw = (os.environ.get(env_key) or "").strip()
+    env_map = os.environ if env is None else env
+    raw = (env_map.get(env_key) or "").strip()
     if raw.isdigit() and 1 <= int(raw) <= 65535:
         return int(raw)
     return 0
 
 
-def _collect_compat_ports(args: argparse.Namespace) -> List[int]:
+def _collect_compat_ports(
+    args: argparse.Namespace, env: Optional[Mapping[str, str]] = None
+) -> List[int]:
+    """Collect loopback TCP ports for ``aitherd user``.
+
+    Phase 3 default (``AWNIX_COMPAT_LISTENERS=0``): binds ONLY the single
+    per-UID loopback port (``--port`` / ``AWNIX_USER_PORT``, falling back to
+    ``--agent-port`` / ``AWNIX_AGENT_PORT``). Legacy ``AWNIX_HARNESS_PORT`` and
+    ``AWNIX_HUB_PORT`` env vars are ignored unless ``AWNIX_COMPAT_LISTENERS=1``
+    or ``--compat-listeners`` is set (explicit CLI flags always win).
+    """
+    env_map = os.environ if env is None else env
     ports: List[int] = []
-    candidates = [
-        _parse_opt_port(getattr(args, "port", 0), "AWNIX_USER_PORT"),
-        _parse_opt_port(getattr(args, "agent_port", 0), "AWNIX_AGENT_PORT"),
-        _parse_opt_port(getattr(args, "harness_port", 0), "AWNIX_HARNESS_PORT"),
-        _parse_opt_port(getattr(args, "hub_port", 0), "AWNIX_HUB_PORT"),
-    ]
-    for p in candidates:
+
+    primary = _parse_opt_port(getattr(args, "port", 0), "AWNIX_USER_PORT", env_map)
+    if not primary:
+        primary = _parse_opt_port(getattr(args, "agent_port", 0), "AWNIX_AGENT_PORT", env_map)
+    if primary:
+        ports.append(primary)
+
+    explicit_agent = int(getattr(args, "agent_port", 0) or 0)
+    explicit_harness = int(getattr(args, "harness_port", 0) or 0)
+    explicit_hub = int(getattr(args, "hub_port", 0) or 0)
+
+    extras: List[int] = []
+    if _compat_listeners_enabled(args, env_map):
+        extras.extend(
+            [
+                _parse_opt_port(explicit_agent, "AWNIX_AGENT_PORT", env_map),
+                _parse_opt_port(explicit_harness, "AWNIX_HARNESS_PORT", env_map),
+                _parse_opt_port(explicit_hub, "AWNIX_HUB_PORT", env_map),
+            ]
+        )
+    else:
+        for exp in (explicit_agent, explicit_harness, explicit_hub):
+            if 1 <= exp <= 65535:
+                extras.append(exp)
+
+    for p in extras:
         if p and p not in ports:
             ports.append(p)
     return ports
 
 
 async def _run_serve(args: argparse.Namespace) -> int:
+    shell_url = (
+        os.environ.get("AWNIX_SHELL_CONTRACT_URL") or "http://127.0.0.1:47935/cmd"
+    ).strip()
     daemon = UserSessionDaemon(
         socket_path=Path(args.socket) if args.socket else default_socket_path(),
         compat_ports=_collect_compat_ports(args),
         bind_host=args.host or "127.0.0.1",
         idle_ttl_s=float(args.idle_reap_s),
+        shell_contract_url=shell_url,
     )
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -2046,7 +2937,10 @@ async def _run_a2a_tailnet(args: argparse.Namespace) -> int:
         print("aitherd user a2a-tailnet: no active 100.64.0.0/10 Tailnet IPv4", file=sys.stderr)
         return 1
     port_raw = str(
-        getattr(args, "port", 0) or os.environ.get("AWNIX_AGENT_PORT") or "10001"
+        getattr(args, "port", 0)
+        or os.environ.get("AWNIX_USER_PORT")
+        or os.environ.get("AWNIX_AGENT_PORT")
+        or "10001"
     ).strip()
     port = int(port_raw)
     if not (1 <= port <= 65535):
@@ -2116,6 +3010,13 @@ def register_subcommand(subparsers: Any) -> None:
         help="Optional compat AWNIX_HUB_PORT listener",
     )
     user_p.add_argument(
+        "--compat-listeners",
+        action="store_true",
+        default=False,
+        help="Also bind legacy AWNIX_HARNESS_PORT/AWNIX_HUB_PORT listeners "
+        "(same as AWNIX_COMPAT_LISTENERS=1)",
+    )
+    user_p.add_argument(
         "--idle-reap-s",
         type=float,
         default=300.0,
@@ -2132,6 +3033,7 @@ def register_subcommand(subparsers: Any) -> None:
     serve_p.add_argument("--agent-port", type=int, default=0)
     serve_p.add_argument("--harness-port", type=int, default=0)
     serve_p.add_argument("--hub-port", type=int, default=0)
+    serve_p.add_argument("--compat-listeners", action="store_true", default=False)
     serve_p.add_argument("--idle-reap-s", type=float, default=300.0)
     serve_p.set_defaults(func=cmd_user, user_action="serve")
 

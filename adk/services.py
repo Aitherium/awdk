@@ -113,17 +113,32 @@ class ServiceBridge:
 
         self._status.last_check = time.time()
 
-        # Check awnode local
+        # Check awnode local — verify the /health payload actually belongs to awnode
+        # so `adk run` listening on :8080 never mistakes itself for awnode (P2-8).
         try:
             async with httpx.AsyncClient(verify=ssl_context(True), timeout=3.0) as client:
                 resp = await client.get(f"{self.node_url}/health")
                 if resp.status_code == 200:
-                    self._status.node_available = True
-                    self._status.node_url = self.node_url
                     data = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
-                    self._status.services_discovered = data.get("services", [])
-                    self._status.node_version = data.get("version", "")
-                    logger.info("awnode available at %s", self.node_url)
+                    is_awnode = (
+                        isinstance(data, dict)
+                        and (
+                            str(data.get("service", "")).lower() == "awnode"
+                            or (
+                                "services" in data
+                                and "agent" not in data
+                                and "llm_backend" not in data
+                            )
+                        )
+                    )
+                    if is_awnode:
+                        self._status.node_available = True
+                        self._status.node_url = self.node_url
+                        self._status.services_discovered = data.get("services", [])
+                        self._status.node_version = data.get("version", "")
+                        logger.info("awnode available at %s", self.node_url)
+                    else:
+                        self._status.node_available = False
         except Exception:
             self._status.node_available = False
 

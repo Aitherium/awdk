@@ -24,6 +24,11 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 PACK_ID = "agent-home"
+ADDON_SKU = "agent_home_kit"
+BASE_EDITION = "HomeOS (Free Community)"
+BASE_PRICE = "$0 Free"
+ADDON_NAME = "Hearth Pro Pack (Optional Add-On)"
+ADDON_PRICE = "$19 one-time"
 SHOP_URL = "https://aitherium.com/shop/agent-home"
 
 PREMIUM_FEATURES: Dict[str, str] = {
@@ -38,8 +43,9 @@ def _manager() -> Any:
     return LicenseManager()  # re-resolved each call: a new license applies at once
 
 
-def has_pack() -> bool:
-    mgr = _manager()
+def has_pack(mgr: Any = None) -> bool:
+    if mgr is None:
+        mgr = _manager()
     if not mgr._enforced():
         return True
     return bool(mgr.is_pack_available(PACK_ID))
@@ -48,11 +54,30 @@ def has_pack() -> bool:
 def status() -> Dict[str, Any]:
     mgr = _manager()
     lic = mgr.license
-    owned = has_pack()
-    return {"pack": PACK_ID, "owned": owned, "tier": lic.tier.value,
-            "source": lic.source, "packs": list(lic.packs),
-            "features": {k: owned for k in PREMIUM_FEATURES},
-            "buy": None if owned else SHOP_URL}
+    owned = has_pack(mgr)
+    edition = BASE_EDITION if not owned else f"{BASE_EDITION} + Hearth Pro Pack"
+    return {
+        "edition": edition,
+        "base_price": BASE_PRICE,
+        "pack": PACK_ID,
+        "owned": owned,
+        "tier": lic.tier.value,
+        "source": lic.source,
+        "packs": list(lic.packs),
+        "features": {k: owned for k in PREMIUM_FEATURES},
+        "optional_addons": [
+            {
+                "sku": ADDON_SKU,
+                "pack": PACK_ID,
+                "name": ADDON_NAME,
+                "price": ADDON_PRICE,
+                "owned": owned,
+                "features": list(PREMIUM_FEATURES.keys()),
+                "url": SHOP_URL,
+            }
+        ],
+        "buy": None if owned else SHOP_URL,
+    }
 
 
 def require(feature: str) -> None:
@@ -64,9 +89,10 @@ def require(feature: str) -> None:
     if has_pack():
         return
     raise LicenseError(
-        f"{PREMIUM_FEATURES[feature]} needs the Agent Home kit (license pack "
-        f"'{PACK_ID}'). Get it at {SHOP_URL}, then run `adk home signin` "
-        "(or, offline, `adk home license <license-file>`).")
+        f"{PREMIUM_FEATURES[feature]} needs the optional {ADDON_NAME} "
+        f"(SKU '{ADDON_SKU}', license pack '{PACK_ID}', {ADDON_PRICE}; "
+        f"base {BASE_EDITION} is {BASE_PRICE}). Get it at {SHOP_URL}, then "
+        "run `adk home signin` (or, offline, `adk home license <license-file>`).")
 
 
 def license_path() -> Path:

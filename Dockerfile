@@ -17,7 +17,7 @@ FROM python:3.12-slim
 
 LABEL org.opencontainers.image.title="awdk" \
       org.opencontainers.image.description="AitherOS Agent Development Kit server" \
-      org.opencontainers.image.version="4.2.9" \
+      org.opencontainers.image.version="4.2.12" \
       org.opencontainers.image.vendor="Aitherium" \
       org.opencontainers.image.url="https://aitherium.com" \
       org.opencontainers.image.source="https://github.com/Aitherium/awdk" \

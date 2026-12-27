@@ -23,6 +23,7 @@ from adk.cognitive_stack import list_future_receipts, run_mcts_empirical_verify
 from adk.mcts_planner import mcts_verify_branches, score_branch_voi
 
 _AWDK_ROOT = Path(__file__).resolve().parents[1]
+_REPO_ROOT = _AWDK_ROOT.parent
 
 
 def _load_cognitive_stack_ops_module() -> Any:

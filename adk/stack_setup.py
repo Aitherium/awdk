@@ -39,7 +39,14 @@ VALID_MODES = ("up", "sync", "status")
 
 DEFAULT_WINDOWS_REPO = os.environ.get("AITHER_WINDOWS_REPO") or str(Path.home() / "AitherOS")
 DEFAULT_WSL_REPOS: tuple[str, ...] = tuple(
-    p for p in (os.environ.get("AITHER_WSL_REPO", "").strip(),) if p
+    p
+    for p in (
+        os.environ.get("AITHER_WSL_REPO", "").strip(),
+        os.environ.get("AITHEROS_ROOT", "").strip(),
+        os.environ.get("AITHEROS_REPO", "").strip(),
+        str(Path.home() / "AitherOS"),
+    )
+    if p
 )
 
 # Service probe registry: (name, url, uses_internal_ca, auto_start_key)
@@ -349,19 +356,21 @@ def discover_repo_root(
 
     Precedence:
       1. ``--repo PATH``
-      2. ``$AITHEROS_REPO``
+      2. ``$AITHEROS_REPO`` / ``$AITHEROS_ROOT``
       3. Walk upward from ``cwd`` looking for AitherOS / AitherZero markers
       4. Platform default: ``$AITHER_WINDOWS_REPO`` / ``~/AitherOS`` (Windows) or
          ``$AITHER_WSL_REPO`` / ``~/AitherOS`` / ``~/AitherZero`` (WSL/Linux)
       5. Package-relative parent (if running from an editable checkout)
+      6. Discovered candidate roots (``adk.shell._repo_roots``) / ``~/AitherOS``
     """
     runtime = rt or StackRuntime()
     if explicit_repo and str(explicit_repo).strip():
         return Path(str(explicit_repo).strip()).expanduser()
 
-    env_repo = (runtime.env.get("AITHEROS_REPO") or "").strip()
-    if env_repo:
-        return Path(env_repo).expanduser()
+    for env_key in ("AITHEROS_REPO", "AITHEROS_ROOT"):
+        env_repo = (runtime.env.get(env_key) or "").strip()
+        if env_repo:
+            return Path(env_repo).expanduser()
 
     # Walk upward from cwd
     try:
@@ -387,6 +396,16 @@ def discover_repo_root(
     pkg_parent = Path(__file__).resolve().parents[2]
     if _looks_like_aitheros_repo(pkg_parent):
         return pkg_parent
+
+    # Generic candidate roots (never hardcoded author drive paths)
+    try:
+        from adk.shell._repo_roots import candidate_repo_roots
+
+        for cand in candidate_repo_roots():
+            if _looks_like_aitheros_repo(cand):
+                return cand
+    except Exception as exc:
+        logger.debug("candidate_repo_roots lookup failed: %s", exc)
 
     if runtime.is_windows:
         return Path(DEFAULT_WINDOWS_REPO)
