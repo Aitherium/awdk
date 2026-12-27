@@ -646,6 +646,7 @@ def cmd_fit(args: Any, cat: Dict[str, Any]) -> int:
         if show_all or (
             r["allowed"]
             and not r.get("deprecated")
+            and r.get("runtime_available", True)
             and (not r.get("local_only") or r.get("on_disk"))
         )
     ]

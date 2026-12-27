@@ -175,6 +175,8 @@ def test_start_launches_awzeal_core_and_never_llama_server(tmp_path, monkeypatch
         "8080",
         "--ctx",
         "8192",
+        "--kv-quant",
+        "fp16",
         "--alias",
         "aithercore-8b-mixed",
     ]

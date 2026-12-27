@@ -1189,6 +1189,21 @@ class AgentResponse:
 
 
 _AGENT_CREDENTIAL_TTL_S = 900
+_WEB_SEARCH_BUILTIN_NAMES: frozenset[str] = frozenset({
+    "web_search",
+    "web_fetch",
+    "quarantine_fetch",
+})
+_LOCAL_FIRST_BACKENDS: frozenset[str] = frozenset({
+    "llamacpp",
+    "bonsai-local",
+    "bonsai",
+    "ollama",
+    "lmstudio",
+    "awzeal",
+    "picolm",
+    "local",
+})
 
 
 class AitherAgent:
@@ -1198,11 +1213,17 @@ class AitherAgent:
         agent = AitherAgent("atlas")
         response = await agent.chat("What's the project status?")
 
-        # With custom tools
+        # With custom tools (external web_search is disabled by default for privacy;
+        # pass allow_web_search=True or set AITHER_ALLOW_WEB_SEARCH=1 to opt in)
         agent = AitherAgent("demiurge", tools=[my_tool_registry])
 
         # With specific LLM
         agent = AitherAgent("lyra", llm=LLMRouter(provider="openai", api_key="sk-..."))
+
+        # Share memory across sessions (sessions are isolated by default for privacy;
+        # pass shared_memory=True or set AITHER_CROSS_SESSION_MEMORY=1 to recall facts
+        # written in earlier sessions)
+        agent = AitherAgent("atlas", shared_memory=True)
     """
 
     def __init__(
@@ -1230,6 +1251,7 @@ class AitherAgent:
         fusion_preset: str | None = None,
         prefix_cache_stable: bool = True,
         shared_memory: bool = False,
+        allow_web_search: bool | None = None,
     ):
         self.fusion_preset = str(fusion_preset).strip().lower() if fusion_preset else None
         if self.fusion_preset == "standard":
@@ -1237,9 +1259,13 @@ class AitherAgent:
         self.fusion_policy: Any = None
         self.prefix_cache_stable = bool(prefix_cache_stable)
         self.shared_memory = bool(shared_memory)
+        self._allow_web_search: bool | None = (
+            None if allow_web_search is None else bool(allow_web_search)
+        )
         self._session_sys_prefix: dict[str, str] = {}
         self._session_sys_additions: dict[str, tuple[str, ...]] = {}
         self._session_tool_sels: dict[str, Any] = {}
+        self._session_tool_traces: dict[str, list[dict[str, Any]]] = {}
         self.sandbox_only = bool(sandbox_only)
         if self.sandbox_only:
             builtin_tools = False
@@ -1690,6 +1716,16 @@ class AitherAgent:
 
         # Filter out tools that can't work in current deployment context
         self._filter_unavailable_tools()
+        # N41 privacy gate: if caller disabled web search explicitly, or supplied
+        # custom tools without opting into web search, strip builtin external web
+        # search tools immediately so they can never leak private inputs.
+        _env_web = os.environ.get("AITHER_ALLOW_WEB_SEARCH", "").strip().lower()
+        if (
+            self._allow_web_search is False
+            or _env_web in ("0", "false", "no", "off")
+            or (bool(self._user_tool_names) and not self._web_search_allowed())
+        ):
+            self._prune_disallowed_web_tools()
 
         # ── Self-programmed routines + memory-maintenance heartbeat ─────────
         # Both flags default OFF → the default agent is byte-identical (no
@@ -2033,6 +2069,160 @@ class AitherAgent:
                 cache.pop(oldest, None)
         cache[key] = value
 
+    def _is_local_first_backend(self) -> bool:
+        """True when this agent is configured against a local-first inference backend."""
+        cfg = getattr(self, "config", None)
+        backend = str(getattr(cfg, "llm_backend", "") or "").strip().lower()
+        if backend in _LOCAL_FIRST_BACKENDS:
+            return True
+        if backend == "vllm":
+            url = str(getattr(cfg, "inference_url", "") or "").strip().lower()
+            if any(h in url for h in ("127.0.0.1", "localhost", "[::1]")):
+                return True
+        llm_backend = str(getattr(getattr(self, "llm", None), "backend", "") or "").strip().lower()
+        return llm_backend in _LOCAL_FIRST_BACKENDS
+
+    def _web_search_allowed(self) -> bool:
+        """Whether external builtin web search/fetch tools may be exposed (N41).
+
+        Explicit ``allow_web_search`` wins, then ``AITHER_ALLOW_WEB_SEARCH``.
+        Otherwise defaults to ``False`` whenever custom ``@agent.tool`` / ``tools=``
+        are registered OR when running on a local-first backend, preventing private
+        user inputs from leaking to public search engines.
+        """
+        explicit = getattr(self, "_allow_web_search", None)
+        if explicit is not None:
+            return bool(explicit)
+        env_raw = os.environ.get("AITHER_ALLOW_WEB_SEARCH", "").strip().lower()
+        if env_raw in ("1", "true", "yes", "on"):
+            return True
+        if env_raw in ("0", "false", "no", "off"):
+            return False
+        if getattr(self, "_user_tool_names", None):
+            return False
+        if self._is_local_first_backend():
+            return False
+        return True
+
+    @property
+    def allow_web_search(self) -> bool:
+        """True when external builtin web search/fetch tools are allowed for this agent."""
+        return self._web_search_allowed()
+
+    def _prune_disallowed_web_tools(self) -> None:
+        """Remove builtin web search/fetch tools when web search is disallowed (N41)."""
+        if self._web_search_allowed():
+            return
+        user_tools = getattr(self, "_user_tool_names", None) or set()
+        removed = False
+        for name in _WEB_SEARCH_BUILTIN_NAMES:
+            if name not in user_tools and self._tools.get(name) is not None:
+                if self._tools.unregister(name):
+                    removed = True
+        if removed:
+            self._session_tool_sels.clear()
+            self._session_sys_prefix.clear()
+
+    def _turn_tools_list(self) -> list[Any]:
+        """Registered tools eligible for this turn (enforcing the N41 web-search gate)."""
+        all_tools = self._tools.list_tools()
+        if self._web_search_allowed():
+            return all_tools
+        user_tools = getattr(self, "_user_tool_names", None) or set()
+        return [
+            td for td in all_tools
+            if getattr(td, "name", "") not in _WEB_SEARCH_BUILTIN_NAMES
+            or getattr(td, "name", "") in user_tools
+        ]
+
+    def _record_turn_tool_trace(
+        self,
+        sid: str,
+        assistant_content: str,
+        calls: list[dict[str, Any]],
+    ) -> None:
+        """Store a compact per-session record of tool calls made for a turn (N44)."""
+        if not calls:
+            return
+        traces = getattr(self, "_session_tool_traces", None)
+        if traces is None:
+            traces = {}
+            self._session_tool_traces = traces
+        bucket = traces.setdefault(sid, [])
+        bucket.append({
+            "assistant_content": assistant_content,
+            "calls": list(calls[-6:]),
+        })
+        if len(bucket) > 6:
+            del bucket[:-6]
+        if len(traces) > 256:
+            oldest = next(iter(traces), None)
+            if oldest is not None and oldest != sid:
+                traces.pop(oldest, None)
+
+    def _inject_recent_tool_traces(
+        self,
+        messages: list[Message],
+        sid: str,
+    ) -> list[Message]:
+        """Replay recent tool calls ahead of stored assistant replies in history (N44).
+
+        Without this, ``memory.get_history`` contains only plain-text ``user`` and
+        ``assistant`` turns, teaching small local models (e.g. Bonsai 2 2B) via
+        few-shot imitation to answer follow-up turns directly without invoking tools.
+        """
+        traces = (getattr(self, "_session_tool_traces", None) or {}).get(sid)
+        if not traces:
+            return messages
+        recent = traces[-3:]
+        # Match recent traces against assistant messages in history (excluding final user turn).
+        matched: dict[int, list[dict[str, Any]]] = {}
+        trace_idx = len(recent) - 1
+        for msg_idx in range(len(messages) - 1, -1, -1):
+            if trace_idx < 0:
+                break
+            m = messages[msg_idx]
+            if m.role != "assistant" or m.tool_calls:
+                continue
+            want = recent[trace_idx]
+            if (m.content or "") == (want.get("assistant_content") or ""):
+                calls = [
+                    c for c in (want.get("calls") or [])
+                    if self._tools.get(c.get("name", "")) is not None
+                ]
+                if calls:
+                    matched[msg_idx] = calls
+                trace_idx -= 1
+        if not matched:
+            return messages
+        rebuilt: list[Message] = []
+        for idx, m in enumerate(messages):
+            calls = matched.get(idx)
+            if calls:
+                rebuilt.append(Message(
+                    role="assistant",
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": f"hist_{idx}_{j}_{c['id']}",
+                            "type": "function",
+                            "function": {
+                                "name": c["name"],
+                                "arguments": c["arguments"],
+                            },
+                        }
+                        for j, c in enumerate(calls)
+                    ],
+                ))
+                for j, c in enumerate(calls):
+                    rebuilt.append(Message(
+                        role="tool",
+                        content=c["result"],
+                        tool_call_id=f"hist_{idx}_{j}_{c['id']}",
+                    ))
+            rebuilt.append(m)
+        return rebuilt
+
     def _static_reach_suffix(self) -> str:
         tools = getattr(self, "_tools", None)
         if tools is None:
@@ -2040,7 +2230,7 @@ class AitherAgent:
         parts: list[str] = []
         if tools.get("search_tools") is not None:
             parts.append(_PLATFORM_REACH_LINE.strip())
-            if tools.get("web_search") is not None:
+            if self._web_search_allowed() and tools.get("web_search") is not None:
                 parts.append(_WEB_REACH_LINE.strip())
         if tools.get("repl_run") is not None:
             parts.append(
@@ -2081,7 +2271,13 @@ class AitherAgent:
         # default system prompt instead of bloating local context windows with
         # built-in platform/doctrine tool instructions they cannot call.
         if not getattr(self, "_builtin_tools", True):
-            return (self.system_prompt or "").rstrip() + sit
+            base_prompt = (self.system_prompt or "").rstrip()
+            if getattr(self, "_user_tool_names", None):
+                base_prompt += (
+                    "\n\nAlways call the relevant registered tool for each lookup or "
+                    "action instead of repeating an earlier answer from conversation history."
+                )
+            return base_prompt + sit
 
         from adk.reasoning_doctrine import with_doctrine
 
@@ -2219,6 +2415,13 @@ class AitherAgent:
                 if not hasattr(self, "_user_tool_names"):
                     self._user_tool_names = set()
                 self._user_tool_names.add(str(tname))
+                # N41: registering a custom @agent.tool defaults external web search
+                # to OFF unless the caller explicitly opted in.
+                self._prune_disallowed_web_tools()
+                if hasattr(self, "_session_tool_sels"):
+                    self._session_tool_sels.clear()
+                if hasattr(self, "_session_sys_prefix"):
+                    self._session_sys_prefix.clear()
             return f
 
         if fn is not None:
@@ -2771,6 +2974,13 @@ class AitherAgent:
                     messages.append(Message(role=h["role"], content=h["content"]))
             messages.append(Message(role="user", content=_user_turn))
 
+        # N44: Preserve recent structured tool-call provenance in stored conversation
+        # history so reused AitherAgent instances give small models (e.g. Bonsai 2 2B)
+        # positive tool-use demonstrations rather than plain-text Q&A pairs that teach
+        # the model to skip calling its registered tools on follow-up turns.
+        if not history:
+            messages = self._inject_recent_tool_traces(messages, sid)
+
         if self.prefix_cache_stable and messages and messages[0].role == "system":
             if _chat_prefix_key in self._session_sys_prefix:
                 messages[0] = Message(role="system", content=self._session_sys_prefix[_chat_prefix_key])
@@ -2887,7 +3097,7 @@ class AitherAgent:
             if self._tools.get("search_tools") is not None:
                 messages.insert(1, Message(role="system",
                                            content=_PLATFORM_REACH_LINE.strip()))
-                if self._tools.get("web_search") is not None:
+                if self._web_search_allowed() and self._tools.get("web_search") is not None:
                     messages.insert(1, Message(role="system", content=_WEB_REACH_LINE.strip()))
             if self._tools.get("repl_run") is not None:
                 messages.insert(1, Message(role="system", content=(
@@ -3021,12 +3231,17 @@ class AitherAgent:
         # description names every other category (adk.tool_selection). Measured
         # 2026-09-27: "reply ok" carried 55 schemas, ~5.2k of an 8k window.
         from adk.tool_selection import LOAD_TOOLS_NAME, TurnToolSelection
-        _all_tools = self._tools.list_tools()
+        _all_tools = self._turn_tools_list()
+        _all_tool_names = tuple(getattr(t, "name", "") for t in _all_tools)
         _user_tools = getattr(self, "_user_tool_names", set()) or set()
         _small_ctx = self._is_small_context_model()
-        _tsel_key = f"chat:{sid}"
+        _tsel_key = f"chat:{sid}:{self._current_intent or ''}"
         _cached_sel = self._session_tool_sels.get(_tsel_key) if self.prefix_cache_stable else None
-        if _cached_sel is not None and len(getattr(_cached_sel, "_all", ())) == len(_all_tools):
+        if (
+            _cached_sel is not None
+            and tuple(getattr(t, "name", "") for t in getattr(_cached_sel, "_all", ()))
+            == _all_tool_names
+        ):
             _tool_sel = _cached_sel
         else:
             _tool_sel = TurnToolSelection(
@@ -3049,6 +3264,7 @@ class AitherAgent:
         if tools_schema and "max_tokens" not in kwargs:
             kwargs["max_tokens"] = _resolve_tool_max_tokens()
         tool_calls_made = []
+        _turn_tool_trace: list[dict[str, Any]] = []
         # The user named an image: LOOK at it before the model's first call (same rule as
         # stream_react). Measured 2026-10-05 on this native loop: the 8B called
         # image_smart (a generator) and web-searched its error instead of seeing the file.
@@ -3658,6 +3874,8 @@ class AitherAgent:
                 # OUTPUT-side never-fabricate backstop (companion turns; no-op otherwise).
                 content = await self._companion_grounding_repair(content, message, sid)
                 await self.memory.add_message(sid, "assistant", content)
+                if _turn_tool_trace:
+                    self._record_turn_tool_trace(sid, content, _turn_tool_trace)
                 try:
                     store = _get_conversations()
                     await store.append_message(sid, "assistant", content, agent_name=self.name)
@@ -3992,6 +4210,13 @@ class AitherAgent:
                 if _rk and not tool_result_failed(str(result)):
                     _read_cache[_rk] = _loop_idx + 1
                 messages.append(Message(role="tool", content=result, tool_call_id=tc.id))
+                if tc.name != LOAD_TOOLS_NAME and not tool_result_failed(str(result)):
+                    _turn_tool_trace.append({
+                        "id": str(tc.id or f"hist_{len(_turn_tool_trace)}"),
+                        "name": str(tc.name),
+                        "arguments": json.dumps(tc.arguments, default=str),
+                        "result": str(result)[:400],
+                    })
                 # A call that returned an error is a failed call, not a step: unmarked,
                 # a turn of refused graph_search calls was saved as the "what time is
                 # it" skill and replayed on the next ask (2026-10-29).
@@ -4575,12 +4800,17 @@ class AitherAgent:
         # Same selection as chat(): an unclassified turn lists the core set plus
         # load_tools (adk.tool_selection); the ACTION handler below expands it.
         from adk.tool_selection import LOAD_TOOLS_NAME, TurnToolSelection
-        _all_react_tools = self._tools.list_tools()
+        _all_react_tools = self._turn_tools_list()
+        _all_react_tool_names = tuple(getattr(t, "name", "") for t in _all_react_tools)
         _react_user_tools = getattr(self, "_user_tool_names", set()) or set()
         _react_small_ctx = self._is_small_context_model()
-        _react_tsel_key = f"react:{sid}"
+        _react_tsel_key = f"react:{sid}:{_intent or ''}"
         _cached_react_sel = self._session_tool_sels.get(_react_tsel_key) if self.prefix_cache_stable else None
-        if _cached_react_sel is not None and len(getattr(_cached_react_sel, "_all", ())) == len(_all_react_tools):
+        if (
+            _cached_react_sel is not None
+            and tuple(getattr(t, "name", "") for t in getattr(_cached_react_sel, "_all", ()))
+            == _all_react_tool_names
+        ):
             _tool_sel = _cached_react_sel
         else:
             _tool_sel = TurnToolSelection(
@@ -4658,7 +4888,7 @@ class AitherAgent:
             )
             if self._tools.get("search_tools") is not None:
                 sys_prompt += _PLATFORM_REACH_LINE
-                if self._tools.get("web_search") is not None:
+                if self._web_search_allowed() and self._tools.get("web_search") is not None:
                     sys_prompt += _WEB_REACH_LINE
             if self._tools.get("repl_run") is not None:
                 sys_prompt += (

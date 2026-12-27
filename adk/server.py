@@ -18,6 +18,7 @@ import math
 import os
 import re
 import socket
+import sys
 import time
 import uuid
 from contextlib import asynccontextmanager, suppress
@@ -2424,6 +2425,28 @@ def create_app(
                         status_code=403,
                         content={"error": "PLATFORM caller type requires valid API key"},
                     )
+
+        # N42: /admin/cli/exec executes arbitrary adk CLI commands on the host.
+        # ALWAYS require X-Aither-Local-Token or AITHER_SERVER_API_KEY bearer —
+        # even on 127.0.0.1 when AITHER_OFFLINE=1 / AITHER_LOCAL_AUTH=required is unset.
+        if request.url.path == "/admin/cli/exec" and request.method != "OPTIONS":
+            _cli_auth_ok = _local_token_ok(request)
+            if not _cli_auth_ok and _server_api_key:
+                _cli_ah = request.headers.get("authorization", "")
+                _cli_tok = _cli_ah[7:] if _cli_ah.startswith("Bearer ") else ""
+                if _cli_tok and hmac.compare_digest(_cli_tok, _server_api_key):
+                    _cli_auth_ok = True
+            if not _cli_auth_ok:
+                return JSONResponse(
+                    status_code=401,
+                    content={
+                        "error": (
+                            "Authentication required for /admin/cli/exec: send "
+                            "X-Aither-Local-Token (~/.aither/daemon-token) or "
+                            "Authorization: Bearer <AITHER_SERVER_API_KEY>."
+                        ),
+                    },
+                )
 
         if _local_auth_required:
             # Loopback is a MACHINE, not a person: every caller proves it can read the
@@ -9327,8 +9350,18 @@ def _wire_daemon_agent(agent) -> None:
         logger.warning("agent %s has no built-in tools (registration failed or was "
                        "disabled); its turns can only answer from the model",
                        getattr(agent, "name", "?"))
-    if "deep_reasoning" not in names:
-        _register_daemon_reasoning_tool(agent)
+    # N37: Never inject deep_reasoning onto minimal/custom served agents (builtin_tools=False
+    # or total registered tools <= SMALL_TOOL_SET_MAX); on served project agents the
+    # orchestrator calls deep_reasoning after the user's tool and hallucinates.
+    # The platform daemon's own supervisor identities (adk-daemon / adk-agent) keep it.
+    from adk.tool_selection import SMALL_TOOL_SET_MAX
+
+    _agent_name = str(getattr(agent, "name", "") or "").strip().lower()
+    _is_daemon_identity = _agent_name in ("adk-daemon", "adk-agent")
+    _builtin_enabled = bool(getattr(agent, "_builtin_tools", True))
+    if _is_daemon_identity or (_builtin_enabled and len(names) > SMALL_TOOL_SET_MAX):
+        if "deep_reasoning" not in names:
+            _register_daemon_reasoning_tool(agent)
     _register_code_graph_search(agent, names)
 
 

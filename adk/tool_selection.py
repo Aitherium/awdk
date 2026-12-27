@@ -171,12 +171,13 @@ class TurnToolSelection:
         chosen = (mode or selection_mode()).strip().lower()
         explicit_core = is_explicit_core_env()
         small_tool_set = len(self._all) <= SMALL_TOOL_SET_MAX
-        # N3: Whenever builtin_tools=False OR the total tool count is small (<= 12)
+        # N3 / N37: Whenever builtin_tools=False OR the total tool count is small (<= 12)
         # and ADK_TOOL_SELECTION is not explicitly pinned to "core" in the env,
         # offer ALL tools directly with zero load_tools meta-tool indirection.
+        # Even force_compact must not inject load_tools onto a small/custom tool set.
         if chosen == "all":
             self.active = False
-        elif (not builtin_tools or small_tool_set) and not explicit_core and mode != "core":
+        elif (not builtin_tools or small_tool_set) and not explicit_core:
             self.active = False
         else:
             # Compact when mode=="core" and either the turn is unclassified OR the target

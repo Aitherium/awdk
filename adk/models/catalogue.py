@@ -299,6 +299,31 @@ def licence_verdict(model: Dict[str, Any]) -> Verdict:
                           "redistribution_ok, so redistribution is not granted")
 
 
+#: Runtimes listed in the catalogue whose engine is not shipped/bundled with awdk.
+#: Models requiring one are excluded from ``fits()``, ``recommend()``, and default
+#: ``adk models fit`` unless the runtime binary is actually installed on the machine.
+UNSHIPPED_RUNTIMES = frozenset({"awzeal-superintelligence"})
+
+
+def runtime_available(model: Dict[str, Any]) -> bool:
+    """True when the runtime required by ``model`` is shipped or installed locally (G11)."""
+    import shutil
+
+    rt = str(model.get("runtime") or "").strip().lower()
+    if not rt or rt not in UNSHIPPED_RUNTIMES:
+        return True
+    env_override = os.environ.get("AITHER_SUPERINTELLIGENCE_BIN", "").strip()
+    if env_override and Path(env_override).expanduser().is_file():
+        return True
+    if shutil.which(rt):
+        return True
+    home = Path.home()
+    for cand in (home / ".aither" / "bin" / rt, home / ".local" / "bin" / rt):
+        if cand.is_file():
+            return True
+    return False
+
+
 def is_deprecated(model: Dict[str, Any]) -> bool:
     """True when a model is deprecated/experimental and should be hidden unless ``--all``."""
     return bool(model.get("deprecated", False) or model.get("experimental", False))
@@ -358,6 +383,8 @@ def fits(
 ) -> bool:
     """Do this model's weights and runtime footprint fit ``budget_mb``?"""
     if budget_mb <= 0:
+        return False
+    if not runtime_available(model):
         return False
     gpu_only = is_gpu_only(model)
     if cpu_only:
@@ -419,6 +446,8 @@ def candidates(cat: Dict[str, Any], budget_mb: int, role: str = "chat",
         if not m or m.get("role", "chat") != role:
             continue
         if is_deprecated(m):
+            continue
+        if not runtime_available(m):
             continue
         if not licence_verdict(m).allowed or not fits(cat, m, budget_mb, cpu_only=cpu_only):
             continue
@@ -548,6 +577,7 @@ def rows(
             "family": infer_family(mid, m),
             "purpose": m.get("purpose", ""), "summary": m.get("summary", ""),
             "runtime": m.get("runtime", ""),
+            "runtime_available": runtime_available(m),
             "floor_mb": fl, "fits": does_fit, "fit_mode": fit_mode,
             "min_vram_mb": int(m.get("min_vram_mb") or 0),
             "min_ram_mb": int(m.get("min_ram_mb") or 0),
@@ -656,11 +686,15 @@ def classify_fit(
     min_ram = int(model.get("min_ram_mb") or max(size_mb * 2, int(cat.get("min_budget_mb") or 0)))
     min_disk = int(model.get("min_disk_mb") or int(size_mb * 1.25))
     runtime = str(model.get("runtime") or "llama.cpp")
+    rt_ok = runtime_available(model)
     gpu_only = is_gpu_only(model)
     verdict = licence_verdict(model)
     already_on_disk = bool(on_disk or local_path)
 
-    if not already_on_disk and free_disk_mb > 0 and min_disk > 0 and free_disk_mb < min_disk:
+    if not rt_ok:
+        fit, mode = "no_runtime", "none"
+        reason = f"requires {runtime} runtime (not installed/shipped)"
+    elif not already_on_disk and free_disk_mb > 0 and min_disk > 0 and free_disk_mb < min_disk:
         fit, mode = "disk_full", "none"
         reason = f"needs {min_disk} MB free disk (have {free_disk_mb} MB)"
     elif not cpu_only and vram_mb > 0 and min_vram > 0:
@@ -708,6 +742,7 @@ def classify_fit(
         "role": str(model.get("role") or "chat"),
         "roles": list(model.get("roles") or []),
         "runtime": runtime,
+        "runtime_available": rt_ok,
         "quant": str(model.get("quant") or ""),
         "size_mb": size_mb,
         "min_vram_mb": min_vram,

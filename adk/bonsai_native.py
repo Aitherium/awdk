@@ -536,13 +536,51 @@ def _download_resumable(url: str, dest: Path, w: WeightFile,
     return True
 
 
+def _weight_search_dirs() -> List[Path]:
+    """Candidate directories checked for already-downloaded Bonsai GGUF files (G10)."""
+    home = Path.home()
+    dirs: List[Path] = [
+        models_dir(),
+        home_dir() / "bonsai" / "models",
+        home / ".aitherium" / "bonsai" / "models",
+    ]
+    try:
+        from adk.models.serve import models_dir as _serve_models_dir
+
+        serve_dir = _serve_models_dir()
+        if serve_dir not in dirs:
+            dirs.append(serve_dir)
+    except (ImportError, OSError) as exc:
+        logger.debug("adk.models.serve.models_dir unavailable: %s", exc)
+    out: List[Path] = []
+    seen: set[str] = set()
+    for d in dirs:
+        key = str(d)
+        if key not in seen:
+            seen.add(key)
+            out.append(d)
+    return out
+
+
+def find_existing_weights(w: WeightFile) -> Optional[Path]:
+    """Return an existing matching-size GGUF across ``~/.aither/models``,
+    ``~/.aither/bonsai/models``, and ``~/.aitherium/bonsai/models`` (from ``adk models pull``).
+    """
+    for d in _weight_search_dirs():
+        cand = d / w.file
+        if weights_present(w, cand):
+            return cand
+    return None
+
+
 def install_weights(w: WeightFile, dry_run: bool = False,
                     fetch: Callable[..., bool] = _download_resumable) -> Optional[Path]:
-    """The GGUF in ~/.aither/models: the mirror first, HuggingFace if the mirror fails."""
+    """The GGUF in ~/.aither/models (reusing ~/.aitherium/bonsai/models if already pulled)."""
+    existing = find_existing_weights(w)
+    if existing is not None:
+        print(f"  Weights: {existing} (already here)")
+        return existing
     dest = models_dir() / w.file
-    if weights_present(w, dest):
-        print(f"  Weights: {dest} (already here)")
-        return dest
     urls = [f"{WEIGHTS_BASE}/{w.file}", HF_BASE.format(repo=w.hf_repo, file=w.file)]
     if dry_run:
         print(f"  [DRY] Would download {urls[0]} ({w.size_bytes / 1e9:.2f} GB)")

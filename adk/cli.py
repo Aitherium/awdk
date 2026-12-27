@@ -88,6 +88,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 from tools import get_status, search_docs
 
+# Sessions are isolated by default; pass shared_memory=True to recall facts across sessions.
 agent = AitherAgent("{name}")
 agent.tool(search_docs)
 agent.tool(get_status)
@@ -1998,11 +1999,34 @@ BONSAI_LOCAL_MODEL_CHOICES = ("", "bonsai-1.7b", "bonsai-4b", "bonsai-8b", "bons
 
 
 def _bonsai_local_gguf_path(spec: dict[str, str]) -> str:
-    """Where a mounted (not baked) model's GGUF lives on this machine."""
+    """Where a mounted (not baked) model's GGUF lives on this machine (G10).
+
+    Reuses an already-downloaded matching-size GGUF in ``~/.aither/models``,
+    ``~/.aither/bonsai/models``, or ``~/.aitherium/bonsai/models`` (saved by
+    ``adk models pull``) instead of downloading a duplicate copy.
+    """
     override = os.environ.get("AITHER_BONSAI_GGUF", "")
     if override:
         return os.path.abspath(os.path.expanduser(override))
-    return os.path.join(os.path.expanduser("~/.aither"), "models", spec["gguf_file"])
+    gguf_file = spec["gguf_file"]
+    default_path = os.path.join(os.path.expanduser("~/.aither"), "models", gguf_file)
+    candidates = [
+        default_path,
+        os.path.join(os.path.expanduser("~/.aither"), "bonsai", "models", gguf_file),
+        os.path.join(os.path.expanduser("~/.aitherium"), "bonsai", "models", gguf_file),
+    ]
+    try:
+        from adk.models.serve import models_dir as _serve_models_dir
+
+        serve_cand = str(_serve_models_dir() / gguf_file)
+        if serve_cand not in candidates:
+            candidates.append(serve_cand)
+    except (ImportError, OSError) as exc:
+        logging.getLogger(__name__).debug("serve.models_dir lookup skipped: %s", exc)
+    for cand in candidates:
+        if _bonsai_local_gguf_present(spec, cand):
+            return cand
+    return default_path
 
 
 def _bonsai_local_gguf_present(spec: dict[str, str], path: str) -> bool:
@@ -8056,8 +8080,20 @@ def cmd_backend(args):
                         or cfg_dict.get("access_token")
                         or ""
                     ).strip()
-                    if tok:
-                        headers["Authorization"] = f"Bearer {tok}"
+                    if not tok:
+                        try:
+                            from adk.auth import load_auth_token
+                            tok = str(load_auth_token() or "").strip()
+                        except Exception:  # noqa: BLE001
+                            tok = ""
+                    if not tok:
+                        print(
+                            "  Status:   NOT SIGNED IN (hosted gateway requires an API key "
+                            "or login — run: adk login, set AITHER_API_KEY, or run: "
+                            "adk quickstart-local)"
+                        )
+                        return 0
+                    headers["Authorization"] = f"Bearer {tok}"
                 base = inference_url.rstrip("/")
                 probe_url = base + "/models" if base.endswith("/v1") else base + "/v1/models"
 

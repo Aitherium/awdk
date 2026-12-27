@@ -354,7 +354,7 @@ def load_identity(name: str, search_paths: list[Path] | None = None) -> Identity
             ident.name = name
             return ident
 
-    logger.warning(f"Identity '{name}' not found, using defaults")
+    logger.debug("Identity '%s' not found, using defaults", name)
     return Identity(name=name)
 
 

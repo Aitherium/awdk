@@ -265,19 +265,26 @@ def embed_breaker_open() -> bool:
 def trip_embed_breaker(reason: str) -> None:
     """Skip the embedding backend for EMBED_BREAKER_S (one failure is enough)."""
     if not embed_breaker_open():
-        logger.warning("adk.embeddings: backend failing (%s) -- skipping it for %.0fs",
-                       reason, EMBED_BREAKER_S)
+        _explicit_cfg = bool(_explicit_url() or os.getenv("AITHER_MICROSCHEDULER_URL", "").strip())
+        if _explicit_cfg or reason != "probe timeout":
+            logger.warning("adk.embeddings: backend failing (%s) -- skipping it for %.0fs",
+                           reason, EMBED_BREAKER_S)
+        else:
+            logger.debug("adk.embeddings: backend failing (%s) -- skipping it for %.0fs",
+                         reason, EMBED_BREAKER_S)
     _BREAKER["until"] = time.monotonic() + EMBED_BREAKER_S
     _BREAKER["reason"] = reason
-# Fast-fail probe timeout (4s default, 2s connect, 6s total resolution budget):
-# interactive agent turns must never stall 30-60s on Turn 1 probing unreachable or
-# saturated local/MicroScheduler endpoints. Measured 2026-07-31: a cold vLLM
-# embeddings backend answers its first call in ~2.3s (later calls 94-287ms), so
-# 4s still catches healthy cold lanes while failing fast when saturated. Operators
-# can raise AITHER_EMBED_PROBE_TIMEOUT / AITHER_EMBED_PROBE_BUDGET if needed.
-_PROBE_TIMEOUT = float(os.getenv("AITHER_EMBED_PROBE_TIMEOUT", "4"))
-_PROBE_CONNECT_TIMEOUT = float(os.getenv("AITHER_EMBED_PROBE_CONNECT_TIMEOUT", "2"))
-_PROBE_BUDGET_S = float(os.getenv("AITHER_EMBED_PROBE_BUDGET", "6"))
+
+
+# Fast-fail probe timeout (1.5s default, 0.5s connect, 2.0s total resolution budget):
+# interactive agent turns must never stall 6-8s on Turn 1 probing closed local ports
+# (especially on Windows where TCP RST backoff adds 1-2s per closed loopback port).
+# Operators can raise AITHER_EMBED_PROBE_TIMEOUT / AITHER_EMBED_PROBE_BUDGET if needed.
+_PROBE_TIMEOUT = float(os.getenv("AITHER_EMBED_PROBE_TIMEOUT", "1.5"))
+_PROBE_CONNECT_TIMEOUT = float(os.getenv("AITHER_EMBED_PROBE_CONNECT_TIMEOUT", "0.5"))
+_PROBE_BUDGET_S = float(os.getenv("AITHER_EMBED_PROBE_BUDGET", "2.0"))
+_LOOPBACK_TCP_PROBE_S = float(os.getenv("AITHER_EMBED_TCP_PROBE_TIMEOUT", "0.15"))
+_NEGATIVE_PROBE_UNTIL: float = 0.0
 _BATCH = 64
 # How long a "none" resolution stands before the chain is probed again (each probe
 # can cost connect/read timeouts, so not on every call).
@@ -440,15 +447,23 @@ class AdkEmbeddings:
             if backend == "disabled":
                 logger.debug("adk.embeddings: disabled via environment")
             elif backend == "none":
+                global _NEGATIVE_PROBE_UNTIL
                 self._none_until = time.monotonic() + _NONE_RETRY_S
+                if not _explicit_url() and not os.getenv("AITHER_MICROSCHEDULER_URL", "").strip():
+                    _NEGATIVE_PROBE_UNTIL = max(_NEGATIVE_PROBE_UNTIL, self._none_until)
                 if _CE:
-                    logger.error(
+                    _log_fn = (
+                        logger.warning
+                        if (_explicit_url() or os.getenv("AITHER_MICROSCHEDULER_URL", "").strip())
+                        else logger.debug
+                    )
+                    _log_fn(
                         "adk.embeddings: NO %d-d %s backend reachable in the %s space -- "
                         "returning no vectors (never a narrower fallback); re-probing in %.0fs",
                         CANONICAL_DIM, CANONICAL_MODEL, EMBED_SPACE, _NONE_RETRY_S,
                     )
                 else:
-                    logger.warning(
+                    logger.debug(
                         "adk.embeddings: network embedding probe timed out -- "
                         "returning no vectors for %.0fs (avoiding mismatched 384-d fallback)",
                         _NONE_RETRY_S,
@@ -474,6 +489,34 @@ class AdkEmbeddings:
             self._set_disabled_state()
             return "disabled"
 
+        explicit = _explicit_url()
+        _has_explicit_env = bool(
+            explicit or os.getenv("AITHER_MICROSCHEDULER_URL", "").strip()
+        )
+        # Process-wide negative probe cache: if no explicit embedder is configured
+        # and an earlier probe in this process already saw no local embedder listening,
+        # return "none" in <1ms without re-probing closed loopback ports.
+        try:
+            import httpx as _httpx
+            _real_httpx_client = str(
+                getattr(_httpx.AsyncClient, "__module__", "")
+            ).startswith("httpx")
+        except ImportError:
+            _real_httpx_client = True
+        if (
+            _CE
+            and _real_httpx_client
+            and not _has_explicit_env
+            and not _gateway_rung()[0]
+            and time.monotonic() < _NEGATIVE_PROBE_UNTIL
+        ):
+            self._url = ""
+            self._headers = {}
+            self._dim = CANONICAL_DIM
+            self._degraded = True
+            self._model = CANONICAL_MODEL
+            return "none"
+
         self._probe_timed_out = False
         self._microscheduler_failed = False
         self._skip_cpu_fallback = False
@@ -483,7 +526,6 @@ class AdkEmbeddings:
                 return self._probe_deadline <= 0.0 or (self._probe_deadline - time.monotonic()) > 0.1
 
             # 1. explicit endpoint
-            explicit = _explicit_url()
             if explicit and _budget_left() and await self._try_openai_endpoint(explicit):
                 return "vllm"
 
@@ -602,6 +644,25 @@ class AdkEmbeddings:
         except ImportError:
             return False
         base = self._norm_base(base)
+        # G8 fast-fail: when probing an unconfigured loopback port using the real
+        # httpx client, verify a listener exists with a 150ms TCP connect first so
+        # closed Windows/Linux loopback ports never stall 6-8s in TLS/HTTP retries.
+        _is_real_httpx = str(getattr(httpx.AsyncClient, "__module__", "")).startswith("httpx")
+        if _is_real_httpx and not (
+            os.getenv(  # embedder-direct-ok: checks if operator pinned explicit embed lane
+                "AITHER_EMBEDDINGS_URL", ""
+            ).strip()
+            or os.getenv("AITHER_OMNI_URL", "").strip()
+            or (is_microscheduler and os.getenv("AITHER_MICROSCHEDULER_URL", "").strip())
+        ):
+            from urllib.parse import urlsplit
+            _parts = urlsplit(base)
+            _host = (_parts.hostname or "").strip().lower()
+            if _host in ("127.0.0.1", "localhost", "::1"):
+                _port = _parts.port or (443 if _parts.scheme == "https" else 80)
+                if not await asyncio.to_thread(_loopback_port_open, _port, _LOOPBACK_TCP_PROBE_S):
+                    logger.debug("openai embed probe %s skipped (port %d closed)", base, _port)
+                    return False
         verify = _tls_verify()
         probe_timeout = _PROBE_TIMEOUT
         if self._probe_deadline > 0.0:
@@ -1014,6 +1075,16 @@ def _port_in_use(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+def _loopback_port_open(port: int, timeout: float = 0.15) -> bool:
+    """Fast TCP probe on 127.0.0.1:port so closed loopback ports fail in <=150ms."""
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=max(0.05, float(timeout))):
+            return True
+    except OSError:
+        return False
+
+
 def _has_gpu() -> bool:
     """Detect an NVIDIA/AMD/Apple GPU. Reuses adk.setup_cli.detect_gpu when
     available; falls back to an ``nvidia-smi`` probe."""
@@ -1093,7 +1164,8 @@ def _st_encode_in_child(model_name: str, texts: List[str]) -> List[List[float]]:
 
 def reset_provider() -> None:
     """Drop the cached provider so the next call re-probes the resolution chain."""
-    global _provider
+    global _provider, _NEGATIVE_PROBE_UNTIL
+    _NEGATIVE_PROBE_UNTIL = 0.0
     old, _provider = _provider, None
     timer = getattr(old, "_st_idle_timer", None)
     if timer is not None:

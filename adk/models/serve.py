@@ -122,34 +122,82 @@ def find_model_file(
     return None
 
 
-def server_binary(root: Optional[Path] = None) -> Path:
-    """Locate ``llama-server`` in ``root/bin`` or the native ``adk bonsai-local`` install dir.
+def _server_binary_names() -> Tuple[str, ...]:
+    """Candidate executable names for ``llama-server`` on this OS."""
+    if sys.platform == "win32":
+        return ("llama-server.exe", "llama-server")
+    return ("llama-server",)
 
-    ``adk bonsai-local`` installs PrismML llama.cpp under
-    ``~/.aither/bonsai/prism-*/llama-prism-*/llama-server`` (or ``prism-*/llama-server``).
-    Search that path too when no isolated ``root``/``AITHER_BONSAI_ROOT`` override is active
-    so ``adk models use`` finds the engine ``adk bonsai-local`` already installed.
-    """
-    name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
-    base = root or install_root()
-    primary = base / "bin" / name
-    if primary.is_file():
-        return primary
-    # Search inside the resolved root first (supports isolated roots / tests)
-    for pattern in (f"prism-*/llama-prism-*/{name}", f"prism-*/{name}"):
-        hits = sorted(base.glob(pattern), reverse=True)
-        for hit in hits:
-            if hit.is_file():
-                return hit
-    # When not explicitly isolated via root arg or AITHER_BONSAI_ROOT, also check
-    # ~/.aither/bonsai (where `adk bonsai-local` installs prism llama-server).
-    if root is None and not os.environ.get("AITHER_BONSAI_ROOT", "").strip():
-        aither_bonsai = Path.home() / ".aither" / "bonsai"
-        for pattern in (f"prism-*/llama-prism-*/{name}", f"prism-*/{name}", f"bin/{name}"):
-            hits = sorted(aither_bonsai.glob(pattern), reverse=True)
+
+def _find_server_in_dir(base: Path, names: Tuple[str, ...]) -> Optional[Path]:
+    """Search one candidate root for ``llama-server`` in ``bin/``, root, or ``prism-*``."""
+    for nm in names:
+        for direct in (base / "bin" / nm, base / nm):
+            if direct.is_file():
+                return direct
+    for nm in names:
+        for pattern in (
+            f"prism-*/llama-prism-*/{nm}",
+            f"prism-*/{nm}",
+            f"*/{nm}",
+        ):
+            hits = sorted(base.glob(pattern), reverse=True)
             for hit in hits:
                 if hit.is_file():
                     return hit
+    return None
+
+
+def server_binary(
+    root: Optional[Path] = None,
+    *,
+    search_fallbacks: Optional[bool] = None,
+) -> Path:
+    """Locate ``llama-server`` across *root*, Bonsai/llama.cpp install dirs, and ``PATH``.
+
+    Checks ``root`` (or :func:`install_root`) first, then falls back through
+    ``~/.aither/bonsai``, ``~/.aitherium/bonsai``, ``~/.aither/llamacpp``, and
+    ``shutil.which("llama-server")`` when *search_fallbacks* is enabled (default:
+    True whenever *root* is None and ``AITHER_BONSAI_ROOT`` is not isolating the path).
+    Supports both ``llama-server.exe`` and ``llama-server`` on Windows.
+    """
+    names = _server_binary_names()
+    primary_name = names[0]
+    base = root or install_root()
+    primary = base / "bin" / primary_name
+
+    found = _find_server_in_dir(base, names)
+    if found is not None:
+        return found
+
+    if search_fallbacks is None:
+        search_fallbacks = root is None and not os.environ.get("AITHER_BONSAI_ROOT", "").strip()
+
+    if search_fallbacks:
+        home = Path.home()
+        fallback_roots = [
+            home / ".aither" / "bonsai",
+            home / ".aitherium" / "bonsai",
+            home / ".aither" / "llamacpp",
+        ]
+        if sys.platform == "win32":
+            local_app = os.environ.get("LOCALAPPDATA") or str(home / "AppData" / "Local")
+            fallback_roots.append(Path(local_app) / "Aitherium" / "bonsai")
+        seen = {str(base)}
+        for cand in fallback_roots:
+            key = str(cand)
+            if key in seen:
+                continue
+            seen.add(key)
+            hit = _find_server_in_dir(cand, names)
+            if hit is not None:
+                return hit
+        for nm in names:
+            which_hit = shutil.which(nm)
+            if which_hit:
+                p = Path(which_hit)
+                if p.is_file():
+                    return p
     return primary
 
 
@@ -419,9 +467,15 @@ def awzeal_core_args(
     port: int,
     *,
     ctx_size: int = AWZEAL_CORE_DEFAULT_CTX,
+    kv_quant: str = "fp16",
 ) -> List[str]:
-    """CLI arguments for ``awzeal-core/python/awzeal_serve.py`` on loopback."""
+    """CLI arguments for ``awzeal-core/python/awzeal_serve.py`` on loopback.
+
+    Defaults to ``--kv-quant fp16`` (G1: ``tq2`` degrades tool calling across
+    AitherCore, AitherBits, and AitherZeal weights).
+    """
     alias = str(model.get("alias") or model.get("id") or gguf.stem).strip()
+    eff_kv = str(kv_quant or "fp16").strip() or "fp16"
     return [
         "--model",
         str(gguf),
@@ -433,6 +487,8 @@ def awzeal_core_args(
         str(port),
         "--ctx",
         str(int(ctx_size)),
+        "--kv-quant",
+        eff_kv,
         "--alias",
         alias,
     ]
@@ -448,6 +504,7 @@ def start_awzeal_core(
     wait_s: float = 300.0,
     core_dir: Optional[Path] = None,
     ctx_size: int = AWZEAL_CORE_DEFAULT_CTX,
+    kv_quant: str = "fp16",
 ) -> int:
     """Serve ``gguf`` via the native ``awzeal-core`` CPU engine on loopback. -> pid."""
     serve_script, lib_so = ensure_awzeal_core(core_dir=core_dir, say=say)
@@ -468,7 +525,7 @@ def start_awzeal_core(
     cmd = [
         sys.executable,
         str(serve_script),
-        *awzeal_core_args(model, gguf, lib_so, port, ctx_size=ctx_size),
+        *awzeal_core_args(model, gguf, lib_so, port, ctx_size=ctx_size, kv_quant=kv_quant),
     ]
     kw: Dict[str, Any] = {}
     if sys.platform == "win32":
@@ -626,13 +683,17 @@ def start(model: Dict[str, Any], gguf: Path, port: int, root: Optional[Path] = N
     if requires_awzeal_core(model, gguf):
         return start_awzeal_core(model, gguf, port, root=root, say=say, wait_s=wait_s)
 
-    root = root or install_root()
+    # N39 / G2: resolve server_binary BEFORE overwriting `root` so default calls
+    # (root=None) search ~/.aither/bonsai, ~/.aitherium/bonsai, ~/.aither/llamacpp,
+    # and PATH instead of being trapped inside an empty install_root().
     server = server_binary(root)
+    root = root or install_root()
     if not server.is_file():
         raise ServeError(
             f"no awzeal inference engine found (checked awzeal-local-gpu.service and {server}). "
             "Install awzeal (aithercore) or run `adk doctor` to inspect local inference runtimes."
         )
+    root.mkdir(parents=True, exist_ok=True)
     stop_ours(root, role, say)
     deadline = time.monotonic() + 15
     while _answers(port) and time.monotonic() < deadline:

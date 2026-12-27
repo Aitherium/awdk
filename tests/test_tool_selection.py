@@ -56,6 +56,13 @@ def _registry() -> ToolRegistry:
     for fn in (file_read, web_search, git_status, git_log, self_session_summary,
                gateway_thing):
         reg.register(fn, intent_categories=["code"] if fn.__name__.startswith("git") else None)
+    # Exceed SMALL_TOOL_SET_MAX (12) so compaction activates as on a full daemon menu.
+    for idx in range(8):
+        def _extra(q: str, _i: int = idx) -> str:
+            """An extra platform tool."""
+            return f"e{_i}:{q}"
+        _extra.__name__ = f"gateway_extra_{idx}"
+        reg.register(_extra)
     return reg
 
 
@@ -131,9 +138,17 @@ def test_core_set_is_small():
 
 
 def _agent_with(llm, reg) -> AitherAgent:
-    agent = AitherAgent("toolsel-test", llm=llm, tools=[reg], builtin_tools=False)
-    # _registry() simulates builtin/gateway tools, not developer custom tools (N3).
+    agent = AitherAgent(
+        "toolsel-test",
+        llm=llm,
+        tools=[reg],
+        builtin_tools=False,
+        allow_web_search=True,
+    )
+    # _registry() simulates a full builtin/gateway menu (> SMALL_TOOL_SET_MAX), not
+    # a minimal developer-only tool set (N3 / N37).
     agent._user_tool_names.clear()
+    agent._builtin_tools = True
     agent._graph = None
     agent._typed = None
     agent._skills = None
