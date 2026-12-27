@@ -48,6 +48,7 @@ class Hardware:
     budget_mb: int   # VRAM for a GPU, unified memory on Apple, RAM on CPU
     detail: str      # human-readable source, e.g. "NVIDIA GeForce RTX 5090"
     ram_mb: int      # system RAM, always reported
+    free_mb: int = 0  # G9: live free VRAM when reported by nvidia-smi
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -55,6 +56,8 @@ class Hardware:
     def describe(self) -> str:
         gb = self.budget_mb / 1024
         if self.kind == "nvidia":
+            if self.free_mb and self.free_mb < self.budget_mb:
+                return f"{self.detail}: {gb:.1f} GB VRAM ({self.free_mb / 1024:.1f} GB free now)"
             return f"{self.detail}: {gb:.1f} GB VRAM"
         if self.kind == "apple":
             return f"{self.detail}: {gb:.1f} GB unified memory"
@@ -109,17 +112,25 @@ def _ram_mb(system: str) -> int:
         return 0
 
 
-def _nvidia() -> Optional[Tuple[str, int]]:
-    """(name, MiB) of the largest NVIDIA card, or None without one / without the tool."""
+def _nvidia() -> Optional[Tuple[str, int, int]]:
+    """(name, total_MiB, free_MiB) of the largest NVIDIA card, or None (G9)."""
     exe = _which("nvidia-smi")
     if not exe:
         return None
-    out = _run([exe, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"])
-    best: Optional[Tuple[str, int]] = None
+    out = _run([exe, "--query-gpu=name,memory.total,memory.free", "--format=csv,noheader,nounits"])
+    best: Optional[Tuple[str, int, int]] = None
     for line in (out or "").splitlines():
-        name, _, mem = line.rpartition(",")
-        if mem.strip().isdigit() and (best is None or int(mem) > best[1]):
-            best = (name.strip() or "NVIDIA GPU", int(mem))
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) >= 3 and parts[-2].isdigit() and parts[-1].isdigit():
+            name = ", ".join(parts[:-2]).strip() or "NVIDIA GPU"
+            tot, free = int(parts[-2]), int(parts[-1])
+            if best is None or tot > best[1]:
+                best = (name, tot, free)
+        elif len(parts) == 2 and parts[1].isdigit():
+            name = parts[0] or "NVIDIA GPU"
+            tot = int(parts[1])
+            if best is None or tot > best[1]:
+                best = (name, tot, tot)
     return best
 
 
@@ -215,7 +226,7 @@ def detect(system: str = "", machine: str = "") -> Hardware:
     else:
         nv = _nvidia()
         if nv:
-            return Hardware("nvidia", nv[1], nv[0], ram)
+            return Hardware("nvidia", nv[1], nv[0], ram, free_mb=nv[2])
         other = _other_gpu(system)
         if other:
             return Hardware("gpu", other[1], other[0], ram)

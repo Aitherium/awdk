@@ -3681,6 +3681,10 @@ def _init_instruments_tools():
         fn for fn in _INSTRUMENTS_TOOLS
         if _package_importable(_INSTRUMENT_PACKAGES.get(fn.__name__, fn.__name__))
     ]
+    for fn in TOOL_CATEGORIES["instruments"]:
+        TOOL_INTENT_CATEGORIES.setdefault(
+            fn, ["code", "analysis", "research", "planning", "debug"]
+        )
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -4840,9 +4844,14 @@ TOOL_CATEGORIES: dict = {
 #: the SWE-bench harness measured as sufficient for a fix (file, shell, python, git,
 #: code navigation) plus the decision channel every agent keeps.
 TOOLPACK_ALIASES: dict[str, list[str]] = {
-    "coding": ["file_io", "shell", "python", "git", "code", "decisions"],
+    "coding": ["file_io", "shell", "python", "git", "code", "graph", "instruments", "decisions"],
     "minimal": ["file_io", "decisions"],
-    "research": ["file_io", "web", "browse", "find", "decisions"],
+    "research": ["file_io", "web", "browse", "find", "graph", "instruments", "decisions"],
+    "reasoning": ["file_io", "git", "code", "graph", "instruments", "models", "self", "decisions"],
+    "awbricks": [
+        "file_io", "git", "code", "graph", "instruments", "models",
+        "browse", "find", "self", "decisions",
+    ],
 }
 
 
@@ -4880,36 +4889,38 @@ IDENTITY_DEFAULTS = {
     ],
     "demiurge": [
         "file_io", "shell", "python", "web", "git", "code", "repowise", "swarm", "fusion", "graph",
-        "workspace", "notebooks", "safety", "self", "decisions"
+        "workspace", "notebooks", "instruments", "safety", "self", "decisions"
     ],
     "analyst": [
-        "file_io", "web", "python", "code", "graph", "structured_ml", "workspace", "notebooks",
-        "safety", "self", "decisions"
+        "file_io", "web", "python", "git", "code", "graph", "instruments", "structured_ml",
+        "workspace", "notebooks", "safety", "self", "decisions"
     ],
     "atlas": [
-        "file_io", "web", "secrets", "code", "fusion", "graph", "workspace", "notebooks", "safety",
-        "self", "decisions"
+        "file_io", "web", "secrets", "git", "code", "fusion", "graph", "instruments",
+        "workspace", "notebooks", "safety", "self", "decisions"
     ],
-    "aither": ["file_io", "shell", "web", "creative", "models", "fusion", "self", "decisions",
-               "instruments", "browse", "find", "skills", "a2a", "packs"],
-    "lyra": ["file_io", "shell", "web", "graph", "workspace", "voice", "safety", "self", "decisions"],
+    "aither": ["file_io", "shell", "web", "git", "graph", "creative", "models", "fusion", "self",
+               "decisions", "instruments", "browse", "find", "skills", "a2a", "packs"],
+    "lyra": ["file_io", "shell", "web", "graph", "instruments", "workspace", "voice", "safety",
+             "self", "decisions"],
     "hydra": [
-        "file_io", "shell", "python", "git", "code", "repowise", "fusion", "graph", "workspace", "safety",
-        "self", "decisions"
+        "file_io", "shell", "python", "git", "code", "repowise", "fusion", "graph", "instruments",
+        "workspace", "safety", "self", "decisions"
     ],
     "prometheus": [
         "file_io", "shell", "secrets", "git", "workspace", "safety", "self", "decisions"
     ],
     "apollo": [
-        "file_io", "shell", "python", "code", "repowise", "fusion", "graph", "workspace", "safety",
-        "self", "decisions"
+        "file_io", "shell", "python", "code", "repowise", "fusion", "graph", "instruments",
+        "workspace", "safety", "self", "decisions"
     ],
     "athena": [
-        "file_io", "web", "secrets", "code", "graph", "workspace", "safety", "self", "decisions"
+        "file_io", "web", "secrets", "code", "graph", "instruments", "workspace", "safety",
+        "self", "decisions"
     ],
     "scribe": [
-        "file_io", "web", "code", "repowise", "graph", "workspace", "safety", "self",
-        "decisions"
+        "file_io", "web", "code", "repowise", "graph", "instruments", "workspace", "safety",
+        "self", "decisions"
     ],
     "iris": ["file_io", "shell", "web", "creative", "workspace", "voice", "safety", "self", "decisions"],
     "muse": ["file_io", "web", "creative", "workspace", "voice", "safety", "self", "decisions"],

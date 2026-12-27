@@ -47,10 +47,10 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset({
     # the fact: ..." wrote a FILE named after the fact instead — the 8B reaches
     # for the capability it can see, and these two cost ~15% of the core's tokens.
     "remember_fact", "recall_facts",
-    # Reach, each offered only when registered. Outside the core the model saw these
-    # names in the system prompt with no argument schema, so it guessed the args or
-    # spent a step on load_tools. Measured by chars/4: the built-in core went from
-    # 748 to 944 tokens (+196); tests/test_tool_reach.py pins the increase at 200.
+    # Reach (added 2026-10-12): persistent Python REPL + skill lookup. Every
+    # other aw* brick (awrecurse, awpredict, awgraph, awgit) lives in its own
+    # category and is surfaced by intent or via load_tools while keeping the
+    # unclassified core menu <= 14 schemas.
     "repl_run", "skill_search", "load_pack_skill",
 })
 
@@ -171,10 +171,13 @@ class TurnToolSelection:
         chosen = (mode or selection_mode()).strip().lower()
         explicit_core = is_explicit_core_env()
         small_tool_set = len(self._all) <= SMALL_TOOL_SET_MAX
-        # N3 / N37: Whenever builtin_tools=False OR the total tool count is small (<= 12)
+        # N3 / N37 / N53: Whenever builtin_tools=False OR the total tool count is small (<= 12)
         # and ADK_TOOL_SELECTION is not explicitly pinned to "core" in the env,
         # offer ALL tools directly with zero load_tools meta-tool indirection.
-        # Even force_compact must not inject load_tools onto a small/custom tool set.
+        # Additionally (N53): when developer-registered custom tools (always_include) are
+        # present on a builtin_tools=True agent, keep the menu focused (user tools + core
+        # tools, omitting load_tools & aw_pack_* clutter) so local CPU models never wander
+        # into load_tools -> aw_pack_active after their own tool already answered.
         if chosen == "all":
             self.active = False
         elif (not builtin_tools or small_tool_set) and not explicit_core:
@@ -186,8 +189,23 @@ class TurnToolSelection:
             self.active = (chosen == "core" and is_unclassified(intent_type)) or (
                 bool(force_compact) and chosen != "all"
             )
+        # N53: When developer-registered custom tools (@agent.tool -> always_include)
+        # are present on a builtin_tools=True agent, strip pack/skill clutter
+        # (aw_pack_*, skill_search, load_pack_skill, and the packs/skills/a2a
+        # categories) so local CPU models report their own tool's answer instead of
+        # wandering into load_tools -> aw_pack_active.
+        _focus_custom = bool(self._always_include) and builtin_tools and not explicit_core
+        self._suppress_load_tools = _focus_custom
+        _clutter_names = frozenset({"skill_search", "load_pack_skill"})
+        _clutter_cats = frozenset({"packs", "skills", "a2a"})
         if not self.active:
             filtered = list(filter_fn(self._all, intent_type))
+            if _focus_custom:
+                filtered = [
+                    t for t in filtered
+                    if getattr(t, "name", "") not in _clutter_names
+                    and not str(getattr(t, "name", "")).startswith("aw_pack_")
+                ]
             if self._always_include:
                 seen = {getattr(t, "name", "") for t in filtered}
                 for t in self._all:
@@ -200,9 +218,29 @@ class TurnToolSelection:
             return
         # Always include custom user-defined @agent.tool tools alongside CORE_TOOL_NAMES
         # so user tools are directly offered on Turn 1 without needing load_tools (P1-4/A9).
-        included_names = CORE_TOOL_NAMES | self._always_include
-        self._offered = [t for t in self._all if getattr(t, "name", "") in included_names]
-        self._groups = categorize(self._all, exclude=self._always_include)
+        included_names = (
+            (CORE_TOOL_NAMES | self._always_include) - _clutter_names
+            if _focus_custom
+            else (CORE_TOOL_NAMES | self._always_include)
+        )
+        self._offered = [
+            t for t in self._all
+            if getattr(t, "name", "") in included_names
+            and (not _focus_custom or not str(getattr(t, "name", "")).startswith("aw_pack_"))
+        ]
+        groups = categorize(self._all, exclude=self._always_include)
+        if _focus_custom:
+            groups = {
+                cat: [
+                    t for t in tds
+                    if getattr(t, "name", "") not in _clutter_names
+                    and not str(getattr(t, "name", "")).startswith("aw_pack_")
+                ]
+                for cat, tds in groups.items()
+                if cat not in _clutter_cats
+            }
+            groups = {cat: tds for cat, tds in groups.items() if tds}
+        self._groups = groups
 
     @property
     def offered(self) -> list[Any]:
@@ -220,7 +258,7 @@ class TurnToolSelection:
     def schemas(self, to_openai) -> list[dict] | None:
         """The ``tools=`` payload: offered schemas (+ ``load_tools`` while any remain)."""
         out = list(to_openai(self._offered)) if self._offered else []
-        if self.active and self._groups:
+        if self.active and self._groups and not getattr(self, "_suppress_load_tools", False):
             out.append(self.meta_schema())
         return out or None
 

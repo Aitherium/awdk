@@ -1,12 +1,12 @@
 # DGG Research
 
-`dgg_research` · version `4.2.15` · 7.2 KB
+`dgg_research` · version `4.2.16` · 7.2 KB
 
-**[Download dgg_research-4.2.15.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.15/dgg_research-4.2.15.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.15/dgg_research-4.2.15.sha256)
+**[Download dgg_research-4.2.16.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.16/dgg_research-4.2.16.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.16/dgg_research-4.2.16.sha256)
 
 ```bash
-curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.15/dgg_research-4.2.15.tar.gz
-tar xzf dgg_research-4.2.15.tar.gz
+curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.16/dgg_research-4.2.16.tar.gz
+tar xzf dgg_research-4.2.16.tar.gz
 python dgg_research/install.py
 ```
 
@@ -107,5 +107,5 @@ When the agent gets `park` or `propose` back, that is a correct outcome and not 
 
 ---
 
-sha256 `bc56b7b7265fef371301600bf2ebc6a41c0a5b83908ee1e83a20641f8eec66bc`  
-Built from `v4.2.15` (adk 4.2.15). [All packs](../packs.md)
+sha256 `7ec9bf64e903bdd20e7f763d4d7661761d268c03e6c395061d11767e38231bf2`  
+Built from `v4.2.16` (adk 4.2.16). [All packs](../packs.md)

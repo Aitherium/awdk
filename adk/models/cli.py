@@ -159,7 +159,7 @@ def add_parser(sub: Any) -> None:
     fit_p.add_argument("--dir", default="", help="Override local GGUF search directory")
     fit_p.add_argument("--kv-quant", default=catalogue.DEFAULT_KV_QUANT,
                        choices=list(catalogue.SUPPORTED_KV_QUANTS),
-                       help="aitherkvcache KV-cache quantization mode (default: tq2)")
+                       help="aitherkvcache KV-cache quantization mode (default: fp16)")
     fit_p.add_argument(
         "--all",
         action="store_true",
@@ -172,7 +172,7 @@ def add_parser(sub: Any) -> None:
         "setup",
         help=(
             "Auto-discover local GGUFs, select the best 5-family Aither model, "
-            "and configure aitherkvcache (--kv-quant tq2)"
+            "and configure aitherkvcache (--kv-quant fp16)"
         ),
     )
     setup_p.add_argument(
@@ -187,7 +187,7 @@ def add_parser(sub: Any) -> None:
     )
     setup_p.add_argument("--kv-quant", default=catalogue.DEFAULT_KV_QUANT,
                          choices=list(catalogue.SUPPORTED_KV_QUANTS),
-                         help="aitherkvcache KV quantization mode (default: tq2)")
+                         help="aitherkvcache KV quantization mode (default: fp16)")
     setup_p.add_argument("--ctx", type=int, default=catalogue.DEFAULT_AITHER_CTX,
                          help="Target context window unlocked by aitherkvcache (default: 131072)")
     setup_p.add_argument("--budget-mb", type=int, default=0,
@@ -227,11 +227,15 @@ def add_parser(sub: Any) -> None:
     use.add_argument("--dir", default="", help="Where the model was pulled to")
     use.add_argument("--kv-quant", default=catalogue.DEFAULT_KV_QUANT,
                      choices=list(catalogue.SUPPORTED_KV_QUANTS),
-                     help="aitherkvcache KV quantization mode (default: tq2)")
+                     help="aitherkvcache KV quantization mode (default: fp16)")
     use.add_argument("--ctx", type=int, default=0,
                      help="Context length override (default: model max/131072)")
+    use.add_argument("--threads", type=int, default=0,
+                     help="CPU worker threads for awzeal-core (default: 0 = auto CPU cores)")
     use.add_argument("--no-start", action="store_true",
                      help="Only point adk at the endpoint; do not (re)start a server")
+    stop_p = ms.add_parser("stop", help="Stop any local model server started by `adk models use`")
+    stop_p.add_argument("--dir", default="", help="Override server install root")
 
 
 def _hardware(args: Any) -> probe.Hardware:
@@ -297,12 +301,12 @@ def cmd_list(args: Any, cat: Dict[str, Any]) -> int:
     _say("")
     if show_all:
         _say(
-            "NEEDS = runtime memory (VRAM on GPU, or RAM on CPU; includes tq2 KV & PLE). "
-            "REFUSED models cannot be pulled; DEPRECATED models are hidden by default."
+            "NEEDS = runtime memory (VRAM on GPU, or RAM on CPU; includes fp16 KV & PLE). "
+            "REFUSED models cannot be pulled; DEPRECATED / unshipped models are hidden by default."
         )
     else:
         _say(
-            "NEEDS = runtime memory (VRAM on GPU, or RAM on CPU; includes tq2 KV & PLE). "
+            "NEEDS = runtime memory (VRAM on GPU, or RAM on CPU; includes fp16 KV & PLE). "
             "Pass --all to include licence-refused, deprecated/experimental, "
             "or un-pulled local-only models."
         )
@@ -693,7 +697,10 @@ def cmd_fit(args: Any, cat: Dict[str, Any]) -> int:
         dep_tag = " [DEPRECATED]" if r.get("deprecated") else ""
         mem_mb = r["min_ram_mb"] if cpu_only else r["min_vram_mb"]
         v_str = _gb(mem_mb) if mem_mb else "-"
-        kv_str = f"{r.get('kv_quant','tq2')}/{_ctx_label(int(r.get('recommended_ctx', 131072)))}"
+        kv_str = (
+            f"{r.get('kv_quant', catalogue.DEFAULT_KV_QUANT)}/"
+            f"{_ctx_label(int(r.get('recommended_ctx', 131072)))}"
+        )
         _say(f"{r['id']:<34}{r['fit']:<10}{r['mode']:<5}{_gb(r['size_mb']):>8}{v_str:>8}  "
              f"{kv_str:<13}{r['runtime']:<16}[{lic}]{dep_tag}{local_tag}{disk_tag}")
     if report.get("recommended"):
@@ -1027,13 +1034,17 @@ def cmd_use(args: Any, cat: Dict[str, Any]) -> int:
         _err(f"adk models use: {gguf} is missing or incomplete; run: adk models pull {args.id}")
         return 1
     kv_quant = str(
-        getattr(args, "kv_quant", "") or m.get("kv_quant") or catalogue.DEFAULT_KV_QUANT
+        getattr(args, "kv_quant", "") or catalogue.DEFAULT_KV_QUANT
     )
     req_ctx = int(getattr(args, "ctx", 0) or 0)
+    req_threads = int(getattr(args, "threads", 0) or 0) or None
     ctx_size = req_ctx or catalogue.effective_max_ctx(m, kv_quant=kv_quant)
     if not args.no_start:
         try:
-            serve.start(m, gguf, port, say=_say)
+            serve.start(
+                m, gguf, port, say=_say,
+                kv_quant=kv_quant, ctx_size=ctx_size, threads=req_threads,
+            )
         except serve.ServeError as exc:
             _err(f"adk models use: {exc}")
             return 1
@@ -1041,6 +1052,11 @@ def cmd_use(args: Any, cat: Dict[str, Any]) -> int:
 
     cfg = serve.backend_config(m, port)
     save_saved_config(dict(cfg))
+    if role == "chat":
+        serve.sync_tui_config(
+            str(cfg.get("default_model") or args.id),
+            str(cfg.get("inference_url") or ""),
+        )
     if role == "chat":
         attachments = cat.get("attachments") or {}
         mdir = gguf.parent
@@ -1073,17 +1089,31 @@ def cmd_use(args: Any, cat: Dict[str, Any]) -> int:
     return 0
 
 
+def cmd_stop(args: Any, _cat: Dict[str, Any]) -> int:
+    """Stop any local chat/embedding server started by ``adk models use`` (R7)."""
+    from . import serve
+
+    root = Path(args.dir).expanduser() if getattr(args, "dir", "") else None
+    stopped = serve.stop_all_ours(root=root, say=_say)
+    if stopped == 0:
+        _say("No running local model server recorded by `adk models use`.")
+    return 0
+
+
 def run(args: Any) -> int:
     """Dispatch ``adk models ...``. -> process exit code."""
     from . import catalogue
 
     sub = getattr(args, "models_command", None)
-    handlers = {"list": cmd_list, "fit": cmd_fit, "recommend": cmd_recommend, "info": cmd_info,
-                "setup": cmd_setup, "pull": cmd_pull, "use": cmd_use, "bench": cmd_bench}
+    handlers = {
+        "list": cmd_list, "fit": cmd_fit, "recommend": cmd_recommend, "info": cmd_info,
+        "setup": cmd_setup, "pull": cmd_pull, "use": cmd_use, "stop": cmd_stop,
+        "bench": cmd_bench,
+    }
     if sub not in handlers:
         _say(
             "usage: adk models {list | fit | recommend | info <id> | setup | "
-            "pull <id> [--uncensored] | use <id> | bench}"
+            "pull <id> [--uncensored] | use <id> | stop | bench}"
         )
         return 1
     if sub == "pull" and getattr(args, "uncensored", False):

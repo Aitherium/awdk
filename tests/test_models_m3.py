@@ -135,7 +135,7 @@ def test_tq2_kv_cache_sizing_and_fit_matrix_on_disk(tmp_path: Path, monkeypatch)
     fits = models_fit.fit_models(sys_info, mirror.CATALOG)
     zeal_fit = next(f for f in fits if f.filename == "AitherZeal-35B-v2-PTQ1_0-MoTE.gguf")
     assert zeal_fit.on_disk is True
-    assert zeal_fit.kv_quant == "tq2"
+    assert zeal_fit.kv_quant == "fp16"
     assert zeal_fit.max_ctx == 131072
 
 
@@ -148,12 +148,12 @@ def test_models_setup_dry_run_and_apply_isolated_home(tmp_path: Path, monkeypatc
     awnix_dir.mkdir(parents=True)
     (awnix_dir / "AitherCore-8B-Hadamard-Mixed.gguf").write_bytes(b"GGUF" + b"\x00" * 4096)
 
-    # Dry-run writes zero files and prints tq2 + 131072 ctx
+    # Dry-run writes zero files and prints fp16 default + 131072 ctx (N51)
     rc = models_cli.main(["setup", "--dry-run", "--json"])
     assert rc == 0
     doc = json.loads(capsys.readouterr().out)
     assert doc["dry_run"] is True
-    assert doc["kv_quant"] == "tq2"
+    assert doc["kv_quant"] == "fp16"
     assert doc["ctx"] == 131072
     assert doc["model"] == "aithercore-8b-mixed"
     assert doc["on_disk"] is True
@@ -169,7 +169,7 @@ def test_models_setup_dry_run_and_apply_isolated_home(tmp_path: Path, monkeypatc
     assert cfg_path.is_file()
     saved = json.loads(cfg_path.read_text(encoding="utf-8"))
     assert saved["local_model_id"] == "aithercore-8b-mixed"
-    assert saved["kv_quant"] == "tq2"
+    assert saved["kv_quant"] == "fp16"
     assert saved["context_length"] == 131072
 
 
@@ -199,19 +199,19 @@ def test_models_list_and_use_find_awnix_models(tmp_path: Path, monkeypatch, caps
     assert saved["local_model_id"] == "aithercore-3b-mixed"
     state = json.loads(serve.active_model_state_path().read_text(encoding="utf-8"))
     assert state["id"] == "aithercore-3b-mixed"
-    assert state["kv_quant"] == "tq2"
-    assert state["max_ctx"] == 131072
+    assert state["kv_quant"] == "fp16"
+    assert state["max_ctx"] == 32768
 
 
 def test_serve_omni_and_pool_and_llm_defaults():
     argv = serve.omni_server_args(Path("/models/AitherCore-8B-Hadamard-Mixed.gguf"))
     assert "--kv-quant" in argv
-    assert argv[argv.index("--kv-quant") + 1] == "tq2"
+    assert argv[argv.index("--kv-quant") + 1] == "fp16"
     assert argv[argv.index("--ctx") + 1] == "131072"
 
     cfg = serve.omni_backend_config("aithercore-8b-mixed")
     assert cfg["default_model"] == "aithercore-8b-mixed"
-    assert cfg["kv_quant"] == "tq2"
+    assert cfg["kv_quant"] == "fp16"
     assert cfg["context_length"] == 131072
 
     assert pool.DEFAULT_CTX == 131072
@@ -257,12 +257,13 @@ def _fake_hw(*, vram: int, ram: int):
 @pytest.mark.parametrize("ram_mb,expected", [
     (4096, "bonsai2-4b"),
     (8192, "aithercore-8b-mixed"),
-    (16384, "aithercore-8b-mixed"),
-    (32768, "aithercore-8b-mixed"),
+    (16384, "bonsai2.5-27b"),
+    (32768, "bonsai2.5-27b"),
 ])
 def test_models_recommend_cpu_prefers_verified_tool_capable_model(ram_mb, expected, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("AITHER_MODEL_DIRS", raising=False)
+    monkeypatch.setenv("AITHER_AWZEAL_AVAILABLE", "1")
     cat = catalogue.load()
     assert catalogue.recommend_aither(cat, ram_mb, cpu_only=True) == expected
 
@@ -301,7 +302,7 @@ def test_quickstart_local_bonsai_branch_defaults_to_bonsai2_27b_and_honors_dry_r
         rc = cmd_quickstart_local(args)
 
     assert rc == 0
-    assert seen_models == ["bonsai2-27b"]
+    assert seen_models == [""]
     assert saved_configs == []
     assert not (tmp_path / ".aither" / "config.json").exists()
 
@@ -319,7 +320,7 @@ def test_quickstart_local_bonsai_branch_defaults_to_bonsai2_27b_and_honors_dry_r
         rc2 = cmd_quickstart_local(args_live)
 
     assert rc2 == 0
-    assert seen_models == ["bonsai2-27b", "ling-tiny-8b"]
+    assert seen_models == ["", "ling-tiny-8b"]
     assert saved_configs[0]["inference_model"] == "ling-tiny-8b"
     assert saved_configs[0]["default_model"] == "ling-tiny-8b"
 

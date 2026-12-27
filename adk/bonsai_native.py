@@ -347,7 +347,12 @@ def override_placement(plan: SizePlan, size: BonsaiSize, accel: lcs.AccelInfo,
     if backend:
         placement = "cpu" if backend == "cpu" else "gpu"
         if not quant and size.generation == 2:
-            quant = "PQ2_0" if backend in ("cuda", "metal") else "PTQ1_0"
+            if backend in ("cuda", "metal") and "PQ2_0" in size.weights:
+                quant = "PQ2_0"
+            elif "PTQ1_0" in size.weights:
+                quant = "PTQ1_0"
+            else:
+                quant = next(iter(size.weights))
         plan = SizePlan(plan.id, plan.label, plan.generation, plan.quant, plan.file,
                         plan.disk_bytes, True, placement, backend, plan.need_gb,
                         f"--backend {backend}")

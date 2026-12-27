@@ -848,7 +848,7 @@
       "opt_in": true,
       "on_ladder": false,
       "quant": "PTQ1_0",
-      "purpose": "Prime flagship coding, reasoning and tools for >=24 GB GPUs and Spark 1M context (8.81 GiB GPU weights + RAM PLE).",
+      "purpose": "Prime flagship coding, reasoning and tools for >=16 GB GPUs (256 experts, ~10.4 GB VRAM) and Spark 1M context (8.81 GiB GPU weights + RAM PLE).",
       "runtime": "awzeal-qwen4-v2",
       "licence_id": "aitherzeal-35b",
       "licence": {

@@ -267,6 +267,11 @@ def _ensure_ok(resp: "httpx.Response") -> None:
     msg = f"{resp.status_code} {resp.reason_phrase} for {resp.request.url}"
     if body:
         msg += f"\nProvider response: {body[:1200]}"
+    if resp.status_code == 401:
+        msg += (
+            "\nNext step: Run `adk quickstart-local` (or `adk bonsai-local --auto`) "
+            "for $0 local AI with no account, or `adk login` to sign in to hosted inference."
+        )
     overflow, req_tokens, lim_tokens = _overflow_from_body(body)
     if overflow:
         raise ContextOverflowError(msg, request=resp.request, response=resp,

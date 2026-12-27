@@ -2153,8 +2153,8 @@ class AitherAgent:
             "assistant_content": assistant_content,
             "calls": list(calls[-6:]),
         })
-        if len(bucket) > 6:
-            del bucket[:-6]
+        if len(bucket) > 24:
+            del bucket[:-24]
         if len(traces) > 256:
             oldest = next(iter(traces), None)
             if oldest is not None and oldest != sid:
@@ -2174,7 +2174,10 @@ class AitherAgent:
         traces = (getattr(self, "_session_tool_traces", None) or {}).get(sid)
         if not traces:
             return messages
-        recent = traces[-3:]
+        # N44: replay up to the last 20 turns (was [-3:]) so small local models
+        # (e.g. Bonsai 2 2B) keep seeing assistant->tool_calls->tool examples across
+        # long multi-turn lookup sessions instead of falling back to plain-text copycat.
+        recent = traces[-20:]
         # Match recent traces against assistant messages in history (excluding final user turn).
         matched: dict[int, list[dict[str, Any]]] = {}
         trace_idx = len(recent) - 1
@@ -2218,6 +2221,7 @@ class AitherAgent:
                     rebuilt.append(Message(
                         role="tool",
                         content=c["result"],
+                        name=c["name"],
                         tool_call_id=f"hist_{idx}_{j}_{c['id']}",
                     ))
             rebuilt.append(m)
@@ -2267,15 +2271,27 @@ class AitherAgent:
             if session_id is not None
             else self._situation_suffix(system_additions)
         )
-        # N3: Minimal agents constructed with builtin_tools=False keep a lean
-        # default system prompt instead of bloating local context windows with
-        # built-in platform/doctrine tool instructions they cannot call.
-        if not getattr(self, "_builtin_tools", True):
+        # N3 / N53: Minimal agents (builtin_tools=False) AND custom-tool user agents
+        # (developer registered @agent.tool / tools=[...] on a non-daemon agent) keep
+        # a clean system prompt instead of injecting 2.2 KB of AitherOS Six-Pillars /
+        # platform-pack doctrine ("treat the specific answer as disposable"), which
+        # caused CPU models (e.g. orchestrator-v18) to call load_tools -> aw_pack_active
+        # AFTER their own tool already returned the right answer.
+        _user_tools = getattr(self, "_user_tool_names", None)
+        _agent_name_low = str(getattr(self, "name", "") or "").strip().lower()
+        _is_platform_daemon = _agent_name_low in (
+            "adk-daemon", "adk-agent", "aither", "demiurge", "atlas", "lyra",
+        )
+        if not getattr(self, "_builtin_tools", True) or (
+            bool(_user_tools) and not _is_platform_daemon
+        ):
             base_prompt = (self.system_prompt or "").rstrip()
-            if getattr(self, "_user_tool_names", None):
+            if _user_tools:
                 base_prompt += (
                     "\n\nAlways call the relevant registered tool for each lookup or "
-                    "action instead of repeating an earlier answer from conversation history."
+                    "action instead of repeating an earlier answer from conversation history. "
+                    "Once your tool returns the answer, report that exact answer directly "
+                    "to the user without switching topics or calling unrelated pack/platform tools."
                 )
             return base_prompt + sit
 
@@ -3798,8 +3814,22 @@ class AitherAgent:
                 # premium feature; gating it at effort>=6 meant default-effort
                 # chat calls (effort_int=5) never got steered at all (verified
                 # live: default call returned bare "file_read" text, tool_calls=[]).
+                # N44: On reused multi-turn agents with custom user tools, if previous turns
+                # in this session invoked a user tool and Turn 1 suddenly returned plain text
+                # with zero tool calls (small 2B model copying an earlier answer for a new ID),
+                # force one structured tool retry.
+                _prior_traces = (getattr(self, "_session_tool_traces", None) or {}).get(sid) or []
+                _reuse_needs_tool = bool(
+                    _user_tools
+                    and _prior_traces
+                    and any(
+                        c.get("name") in _user_tools
+                        for tr in _prior_traces
+                        for c in (tr.get("calls") or [])
+                    )
+                )
                 if (_loop_idx == 0 and tools_schema and not _steered_once
-                        and _should_steer_tool_use(message, _tool_choice)):
+                        and (_should_steer_tool_use(message, _tool_choice) or _reuse_needs_tool)):
                     _steered_once = True
                     logger.debug("[REACT] Turn-1 no tool call — injecting steering retry")
                     messages.append(Message(role="assistant", content=resp.content or "",
@@ -4209,7 +4239,9 @@ class AitherAgent:
                 _rk = _read_keys_for_id.get(tc.id)
                 if _rk and not tool_result_failed(str(result)):
                     _read_cache[_rk] = _loop_idx + 1
-                messages.append(Message(role="tool", content=result, tool_call_id=tc.id))
+                messages.append(
+                    Message(role="tool", content=result, name=tc.name, tool_call_id=tc.id)
+                )
                 if tc.name != LOAD_TOOLS_NAME and not tool_result_failed(str(result)):
                     _turn_tool_trace.append({
                         "id": str(tc.id or f"hist_{len(_turn_tool_trace)}"),

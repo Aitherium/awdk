@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 CATALOGUE_PATH = Path(__file__).resolve().parent.parent / "data" / "models_catalogue.json"
-DEFAULT_KV_QUANT = "tq2"
+DEFAULT_KV_QUANT = "fp16"
 DEFAULT_AITHER_CTX = 131072
 SUPPORTED_KV_QUANTS = ("tq2", "tq3", "k16v3", "fp16")
 _KV_RATIO = {"tq2": 0.125, "tq3": 0.2, "k16v3": 0.35, "fp16": 1.0}
@@ -560,7 +560,7 @@ def rows(
             continue
         if not include_local_only and local_only and not on_disk:
             continue
-        if not include_deprecated and deprecated:
+        if not include_deprecated and (deprecated or not runtime_available(m)):
             continue
         lic = m.get("licence") or {}
         kvq = str(m.get("kv_quant") or DEFAULT_KV_QUANT)
@@ -879,13 +879,23 @@ def awzeal_runtime_available() -> bool:
         core_candidates.append(Path(env_core).expanduser())
     home = Path.home()
     core_candidates.extend([home / ".aither" / "awzeal-core", home / "awzeal-core"])
-    lib_names = ("libawzeal_bonsai.so", "libawzeal_bonsai.dylib", "awzeal_bonsai.dll")
+    lib_names = (
+        "libawzeal_bonsai.so",
+        "libawzeal_bonsai.dylib",
+        "libawzeal_bonsai.dll",
+        "awzeal_bonsai.dll",
+    )
+    build_dirs = ("build-win", "build") if os.name == "nt" else ("build", "build-win")
     for base in core_candidates:
         has_serve = (
             (base / "python" / "awzeal_serve.py").is_file()
             or (base / "awzeal_serve.py").is_file()
         )
-        has_lib = any((base / "build" / name).is_file() for name in lib_names)
+        has_lib = any(
+            (base / bdir / name).is_file()
+            for bdir in build_dirs
+            for name in lib_names
+        )
         if has_serve and has_lib:
             return True
     for binary in ("awzeal-d", "awzeal-server", "awzeal-llama-server"):

@@ -441,9 +441,15 @@ def _classify_gguf_kind(path: Path) -> str:
 
 
 def _infer_family_and_id(path: Path) -> Tuple[str, str, int]:
+    import re
+
     low = path.stem.lower()
     if low.endswith(".mtp"):
         low = low[:-4]
+    has_14b = bool(re.search(r"(?<![0-9])14b(?![0-9])", low))
+    has_8b = bool(re.search(r"(?<![0-9])8b(?![0-9])", low))
+    has_4b = bool(re.search(r"(?<![0-9])4b(?![0-9])", low))
+    has_3b = bool(re.search(r"(?<![0-9])3b(?![0-9])", low))
     if "35b" in low or "qwen4" in low or "aitherzeal" in low:
         if "lb2" in low:
             return "qwen4_35b", "aitherzeal-35b-v2-lb2-v2", 32768
@@ -452,9 +458,15 @@ def _infer_family_and_id(path: Path) -> Tuple[str, str, int]:
         return "qwen4_35b", "aitherzeal-35b-v2-ptq1_0-mote", 131072
     if "27b" in low:
         return "bonsai_27b", "bonsai-2.5-27b", 32768
-    if "aitherbits" in low or ("4b" in low and "v2" in low):
+    if "aithercore" in low or has_14b or has_8b or has_3b:
+        return "aithercore", path.stem.lower(), 32768
+    if "aitherbits" in low:
+        if "v3" in low:
+            return "qwen35_4b", "aitherbits-4b-v3-omni", 16384
         return "qwen35_4b", "aitherbits-4b-v2", 16384
-    if "4b" in low:
+    if has_4b and "v2" in low:
+        return "qwen35_4b", "aitherbits-4b-v2", 16384
+    if has_4b:
         return "qwen35_4b", path.stem.lower(), 16384
     return "generic_gguf", path.stem.lower(), 16384
 
@@ -1715,6 +1727,32 @@ def cmd_start(args: argparse.Namespace) -> int:
         discovered = discover_model_dir(mdir, extra_dirs=_default_extra_search_dirs(raw_dir))
         chosen = select_model_for_tier(discovered, tier, requested_model=req_model)
 
+    # R1: When the caller explicitly requested --model <id> and it is not present on disk
+    # (nor reachable on an already-running engine when not --upstream), refuse loudly
+    # instead of silently substituting another GGUF or launching an empty frontdoor.
+    if req_model and chosen is None and not explicit_upstream:
+        running_match = False
+        if not dry_run:
+            for kp in KNOWN_ENGINE_PORTS:
+                if kp == port:
+                    continue
+                probed = probe_awzeal_endpoint(f"http://127.0.0.1:{kp}")
+                if probed is not None and (
+                    req_model.lower() in str(probed.get("model") or "").lower()
+                ):
+                    running_match = True
+                    break
+        if not running_match:
+            err_msg = (
+                f"Requested model '{req_model}' was not found in {mdir}. "
+                f"Pull it first (`adk models pull {req_model}` or pass `--pull`)."
+            )
+            if as_json:
+                print(json.dumps({"ok": False, "error": err_msg, "model": req_model}, indent=2))
+            else:
+                print(f"Error: {err_msg}", file=sys.stderr)
+            return 1
+
     max_ctx = int(
         getattr(args, "max_context", 0)
         or (chosen.default_max_context if chosen else tier.default_max_context)
@@ -1774,18 +1812,40 @@ def cmd_start(args: argparse.Namespace) -> int:
         },
     }
 
+    req_cat = resolve_catalog_model(req_model) if req_model else None
+    if req_model and chosen is None and not do_pull:
+        want_label = req_cat.label if req_cat is not None else req_model
+        want_repo = req_cat.hf_repo if req_cat is not None else req_model
+        msg = (
+            f"Requested model '{req_model}' ({want_label}) was not found in {mdir}.\n"
+            f"Refusing to silently substitute another model. Pull it first:\n"
+            f"  awzeal start --model {req_model} --model-dir {mdir} --pull\n"
+            f"  # or: adk models pull {req_model}  ({want_repo})"
+        )
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg, "requested_model": req_model}, indent=2))
+        else:
+            print(msg, file=sys.stderr)
+        return 1
+
     if dry_run:
         if as_json:
             print(json.dumps(plan, indent=2))
         else:
             print(f"[dry-run] awzeal start on http://{host}:{port}")
             print(f"  hardware tier : {tier.tier_label} ({tier.device_name}, {tier.vram_gb} GB VRAM)")
-            print(f"  recommended   : {tier.recommended_display}")
+            if req_model:
+                print(f"  requested     : {req_cat.label if req_cat else req_model}")
+            else:
+                print(f"  recommended   : {tier.recommended_display}")
             print(f"  model_dir     : {mdir} ({len(discovered)} local GGUF model(s) discovered)")
             if chosen:
                 print(f"  selected gguf : {chosen.gguf_path} (vision={chosen.vision_ready}, mtp={chosen.mtp_ready})")
             else:
-                print(f"  selected gguf : (none on disk yet — add `--pull` to fetch {tier.hf_repo})")
+                hint_repo = req_cat.hf_repo if req_cat else tier.hf_repo
+                print(
+                    f"  selected gguf : (none on disk yet — add `--pull` to fetch {hint_repo})"
+                )
             print(f"  max_context   : {max_ctx}")
             print(f"  endpoints     : /v1/chat/completions · /v1/messages · /v1/models · /health")
         return 0

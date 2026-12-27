@@ -9350,16 +9350,13 @@ def _wire_daemon_agent(agent) -> None:
         logger.warning("agent %s has no built-in tools (registration failed or was "
                        "disabled); its turns can only answer from the model",
                        getattr(agent, "name", "?"))
-    # N37: Never inject deep_reasoning onto minimal/custom served agents (builtin_tools=False
-    # or total registered tools <= SMALL_TOOL_SET_MAX); on served project agents the
-    # orchestrator calls deep_reasoning after the user's tool and hallucinates.
-    # The platform daemon's own supervisor identities (adk-daemon / adk-agent) keep it.
-    from adk.tool_selection import SMALL_TOOL_SET_MAX
-
+    # N37 / N53: Only inject daemon deep_reasoning onto the platform daemon's own
+    # supervisor identities (adk-daemon / adk-agent) — never onto user/project served
+    # agents (even with builtin_tools=True), where orchestrator models call
+    # deep_reasoning after the user's tool and hallucinate.
     _agent_name = str(getattr(agent, "name", "") or "").strip().lower()
     _is_daemon_identity = _agent_name in ("adk-daemon", "adk-agent")
-    _builtin_enabled = bool(getattr(agent, "_builtin_tools", True))
-    if _is_daemon_identity or (_builtin_enabled and len(names) > SMALL_TOOL_SET_MAX):
+    if _is_daemon_identity:
         if "deep_reasoning" not in names:
             _register_daemon_reasoning_tool(agent)
     _register_code_graph_search(agent, names)
@@ -9368,11 +9365,11 @@ def _wire_daemon_agent(agent) -> None:
 def _register_daemon_reasoning_tool(agent) -> None:
     """Register ``deep_reasoning`` so the stream supervisor has a reasoner to force.
 
-    Until 2026-10-12 nothing in the daemon registered it: the supervisor looked it up,
-    found None, and its fallback steer told the model to call a tool that did not
-    exist. The reasoner is the agent's own LLM at effort 9 (the reasoning tier), then
-    ``ask_reasoner`` (the dedicated reasoning model) when that fails or is empty.
+    Restricted to daemon identities (``adk-daemon``, ``adk-agent``) so user/project
+    agents served via ``adk run`` never get spurious daemon reasoning tools (N37/N53).
     """
+    if str(getattr(agent, "name", "") or "").strip().lower() not in ("adk-daemon", "adk-agent"):
+        return
     async def _reasoner(problem: str) -> str:
         from adk.llm import strip_internal_tags
         try:

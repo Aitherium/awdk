@@ -36,9 +36,12 @@ logger = logging.getLogger(__name__)
 CHAT_PORT = 8080
 CHAT_ALIAS = "bonsai-selfhost"
 DEFAULT_AITHER_MODEL = "aitherbits-4b-v3-omni"
-DEFAULT_KV_QUANT = "tq2"
+DEFAULT_KV_QUANT = "fp16"
 DEFAULT_OMNI_CTX = 131072
 AWZEAL_CORE_REPO_URL = "https://github.com/Aitherium/awzeal-core"
+#: N50: Pinned awzeal-core commit carrying fp16 KV default, Windows CUDA DLL loading,
+#: auto CPU thread sizing (N49), GGUF stem default alias (N52), and XML tool calls.
+AWZEAL_CORE_PINNED_COMMIT = "5b20e4c28abcce6e1084f7a397d984abc3cc6466"
 AWZEAL_CORE_DEFAULT_CTX = 8192
 _AWZEAL_ID_PREFIXES = (
     "aithercore-",
@@ -240,29 +243,177 @@ def _healthy(port: int) -> bool:
         return False
 
 
-def stop_ours(root: Path, role: str, say: Say) -> None:
-    """Stop the server the pid file records, only if it still runs OUR binary.
+def _terminate_pid(pid: int) -> bool:
+    """Terminate a recorded server PID across POSIX and Windows (R7)."""
+    if sys.platform == "win32":
+        res = subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+        )
+        return res.returncode == 0
+    import signal
 
-    A reused pid, or anyone else's llama-server, is left alone.
-    """
-    pidfile = _pidfile(root, role)
-    try:
-        pid = int(pidfile.read_text(encoding="utf-8").split()[0])
-    except (OSError, ValueError, IndexError):
-        return
+    os.kill(pid, signal.SIGTERM)
+    return True
+
+
+def _pid_is_ours(pid: int, root: Path, recorded_cmd: str = "") -> bool:
+    """True when ``pid`` belongs to a server started by ``adk models use`` (R7)."""
     from adk.home.bonsai2 import _cmdline
 
     ours = str(server_binary(root)).replace("\\", "/").lower()
     cmdline = _cmdline(pid).replace("\\", "/").lower()
-    if ours in cmdline or "awzeal_serve.py" in cmdline:
-        import signal
-
+    markers = ("llama-server", "awzeal_serve.py", "awzeal_qwen4_v2_serve.py", ours)
+    if cmdline:
+        return any(m and m in cmdline for m in markers)
+    if sys.platform == "win32":
+        # Windows lacks /proc; check tasklist for the recorded PID and verify it is
+        # llama-server.exe or python.exe (or matches our recorded binary marker).
         try:
-            os.kill(pid, signal.SIGTERM)
+            tl = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                check=False,
+            )
+            out = (tl.stdout or "").lower()
+            if str(pid) in out and (
+                "llama-server" in out
+                or "python" in out
+                or "awzeal" in out
+                or (recorded_cmd and recorded_cmd.lower() in out)
+            ):
+                return True
+        except OSError as exc:
+            logger.debug("tasklist probe for pid %d failed: %s", pid, exc)
+    return False
+
+
+def stop_ours(root: Path, role: str, say: Say) -> bool:
+    """Stop the server the pid file records, only if it still runs OUR binary (R7).
+
+    A reused pid, or anyone else's server, is left alone. Returns True if a server
+    was stopped.
+    """
+    pidfile = _pidfile(root, role)
+    try:
+        parts = pidfile.read_text(encoding="utf-8").split()
+        pid = int(parts[0])
+        recorded_cmd = parts[2] if len(parts) > 2 else ""
+    except (OSError, ValueError, IndexError):
+        return False
+    stopped = False
+    if _pid_is_ours(pid, root, recorded_cmd):
+        try:
+            _terminate_pid(pid)
+            stopped = True
             say(f"  stopped the previous server (pid {pid})")
         except OSError as exc:
             say(f"  could not stop the previous server (pid {pid}): {exc}")
     pidfile.unlink(missing_ok=True)
+    return stopped
+
+
+def stop_all_ours(root: Optional[Path] = None, say: Say = print) -> int:
+    """Stop any running chat/embedding servers recorded by ``adk models use`` (R7)."""
+    target = root or install_root()
+    count = 0
+    for role in ("chat", "embedding"):
+        if stop_ours(target, role, say):
+            count += 1
+    return count
+
+
+def default_cpu_threads() -> int:
+    """Auto-size CPU threads to available cores (N49; never oversubscribe 4-core CPUs)."""
+    env_raw = os.environ.get("AWZEAL_THREADS", "").strip()
+    if env_raw:
+        try:
+            val = int(env_raw)
+            if val > 0:
+                return max(1, min(val, 64))
+        except ValueError as exc:
+            logger.debug("ignoring invalid AWZEAL_THREADS=%r: %s", env_raw, exc)
+    avail = 0
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            avail = len(os.sched_getaffinity(0))
+        except OSError:
+            avail = 0
+    if avail <= 0:
+        avail = int(os.cpu_count() or 1)
+    return max(1, min(avail, 8))
+
+
+def has_nvidia_gpu() -> bool:
+    """True when an NVIDIA GPU is present and reachable via nvidia-smi."""
+    if os.environ.get("AWZEAL_CPU_ONLY", "").strip().lower() in ("1", "true", "yes", "on"):
+        return False
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return False
+    try:
+        r = subprocess.run(
+            [exe, "-L"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=3,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return r.returncode == 0 and "GPU" in (r.stdout or "")
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def is_qwen4_v2_model(model: Dict[str, Any], gguf: Optional[Path] = None) -> bool:
+    """True when ``model`` requires the MoTE ``awzeal_qwen4_v2_serve.py`` server (R4)."""
+    runtime = str(model.get("runtime") or "").strip().lower()
+    if runtime == "awzeal-qwen4-v2":
+        return True
+    mid = str(model.get("id") or "").strip().lower()
+    fname = (gguf.name if gguf is not None else str(model.get("file") or "")).lower()
+    blob = f"{mid} {fname}"
+    return "aitherzeal-35b" in blob or "qwen4-35b" in blob or "mote" in blob
+
+
+def sync_tui_config(model_alias: str, inference_url: str) -> None:
+    """Keep ~/.aither/tui/config.yaml aligned with ``adk models use`` (N54)."""
+    aither_home = Path(os.environ.get("AITHER_HOME") or str(Path.home() / ".aither")).expanduser()
+    tui_cfg = aither_home / "tui" / "config.yaml"
+    if not tui_cfg.parent.is_dir():
+        return
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except ImportError:
+        return
+    data: Dict[str, Any] = {}
+    if tui_cfg.is_file():
+        try:
+            loaded = yaml.safe_load(tui_cfg.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception:
+            return
+    model_sec = data.get("model")
+    if not isinstance(model_sec, dict):
+        model_sec = {}
+        data["model"] = model_sec
+    model_sec["default"] = model_alias
+    model_sec["provider"] = "custom"
+    model_sec["base_url"] = inference_url
+    try:
+        tui_cfg.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    except OSError as exc:
+        logger.debug("could not sync TUI config %s: %s", tui_cfg, exc)
 
 
 def requires_awzeal_core(
@@ -300,7 +451,13 @@ def requires_awzeal_core(
 
 
 def awzeal_core_build_instructions(target_dir: Optional[Path] = None) -> str:
-    """Exact 2-line build instructions for the native ``awzeal-core`` CPU engine."""
+    """Exact build instructions for the native ``awzeal-core`` engine (POSIX & Windows)."""
+    if sys.platform == "win32":
+        dest = "%USERPROFILE%\\.aither\\awzeal-core" if target_dir is None else str(target_dir)
+        return (
+            f"  git clone --depth 1 {AWZEAL_CORE_REPO_URL} {dest}\n"
+            f"  powershell -ExecutionPolicy Bypass -File {dest}\\tools\\build_windows.ps1"
+        )
     dest = "~/.aither/awzeal-core" if target_dir is None else str(target_dir)
     return (
         f"  git clone --depth 1 {AWZEAL_CORE_REPO_URL} {dest}\n"
@@ -329,11 +486,28 @@ def awzeal_core_search_dirs(core_dir: Optional[Path] = None) -> List[Path]:
     return out
 
 
+def _awzeal_build_subdirs(base: Path) -> Tuple[Path, ...]:
+    """Build directories where Linux/macOS (build/) and Windows (build-win/) write libs (R2)."""
+    if sys.platform == "win32":
+        return (base / "build-win", base / "build", base)
+    return (base / "build", base / "build-win", base)
+
+
 def find_awzeal_core(
     core_dir: Optional[Path] = None,
 ) -> Optional[Tuple[Path, Path]]:
-    """Locate ``(awzeal_serve.py, build/libawzeal_bonsai.so)`` if already built."""
-    lib_names = ("libawzeal_bonsai.so", "libawzeal_bonsai.dylib", "awzeal_bonsai.dll")
+    """Locate ``(awzeal_serve.py, libawzeal_bonsai.{so,dylib,dll})`` if already built (R2)."""
+    lib_names = (
+        (
+            "libawzeal_bonsai.dll", "awzeal_bonsai.dll",
+            "libawzeal_bonsai.so", "libawzeal_bonsai.dylib",
+        )
+        if sys.platform == "win32"
+        else (
+            "libawzeal_bonsai.so", "libawzeal_bonsai.dylib",
+            "libawzeal_bonsai.dll", "awzeal_bonsai.dll",
+        )
+    )
     for base in awzeal_core_search_dirs(core_dir):
         serve_candidates = (
             base / "python" / "awzeal_serve.py",
@@ -342,12 +516,50 @@ def find_awzeal_core(
         serve_script = next((p for p in serve_candidates if p.is_file()), None)
         if serve_script is None:
             continue
-        lib_path = next(
-            (base / "build" / name for name in lib_names if (base / "build" / name).is_file()),
-            None,
+        for bdir in _awzeal_build_subdirs(base):
+            lib_path = next((bdir / name for name in lib_names if (bdir / name).is_file()), None)
+            if lib_path is not None:
+                return serve_script, lib_path
+    return None
+
+
+def find_awzeal_cuda_lib(core_dir: Optional[Path] = None) -> Optional[Path]:
+    """Locate ``libawzeal_cuda.{dll,so}`` in build-win/ or build/ (R2/R3)."""
+    lib_names = (
+        ("libawzeal_cuda.dll", "awzeal_cuda.dll", "libawzeal_cuda.so")
+        if sys.platform == "win32"
+        else ("libawzeal_cuda.so", "libawzeal_cuda.dll")
+    )
+    for base in awzeal_core_search_dirs(core_dir):
+        for bdir in _awzeal_build_subdirs(base):
+            for name in lib_names:
+                cand = bdir / name
+                if cand.is_file():
+                    return cand
+    return None
+
+
+def find_awzeal_qwen4_v2(
+    core_dir: Optional[Path] = None,
+) -> Optional[Tuple[Path, Path]]:
+    """Locate ``(awzeal_qwen4_v2_serve.py, libawzeal_qwen4_v2.{dll,so})`` for AitherZeal (R4)."""
+    lib_names = (
+        ("libawzeal_qwen4_v2.dll", "awzeal_qwen4_v2.dll", "libawzeal_qwen4_v2.so")
+        if sys.platform == "win32"
+        else ("libawzeal_qwen4_v2.so", "libawzeal_qwen4_v2.dll")
+    )
+    for base in awzeal_core_search_dirs(core_dir):
+        serve_candidates = (
+            base / "python" / "awzeal_qwen4_v2_serve.py",
+            base / "awzeal_qwen4_v2_serve.py",
         )
-        if lib_path is not None:
-            return serve_script, lib_path
+        serve_script = next((p for p in serve_candidates if p.is_file()), None)
+        if serve_script is None:
+            continue
+        for bdir in _awzeal_build_subdirs(base):
+            lib_path = next((bdir / name for name in lib_names if (bdir / name).is_file()), None)
+            if lib_path is not None:
+                return serve_script, lib_path
     return None
 
 
@@ -393,24 +605,39 @@ def ensure_awzeal_core(
         )
 
     needs_clone = not (target / "Makefile").is_file()
-    missing: List[str] = []
-    if needs_clone and not shutil.which("git"):
-        missing.append("git")
-    if not shutil.which("make"):
-        missing.append("make")
-    if not (shutil.which("gcc") or shutil.which("cc")):
-        missing.append("gcc/cc")
-    if missing:
-        raise ServeError(
-            f"awzeal-core CPU engine is not built and required build tools are missing "
-            f"({', '.join(missing)}). This model requires awzeal-core and cannot run "
-            f"on stock/Bonsai llama-server.\n"
-            "Install the missing tools and run:\n"
-            f"{instructions}"
-        )
+    if sys.platform == "win32":
+        missing_win: List[str] = []
+        if needs_clone and not shutil.which("git"):
+            missing_win.append("git")
+        ps_exe = shutil.which("pwsh") or shutil.which("powershell")
+        if not ps_exe:
+            missing_win.append("powershell")
+        if missing_win:
+            raise ServeError(
+                f"awzeal-core engine is not built and required tools are missing "
+                f"({', '.join(missing_win)}). This model requires awzeal-core.\n"
+                "Build awzeal-core manually:\n"
+                f"{instructions}"
+            )
+    else:
+        missing: List[str] = []
+        if needs_clone and not shutil.which("git"):
+            missing.append("git")
+        if not shutil.which("make"):
+            missing.append("make")
+        if not (shutil.which("gcc") or shutil.which("cc")):
+            missing.append("gcc/cc")
+        if missing:
+            raise ServeError(
+                f"awzeal-core CPU engine is not built and required build tools are missing "
+                f"({', '.join(missing)}). This model requires awzeal-core and cannot run "
+                f"on stock/Bonsai llama-server.\n"
+                "Install the missing tools and run:\n"
+                f"{instructions}"
+            )
 
     if needs_clone:
-        say(f"  bootstrapping awzeal-core into {target} ...")
+        say(f"  bootstrapping awzeal-core ({AWZEAL_CORE_PINNED_COMMIT[:10]}) into {target} ...")
         target.parent.mkdir(parents=True, exist_ok=True)
         clone_res = subprocess.run(
             ["git", "clone", "--depth", "1", AWZEAL_CORE_REPO_URL, str(target)],
@@ -428,17 +655,55 @@ def ensure_awzeal_core(
                 "Build awzeal-core manually:\n"
                 f"{instructions}"
             )
+        # N50: pin checkout to AWZEAL_CORE_PINNED_COMMIT (N49 thread cap, R6 CUDA DLLs, N52 alias).
+        subprocess.run(
+            [
+                "git", "-C", str(target), "fetch", "--depth", "1",
+                "origin", AWZEAL_CORE_PINNED_COMMIT,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=120,
+            check=False,
+        )
+        subprocess.run(
+            ["git", "-C", str(target), "checkout", "--detach", AWZEAL_CORE_PINNED_COMMIT],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=60,
+            check=False,
+        )
 
-    say(f"  building awzeal-core CPU engine in {target} (make cpu) ...")
-    make_res = subprocess.run(
-        ["make", "-C", str(target), "cpu"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=600,
-        check=False,
-    )
+    if sys.platform == "win32":
+        ps_exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
+        build_ps1 = target / "tools" / "build_windows.ps1"
+        if not build_ps1.is_file():
+            raise ServeError(
+                f"awzeal-core Windows build script not found at {build_ps1}.\n"
+                f"{instructions}"
+            )
+        say(f"  building awzeal-core Windows engine in {target} (build_windows.ps1) ...")
+        make_res = subprocess.run(
+            [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(build_ps1)],
+            cwd=str(target),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=900,
+            check=False,
+        )
+    else:
+        say(f"  building awzeal-core CPU engine in {target} (make cpu) ...")
+        make_res = subprocess.run(
+            ["make", "-C", str(target), "cpu"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=600,
+            check=False,
+        )
     if make_res.returncode != 0:
         detail = (make_res.stderr or make_res.stdout or "").strip()
         raise ServeError(
@@ -468,15 +733,18 @@ def awzeal_core_args(
     *,
     ctx_size: int = AWZEAL_CORE_DEFAULT_CTX,
     kv_quant: str = "fp16",
+    threads: Optional[int] = None,
+    cuda_lib: Optional[Path] = None,
 ) -> List[str]:
     """CLI arguments for ``awzeal-core/python/awzeal_serve.py`` on loopback.
 
-    Defaults to ``--kv-quant fp16`` (G1: ``tq2`` degrades tool calling across
-    AitherCore, AitherBits, and AitherZeal weights).
+    Defaults to ``--kv-quant fp16`` (G1), auto-sized CPU threads (N49), and attaches
+    ``--cuda-lib`` whenever a CUDA library is available on a GPU host (R3).
     """
     alias = str(model.get("alias") or model.get("id") or gguf.stem).strip()
     eff_kv = str(kv_quant or "fp16").strip() or "fp16"
-    return [
+    eff_threads = int(threads) if threads and int(threads) > 0 else default_cpu_threads()
+    argv = [
         "--model",
         str(gguf),
         "--lib",
@@ -489,9 +757,45 @@ def awzeal_core_args(
         str(int(ctx_size)),
         "--kv-quant",
         eff_kv,
+        "--threads",
+        str(eff_threads),
         "--alias",
         alias,
     ]
+    if cuda_lib is not None and Path(cuda_lib).is_file():
+        argv.extend(["--cuda-lib", str(cuda_lib)])
+    return argv
+
+
+def awzeal_qwen4_v2_args(
+    model: Dict[str, Any],
+    gguf: Path,
+    lib_path: Path,
+    port: int,
+    *,
+    kv_quant: str = "fp16",
+    ple_file: Optional[Path] = None,
+) -> List[str]:
+    """CLI arguments for ``awzeal-core/python/awzeal_qwen4_v2_serve.py`` (R4)."""
+    alias = str(model.get("alias") or model.get("id") or gguf.stem).strip()
+    eff_kv = str(kv_quant or "fp16").strip() or "fp16"
+    argv = [
+        "--gguf",
+        str(gguf),
+        "--lib",
+        str(lib_path),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
+        "--kv-quant",
+        eff_kv,
+        "--model-id",
+        alias,
+    ]
+    if ple_file is not None and Path(ple_file).is_file():
+        argv.extend(["--ple-file", str(ple_file)])
+    return argv
 
 
 def start_awzeal_core(
@@ -505,9 +809,46 @@ def start_awzeal_core(
     core_dir: Optional[Path] = None,
     ctx_size: int = AWZEAL_CORE_DEFAULT_CTX,
     kv_quant: str = "fp16",
+    threads: Optional[int] = None,
 ) -> int:
-    """Serve ``gguf`` via the native ``awzeal-core`` CPU engine on loopback. -> pid."""
-    serve_script, lib_so = ensure_awzeal_core(core_dir=core_dir, say=say)
+    """Serve ``gguf`` via the native ``awzeal-core`` engine (CUDA GPU or CPU) -> pid."""
+    use_qwen4 = is_qwen4_v2_model(model, gguf)
+    if use_qwen4:
+        q4 = find_awzeal_qwen4_v2(core_dir=core_dir)
+        if q4 is None:
+            instructions = awzeal_core_build_instructions(core_dir)
+            raise ServeError(
+                f"{gguf.name} is an AitherZeal MoTE model that requires "
+                "awzeal_qwen4_v2_serve.py + libawzeal_qwen4_v2.{dll,so} on a CUDA GPU.\n"
+                "Build awzeal-core CUDA libraries:\n"
+                f"{instructions}"
+            )
+        serve_script, q4_lib = q4
+        ple_cand: Optional[Path] = None
+        for pat in ("*PLE*.gguf", "*ple*.gguf"):
+            matches = sorted(gguf.parent.glob(pat))
+            if matches:
+                ple_cand = matches[0]
+                break
+        cmd = [
+            sys.executable,
+            str(serve_script),
+            *awzeal_qwen4_v2_args(model, gguf, q4_lib, port, kv_quant=kv_quant, ple_file=ple_cand),
+        ]
+        server_tag = "awzeal_qwen4_v2_serve.py"
+    else:
+        serve_script, lib_so = ensure_awzeal_core(core_dir=core_dir, say=say)
+        cuda_lib = find_awzeal_cuda_lib(core_dir=core_dir) if has_nvidia_gpu() else None
+        cmd = [
+            sys.executable,
+            str(serve_script),
+            *awzeal_core_args(
+                model, gguf, lib_so, port,
+                ctx_size=ctx_size, kv_quant=kv_quant, threads=threads, cuda_lib=cuda_lib,
+            ),
+        ]
+        server_tag = "awzeal_serve.py"
+
     root = root or install_root()
     role = str(model.get("role") or "chat")
     stop_ours(root, role, say)
@@ -517,16 +858,11 @@ def start_awzeal_core(
     if _answers(port):
         raise ServeError(
             f"127.0.0.1:{port} is in use by a program this did not start; "
-            "it was left running. Pass --port to use another port."
+            "it was left running. Run `adk models stop` or pass --port."
         )
 
     root.mkdir(parents=True, exist_ok=True)
     log = root / "server.log"
-    cmd = [
-        sys.executable,
-        str(serve_script),
-        *awzeal_core_args(model, gguf, lib_so, port, ctx_size=ctx_size, kv_quant=kv_quant),
-    ]
     kw: Dict[str, Any] = {}
     if sys.platform == "win32":
         kw["creationflags"] = (
@@ -546,7 +882,7 @@ def start_awzeal_core(
             stderr=logf,
             **kw,
         )
-    _pidfile(root, role).write_text(f"{proc.pid} {port}\n", encoding="utf-8")
+    _pidfile(root, role).write_text(f"{proc.pid} {port} {server_tag}\n", encoding="utf-8")
     say(f"  started awzeal-core pid {proc.pid} on 127.0.0.1:{port}; loading {gguf.name}")
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
@@ -664,8 +1000,18 @@ def _start_via_awzeal_systemd(
     )
 
 
-def start(model: Dict[str, Any], gguf: Path, port: int, root: Optional[Path] = None,
-          say: Say = print, wait_s: float = 300.0) -> int:
+def start(
+    model: Dict[str, Any],
+    gguf: Path,
+    port: int,
+    root: Optional[Path] = None,
+    say: Say = print,
+    wait_s: float = 300.0,
+    *,
+    kv_quant: str = DEFAULT_KV_QUANT,
+    ctx_size: int = AWZEAL_CORE_DEFAULT_CTX,
+    threads: Optional[int] = None,
+) -> int:
     """Serve ``gguf`` on loopback via ``awzeal``/``awzeal-core``, or ``llama-server`` -> pid.
 
     Raises:
@@ -681,7 +1027,10 @@ def start(model: Dict[str, Any], gguf: Path, port: int, root: Optional[Path] = N
 
     # Hadamard / type-145 / awzeal models MUST NEVER be handed to stock/Bonsai llama-server.
     if requires_awzeal_core(model, gguf):
-        return start_awzeal_core(model, gguf, port, root=root, say=say, wait_s=wait_s)
+        return start_awzeal_core(
+            model, gguf, port, root=root, say=say, wait_s=wait_s,
+            ctx_size=ctx_size, kv_quant=kv_quant, threads=threads,
+        )
 
     # N39 / G2: resolve server_binary BEFORE overwriting `root` so default calls
     # (root=None) search ~/.aither/bonsai, ~/.aitherium/bonsai, ~/.aither/llamacpp,
@@ -715,7 +1064,7 @@ def start(model: Dict[str, Any], gguf: Path, port: int, root: Optional[Path] = N
         proc = subprocess.Popen([str(server)] + server_args(model, gguf, port),
                                 cwd=str(server.parent), env=_server_env(server),
                                 stdin=subprocess.DEVNULL, stdout=logf, stderr=logf, **kw)
-    _pidfile(root, role).write_text(f"{proc.pid} {port}\n", encoding="utf-8")
+    _pidfile(root, role).write_text(f"{proc.pid} {port} llama-server\n", encoding="utf-8")
     say(f"  started llama-server pid {proc.pid} on 127.0.0.1:{port}; loading {gguf.name}")
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
