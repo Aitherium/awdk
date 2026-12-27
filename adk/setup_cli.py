@@ -654,7 +654,8 @@ def deploy_stack(profile: str, dry_run: bool = False, api_key: str = "") -> int:
         print()
         print("  To deploy with AitherZero, clone the public repo:")
         print(f"    {cyan('git clone https://github.com/Aitherium/AitherZero')}")
-        print(f"    {cyan('export AITHERZERO_PATH=\"$PWD/AitherZero\" && adk setup --stack ' + profile)}")
+        export_cmd = f'export AITHERZERO_PATH="$PWD/AitherZero" && adk setup --stack {profile}'
+        print(f"    {cyan(export_cmd)}")
         print()
         print(f"  Or use self-contained local commands without AitherZero: {cyan('adk up')} / {cyan('adk deploy')}")
         return 1
