@@ -35,8 +35,8 @@ class Awdk < Formula
   # does not exist until .github/workflows/pypi-publish.yml uploads it. That
   # workflow's "Fill the brew sha256 from the published sdist" step then commits the
   # real digest (packaging/sync_versions.py --digests). Do not hand-edit it.
-  url "https://files.pythonhosted.org/packages/source/a/awdk/awdk-4.2.13.tar.gz"
-  sha256 "ebe6dee11b6e350c6eeb2a49e1dbe542f5f73b2330862f27ab79d3c21b335883" # replaced after upload by pypi-publish.yml step "Fill the brew sha256 from the published sdist"; RH002 (check_adk_release_health.py) fails a release where it survives
+  url "https://files.pythonhosted.org/packages/source/a/awdk/awdk-4.2.14.tar.gz"
+  sha256 "PLACEHOLDER_SHA256" # replaced after upload by pypi-publish.yml step "Fill the brew sha256 from the published sdist"; RH002 (check_adk_release_health.py) fails a release where it survives
   # SPDX. "Proprietary" is not an SPDX identifier and `brew audit` rejects it;
   # the LICENSE file is Business Source License 1.1.
   license "BUSL-1.1"

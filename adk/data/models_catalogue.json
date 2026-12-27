@@ -629,7 +629,7 @@
       "size_bytes": 4276727616,
       "sha256": "6185f9e1a0775dcd8f537785f86a84616aad15f754429d560e81cdbf132f175c",
       "min_vram_mb": 4800,
-      "min_ram_mb": 6000,
+      "min_ram_mb": 4300,
       "min_disk_mb": 4300,
       "roles": [
         "assistant",
@@ -1331,7 +1331,7 @@
       "opt_in": false,
       "on_ladder": true,
       "quant": "PTQ1_0",
-      "purpose": "Fast 4B ternary chat + tool-calling model for CPU or 2-4 GB GPUs (verified chat/stream/tools).",
+      "purpose": "Fast 4B ternary chat + tool-calling model for CPU (~3 GB RAM) or 2-4 GB GPUs (verified chat/stream/tools).",
       "runtime": "prism-llama.cpp",
       "licence_id": "bonsai2-4b",
       "licence": {
@@ -1345,7 +1345,7 @@
       "size_bytes": 949549920,
       "sha256": "56711263ec9a9ffeaa74a3a0e58dece8127cf9268404746c721113ca76994d60",
       "min_vram_mb": 1400,
-      "min_ram_mb": 2000,
+      "min_ram_mb": 3072,
       "min_disk_mb": 1000,
       "roles": [
         "edge",
@@ -1354,7 +1354,7 @@
       "supports_tools": true,
       "supports_vision": false,
       "supports_thinking": true,
-      "summary": "Fast 4B PTQ1_0 ternary model (905 MiB): verified chat, SSE stream, and native tool_calls on CPU (2.6–2.8 tok/s on prism-llama.cpp) and 2–4 GB GPUs."
+      "summary": "Fast 4B PTQ1_0 ternary model (905 MiB, ~3 GB RAM): verified chat, SSE stream, and native tool_calls on CPU (2.6–2.8 tok/s on prism-llama.cpp) and 2–4 GB GPUs."
     },
     "bonsai2-9b": {
       "id": "bonsai2-9b",
@@ -1421,7 +1421,7 @@
       "size_bytes": 5993834848,
       "sha256": "929560ec9d37cf3cadd4b00cc87b51c570082a628dd830b4692dc0b2ed18dbbe",
       "min_vram_mb": 6200,
-      "min_ram_mb": 7500,
+      "min_ram_mb": 9216,
       "min_disk_mb": 6600,
       "roles": [
         "chat",
@@ -1690,8 +1690,9 @@
       },
       "size_bytes": 8709518176,
       "min_vram_mb": 9500,
-      "min_ram_mb": 11000,
-      "min_disk_mb": 9000
+      "min_ram_mb": 11264,
+      "min_disk_mb": 9000,
+      "supports_tools": true
     },
     "orchestrator-q4": {
       "id": "orchestrator-q4",
@@ -1708,7 +1709,39 @@
       "opt_in": true,
       "on_ladder": false,
       "quant": "Q4_K_M",
-      "purpose": "The fleet's general executor at Q4_K_M, for devices that cannot fit Q8_0.",
+      "purpose": "Retired legacy pre-v18 Q4_K_M (tensor-identical to untuned NVIDIA Nemotron-Orchestrator-8B; research-only, non-commercial, redistribution refused). Superseded by bonsai2.5-27b and aithercore-8b-mixed.",
+      "runtime": "llama.cpp",
+      "licence_id": "nemotron-orchestrator-8b",
+      "licence": {
+        "record": "nemotron-orchestrator-8b",
+        "name": "NVIDIA License (research and development only)",
+        "url": "https://huggingface.co/nvidia/Nemotron-Orchestrator-8B",
+        "redistribution_ok": false,
+        "commercial_ok": false,
+        "attribution_required": true
+      },
+      "size_bytes": 5027783808,
+      "min_vram_mb": 6000,
+      "min_ram_mb": 11264,
+      "min_disk_mb": 5400,
+      "supports_tools": true
+    },
+    "orchestrator-v18-q4": {
+      "id": "orchestrator-v18-q4",
+      "role": "chat",
+      "file": "aither-orchestrator-v18-Q4_K_M.gguf",
+      "size_mb": 4792,
+      "parts": 3,
+      "join": true,
+      "urls": [
+        "https://github.com/Aitherium/aitherkvcache/releases/download/fleet-orchestrator-v18-q4/aither-orchestrator-v18-Q4_K_M.gguf.part0",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/fleet-orchestrator-v18-q4/aither-orchestrator-v18-Q4_K_M.gguf.part1",
+        "https://github.com/Aitherium/aitherkvcache/releases/download/fleet-orchestrator-v18-q4/aither-orchestrator-v18-Q4_K_M.gguf.part2"
+      ],
+      "opt_in": true,
+      "on_ladder": false,
+      "quant": "Q4_K_M",
+      "purpose": "Aither Orchestrator v18 at Q4_K_M (tool calling; needs ~11 GB RAM on CPU or 6 GB VRAM) for smaller devices.",
       "runtime": "llama.cpp",
       "licence_id": "aither-orchestrator",
       "licence": {
@@ -1719,10 +1752,12 @@
         "commercial_ok": true,
         "attribution_required": true
       },
-      "size_bytes": 5027783808,
+      "size_bytes": 5027783520,
+      "sha256": "8a99577cd97222294d88e5957c4151adc114f59937b84866a6f4e1e2ac0a2d52",
       "min_vram_mb": 6000,
-      "min_ram_mb": 7200,
-      "min_disk_mb": 5400
+      "min_ram_mb": 11264,
+      "min_disk_mb": 5400,
+      "supports_tools": true
     },
     "qwen38-27b": {
       "id": "qwen38-27b",

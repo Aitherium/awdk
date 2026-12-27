@@ -404,6 +404,7 @@ class LLMRouter:
                 api_key=api_key or "",
                 default_model=self._model or "aither-orchestrator",
                 ctk_by_model=_DEFAULT_CTK_BY_MODEL,
+                backend="gateway",
             )
         elif name in ("openai", "vllm", "lmstudio", "llamacpp", "groq", "together",
                       "deepseek", "openrouter", "moonshot", "genesis", "bonsai-local",
@@ -437,6 +438,7 @@ class LLMRouter:
                 default_model=self._model or default_model,
                 ctk_by_model=_DEFAULT_CTK_BY_MODEL,
                 verify=verify,
+                backend=name,
             )
         elif name == "anthropic":
             from .anthropic import AnthropicProvider
@@ -464,6 +466,7 @@ class LLMRouter:
                 api_key=api_key or "local-aither",
                 default_model=self._model or "aitherzeal-35b-v2",
                 ctk_by_model=_DEFAULT_CTK_BY_MODEL,
+                backend="local-bridge",
             )
         elif name == "picolm":
             from .picolm import PicoLMProvider

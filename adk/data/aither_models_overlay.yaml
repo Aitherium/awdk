@@ -340,7 +340,7 @@ aither_models:
     size_bytes: 4276727616
     sha256: 6185f9e1a0775dcd8f537785f86a84616aad15f754429d560e81cdbf132f175c
     min_vram_mb: 4800
-    min_ram_mb: 6000
+    min_ram_mb: 4300
     min_disk_mb: 4300
     roles: [assistant, flagship, coding]
     supports_tools: true
@@ -566,8 +566,9 @@ model_enrichments:
     urls:
       - https://artifact.aitherium.com/Ternary-Bonsai-2-4B-PTQ1_0.gguf
       - https://huggingface.co/prism-ml/Ternary-Bonsai-2-4B-gguf/resolve/main/Ternary-Bonsai-2-4B-PTQ1_0.gguf
-    purpose: "Fast 4B ternary chat + tool-calling model for CPU or 2-4 GB GPUs (verified chat/stream/tools)."
-    summary: "Fast 4B PTQ1_0 ternary model (905 MiB): verified chat, SSE stream, and native tool_calls on CPU (2.6–2.8 tok/s on prism-llama.cpp) and 2–4 GB GPUs."
+    min_ram_mb: 3072
+    purpose: "Fast 4B ternary chat + tool-calling model for CPU (~3 GB RAM) or 2-4 GB GPUs (verified chat/stream/tools)."
+    summary: "Fast 4B PTQ1_0 ternary model (905 MiB, ~3 GB RAM): verified chat, SSE stream, and native tool_calls on CPU (2.6–2.8 tok/s on prism-llama.cpp) and 2–4 GB GPUs."
 
   bonsai2-9b:
     urls:
@@ -575,6 +576,7 @@ model_enrichments:
       - https://huggingface.co/prism-ml/Ternary-Bonsai-2-9B-gguf/resolve/main/Ternary-Bonsai-2-9B-PTQ1_0.gguf
 
   bonsai2.5-27b:
+    min_ram_mb: 9216
     summary: "Dense 27B PTQ1_0 ternary model with verified chat, stream, and native tool_calls; vision mmproj requires CUDA on awzeal-bonsai or CPU via prism-llama.cpp."
 
   deepseek-v4-flash:
@@ -605,14 +607,16 @@ model_enrichments:
   orchestrator:
     size_bytes: 8709518176
     min_vram_mb: 9500
-    min_ram_mb: 11000
+    min_ram_mb: 11264
     min_disk_mb: 9000
+    supports_tools: true
 
   orchestrator-q4:
     size_bytes: 5027783808
     min_vram_mb: 6000
-    min_ram_mb: 7200
+    min_ram_mb: 11264
     min_disk_mb: 5400
+    supports_tools: true
 
   qwen38-27b:
     size_mb: 15796

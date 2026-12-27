@@ -7739,6 +7739,63 @@ def _resolve_cloud_provider_key(provider: str, cfg_dict: dict[str, Any]) -> str:
     return ""
 
 
+def _check_backend_test_reply(reply: str) -> tuple[bool, str]:
+    """Validate a deterministic ``adk backend test`` completion (N27/N35).
+
+    Rejects empty, garbled, symbol-spam, or incoherent replies such as
+    ``"Owensay"``, ``"Oo"``, replacement-char streams, or repeated symbols.
+    """
+    text = (reply or "").strip()
+    if not text:
+        return False, "empty reply"
+    if "\ufffd" in text:
+        return False, "replacement characters in reply"
+    if re.search(r"(.)\1{4,}", text):
+        return False, "repeated character spam"
+    alnum = sum(1 for ch in text if ch.isalnum())
+    if alnum == 0 or (len(text) >= 4 and (alnum / len(text)) < 0.35):
+        return False, "symbol spam"
+    words = re.findall(r"[a-zA-Z0-9]+", text.lower())
+    if not words:
+        return False, "no coherent words"
+    if len(words) >= 4 and len(set(words)) == 1:
+        return False, "repeated word spam"
+    if "pong" in words or "ok" in words:
+        return True, "ok"
+    return False, f"unexpected/incoherent reply: {text[:40]!r}"
+
+
+def _has_ghcr_credentials() -> bool:
+    """True when the user has GHCR credentials for private ghcr.io images (N31)."""
+    if any(
+        os.environ.get(k, "").strip()
+        for k in ("GHCR_TOKEN", "GITHUB_TOKEN", "AITHER_GHCR_TOKEN")
+    ):
+        return True
+    docker_cfg_dir = os.environ.get("DOCKER_CONFIG", "").strip()
+    cfg_path = (
+        Path(docker_cfg_dir) / "config.json"
+        if docker_cfg_dir
+        else Path.home() / ".docker" / "config.json"
+    )
+    try:
+        if cfg_path.is_file():
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            auths = data.get("auths") or {}
+            for key, val in auths.items():
+                if "ghcr.io" in str(key).lower():
+                    if isinstance(val, dict) and str(val.get("auth") or "").strip():
+                        return True
+            cred_helpers = data.get("credHelpers") or {}
+            if any("ghcr.io" in str(k).lower() for k in cred_helpers):
+                return True
+    except (OSError, ValueError) as exc:
+        logging.getLogger("adk.cli").debug(
+            "could not inspect docker config %s: %s", cfg_path, exc
+        )
+    return False
+
+
 def cmd_backend(args):
     """Manage LLM backends — list, set, use, test, switch, status."""
     import asyncio
@@ -8129,18 +8186,87 @@ def cmd_backend(args):
         async def _test():
             from adk.config import Config
             from adk.llm import LLMRouter, Message
+            from adk.llm.openai_compat import OpenAIProvider
+
+            cfg_dict = load_saved_config()
             cfg = Config.from_env()
-            router = LLMRouter(config=cfg)
+            configured_backend = (
+                (cfg.llm_backend or "").strip().lower()
+                or str(
+                    cfg_dict.get("default_backend")
+                    or cfg_dict.get("setup_backend")
+                    or ""
+                ).strip().lower()
+            )
+            prompt_msg = [
+                Message(role="user", content="Reply with the single word: PONG")
+            ]
+            chat_kwargs: dict[str, Any] = {
+                "max_tokens": 32,
+                "chat_template_kwargs": {"enable_thinking": False},
+            }
             try:
-                await router.get_provider()
-                print(f"Provider: {router.provider_name}")
-                resp = await router.chat(
-                    [Message(role="user", content="Say 'hello' in one word.")],
-                    effort=3,
-                )
+                if configured_backend == "gateway":
+                    # N34: Never silently fall back to a running local server
+                    # when the configured backend is explicitly `gateway`.
+                    raw_url = str(
+                        cfg_dict.get("inference_url") or cfg.llm_base_url or ""
+                    ).strip()
+                    if raw_url and not _is_local_url(raw_url):
+                        gateway_url = raw_url
+                    else:
+                        gateway_url = str(
+                            cfg_dict.get("gateway_inference_url")
+                            or os.getenv("AITHER_GATEWAY_INFERENCE_URL")
+                            or getattr(cfg, "gateway_url", "")
+                            or os.getenv("AITHER_GATEWAY_URL")
+                            or "https://mcp.aitherium.com/v1"
+                        ).strip()
+                    gateway_url = gateway_url.rstrip("/")
+                    if not gateway_url.endswith("/v1"):
+                        gateway_url = f"{gateway_url}/v1"
+                    gateway_key = str(
+                        os.getenv("AITHER_API_KEY")
+                        or getattr(cfg, "aither_api_key", "")
+                        or cfg_dict.get("api_key")
+                        or cfg_dict.get("access_token")
+                        or ""
+                    ).strip()
+                    gateway_model = (
+                        str(cfg_dict.get("default_model") or "").strip()
+                        or getattr(cfg, "model", "")
+                        or "aither-orchestrator"
+                    )
+                    provider = OpenAIProvider(
+                        base_url=gateway_url,
+                        api_key=gateway_key,
+                        default_model=gateway_model,
+                        backend="gateway",
+                    )
+                    print("Provider: gateway")
+                    print(f"Endpoint: {gateway_url}")
+                    resp = await provider.chat(prompt_msg, **chat_kwargs)
+                else:
+                    router = LLMRouter(config=cfg)
+                    await router.get_provider()
+                    print(f"Provider: {router.provider_name}")
+                    resp = await router.chat(
+                        prompt_msg,
+                        effort=3,
+                        **chat_kwargs,
+                    )
+                reply_text = (getattr(resp, "content", "") or "").strip()
                 print(f"Model: {resp.model}")
-                print(f"Response: {resp.content[:100]}")
+                print(f"Response: {reply_text[:100]}")
                 print(f"Tokens: {resp.tokens_used}")
+                coherent, reason = _check_backend_test_reply(reply_text)
+                if not coherent:
+                    print(
+                        "Status: DEGRADED "
+                        "(garbled reply — check model/engine compatibility)"
+                    )
+                    print(f"Detail: {reason}")
+                    return 1
                 print("Status: OK")
             except Exception as e:
                 print(f"FAILED: {e}")
@@ -12445,6 +12571,8 @@ def cmd_quickstart_local(args):
     # download the 5 GB aither-orchestrator instead of the requested Bonsai model, N25).
     from adk import bonsai_native as _bn
     from adk import local_model_server as _lms
+    from adk.local_backends import bonsai_available as _bonsai_available
+
     native_server = _lms.find_local_model_server() if backend == "bonsai" else None
     if (
         native_server is not None
@@ -12455,6 +12583,25 @@ def cmd_quickstart_local(args):
     _bonsai_is_native_size = (
         (not requested_model) or (requested_model in _bn.BONSAI_SIZES)
     )
+    # N31: On auto-selection without GHCR credentials, never attempt to pull a
+    # private ghcr.io/aitherium/... container image; default cleanly to native llamacpp.
+    _ghcr_ok = _has_ghcr_credentials()
+    if prefer_backend == "auto" and not _ghcr_ok:
+        if backend == "aithercore":
+            print(
+                "  (AitherCore GHCR container needs ghcr.io credentials; "
+                "using native llama.cpp)"
+            )
+            backend = "llamacpp"
+        elif backend == "bonsai" and native_server is None and (
+            (not requested_model and not _bonsai_available())
+            or (requested_model in BONSAI_LOCAL_MODELS)
+        ):
+            print(
+                "  (No GHCR credentials for private container images; "
+                "using native llama.cpp)"
+            )
+            backend = "llamacpp"
     if (
         backend == "bonsai"
         and prefer_backend == "auto"
@@ -12496,9 +12643,10 @@ def cmd_quickstart_local(args):
             print(f"  [DRY] Would pull {ac_res['image']} and run: {' '.join(ac_res['run_cmd'])}")
 
     elif backend == "llamacpp":
+        ll_port = getattr(args, "port", None) or 8209
         result = llamacpp_setup.install(
             quant=None,  # auto-detect from hardware
-            port=getattr(args, "port", llamacpp_setup.DEFAULT_PORT),
+            port=ll_port,
             service=True,
             dry_run=getattr(args, "dry_run", False),
         )
@@ -12601,7 +12749,9 @@ def cmd_quickstart_local(args):
         elif backend in ("llamacpp", "vllm"):
             import time
 
-            verify_port = getattr(args, "port", 8209) if backend == "llamacpp" else 8209
+            verify_port = (
+                (getattr(args, "port", None) or 8209) if backend == "llamacpp" else 8209
+            )
             # Wait for the freshly-started service to bind + load the model.
             for _ in range(60):
                 if llamacpp_setup.status(port=verify_port).running:
@@ -12626,12 +12776,15 @@ def cmd_quickstart_local(args):
     # Step 5: Persist config (skipped on --dry-run; zero writes)
     print()
     _default_backend_name = "bonsai-local" if backend == "bonsai" else backend
+    _default_model_name = (
+        llamacpp_setup.DEFAULT_SERVED_NAME if backend == "llamacpp" else model_name
+    )
     _persist = {
         "default_backend": _default_backend_name,
         "setup_backend": backend,
         "inference_url": endpoint,
         "inference_model": model_name,
-        "default_model": model_name,
+        "default_model": _default_model_name,
     }
     if getattr(args, "dry_run", False):
         print("  [5/5] Configuration (dry-run — no files written)...")

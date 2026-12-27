@@ -231,7 +231,7 @@ class AwzealZeroLibcProvider(LLMProvider):
         target_surface: str | None = None,
         threads: int | None = None,
         cpu_pin: str = "",
-        timeout: float = 120.0,
+        timeout: float | None = None,
         api_key: str = "",
         transport: Any = None,
         allow_model_path_coercion: bool = True,
@@ -337,7 +337,9 @@ class AwzealZeroLibcProvider(LLMProvider):
             (cpu_pin or os.getenv("AWZEAL_CPU_PIN", "")).strip(),
             "Awzeal cpu_pin",
         )
-        self.timeout = float(timeout)
+        from .openai_compat import _resolve_timeout
+
+        self.timeout = _resolve_timeout(timeout, base_url=self.endpoint, backend="awzeal")
         self.api_key = (api_key or os.getenv("AWZEAL_API_KEY", "")).strip()
         self._transport = transport
 

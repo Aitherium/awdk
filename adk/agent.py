@@ -1248,6 +1248,7 @@ class AitherAgent:
             memory_maintenance = False
             routines = False
             background_tools = False
+        self._builtin_tools = bool(builtin_tools)
         self.config = config or Config.from_env()
         if self.fusion_preset:
             _virtual_fusion_model = f"aither-fusion-{self.fusion_preset}"
@@ -2071,14 +2072,20 @@ class AitherAgent:
         always knows the time, host and -- via AitherShell -- the user's shell.
         The reasoning doctrine sits between the two: static, so the cache
         prefix still ends before the live block."""
-        from adk.reasoning_doctrine import with_doctrine
-
-        reach = self._static_reach_suffix() if getattr(self, "prefix_cache_stable", True) else ""
         sit = (
             self._situation_suffix(system_additions, session_id=session_id)
             if session_id is not None
             else self._situation_suffix(system_additions)
         )
+        # N3: Minimal agents constructed with builtin_tools=False keep a lean
+        # default system prompt instead of bloating local context windows with
+        # built-in platform/doctrine tool instructions they cannot call.
+        if not getattr(self, "_builtin_tools", True):
+            return (self.system_prompt or "").rstrip() + sit
+
+        from adk.reasoning_doctrine import with_doctrine
+
+        reach = self._static_reach_suffix() if getattr(self, "prefix_cache_stable", True) else ""
         return with_doctrine(self.system_prompt or "") + reach + sit
 
     @property
@@ -2834,10 +2841,14 @@ class AitherAgent:
                         graph_lines.append(f"- {_pref}{n.label}: {n.content[:500]}")
                     if graph_lines:
                         graph_context = (
-                            "[MEMORY GRAPH] Facts you already know (authoritative). "
-                            "Answer from these; if a requested detail is NOT present "
-                            "here, say you don't have it on record — never invent "
-                            "names, numbers, or dates.\n" + "\n".join(graph_lines)
+                            "[MEMORY GRAPH] Recalled facts from prior sessions "
+                            "(authoritative for past conversation and personal details). "
+                            "This grounding rule applies ONLY to questions asking about "
+                            "recalled prior conversation or personal facts — if such a "
+                            "detail is NOT present here, say you don't have it on record "
+                            "and never invent names, numbers, or dates. Never refuse a "
+                            "new task, calculation, or tool call because it is not in "
+                            "memory.\n" + "\n".join(graph_lines)
                         )
                         if self.prefix_cache_stable:
                             _ephemeral_user_blocks.append(graph_context)
@@ -3022,7 +3033,8 @@ class AitherAgent:
                 _all_tools, self._current_intent, _filter_tools_by_intent,
                 mode=getattr(self, "tool_selection", None),
                 always_include=_user_tools,
-                force_compact=_small_ctx)
+                force_compact=_small_ctx,
+                builtin_tools=getattr(self, "_builtin_tools", True))
             if self.prefix_cache_stable:
                 self._remember_bounded(self._session_tool_sels, _tsel_key, _tool_sel)
         tools_schema = _tool_sel.schemas(self._tools.to_openai_format)
@@ -4575,7 +4587,8 @@ class AitherAgent:
                 _all_react_tools, _intent, _filter_tools_by_intent,
                 mode=getattr(self, "tool_selection", None),
                 always_include=_react_user_tools,
-                force_compact=_react_small_ctx)
+                force_compact=_react_small_ctx,
+                builtin_tools=getattr(self, "_builtin_tools", True))
             if self.prefix_cache_stable:
                 self._remember_bounded(self._session_tool_sels, _react_tsel_key, _tool_sel)
 
@@ -4627,11 +4640,12 @@ class AitherAgent:
             # The reasoning doctrine, as chat() carries it (_turn_system_prompt): without it
             # the two loops built different system prompts for the same agent.
             _identity = self.system_prompt or ""
-            try:
-                from adk.reasoning_doctrine import with_doctrine
-                _identity = with_doctrine(_identity)
-            except Exception as exc:  # noqa: BLE001 -- the bare identity still works
-                await _degraded("doctrine", exc)
+            if getattr(self, "_builtin_tools", True):
+                try:
+                    from adk.reasoning_doctrine import with_doctrine
+                    _identity = with_doctrine(_identity)
+                except Exception as exc:  # noqa: BLE001 -- the bare identity still works
+                    await _degraded("doctrine", exc)
             sys_prompt = (
                 _identity.rstrip() + "\n\n"
                 "Think step by step inside <think>...</think>. To call a tool, after your "

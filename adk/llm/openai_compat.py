@@ -395,6 +395,17 @@ def _read_cached_tokens(usage: dict, timings: dict | None = None) -> int:
 
 _DEFAULT_TIMEOUT_S = 120.0
 _LOCAL_DEFAULT_TIMEOUT_S = 300.0
+_LOCAL_TIMEOUT_BACKENDS = frozenset({
+    "llamacpp",
+    "bonsai-local",
+    "bonsai",
+    "awzeal",
+    "ollama",
+    "vllm",
+    "lmstudio",
+    "local",
+    "local-bridge",
+})
 _DEFAULT_TEMPERATURE = 0.7
 _DEFAULT_MAX_TOKENS = 4096
 _DEFAULT_TOOL_MAX_TOKENS = 8192
@@ -801,27 +812,38 @@ def _is_local_endpoint(base_url: str) -> bool:
     return host.endswith((".local", ".internal", ".lan", ".home.arpa"))
 
 
-def _resolve_timeout(timeout: float | None, *, base_url: str = "") -> float:
-    """An explicit timeout wins; else ``AITHER_LLM_TIMEOUT`` (seconds); else 300 s for
-    local loopback/LAN endpoints (so 4B CPU turns don't thrash into retry loops at 120 s)
-    or 120 s for remote cloud endpoints.
+def _resolve_timeout(
+    timeout: float | None,
+    *,
+    base_url: str = "",
+    backend: str = "",
+) -> float:
+    """An explicit timeout wins; else ``ADK_LLM_TIMEOUT`` / ``AITHER_LLM_TIMEOUT``
+    (seconds); else 300 s for local/loopback backends (so CPU models like
+    AitherCore-8B / Bonsai-4B don't thrash at 120 s) or 120 s for remote cloud APIs.
     """
-    is_local = bool(base_url and _is_local_endpoint(base_url))
+    backend_norm = (backend or "").strip().lower()
+    is_local = bool(
+        (base_url and _is_local_endpoint(base_url))
+        or backend_norm in _LOCAL_TIMEOUT_BACKENDS
+    )
     default_s = _LOCAL_DEFAULT_TIMEOUT_S if is_local else _DEFAULT_TIMEOUT_S
     if timeout is not None:
         return float(timeout)
-    raw = os.environ.get("AITHER_LLM_TIMEOUT", "").strip()
-    if raw:
+    for env_name in ("ADK_LLM_TIMEOUT", "AITHER_LLM_TIMEOUT"):
+        raw = os.environ.get(env_name, "").strip()
+        if not raw:
+            continue
         try:
             value = float(raw)
         except ValueError:
-            logger.warning("AITHER_LLM_TIMEOUT=%r is not a number; using %.0f s",
-                           raw, default_s)
+            logger.warning("%s=%r is not a number; using %.0f s",
+                           env_name, raw, default_s)
         else:
             if value > 0:
                 return value
-            logger.warning("AITHER_LLM_TIMEOUT=%r must be positive; using %.0f s",
-                           raw, default_s)
+            logger.warning("%s=%r must be positive; using %.0f s",
+                           env_name, raw, default_s)
     return default_s
 
 
@@ -1116,16 +1138,20 @@ class OpenAIProvider(LLMProvider):
         stream_chat: bool | None = None,
         chunk_idle_timeout: float | None = None,
         priority: str | None = None,
+        backend: str = "",
     ):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
+        self._backend = (backend or "").strip().lower()
         if default_model is None:
             self.default_model = (
                 "gpt-4o-mini" if "api.openai.com" in self.base_url.lower() else "default"
             )
         else:
             self.default_model = default_model
-        self._timeout = _resolve_timeout(timeout, base_url=self.base_url)
+        self._timeout = _resolve_timeout(
+            timeout, base_url=self.base_url, backend=self._backend
+        )
         self._deadline_monotonic: float | None = None
         self._stream_chat = stream_chat
         self._chunk_idle_timeout_override = chunk_idle_timeout
@@ -1252,6 +1278,7 @@ class OpenAIProvider(LLMProvider):
         reasoning_effort: str | None,
         metadata: object,
         stream: bool = False,
+        chat_template_kwargs: dict | None = None,
     ) -> dict:
         is_local = _is_local_endpoint(self.base_url)
         profile = resolve_model_family_profile(model) if is_local else None
@@ -1341,6 +1368,8 @@ class OpenAIProvider(LLMProvider):
             ):
                 if _ctk.get("enable_thinking") is False:
                     _ctk = {k: v for k, v in _ctk.items() if k != "enable_thinking"}
+        if isinstance(chat_template_kwargs, dict) and chat_template_kwargs:
+            _ctk = {**(_ctk or {}), **chat_template_kwargs}
         if _ctk:
             payload["chat_template_kwargs"] = _ctk
         _md = self._merge_scheduler_priority(
@@ -1483,6 +1512,7 @@ class OpenAIProvider(LLMProvider):
         call_min_p = kwargs.pop("min_p", None)
         call_reasoning_effort = kwargs.pop("reasoning_effort", None)
         call_lora = kwargs.pop("lora", None)
+        call_ctk = kwargs.pop("chat_template_kwargs", None)
         payload = self._build_chat_payload(
             messages,
             model=model,
@@ -1501,6 +1531,7 @@ class OpenAIProvider(LLMProvider):
             reasoning_effort=call_reasoning_effort,
             metadata=kwargs.get("metadata"),
             stream=False,
+            chat_template_kwargs=call_ctk if isinstance(call_ctk, dict) else None,
         )
 
         start = _timer()

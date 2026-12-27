@@ -20,20 +20,34 @@ server to the whole network.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import shutil
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 CHAT_PORT = 8080
 CHAT_ALIAS = "bonsai-selfhost"
 DEFAULT_AITHER_MODEL = "aitherbits-4b-v3-omni"
 DEFAULT_KV_QUANT = "tq2"
 DEFAULT_OMNI_CTX = 131072
+AWZEAL_CORE_REPO_URL = "https://github.com/Aitherium/awzeal-core"
+AWZEAL_CORE_DEFAULT_CTX = 8192
+_AWZEAL_ID_PREFIXES = (
+    "aithercore-",
+    "aitherbits-",
+    "aitherzeal-",
+    "aithergale-",
+    "aitherapex-",
+)
+_AWZEAL_STRICT_MARKERS = ("hadamard", "ptq2_a32", "mote")
 #: The port ``adk.embeddings`` probes on this machine in the aither-code-embed space.
 EMBED_PORT = 8229
 #: Single loopback port for unified ``--omni`` serving (replaces the dual-PID 8080 + 8229 split).
@@ -82,7 +96,7 @@ def find_model_file(
     root: Optional[Path] = None,
     extra_dirs: Optional[List[Path]] = None,
 ) -> Optional[Path]:
-    """Locate a local GGUF across ``~/.local/share/awnix/models``, ``~/.aither/models``, ``/models`` and *root*."""
+    """Locate a local GGUF across awnix, ``~/.aither/models``, ``/models``, and *root*."""
     cand_dirs: List[Path] = []
     for d in (extra_dirs or []):
         p = Path(d).expanduser()
@@ -191,7 +205,8 @@ def stop_ours(root: Path, role: str, say: Say) -> None:
     from adk.home.bonsai2 import _cmdline
 
     ours = str(server_binary(root)).replace("\\", "/").lower()
-    if ours in _cmdline(pid).replace("\\", "/").lower():
+    cmdline = _cmdline(pid).replace("\\", "/").lower()
+    if ours in cmdline or "awzeal_serve.py" in cmdline:
         import signal
 
         try:
@@ -200,6 +215,297 @@ def stop_ours(root: Path, role: str, say: Say) -> None:
         except OSError as exc:
             say(f"  could not stop the previous server (pid {pid}): {exc}")
     pidfile.unlink(missing_ok=True)
+
+
+def requires_awzeal_core(
+    model: Dict[str, Any],
+    gguf: Optional[Path] = None,
+) -> bool:
+    """True when ``model`` requires the native ``awzeal-core`` engine, never ``llama-server``.
+
+    Hadamard / ggml type-145 / mixed-precision / MoTE weights (``aithercore-*``,
+    ``aitherbits-*``, ``aitherzeal-*``, ``aithergale-*``, ``aitherapex-*``, and
+    non-Prism ``PTQ1_0`` builds) crash stock/Bonsai ``llama-server`` with
+    ``invalid ggml type 145`` or emit garbled output.
+    """
+    role = str(model.get("role") or "chat").strip().lower()
+    if role != "chat":
+        return False
+    runtime = str(model.get("runtime") or "").strip().lower()
+    if runtime.startswith("awzeal"):
+        return True
+    mid = str(model.get("id") or "").strip().lower()
+    if mid.startswith(_AWZEAL_ID_PREFIXES):
+        return True
+    fname = (gguf.name if gguf is not None else str(model.get("file") or "")).lower()
+    quant = str(model.get("quant") or "").lower()
+    blob = f"{mid} {fname} {quant}"
+    if any(marker in blob for marker in _AWZEAL_STRICT_MARKERS):
+        return True
+    if (
+        "ptq1_0" in blob
+        and runtime != "prism-llama.cpp"
+        and not mid.startswith("bonsai2-")
+    ):
+        return True
+    return False
+
+
+def awzeal_core_build_instructions(target_dir: Optional[Path] = None) -> str:
+    """Exact 2-line build instructions for the native ``awzeal-core`` CPU engine."""
+    dest = "~/.aither/awzeal-core" if target_dir is None else str(target_dir)
+    return (
+        f"  git clone --depth 1 {AWZEAL_CORE_REPO_URL} {dest}\n"
+        f"  make -C {dest} cpu"
+    )
+
+
+def awzeal_core_search_dirs(core_dir: Optional[Path] = None) -> List[Path]:
+    """Candidate directories containing an ``awzeal-core`` checkout/build."""
+    raw: List[Path] = []
+    if core_dir is not None:
+        raw.append(Path(core_dir).expanduser())
+    env_dir = os.environ.get("AITHER_AWZEAL_CORE_DIR", "").strip()
+    if env_dir:
+        raw.append(Path(env_dir).expanduser())
+    home = Path.home()
+    raw.append(home / ".aither" / "awzeal-core")
+    raw.append(home / "awzeal-core")
+    out: List[Path] = []
+    seen: set[str] = set()
+    for d in raw:
+        key = str(d)
+        if key not in seen:
+            seen.add(key)
+            out.append(d)
+    return out
+
+
+def find_awzeal_core(
+    core_dir: Optional[Path] = None,
+) -> Optional[Tuple[Path, Path]]:
+    """Locate ``(awzeal_serve.py, build/libawzeal_bonsai.so)`` if already built."""
+    lib_names = ("libawzeal_bonsai.so", "libawzeal_bonsai.dylib", "awzeal_bonsai.dll")
+    for base in awzeal_core_search_dirs(core_dir):
+        serve_candidates = (
+            base / "python" / "awzeal_serve.py",
+            base / "awzeal_serve.py",
+        )
+        serve_script = next((p for p in serve_candidates if p.is_file()), None)
+        if serve_script is None:
+            continue
+        lib_path = next(
+            (base / "build" / name for name in lib_names if (base / "build" / name).is_file()),
+            None,
+        )
+        if lib_path is not None:
+            return serve_script, lib_path
+    return None
+
+
+def ensure_awzeal_core(
+    *,
+    core_dir: Optional[Path] = None,
+    say: Say = print,
+) -> Tuple[Path, Path]:
+    """Find or bootstrap the native ``awzeal-core`` CPU engine.
+
+    Never falls back to ``llama-server``. Raises :class:`ServeError` with the exact
+    2-line manual build instructions when offline or when build tools are absent.
+    """
+    found = find_awzeal_core(core_dir)
+    if found is not None:
+        return found
+
+    default_target = Path.home() / ".aither" / "awzeal-core"
+    env_dir = os.environ.get("AITHER_AWZEAL_CORE_DIR", "").strip()
+    if core_dir is not None:
+        target = Path(core_dir).expanduser()
+    elif env_dir:
+        target = Path(env_dir).expanduser()
+    else:
+        target = default_target
+
+    hint_dir = None if target == default_target else target
+    instructions = awzeal_core_build_instructions(hint_dir)
+
+    offline = os.environ.get("AITHER_OFFLINE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    if offline:
+        raise ServeError(
+            "awzeal-core CPU engine is not built and AITHER_OFFLINE=1 disables "
+            "auto-bootstrap. This model requires awzeal-core and cannot run on "
+            "stock/Bonsai llama-server.\n"
+            "Build awzeal-core manually:\n"
+            f"{instructions}"
+        )
+
+    needs_clone = not (target / "Makefile").is_file()
+    missing: List[str] = []
+    if needs_clone and not shutil.which("git"):
+        missing.append("git")
+    if not shutil.which("make"):
+        missing.append("make")
+    if not (shutil.which("gcc") or shutil.which("cc")):
+        missing.append("gcc/cc")
+    if missing:
+        raise ServeError(
+            f"awzeal-core CPU engine is not built and required build tools are missing "
+            f"({', '.join(missing)}). This model requires awzeal-core and cannot run "
+            f"on stock/Bonsai llama-server.\n"
+            "Install the missing tools and run:\n"
+            f"{instructions}"
+        )
+
+    if needs_clone:
+        say(f"  bootstrapping awzeal-core into {target} ...")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        clone_res = subprocess.run(
+            ["git", "clone", "--depth", "1", AWZEAL_CORE_REPO_URL, str(target)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+            check=False,
+        )
+        if clone_res.returncode != 0:
+            detail = (clone_res.stderr or clone_res.stdout or "").strip()
+            raise ServeError(
+                f"failed to clone awzeal-core ({detail or f'exit {clone_res.returncode}'}).\n"
+                "Build awzeal-core manually:\n"
+                f"{instructions}"
+            )
+
+    say(f"  building awzeal-core CPU engine in {target} (make cpu) ...")
+    make_res = subprocess.run(
+        ["make", "-C", str(target), "cpu"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=600,
+        check=False,
+    )
+    if make_res.returncode != 0:
+        detail = (make_res.stderr or make_res.stdout or "").strip()
+        raise ServeError(
+            f"failed to build awzeal-core CPU engine "
+            f"({detail or f'exit {make_res.returncode}'}).\n"
+            "Build awzeal-core manually:\n"
+            f"{instructions}"
+        )
+
+    found = find_awzeal_core(target)
+    if found is None:
+        raise ServeError(
+            f"awzeal-core build finished in {target}, but python/awzeal_serve.py or "
+            "build/libawzeal_bonsai.so was not found.\n"
+            "Build awzeal-core manually:\n"
+            f"{instructions}"
+        )
+    say(f"  awzeal-core CPU engine ready ({found[1]})")
+    return found
+
+
+def awzeal_core_args(
+    model: Dict[str, Any],
+    gguf: Path,
+    lib_so: Path,
+    port: int,
+    *,
+    ctx_size: int = AWZEAL_CORE_DEFAULT_CTX,
+) -> List[str]:
+    """CLI arguments for ``awzeal-core/python/awzeal_serve.py`` on loopback."""
+    alias = str(model.get("alias") or model.get("id") or gguf.stem).strip()
+    return [
+        "--model",
+        str(gguf),
+        "--lib",
+        str(lib_so),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
+        "--ctx",
+        str(int(ctx_size)),
+        "--alias",
+        alias,
+    ]
+
+
+def start_awzeal_core(
+    model: Dict[str, Any],
+    gguf: Path,
+    port: int,
+    *,
+    root: Optional[Path] = None,
+    say: Say = print,
+    wait_s: float = 300.0,
+    core_dir: Optional[Path] = None,
+    ctx_size: int = AWZEAL_CORE_DEFAULT_CTX,
+) -> int:
+    """Serve ``gguf`` via the native ``awzeal-core`` CPU engine on loopback. -> pid."""
+    serve_script, lib_so = ensure_awzeal_core(core_dir=core_dir, say=say)
+    root = root or install_root()
+    role = str(model.get("role") or "chat")
+    stop_ours(root, role, say)
+    deadline = time.monotonic() + 15
+    while _answers(port) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    if _answers(port):
+        raise ServeError(
+            f"127.0.0.1:{port} is in use by a program this did not start; "
+            "it was left running. Pass --port to use another port."
+        )
+
+    root.mkdir(parents=True, exist_ok=True)
+    log = root / "server.log"
+    cmd = [
+        sys.executable,
+        str(serve_script),
+        *awzeal_core_args(model, gguf, lib_so, port, ctx_size=ctx_size),
+    ]
+    kw: Dict[str, Any] = {}
+    if sys.platform == "win32":
+        kw["creationflags"] = (
+            subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
+            | subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+    else:
+        kw["start_new_session"] = True
+    with open(log, "ab") as logf:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(serve_script.parent),
+            env=os.environ.copy(),
+            stdin=subprocess.DEVNULL,
+            stdout=logf,
+            stderr=logf,
+            **kw,
+        )
+    _pidfile(root, role).write_text(f"{proc.pid} {port}\n", encoding="utf-8")
+    say(f"  started awzeal-core pid {proc.pid} on 127.0.0.1:{port}; loading {gguf.name}")
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            _pidfile(root, role).unlink(missing_ok=True)
+            raise ServeError(
+                f"awzeal-core exited {proc.returncode} while loading "
+                f"{gguf.name}. The log is at {log}"
+            )
+        if _healthy(port):
+            return proc.pid
+        time.sleep(1)
+    raise ServeError(
+        f"awzeal-core did not become healthy in {wait_s:.0f}s; it is still "
+        f"running as pid {proc.pid}. The log is at {log}"
+    )
 
 
 def _start_via_awzeal_systemd(
@@ -249,13 +555,15 @@ def _start_via_awzeal_systemd(
         )
         with urllib.request.urlopen(req, timeout=2.0):
             pass
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("best-effort GPU drain skipped: %s", exc)
 
     res = subprocess.run(
         ["systemctl", "--user", "restart", "awzeal-local-gpu.service"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=30,
         check=False,
     )
@@ -269,9 +577,19 @@ def _start_via_awzeal_systemd(
     while time.monotonic() < deadline:
         if _healthy(10000):
             pid_res = subprocess.run(
-                ["systemctl", "--user", "show", "-p", "MainPID", "--value", "awzeal-local-gpu.service"],
+                [
+                    "systemctl",
+                    "--user",
+                    "show",
+                    "-p",
+                    "MainPID",
+                    "--value",
+                    "awzeal-local-gpu.service",
+                ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=3,
                 check=False,
             )
@@ -279,27 +597,34 @@ def _start_via_awzeal_systemd(
                 pid = int((pid_res.stdout or "").strip() or "0")
                 if pid > 0:
                     return pid
-            except ValueError:
-                pass
+            except ValueError as exc:
+                logger.debug("unexpected MainPID from systemctl: %s", exc)
             return 1
         time.sleep(0.5)
-    raise ServeError(f"awzeal-local-gpu.service did not become healthy in {min(wait_s, 180.0):.0f}s for {gguf.name}")
+    limit = min(wait_s, 180.0)
+    raise ServeError(
+        f"awzeal-local-gpu.service did not become healthy in {limit:.0f}s for {gguf.name}"
+    )
 
 
 def start(model: Dict[str, Any], gguf: Path, port: int, root: Optional[Path] = None,
           say: Say = print, wait_s: float = 300.0) -> int:
-    """Serve ``gguf`` on loopback via native ``awzeal`` first, falling back to legacy binary only if configured. -> pid.
+    """Serve ``gguf`` on loopback via ``awzeal``/``awzeal-core``, or ``llama-server`` -> pid.
 
     Raises:
         ServeError: No installed server, the port belongs to another program, or the
             server exited / never became healthy (the log path is named).
     """
     role = str(model.get("role") or "chat")
-    # Prefer native awzeal-local-gpu.service for chat models on hosts that ship it (never demand llama-server).
+    # Prefer native awzeal-local-gpu.service for chat models on hosts that ship it.
     if role == "chat" and root is None and not os.environ.get("AITHER_BONSAI_ROOT", "").strip():
         az_pid = _start_via_awzeal_systemd(model, gguf, say, wait_s)
         if az_pid is not None:
             return az_pid
+
+    # Hadamard / type-145 / awzeal models MUST NEVER be handed to stock/Bonsai llama-server.
+    if requires_awzeal_core(model, gguf):
+        return start_awzeal_core(model, gguf, port, root=root, say=say, wait_s=wait_s)
 
     root = root or install_root()
     server = server_binary(root)
@@ -370,7 +695,9 @@ def write_active_model_state(
     """Persist the active cartridge pointer to ``active-model.json`` (best-effort)."""
     target = state_path or active_model_state_path()
     eff_kv = str(kv_quant or model.get("kv_quant") or DEFAULT_KV_QUANT)
-    eff_ctx = int(ctx_size or model.get("recommended_ctx") or model.get("max_ctx") or DEFAULT_OMNI_CTX)
+    eff_ctx = int(
+        ctx_size or model.get("recommended_ctx") or model.get("max_ctx") or DEFAULT_OMNI_CTX
+    )
     payload = {
         "schema": 1,
         "id": str(model.get("id") or ""),
@@ -397,7 +724,9 @@ def bench_live(
     *,
     model_id: str = DEFAULT_AITHER_MODEL,
     max_tokens: int = 64,
-    prompt: str = "Write a concise 4-line Python function that checks whether a string is a palindrome.",
+    prompt: str = (
+        "Write a concise 4-line Python function that checks whether a string is a palindrome."
+    ),
     timeout: float = 120.0,
 ) -> Dict[str, Any]:
     """Measure real single-agent batch=1 TTFT (ms) and decode tok/s against loopback /v1."""
@@ -469,16 +798,22 @@ def bench_live(
 def backend_config(model: Dict[str, Any], port: int) -> Dict[str, str]:
     """The saved-config keys that point adk at this served model.
 
-    Chat: what the installer's own ``adk backend set vllm --base-url ... --model
-    bonsai-selfhost`` writes, plus the catalogue id that is loaded. Embedding: ONLY the
-    embedding keys -- an embedder must never become the chat backend.
+    Chat: ``awzeal-core`` models save their own model id as ``default_model`` (matching
+    ``awzeal_serve.py --alias <model_id>``); standard ``llama-server`` models write the
+    installer's ``bonsai-selfhost`` alias. Embedding: ONLY the embedding keys -- an
+    embedder must never become the chat backend.
     """
     url = f"http://127.0.0.1:{port}/v1"
     if model.get("role") == "embedding":
         return {"embeddings_url": url, "embeddings_model": str(model["id"]),
                 "embed_space": str(model["id"])}
+    alias = (
+        str(model.get("alias") or model["id"])
+        if requires_awzeal_core(model)
+        else CHAT_ALIAS
+    )
     return {"default_backend": "vllm", "inference_url": url,
-            "default_model": CHAT_ALIAS, "local_model_id": str(model["id"])}
+            "default_model": alias, "local_model_id": str(model["id"])}
 
 
 # ---------------------------------------------------------------------------
@@ -692,8 +1027,8 @@ def apply_omni_env(
             from adk.voice_http import configure_omni_stt
 
             configure_omni_stt(clean)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("configure_omni_stt skipped: %s", exc)
     return applied
 
 

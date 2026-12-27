@@ -1,12 +1,12 @@
 # Iris Visual Artisan
 
-`iris` · version `4.2.13` · 8.2 KB
+`iris` · version `4.2.14` · 8.2 KB
 
-**[Download iris-4.2.13.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.13/iris-4.2.13.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.13/iris-4.2.13.sha256)
+**[Download iris-4.2.14.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.14/iris-4.2.14.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.14/iris-4.2.14.sha256)
 
 ```bash
-curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.13/iris-4.2.13.tar.gz
-tar xzf iris-4.2.13.tar.gz
+curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.14/iris-4.2.14.tar.gz
+tar xzf iris-4.2.14.tar.gz
 python iris/install.py
 ```
 
@@ -42,5 +42,5 @@ skills/image-generation.md
 
 ---
 
-sha256 `cb659e58a0915c48e8a1a2d7dc397c3f21b679b4b89dd6041f925f58b1764ac7`  
-Built from `v4.2.13` (adk 4.2.13). [All packs](../packs.md)
+sha256 `f15683c2cfc356f8ae63da79925de9779712fe84b78b368759e913df0d582bb0`  
+Built from `v4.2.14` (adk 4.2.14). [All packs](../packs.md)

@@ -28,6 +28,7 @@ import os
 from typing import Any, Iterable
 
 LOAD_TOOLS_NAME = "load_tools"
+SMALL_TOOL_SET_MAX = 12
 
 #: Offered on every unclassified turn. Chosen by measured schema cost (~730 tokens
 #: for the eight built-ins) against what a general assistant needs without asking:
@@ -69,6 +70,11 @@ def selection_mode() -> str:
     """``core`` (default) or ``all`` — from ``ADK_TOOL_SELECTION``."""
     raw = os.environ.get("ADK_TOOL_SELECTION", "core").strip().lower()
     return "all" if raw in ("all", "off", "0", "false", "legacy") else "core"
+
+
+def is_explicit_core_env() -> bool:
+    """True when ``ADK_TOOL_SELECTION`` is explicitly pinned to ``core`` in the environment."""
+    return os.environ.get("ADK_TOOL_SELECTION", "").strip().lower() == "core"
 
 
 def is_unclassified(intent_type: str | None) -> bool:
@@ -151,6 +157,7 @@ class TurnToolSelection:
         mode: str | None = None,
         always_include: Iterable[str] = (),
         force_compact: bool = False,
+        builtin_tools: bool = True,
     ) -> None:
         self._all = list(tools)
         self.loaded: list[str] = []
@@ -162,12 +169,22 @@ class TurnToolSelection:
         # follow_up / receipts) passes "all", or a small local model never loads
         # them and answers "I set a reminder" with nothing on disk.
         chosen = (mode or selection_mode()).strip().lower()
-        # Compact when mode=="core" and either the turn is unclassified OR the target
-        # model has a small context window (<= 16K, e.g. bonsai-local 8K) where
-        # shipping 43-92 schemas overflows the window before the user prompt fits.
-        self.active = (chosen == "core" and is_unclassified(intent_type)) or (
-            bool(force_compact) and chosen != "all"
-        )
+        explicit_core = is_explicit_core_env()
+        small_tool_set = len(self._all) <= SMALL_TOOL_SET_MAX
+        # N3: Whenever builtin_tools=False OR the total tool count is small (<= 12)
+        # and ADK_TOOL_SELECTION is not explicitly pinned to "core" in the env,
+        # offer ALL tools directly with zero load_tools meta-tool indirection.
+        if chosen == "all":
+            self.active = False
+        elif (not builtin_tools or small_tool_set) and not explicit_core and mode != "core":
+            self.active = False
+        else:
+            # Compact when mode=="core" and either the turn is unclassified OR the target
+            # model has a small context window (<= 16K, e.g. bonsai-local 8K) where
+            # shipping 43-92 schemas overflows the window before the user prompt fits.
+            self.active = (chosen == "core" and is_unclassified(intent_type)) or (
+                bool(force_compact) and chosen != "all"
+            )
         if not self.active:
             filtered = list(filter_fn(self._all, intent_type))
             if self._always_include:
@@ -235,8 +252,10 @@ class TurnToolSelection:
 __all__ = [
     "CORE_TOOL_NAMES",
     "LOAD_TOOLS_NAME",
+    "SMALL_TOOL_SET_MAX",
     "TurnToolSelection",
     "categorize",
+    "is_explicit_core_env",
     "is_unclassified",
     "load_tools_schema",
     "selection_mode",

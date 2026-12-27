@@ -1362,6 +1362,8 @@ def register_config(
     cfg["setup_backend"] = resolved_backend
     cfg["inference_url"] = f"http://localhost:{port}/v1"
     cfg["orchestrator_model"] = DEFAULT_SERVED_NAME
+    cfg["default_model"] = DEFAULT_SERVED_NAME
+    cfg["inference_model"] = DEFAULT_SERVED_NAME
     cfg["llamacpp"] = {
         "port": port,
         "model_path": str(model_path),

@@ -641,10 +641,14 @@ def test_shipped_catalogue_fit_matrix_presets_on_hardware_tiers():
         catalogue.recommend_aither(cat_, 1800, cpu_only=True, awzeal_available=False)
         == "bonsai2-2b"
     )
-    # With awzeal installed, 8+ GB CPU can run aithercore-8b-mixed
+    # With awzeal installed: 8 GB CPU picks aithercore-8b-mixed, 16 GB CPU promotes bonsai2.5-27b
+    assert (
+        catalogue.recommend_aither(cat_, 8192, cpu_only=True, awzeal_available=True)
+        == "aithercore-8b-mixed"
+    )
     assert (
         catalogue.recommend_aither(cat_, 16384, cpu_only=True, awzeal_available=True)
-        == "aithercore-8b-mixed"
+        == "bonsai2.5-27b"
     )
 
 

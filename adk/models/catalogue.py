@@ -151,7 +151,10 @@ def discover_local_ggufs(
         if sha:
             by_sha[sha] = mid
 
-    search_dirs = [Path(d).expanduser() for d in (dirs if dirs is not None else default_model_dirs())]
+    search_dirs = [
+        Path(d).expanduser()
+        for d in (dirs if dirs is not None else default_model_dirs())
+    ]
     found: List[Dict[str, Any]] = []
     seen_real: set[str] = set()
     for d in search_dirs:
@@ -494,7 +497,7 @@ def rows(
     include_local_only: bool = True,
     include_deprecated: bool = True,
 ) -> List[Dict[str, Any]]:
-    """Every model as a display row (5-family Aither models first, then ladder/other, then non-chat)."""
+    """Every model as a display row (Aither 5-family first, then ladder/other, then non-chat)."""
     ladder = list(cat.get("ladder") or [])
     models = cat.get("models") or {}
     local_by_id = local_paths_by_id(cat, dirs=dirs)
@@ -807,18 +810,21 @@ def fit_matrix(
 
 
 # Empirically verified CPU-only priority (tool-capable models first):
-# - 8+ GB RAM WITH awzeal runtime installed: aithercore-8b-mixed (PTQ2_A32 type 145)
-# - Without awzeal runtime (standard pip / CPU box): bonsai2-4b / bonsai2-2b (prism-llama.cpp,
-#   natively runnable via `adk bonsai-local` without hitting `invalid ggml type 145`).
+# - ~7.5+ GB RAM WITH awzeal-core CPU runtime: bonsai2.5-27b (5.7 GB, Apache-2.0 — outclasses
+#   legacy Nemotron Orchestrator at a smaller RAM footprint)
+# - ~4.2+ GB RAM WITH awzeal-core CPU runtime: aithercore-8b-mixed (PTQ2_A32 type 145)
+# - Without awzeal runtime (standard pip / CPU box): bonsai2-9b / bonsai2-4b (~3 GB RAM) /
+#   bonsai2-2b (prism-llama.cpp, natively runnable without hitting `invalid ggml type 145`).
 # - Fallbacks (awzeal-only): aitherbits-4b-v3-omni, aithercore-3b-mixed
 _CPU_AITHER_PREFERENCE = (
+    "bonsai2.5-27b",
     "aithercore-8b-mixed",
     "bonsai2-4b",
     "bonsai2-2b",
     "aitherbits-4b-v3-omni",
     "aithercore-3b-mixed",
 )
-_CPU_AITHER_MAX_MB = 4500
+_CPU_AITHER_MAX_MB = 6000
 
 
 def awzeal_runtime_available() -> bool:
@@ -832,10 +838,67 @@ def awzeal_runtime_available() -> bool:
         return False
     if Path("/opt/awzeal/awzeal_serve.py").is_file():
         return True
+    core_candidates: List[Path] = []
+    env_core = os.environ.get("AITHER_AWZEAL_CORE_DIR", "").strip()
+    if env_core:
+        core_candidates.append(Path(env_core).expanduser())
+    home = Path.home()
+    core_candidates.extend([home / ".aither" / "awzeal-core", home / "awzeal-core"])
+    lib_names = ("libawzeal_bonsai.so", "libawzeal_bonsai.dylib", "awzeal_bonsai.dll")
+    for base in core_candidates:
+        has_serve = (
+            (base / "python" / "awzeal_serve.py").is_file()
+            or (base / "awzeal_serve.py").is_file()
+        )
+        has_lib = any((base / "build" / name).is_file() for name in lib_names)
+        if has_serve and has_lib:
+            return True
     for binary in ("awzeal-d", "awzeal-server", "awzeal-llama-server"):
         if shutil.which(binary):
             return True
     return False
+
+
+def cpu_recommendation_summary(
+    cat: Dict[str, Any],
+    ram_mb: int,
+    *,
+    dirs: Optional[Iterable[Path]] = None,
+    awzeal_available: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Single coherent CPU-only recommendation shared by ``recommend`` and ``fit``."""
+    pick = (
+        recommend_aither(
+            cat, ram_mb, cpu_only=True, dirs=dirs, awzeal_available=awzeal_available
+        )
+        if ram_mb > 0
+        else None
+    )
+    models = cat.get("models") or {}
+    m = models.get(pick or "") if pick else None
+    runtime_raw = str((m or {}).get("runtime") or "llama.cpp")
+    engine = "awzeal-core (CPU)" if runtime_raw.startswith("awzeal") else runtime_raw
+    min_ram = floor_mb(cat, m, cpu_only=True) if m else 0
+    orch_v18 = models.get("orchestrator-v18-q4")
+    orch_floor = (
+        floor_mb(cat, orch_v18, cpu_only=True)
+        if orch_v18 and is_pullable(orch_v18)
+        else 11264
+    )
+    llamacpp_ok = bool(orch_v18 and is_pullable(orch_v18) and ram_mb >= orch_floor)
+    return {
+        "recommended": pick,
+        "runtime": runtime_raw if pick else None,
+        "engine": engine if pick else None,
+        "min_ram_mb": min_ram,
+        "supports_tools": bool((m or {}).get("supports_tools", False)),
+        "next_command": (f"adk models pull {pick} && adk models use {pick}" if pick else None),
+        "llamacpp_alternative": "orchestrator-v18-q4" if llamacpp_ok else None,
+        "llamacpp_min_ram_mb": orch_floor if llamacpp_ok else None,
+        "llamacpp_command": (
+            "adk quickstart-local --backend llamacpp" if llamacpp_ok else None
+        ),
+    }
 
 
 def _runtime_available_on_cpu(model: Dict[str, Any], *, awzeal_ok: Optional[bool] = None) -> bool:
@@ -911,7 +974,7 @@ def aither_candidates(
     dirs: Optional[Iterable[Path]] = None,
     awzeal_available: Optional[bool] = None,
 ) -> List[str]:
-    """Return fitting pullable Aither choices best-first (falling back to ladder when no presets)."""
+    """Return fitting pullable Aither choices best-first (or ladder when no presets)."""
     if budget_mb <= 0:
         return []
     if not cat.get("presets"):
@@ -959,7 +1022,12 @@ def aither_candidates(
             if mid in seen or mid not in by_id:
                 continue
             r = by_id[mid]
-            if r["allowed"] and not r.get("deprecated") and r["pullable"] and r["fit"] in ("perfect", "tight"):
+            if (
+                r["allowed"]
+                and not r.get("deprecated")
+                and r["pullable"]
+                and r["fit"] in ("perfect", "tight")
+            ):
                 seen.add(mid)
                 ordered.append(mid)
     for mid in candidates(cat, budget_mb, cpu_only=False):

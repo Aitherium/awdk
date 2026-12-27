@@ -118,8 +118,13 @@ async def graph_block(
         ]
     except Exception as exc:  # noqa: BLE001 -- fail closed on filter helper only if unavailable
         logger.debug("[TURN-MEMORY] session visibility filter skipped: %s", exc)
-    header = ("[MEMORY GRAPH] Facts you already know. Answer from these; if a detail is "
-              "not here, say you don't have it on record.")
+    header = (
+        "[MEMORY GRAPH] Recalled facts from prior sessions. "
+        "This grounding rule applies ONLY when asked about prior conversation or "
+        "personal facts (if a recalled detail is missing, say you don't have it on "
+        "record) — never refuse a new task, calculation, or tool call because it is "
+        "not in memory."
+    )
     lines: list[str] = []
     used = len(header)
     for node in nodes or []:
