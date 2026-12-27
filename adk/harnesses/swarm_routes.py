@@ -1633,6 +1633,7 @@ class LocalSwarmCoordinator:
         self._dir = Path(storage_dir) if storage_dir is not None else local_swarms_dir()
         self._lock = threading.RLock()
         self._swarms: Dict[str, Dict[str, Any]] = {}
+        self._shared_contexts: Dict[str, Any] = {}
         self._rooms = rooms
         self._mgr = mgr
         if swarm_registry is None and steer_dispatcher is not None:
@@ -4482,3 +4483,142 @@ def mount(
             )
         except SwarmApiError as exc:
             raise _http_err(exc)
+
+    def _local_shared_context(swarm_id: str) -> Any:
+        try:
+            from lib.orchestration.SwarmSharedContext import SwarmSharedContext
+        except ImportError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="SwarmSharedContext unavailable in standalone awdk environment",
+            ) from exc
+        with local_coord._lock:
+            ctx = local_coord._shared_contexts.get(swarm_id)
+            if ctx is None:
+                persist = local_coord._dir / f"{swarm_id}.gists.jsonl"
+                ctx = SwarmSharedContext(swarm_id, persist_path=persist)
+                local_coord._shared_contexts[swarm_id] = ctx
+            return ctx
+
+    @app.post("/swarms/{swarm_id}/gists")
+    def write_swarm_gist(
+        swarm_id: str,
+        raw: Dict[str, Any] = Body(...),
+        principal: Any = Depends(_require_swarm_actor),
+    ) -> Dict[str, Any]:
+        try:
+            swarm_id = _validate_swarm_id(swarm_id)
+        except SwarmApiError as exc:
+            raise _http_err(exc)
+        ctx = _local_shared_context(swarm_id)
+        author = str(
+            raw.get("author")
+            or raw.get("agent")
+            or getattr(principal, "id", "worker")
+        ).strip()
+        try:
+            entry = ctx.write(
+                author=author,
+                gist_type=str(raw.get("type") or raw.get("gist_type") or ""),
+                content=str(raw.get("content") or ""),
+                delegation_id=raw.get("delegation_id"),
+                ttl_seconds=raw.get("ttl_seconds"),
+                detail=raw.get("detail"),
+                turn_id=raw.get("turn_id"),
+                meta=raw.get("meta") if isinstance(raw.get("meta"), dict) else None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"ok": True, "swarm_id": swarm_id, "entry": entry}
+
+    @app.get("/swarms/{swarm_id}/gists", dependencies=[Depends(auth)])
+    def read_swarm_gists(
+        swarm_id: str,
+        agent: str = Query(default=""),
+        fresh: bool = Query(default=False),
+        include_expired: bool = Query(default=False),
+    ) -> Dict[str, Any]:
+        try:
+            swarm_id = _validate_swarm_id(swarm_id)
+        except SwarmApiError as exc:
+            raise _http_err(exc)
+        ctx = _local_shared_context(swarm_id)
+        if agent.strip():
+            return ctx.snapshot(agent.strip(), fresh=fresh)
+        entries = ctx.read_all() if include_expired else ctx.read()
+        return {
+            "swarm_id": swarm_id,
+            "entries": entries,
+            "rendered": ctx.format_for_prompt(entries),
+            "stats": ctx.stats(),
+        }
+
+    @app.get("/swarms/{swarm_id}/gists/grep", dependencies=[Depends(auth)])
+    def grep_swarm_gists(
+        swarm_id: str,
+        q: str = Query(...),
+        types: str = Query(default=""),
+        limit: int = Query(default=200, ge=1, le=500),
+    ) -> Dict[str, Any]:
+        try:
+            swarm_id = _validate_swarm_id(swarm_id)
+        except SwarmApiError as exc:
+            raise _http_err(exc)
+        ctx = _local_shared_context(swarm_id)
+        try:
+            return ctx.grep(q, types=types, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/swarms/{swarm_id}/gists/unfold", dependencies=[Depends(auth)])
+    def unfold_swarm_gists(
+        swarm_id: str,
+        raw: Dict[str, Any] = Body(...),
+    ) -> Dict[str, Any]:
+        try:
+            swarm_id = _validate_swarm_id(swarm_id)
+        except SwarmApiError as exc:
+            raise _http_err(exc)
+        labels = raw.get("labels")
+        if not isinstance(labels, list):
+            raise HTTPException(status_code=422, detail="labels must be a list of G<n> strings")
+        return _local_shared_context(swarm_id).unfold([str(x) for x in labels])
+
+    @app.get("/swarms/{swarm_id}/pending/{agent}", dependencies=[Depends(auth)])
+    def lease_swarm_pending(
+        swarm_id: str,
+        agent: str,
+        worker_account: str = Query(default=""),
+        include_peer_gists: bool = Query(default=True),
+    ) -> Dict[str, Any]:
+        try:
+            swarm_id = _validate_swarm_id(swarm_id)
+        except SwarmApiError as exc:
+            raise _http_err(exc)
+        return _local_shared_context(swarm_id).lease_pending(
+            agent,
+            worker_account=worker_account or None,
+            include_peer_gists=include_peer_gists,
+        )
+
+    @app.post("/swarms/{swarm_id}/shown/{agent}")
+    def ack_swarm_shown(
+        swarm_id: str,
+        agent: str,
+        raw: Dict[str, Any] = Body(...),
+        principal: Any = Depends(_require_swarm_actor),
+    ) -> Dict[str, Any]:
+        _ = principal
+        try:
+            swarm_id = _validate_swarm_id(swarm_id)
+        except SwarmApiError as exc:
+            raise _http_err(exc)
+        ids = raw.get("ids")
+        if not isinstance(ids, list):
+            raise HTTPException(status_code=422, detail="ids must be a list of notice IDs")
+        acked = _local_shared_context(swarm_id).ack_shown(
+            agent,
+            [str(x) for x in ids],
+            lease_token=raw.get("lease_token"),
+        )
+        return {"ok": True, "swarm_id": swarm_id, "agent": agent, "acked": acked}
