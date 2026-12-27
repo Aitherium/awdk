@@ -22,9 +22,11 @@ portal's node list) cannot tell the two enrollment paths apart.
 """
 from __future__ import annotations
 
+import hmac
 import logging
 import time
 from typing import Any, Dict
+
 from adk.device_class import default_node_class  # noqa: E402
 
 log = logging.getLogger("adk.node_pairing")
@@ -34,6 +36,8 @@ _CONFIRM_PATH = "/api/node-pairing/confirm"
 #: answered an anonymous confirm with 401 "Authentication required" (measured), so
 #: `adk pair` with no --portal could never succeed.
 IDENTITY_CONFIRM_PATH = "/v1/nodes/pairing/confirm"
+#: Native Home-Lab Hub claim endpoint (`adk homelab serve`).
+HOMELAB_CLAIM_PATH = "/v1/nodes/pair/claim"
 
 #: `adk pair` exit code for "the platform was briefly unavailable; mint a fresh code
 #: and try again" (BSD EX_TEMPFAIL). Measured 2026-10-21: Identity answered 503 while
@@ -46,17 +50,101 @@ EXIT_TRANSIENT = 75
 TRANSIENT_STATUSES = (500, 502, 503, 504)
 
 
-async def pair_with_code(code: str, portal_url: str,
-                         node_class: str = "",
-                         confirm_path: str = _CONFIRM_PATH,
-                         inference_url: str = "") -> Dict[str, Any]:
-    """Present a portal pairing code and register this machine as a node.
+async def _verify_hub_health_fingerprint(
+    client: Any,
+    base: str,
+    expected_fp: str,
+) -> Dict[str, Any]:
+    """Fetch ``GET {base}/health`` and compare its ``fingerprint`` against *expected_fp*."""
+    health_url = f"{base}/health"
+    resp = await client.get(health_url)
+    if resp.status_code != 200:
+        return {
+            "ok": False,
+            "error": (
+                f"Hub health check at {health_url} returned HTTP {resp.status_code}; "
+                "refusing to send join code"
+            ),
+            "http_status": resp.status_code,
+            "transient": resp.status_code in TRANSIENT_STATUSES,
+            "code_spent": False,
+        }
+    try:
+        health_data = resp.json()
+    except ValueError:
+        health_data = None
+    actual_fp = (
+        str(health_data.get("fingerprint") or "").strip().lower()
+        if isinstance(health_data, dict)
+        else ""
+    )
+    if not actual_fp or not hmac.compare_digest(actual_fp, expected_fp.lower()):
+        return {
+            "ok": False,
+            "error": (
+                f"Hub fingerprint mismatch at {base} "
+                f"(expected {expected_fp.lower()}, got {actual_fp or 'none'}) — "
+                "refusing to send join code (possible impostor/MITM hub)"
+            ),
+            "fingerprint_mismatch": True,
+            "code_spent": False,
+        }
+    return {"ok": True, "health": health_data}
+
+
+async def pair_with_code(
+    code: str,
+    portal_url: str,
+    node_class: str = "",
+    confirm_path: str = _CONFIRM_PATH,
+    inference_url: str = "",
+    hub_fingerprint: str = "",
+) -> Dict[str, Any]:
+    """Present a portal or Home-Lab pairing code and register this machine as a node.
+
+    When *code* is a pinned Home-Lab token (``ahlab1:...``) or *hub_fingerprint* is
+    provided, ``GET {base}/health`` is verified against the pinned SHA-256 fingerprint
+    BEFORE sending the one-time join code.
 
     Returns ``{"paired": bool, ...}`` — never raises; failures carry ``error``.
     """
-    code = (code or "").strip().upper()
-    if not code:
+    from adk.homelab_hub import decode_join_token, is_join_token
+
+    raw_code = (code or "").strip()
+    if not raw_code:
         return {"paired": False, "error": "no code given — run `adk pair <CODE>`"}
+
+    expected_fp = (hub_fingerprint or "").strip().lower()
+    effective_portal = (portal_url or "").strip()
+    effective_confirm = confirm_path
+
+    if is_join_token(raw_code):
+        try:
+            decoded = decode_join_token(raw_code)
+        except ValueError as exc:
+            return {"paired": False, "error": str(exc), "code_spent": False}
+        token_fp = decoded["fingerprint"]
+        if expected_fp and not hmac.compare_digest(expected_fp, token_fp):
+            return {
+                "paired": False,
+                "error": (
+                    f"Conflicting --hub-fingerprint ({expected_fp}) and join token "
+                    f"fingerprint ({token_fp})"
+                ),
+                "fingerprint_mismatch": True,
+                "code_spent": False,
+            }
+        expected_fp = token_fp
+        if not effective_portal:
+            effective_portal = decoded["hub_url"]
+        if effective_confirm == _CONFIRM_PATH:
+            effective_confirm = HOMELAB_CLAIM_PATH
+        effective_code = decoded["code"]
+    else:
+        effective_code = raw_code.upper()
+
+    if not effective_portal:
+        return {"paired": False, "error": "no hub or portal URL configured"}
 
     try:
         import httpx
@@ -64,26 +152,40 @@ async def pair_with_code(code: str, portal_url: str,
         from adk.enrollment import _persist_device_cert, _save_workspace, build_registration
         from adk.fleet_enroll import _generate_node_id, _load_node_auth, _save_node_auth
 
-        node_auth = _load_node_auth()
-        node_id = node_auth.get("node_id") or _generate_node_id()
-
-        # An explicit inference url wins over the probe ladder (a server on a port
-        # the ladder does not walk, e.g. a pool router); empty = probe as before.
-        reg = build_registration(node_id, node_class=node_class,
-                                 inference_url=inference_url or None)
-        payload = {"code": code, **reg}
-
-        base = portal_url.rstrip("/")
+        base = effective_portal.rstrip("/")
         async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(f"{base}{confirm_path}", json=payload)
+            if expected_fp:
+                check = await _verify_hub_health_fingerprint(client, base, expected_fp)
+                if not check.get("ok"):
+                    return {"paired": False, **{k: v for k, v in check.items() if k != "ok"}}
+
+            node_auth = _load_node_auth()
+            node_id = node_auth.get("node_id") or _generate_node_id()
+
+            # An explicit inference url wins over the probe ladder (a server on a port
+            # the ladder does not walk, e.g. a pool router); empty = probe as before.
+            reg = build_registration(
+                node_id,
+                node_class=node_class,
+                inference_url=inference_url or None,
+            )
+            payload = {"code": effective_code, **reg}
+            resp = await client.post(f"{base}{effective_confirm}", json=payload)
 
         if resp.status_code != 200:
             detail = resp.text[:200]
             # 400 is overwhelmingly "expired" in practice — say the useful thing.
-            hint = " (codes live 5 minutes — mint a fresh one on the portal)" if resp.status_code == 400 else ""
-            return {"paired": False, "error": f"HTTP {resp.status_code}: {detail}{hint}",
-                    "http_status": resp.status_code,
-                    "transient": resp.status_code in TRANSIENT_STATUSES}
+            hint = (
+                " (codes expire quickly — mint a fresh one and retry)"
+                if resp.status_code == 400
+                else ""
+            )
+            return {
+                "paired": False,
+                "error": f"HTTP {resp.status_code}: {detail}{hint}",
+                "http_status": resp.status_code,
+                "transient": resp.status_code in TRANSIENT_STATUSES,
+            }
 
         data = resp.json()
         tenant_id = data.get("tenant_id", "")
@@ -92,6 +194,7 @@ async def pair_with_code(code: str, portal_url: str,
         # and every later `adk` command see a normally-enrolled node.
         _save_workspace(data.get("workspace", {}) or {})
         cert_result = _persist_device_cert(data)
+        save_enroll_base = effective_confirm in (IDENTITY_CONFIRM_PATH, HOMELAB_CLAIM_PATH)
         node_auth.update({
             "node_id": data.get("node_id", node_id),
             "tenant_id": tenant_id,
@@ -99,22 +202,26 @@ async def pair_with_code(code: str, portal_url: str,
             "public_url": data.get("public_url", ""),
             "paired_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "enrolled_via": "pairing-code",
-            # An Identity registration: every later start (`adk rc`, the daemon,
-            # boot enrollment) runs the Identity heartbeat, as this device, with
-            # bearer_token -- never the legacy hub loop.
+            # An Identity / Home-Lab registration: every later start runs the
+            # device-token heartbeat against enroll_base.
             "mode": "rich",
-            # Where the device beats with its own token (/v1/nodes/device/*).
-            **({"enroll_base": base} if confirm_path == IDENTITY_CONFIRM_PATH else {}),
+            **({"enroll_base": base} if save_enroll_base else {}),
+            **({"hub_fingerprint": expected_fp} if expected_fp else {}),
+            **({"hub_model_url": str(data["model_url"])} if data.get("model_url") else {}),
             "node_class": reg.get("node_class", node_class),
             "inference_url": reg.get("inference_url", ""),
         })
         _save_node_auth(node_auth)
         try:
             from adk.device_identity import record_facet
-            record_facet("daemon", node_auth["node_id"],
-                         capabilities=reg.get("capabilities") or [])
-        except Exception:  # noqa: BLE001 -- the local record never fails pairing
-            pass
+
+            record_facet(
+                "daemon",
+                node_auth["node_id"],
+                capabilities=reg.get("capabilities") or [],
+            )
+        except Exception as exc:  # noqa: BLE001 -- the local record never fails pairing
+            log.debug("record_facet skipped after pairing: %s", exc)
         if data.get("command_key"):
             from adk import node_commands
 
@@ -126,14 +233,19 @@ async def pair_with_code(code: str, portal_url: str,
             "tenant_id": tenant_id,
             "public_url": node_auth["public_url"],
             "cert_enrolled": cert_result.get("success", False),
+            "hub_fingerprint": expected_fp or str(data.get("hub_fingerprint") or ""),
+            "remote_exec": bool(data.get("remote_exec", False)),
         }
     except Exception as e:  # noqa: BLE001 — CLI surface; the message IS the product
         log.warning("Pairing failed: %s", e)
         is_transport = _is_transport_error(e)
-        return {"paired": False, "error": str(e) or type(e).__name__,
-                "transient": is_transport,
-                "transport_error": is_transport,
-                "code_spent": False if is_transport else None}
+        return {
+            "paired": False,
+            "error": str(e) or type(e).__name__,
+            "transient": is_transport,
+            "transport_error": is_transport,
+            "code_spent": False if is_transport else None,
+        }
 
 
 def _is_transport_error(exc: BaseException) -> bool:
@@ -143,27 +255,42 @@ def _is_transport_error(exc: BaseException) -> bool:
 
         if isinstance(exc, httpx.TransportError):
             return True
-    except ImportError:  # pragma: no cover - httpx is a core dependency
-        pass
+    except ImportError as exc:  # pragma: no cover - httpx is a core dependency
+        log.debug("httpx unavailable while classifying transport error: %s", exc)
     return isinstance(exc, (ConnectionError, TimeoutError))
 
 
 def cmd_pair(args: Any) -> int:
-    """CLI entry: `adk pair <CODE> [--portal URL]`."""
+    """CLI entry: `adk pair <CODE|TOKEN> [--portal URL] [--join [TOKEN]] [--hub-fingerprint FP]`."""
     import asyncio
     import os
+    import sys
 
-    portal_url = getattr(args, "portal", None) or os.environ.get("AITHER_PORTAL_URL", "")
+    from adk.homelab_hub import decode_join_token, is_join_token
+
+    explicit_portal = (getattr(args, "portal", None) or "").strip()
+    env_portal = (os.environ.get("AITHER_PORTAL_URL") or "").strip()
+    env_enroll = (os.environ.get("AITHER_ENROLL_BASE") or "").strip()
+    hub_fp = (getattr(args, "hub_fingerprint", None) or "").strip()
+
+    portal_url = explicit_portal or env_portal
     confirm_path = _CONFIRM_PATH
     if not portal_url:
         from adk.devices import enroll_base
 
         portal_url, confirm_path = enroll_base(), IDENTITY_CONFIRM_PATH
+
     # The code never needs argv: `-` reads it from stdin, and with no code at all it
     # comes from AITHER_PAIR_CODE (the installers do this). A process list shows argv to
     # every user on the machine; popped so a child never inherits a spent credential.
     code = (getattr(args, "code", "") or "").strip()
-    if getattr(args, "join", False):
+    join_opt = getattr(args, "join", False)
+    if isinstance(join_opt, str) and join_opt.strip():
+        code = join_opt.strip()
+        if env_enroll and not explicit_portal:
+            portal_url = env_enroll
+            confirm_path = HOMELAB_CLAIM_PATH
+    elif join_opt is True:
         # No code to type: ask to join, the owner approves by number (adk/node_join.py).
         try:
             import awseal  # noqa: F401
@@ -171,7 +298,7 @@ def cmd_pair(args: Any) -> int:
             print(
                 "  ✗ `adk pair --join` requires awseal for device-key signing.\n"
                 "    Install it with: pip install 'awdk[seal]'",
-                file=__import__("sys").stderr,
+                file=sys.stderr,
             )
             return 4
         from adk.devices import enroll_base
@@ -182,8 +309,6 @@ def cmd_pair(args: Any) -> int:
         if not code:
             return 1
     if code == "-":
-        import sys
-
         code = sys.stdin.readline().strip()
     if not code:
         code = os.environ.pop("AITHER_PAIR_CODE", "").strip()
@@ -191,13 +316,33 @@ def cmd_pair(args: Any) -> int:
         print("  ✗ No pairing code: pass it, '-' for stdin, or set AITHER_PAIR_CODE")
         return 2
 
+    if is_join_token(code):
+        try:
+            decoded = decode_join_token(code)
+        except ValueError as exc:
+            print(f"  ✗ Invalid Home-Lab join token: {exc}")
+            return 2
+        if not explicit_portal:
+            portal_url = env_enroll or decoded["hub_url"]
+        confirm_path = HOMELAB_CLAIM_PATH
+        if not hub_fp:
+            hub_fp = decoded["fingerprint"]
+
     print(f"  Pairing this machine with {portal_url} …")
-    extra = {}
+    extra: Dict[str, Any] = {}
     if getattr(args, "inference_url", ""):
         extra["inference_url"] = args.inference_url
-    result = asyncio.run(pair_with_code(
-        code, portal_url, node_class=default_node_class(getattr(args, "node_class", None)),
-        confirm_path=confirm_path, **extra))
+    if hub_fp:
+        extra["hub_fingerprint"] = hub_fp
+    result = asyncio.run(
+        pair_with_code(
+            code,
+            portal_url,
+            node_class=default_node_class(getattr(args, "node_class", None)),
+            confirm_path=confirm_path,
+            **extra,
+        )
+    )
 
     if not result.get("paired"):
         print(f"  ✗ Pairing failed: {result.get('error', 'unknown error')}")

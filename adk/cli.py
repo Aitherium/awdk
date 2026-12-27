@@ -16899,7 +16899,7 @@ _CLI_HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "routing", "brain", "tier", "fairies", "free-cloud", "gpu", "inference", "kvholder",
     )),
     ("Mesh, Grid & Sync", (
-        "mesh", "grid", "pool", "join", "link", "pair", "pair-mode", "awconnect",
+        "mesh", "homelab", "grid", "pool", "join", "link", "pair", "pair-mode", "awconnect",
         "relay", "mail", "listen", "sync", "storage", "family-drive", "backup",
         "devices", "discover", "catalog", "lookout", "mothership", "mobile",
         "desk", "home", "ui", "workspace", "rc", "ssh", "ssh-cert", "fleet",
@@ -17437,9 +17437,22 @@ def _register_commands(sub):
         "--index-files", action="store_true",
         help="Opt in to installing and scheduling local file indexing in Strata (off by default)")
     pair_p.add_argument(
-        "--join", action="store_true",
-        help="No code: ask to join and approve on your phone by matching a six-digit "
-             "number (not signed in here: shows a code/QR a member approves)")
+        "--join",
+        nargs="?",
+        const=True,
+        default=False,
+        metavar="TOKEN",
+        help="Bare --join: ask to join and approve on your phone; "
+             "--join <ahlab1_token|code>: pair against a Home-Lab Hub with fingerprint pinning")
+    pair_p.add_argument(
+        "--hub-fingerprint",
+        default="",
+        help="Expected SHA-256 hub public-key fingerprint "
+             "(verified via /health before sending code)")
+
+    # adk homelab — native zero-cloud private-LAN Home-Lab Hub
+    from adk.homelab_hub import register_homelab_parser as _register_homelab_parser
+    _register_homelab_parser(sub)
 
     # adk uninstall — cleanly remove ~/.aither state/cache/models and show rc/package removal steps
     uninstall_p = sub.add_parser(
@@ -23040,6 +23053,9 @@ def main():
     elif args.command == "pair":
         from adk.node_pairing import cmd_pair
         sys.exit(cmd_pair(args))
+    elif args.command == "homelab":
+        from adk.homelab_hub import cmd_homelab
+        sys.exit(cmd_homelab(args))
     elif args.command == "uninstall":
         sys.exit(cmd_uninstall(args))
     elif args.command == "pair-mode":

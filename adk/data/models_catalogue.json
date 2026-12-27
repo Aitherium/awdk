@@ -276,16 +276,16 @@
       "min_vram_mb": 2800,
       "min_ram_mb": 3500,
       "min_disk_mb": 2600,
-      "family": "AitherBits",
-      "kv_quant": "tq2",
-      "max_ctx": 131072,
       "roles": [
         "private",
         "edge"
       ],
       "supports_tools": true,
       "supports_vision": false,
-      "supports_thinking": true
+      "supports_thinking": true,
+      "family": "AitherBits",
+      "kv_quant": "tq2",
+      "max_ctx": 131072
     },
     "aitherbits-4b-v2": {
       "id": "aitherbits-4b-v2",
@@ -303,9 +303,6 @@
       "quant": "PTQ1_0",
       "purpose": "Edge browser WebGPU and low-RAM/CPU local chat (2.39 GiB clean-room ternary; chat-only).",
       "runtime": "awzeal-bonsai",
-      "family": "AitherBits",
-      "kv_quant": "tq2",
-      "max_ctx": 131072,
       "licence_id": "aitherbits-4b-v2",
       "licence": {
         "record": "aitherbits-4b-v2",
@@ -333,6 +330,9 @@
       "supports_tools": false,
       "supports_vision": false,
       "supports_thinking": true,
+      "family": "AitherBits",
+      "kv_quant": "tq2",
+      "max_ctx": 131072,
       "summary": "Clean-room ternary 4B chat model (CPU/GPU/WebGPU); empirically chat-only (refuses native tool calls)."
     },
     "aitherbits-4b-v3-omni": {
@@ -348,7 +348,7 @@
       "opt_in": true,
       "on_ladder": false,
       "quant": "Hadamard-PTQ2_A32",
-      "purpose": "Compact 4B Hadamard-PTQ2_A32 model (1.40 GiB; chat-only on CPU \u2014 native vision/audio sidecars require CUDA awzeal-d).",
+      "purpose": "Compact 4B Hadamard-PTQ2_A32 model (1.40 GiB; chat-only on CPU — native vision/audio sidecars require CUDA awzeal-d).",
       "runtime": "awzeal-bonsai",
       "family": "AitherBits",
       "kv_quant": "tq2",
@@ -434,7 +434,7 @@
       "opt_in": true,
       "on_ladder": false,
       "quant": "Hadamard-PTQ2_A32",
-      "purpose": "DEPRECATED (experimental): pure 2-bit PTQ2_A32 attention collapses coherence and tool calls \u2014 use aithercore-14b-spine-v2.1-mixed or aithercore-14b-mixed instead.",
+      "purpose": "DEPRECATED (experimental): pure 2-bit PTQ2_A32 attention collapses coherence and tool calls — use aithercore-14b-spine-v2.1-mixed or aithercore-14b-mixed instead.",
       "runtime": "awzeal-bonsai",
       "family": "AitherCore",
       "kv_quant": "tq2",
@@ -568,7 +568,7 @@
       "opt_in": true,
       "on_ladder": false,
       "quant": "Hadamard-PTQ2_A32",
-      "purpose": "DEPRECATED (experimental): pure 2-bit PTQ2_A32 attention degrades coherence and breaks tool calls \u2014 use aithercore-3b-mixed or bonsai2-4b instead.",
+      "purpose": "DEPRECATED (experimental): pure 2-bit PTQ2_A32 attention degrades coherence and breaks tool calls — use aithercore-3b-mixed or bonsai2-4b instead.",
       "runtime": "awzeal-bonsai",
       "family": "AitherCore",
       "kv_quant": "tq2",
@@ -654,7 +654,7 @@
       "opt_in": true,
       "on_ladder": false,
       "quant": "Hadamard-PTQ2_A32",
-      "purpose": "DEPRECATED (experimental): pure 2-bit PTQ2_A32 attention breaks native tool calls \u2014 use aithercore-8b-mixed instead.",
+      "purpose": "DEPRECATED (experimental): pure 2-bit PTQ2_A32 attention breaks native tool calls — use aithercore-8b-mixed instead.",
       "runtime": "awzeal-bonsai",
       "family": "AitherCore",
       "kv_quant": "tq2",
@@ -700,9 +700,6 @@
       "quant": "MixedV3-Hadamard",
       "purpose": "AitherGale-95B MixedV3-Hadamard (Mistral 5 Nano 95B-A7B, H_128, 28.851 GiB, 2026 - Mistral). Higher-precision sovereign local MoE; no Hosted MaaS.",
       "runtime": "awzeal",
-      "family": "AitherGale",
-      "kv_quant": "tq2",
-      "max_ctx": 131072,
       "licence_id": "aithergale-95b",
       "licence": {
         "record": "aithergale-95b",
@@ -724,7 +721,10 @@
       ],
       "supports_tools": true,
       "supports_vision": true,
-      "supports_thinking": true
+      "supports_thinking": true,
+      "family": "AitherGale",
+      "kv_quant": "tq2",
+      "max_ctx": 131072
     },
     "aithergale-95b-ptq1": {
       "id": "aithergale-95b-ptq1",
@@ -741,9 +741,6 @@
       "quant": "PTQ1_0",
       "purpose": "AitherGale-95B PTQ1_0 (Mistral 5 Nano 95B-A7B, 23.844 GiB, 2026 - Mistral). Sovereign local multimodal MoE for 32 GB GPUs / unified memory; no Hosted MaaS.",
       "runtime": "awzeal",
-      "family": "AitherGale",
-      "kv_quant": "tq2",
-      "max_ctx": 131072,
       "licence_id": "aithergale-95b",
       "licence": {
         "record": "aithergale-95b",
@@ -765,7 +762,10 @@
       ],
       "supports_tools": true,
       "supports_vision": true,
-      "supports_thinking": true
+      "supports_thinking": true,
+      "family": "AitherGale",
+      "kv_quant": "tq2",
+      "max_ctx": 131072
     },
     "aitherzeal-35b-engineer-mixed": {
       "id": "aitherzeal-35b-engineer-mixed",
@@ -790,14 +790,6 @@
       "quant": "Q4_K+PTQ1_0",
       "purpose": "Higher-precision Engineer-Mixed 35B-A3B MoE coding flagship (14.7 GB body + SSD-LRU PLE).",
       "runtime": "awzeal-qwen4-v2",
-      "family": "AitherZeal",
-      "kv_quant": "tq2",
-      "max_ctx": 1048576,
-      "recommended_ctx": 131072,
-      "aliases": [
-        "AitherZeal-35B-Engineer-v1-Mixed.gguf",
-        "aitherzeal-35b-engineer"
-      ],
       "licence_id": "aitherzeal-35b",
       "licence": {
         "record": "aitherzeal-35b",
@@ -821,7 +813,15 @@
       "supports_vision": true,
       "supports_thinking": true,
       "ple_attachment": "qwen4-35b-engram-q8_0",
-      "vision_attachment": "qwen4-35b-mmproj-q8"
+      "vision_attachment": "qwen4-35b-mmproj-q8",
+      "family": "AitherZeal",
+      "kv_quant": "tq2",
+      "max_ctx": 1048576,
+      "recommended_ctx": 131072,
+      "aliases": [
+        "AitherZeal-35B-Engineer-v1-Mixed.gguf",
+        "aitherzeal-35b-engineer"
+      ]
     },
     "aitherzeal-35b-v2": {
       "id": "aitherzeal-35b-v2",
@@ -850,15 +850,6 @@
       "quant": "PTQ1_0",
       "purpose": "Prime flagship coding, reasoning and tools for >=24 GB GPUs and Spark 1M context (8.81 GiB GPU weights + RAM PLE).",
       "runtime": "awzeal-qwen4-v2",
-      "family": "AitherZeal",
-      "kv_quant": "tq2",
-      "max_ctx": 1048576,
-      "recommended_ctx": 131072,
-      "aliases": [
-        "Orchestrator-v2",
-        "AitherZeal-35B-Orchestrator-v2",
-        "aitherzeal-35b-orchestrator"
-      ],
       "licence_id": "aitherzeal-35b",
       "licence": {
         "record": "aitherzeal-35b",
@@ -887,7 +878,16 @@
       "supports_vision": true,
       "supports_thinking": true,
       "vision_attachment": "qwen4-35b-mmproj-q8",
-      "drafter_attachment": "aitherzeal-35b-mtp-1207"
+      "drafter_attachment": "aitherzeal-35b-mtp-1207",
+      "family": "AitherZeal",
+      "kv_quant": "tq2",
+      "max_ctx": 1048576,
+      "recommended_ctx": 131072,
+      "aliases": [
+        "Orchestrator-v2",
+        "AitherZeal-35B-Orchestrator-v2",
+        "aitherzeal-35b-orchestrator"
+      ]
     },
     "aitherzeal-35b-v2-128e": {
       "id": "aitherzeal-35b-v2-128e",
@@ -914,10 +914,6 @@
       "quant": "PTQ1_0",
       "purpose": "Edge GPU flagship coding, reasoning and tools for 8-16 GB laptops (5.49 GiB GPU weights + RAM PLE, 1M ctx tq2).",
       "runtime": "awzeal-qwen4-v2",
-      "family": "AitherZeal",
-      "kv_quant": "tq2",
-      "max_ctx": 1048576,
-      "recommended_ctx": 1048576,
       "licence_id": "aitherzeal-35b-v2-128e",
       "licence": {
         "record": "aitherzeal-35b",
@@ -947,6 +943,10 @@
       "supports_thinking": true,
       "vision_attachment": "qwen4-35b-mmproj-q8",
       "drafter_attachment": "aitherzeal-35b-mtp-1207",
+      "family": "AitherZeal",
+      "kv_quant": "tq2",
+      "max_ctx": 1048576,
+      "recommended_ctx": 1048576,
       "aliases": [
         "aitherzeal-128e",
         "AitherZeal-35B-v2-128E"
@@ -971,10 +971,6 @@
       "quant": "PTQ1_0",
       "purpose": "Split-body 35B-A3B MoE (9 GB VRAM body + SSD-LRU Engram PLE) for 12-16 GB GPUs.",
       "runtime": "awzeal-qwen4-v2",
-      "family": "AitherZeal",
-      "kv_quant": "tq2",
-      "max_ctx": 1048576,
-      "recommended_ctx": 131072,
       "licence_id": "aitherzeal-35b",
       "licence": {
         "record": "aitherzeal-35b",
@@ -999,7 +995,11 @@
       "supports_thinking": true,
       "ple_attachment": "qwen4-35b-engram-q8_0",
       "vision_attachment": "qwen4-35b-mmproj-q8",
-      "drafter_attachment": "aitherzeal-35b-mtp-1207"
+      "drafter_attachment": "aitherzeal-35b-mtp-1207",
+      "family": "AitherZeal",
+      "kv_quant": "tq2",
+      "max_ctx": 1048576,
+      "recommended_ctx": 131072
     },
     "aitherzeal-35b-v2-lb2": {
       "id": "aitherzeal-35b-v2-lb2",
@@ -1354,7 +1354,7 @@
       "supports_tools": true,
       "supports_vision": false,
       "supports_thinking": true,
-      "summary": "Fast 4B PTQ1_0 ternary model (905 MiB): verified chat, SSE stream, and native tool_calls on CPU (2.6\u20132.8 tok/s on prism-llama.cpp) and 2\u20134 GB GPUs."
+      "summary": "Fast 4B PTQ1_0 ternary model (905 MiB): verified chat, SSE stream, and native tool_calls on CPU (2.6–2.8 tok/s on prism-llama.cpp) and 2–4 GB GPUs."
     },
     "bonsai2-9b": {
       "id": "bonsai2-9b",

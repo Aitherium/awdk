@@ -282,23 +282,23 @@ a:focus-visible, .jump a:focus-visible {
     <p class="eyebrow">An agent pack for <b>bead-space</b></p>
     <h1>bead-space</h1>
     <p class="lede">An interactive D3 work graph rendered as a tiny space universe</p>
-    <nav class="jump"><a href="https://pages.bernting.se/bead-space/">Project site</a><a href="https://github.com/wbern/bead-space">Source</a><a href="https://github.com/Aitherium/awdk/releases/download/v4.2.12/bead-space-4.2.12.tar.gz">Download</a></nav>
+    <nav class="jump"><a href="https://pages.bernting.se/bead-space/">Project site</a><a href="https://github.com/wbern/bead-space">Source</a><a href="https://github.com/Aitherium/awdk/releases/download/v4.2.13/bead-space-4.2.13.tar.gz">Download</a></nav>
   </header>
 
   <div class="lanes"><div class="lane"><span class="lane-tag">macOS / Linux</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">bead-space — install</span></div><pre class="term-body"><span class="c"># one command each; nothing else to configure</span>
-<span class="p">$</span> curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.12/bead-space-4.2.12.tar.gz
-<span class="p">$</span> tar xzf bead-space-4.2.12.tar.gz
+<span class="p">$</span> curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.13/bead-space-4.2.13.tar.gz
+<span class="p">$</span> tar xzf bead-space-4.2.13.tar.gz
 <span class="p">$</span> python bead-space/install.py
 <span class="o">installed bead-space -&gt; ~/.aither/packs/bead-space</span>
 <span class="o">verified: adk discovers &#x27;bead-space&#x27;</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div><div class="lane"><span class="lane-tag">Windows</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">bead-space — install</span></div><pre class="term-body"><span class="c"># PowerShell. curl.exe and tar ship with Windows 10 1803+</span>
-<span class="p">$</span> curl.exe -LO https://github.com/Aitherium/awdk/releases/download/v4.2.12/bead-space-4.2.12.tar.gz
-<span class="p">$</span> tar -xzf bead-space-4.2.12.tar.gz
+<span class="p">$</span> curl.exe -LO https://github.com/Aitherium/awdk/releases/download/v4.2.13/bead-space-4.2.13.tar.gz
+<span class="p">$</span> tar -xzf bead-space-4.2.13.tar.gz
 <span class="p">$</span> python bead-space\install.py
 <span class="o">installed bead-space -&gt; ~\.aither\packs\bead-space</span>
 <span class="o">verified: adk discovers &#x27;bead-space&#x27;</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>
-  <dl class="spec"><div><dt>Version</dt><dd>4.2.12</dd></div><div><dt>Size</dt><dd>2 KB</dd></div><div><dt>Licence</dt><dd>MIT</dd></div><div><dt>sha256</dt><dd>7d4e547674330a5b…</dd></div></dl>
+  <dl class="spec"><div><dt>Version</dt><dd>4.2.13</dd></div><div><dt>Size</dt><dd>2 KB</dd></div><div><dt>Licence</dt><dd>MIT</dd></div><div><dt>sha256</dt><dd>4be089c2690be9ad…</dd></div></dl>
 
   <section>
     <h2>What the pack adds</h2>
@@ -314,13 +314,13 @@ not affiliated with or endorsed by them.</p></div></section>
 
   <section>
     <h2>Verify</h2>
-    <p class="sub">sha256 <code>7d4e547674330a5b1cdc4f0d005976e85b8d1c524cadd778fd8c8034aded1967</code></p>
+    <p class="sub">sha256 <code>4be089c2690be9ade86cfeac2df0afabbca3af297f7b97d0c4f691a13b9e736a</code></p>
     <div class="lanes"><div class="lane"><span class="lane-tag">macOS / Linux</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># every artifact ships a checksum; check it before you trust it</span>
-<span class="p">$</span> sha256sum -c bead-space-4.2.12.sha256
-<span class="o">bead-space-4.2.12.tar.gz: OK</span>
+<span class="p">$</span> sha256sum -c bead-space-4.2.13.sha256
+<span class="o">bead-space-4.2.13.tar.gz: OK</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div><div class="lane"><span class="lane-tag">Windows</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># there is no sha256sum on Windows; Get-FileHash is the equivalent</span>
-<span class="p">$</span> $want = &#x27;7D4E547674330A5B1CDC4F0D005976E85B8D1C524CADD778FD8C8034ADED1967&#x27;
-<span class="p">$</span> (Get-FileHash bead-space-4.2.12.tar.gz -Algorithm SHA256).Hash -eq $want
+<span class="p">$</span> $want = &#x27;4BE089C2690BE9ADE86CFEAC2DF0AFABBCA3AF297F7B97D0C4F691A13B9E736A&#x27;
+<span class="p">$</span> (Get-FileHash bead-space-4.2.13.tar.gz -Algorithm SHA256).Hash -eq $want
 <span class="o">True</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>
   </section>
@@ -328,7 +328,7 @@ not affiliated with or endorsed by them.</p></div></section>
   <div class="colophon"><p><a href="https://github.com/wbern/bead-space">bead-space</a> is created by <strong>wbern</strong>. Licensed MIT. This pack is an engine that runs behind it — their application is not modified, not redistributed here, and not affiliated with us. If you like what you see, the credit belongs upstream.</p></div>
 
   <footer>
-    Built from <code>v4.2.12</code> · adk 4.2.12 ·
+    Built from <code>v4.2.13</code> · adk 4.2.13 ·
     <a href="../packs.html">All packs</a> ·
     <a href="https://github.com/Aitherium/awdk">aither-adk</a><br>bead-space is an independent project. This page links to it; it does not speak for it.
   <!-- aither-about:start GENERATED from the ecosystem registry built_on -->

@@ -64,6 +64,23 @@ def resolve_bearer() -> str:
     token = saved.get("api_key") or ""
     if token and token != _ROOT_PLACEHOLDER:
         return str(token)
+    # Zero-cloud Home-Lab Hub fallback: when AITHER_ENROLL_BASE is set (or matches a
+    # paired device's enroll_base), allow local hub owner_token or device bearer_token.
+    env_enroll = (os.environ.get("AITHER_ENROLL_BASE") or "").strip().rstrip("/")
+    node_auth = fleet_enroll._load_node_auth()
+    node_enroll = str(node_auth.get("enroll_base") or "").strip().rstrip("/")
+    if env_enroll or (node_enroll and node_enroll == enroll_base()):
+        try:
+            from adk.homelab_hub import load_owner_token
+
+            owner_tok = load_owner_token()
+            if owner_tok:
+                return owner_tok
+        except Exception:  # noqa: BLE001 -- optional local hub identity
+            owner_tok = ""
+        dev_tok = str(node_auth.get("bearer_token") or "").strip()
+        if dev_tok and dev_tok != _ROOT_PLACEHOLDER:
+            return dev_tok
     return ""
 
 
