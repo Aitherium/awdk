@@ -619,12 +619,19 @@ def cmd_workspace(args):
         scope = getattr(args, "scope", "fullstack")
         output = getattr(args, "output", "aitheros-devws.zip")
         print(f"Downloading workspace bundle (scope: {scope})...")
-        url = f"{tunnel_url}/tunnel/developer/workspace/bundle?scope={scope}"
-        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+        import urllib.parse as _urlparse
+        url = f"{tunnel_url}/tunnel/developer/workspace/bundle?scope={_urlparse.quote(str(scope), safe='')}"
+        req = urllib.request.Request(url, headers={
+            "Authorization": f"Bearer {token}",
+            "User-Agent": "adk-workspace",
+        })
         import ssl
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
+        _verify = tls_verify()
+        ctx = (ssl.create_default_context(cafile=_verify) if isinstance(_verify, str)
+               else ssl.create_default_context())
+        if _verify is False:
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
         try:
             with urllib.request.urlopen(req, context=ctx, timeout=60) as resp:
                 with open(output, "wb") as f:
@@ -638,6 +645,9 @@ def cmd_workspace(args):
             return 0
         except urllib.error.HTTPError as e:
             print(f"Error ({e.code}): {e.reason}")
+            return 1
+        except (urllib.error.URLError, ssl.SSLError, OSError) as e:
+            print(f"Error: {e}")
             return 1
 
     if ws_cmd == "list":
@@ -5998,11 +6008,10 @@ def _ensure_cloudflared() -> str | None:
             return None
 
         if asset.endswith(".tgz"):
-            import tarfile
             import tempfile
+            from adk.pack_manager import _safe_extract_tar
             with tempfile.TemporaryDirectory() as td:
-                with tarfile.open(tmp, "r:gz") as tf:
-                    tf.extractall(td)  # noqa: S202 — trusted cloudflare release asset
+                _safe_extract_tar(tmp, Path(td))
                 found = list(Path(td).rglob("cloudflared"))
                 if not found:
                     tmp.unlink(missing_ok=True)
@@ -8249,10 +8258,12 @@ def cmd_install(args) -> int:
         # Copy pack files
         try:
             import shutil
-            if install_dst.exists():
+            from adk.pack_install import _ensure_user_writable, _rmtree_writable
+            if install_dst.exists() or install_dst.is_symlink():
                 print(f"  Removing existing installation at {install_dst}")
-                shutil.rmtree(install_dst)
+                _rmtree_writable(install_dst)
             shutil.copytree(pack_src, install_dst)
+            _ensure_user_writable(install_dst)
             print(f"  Installed to: {install_dst}")
         except Exception as e:
             print(f"  ERROR: Failed to install pack: {e}")
@@ -8741,19 +8752,11 @@ def _mirror_secret_to_fleet(name: str, value: str) -> tuple[bool, str]:
         except Exception:
             pass
 
-    # 3. Fleet host bridge script (works from Windows + WSL2 without session bearer)
-    from adk.shell._repo_roots import candidate_repo_roots
-
+    # 3. Optional external secret-mirror helper (explicitly configured via AITHER_SECRET_TOOL)
     env_bridge = os.environ.get("AITHER_SECRET_TOOL", "").strip()
-    bridge_candidates = [
-        *( [_Path(env_bridge)] if env_bridge else [] ),
-        _Path(__file__).resolve().parents[2] / "AitherOS" / "dev" / "tools" / "aither_secret.py",
-        *(
-            root / "AitherOS" / "dev" / "tools" / "aither_secret.py"
-            for root in candidate_repo_roots(include_cwd=False)
-        ),
-    ]
-    bridge = next((p for p in bridge_candidates if p.is_file()), None)
+    bridge = _Path(env_bridge).expanduser() if env_bridge else None
+    if bridge is not None and not bridge.is_file():
+        bridge = None
     if bridge is not None:
         tmp_path: str | None = None
         try:
@@ -11163,9 +11166,23 @@ def _grid_mesh_request(method: str, path: str, body: dict | None = None, need_ke
             return False, "Admin credential required: set AITHER_INTERNAL_SECRET or AITHER_MASTER_KEY to mint or remove nodes."
         headers["X-API-Key"] = key
     data = _json.dumps(body).encode() if body is not None else None
+    import urllib.parse as _up
+    try:
+        parsed_gw = _up.urlparse(gateway)
+    except ValueError as e:
+        return False, f"Invalid gateway URL: {e}"
+    gw_host = (parsed_gw.hostname or "").strip().lower().rstrip(".")
     req = _ur.Request(f"{gateway}{path}", data=data, method=method, headers=headers)
-    ctx = _ssl.create_default_context()
-    if gateway.startswith("https://aitheros-") or "localhost" in gateway or "127.0.0.1" in gateway:
+    _verify = tls_verify()
+    ctx = (_ssl.create_default_context(cafile=_verify) if isinstance(_verify, str)
+           else _ssl.create_default_context())
+    if _verify is False:
+        ctx.check_hostname = False
+        ctx.verify_mode = _ssl.CERT_NONE
+    elif parsed_gw.scheme.lower() == "https" and (
+        gw_host in ("localhost", "127.0.0.1", "::1")
+        or (gw_host.startswith("aitheros-") and "." not in gw_host)
+    ):
         ctx.check_hostname = False
         ctx.verify_mode = _ssl.CERT_NONE
     try:
@@ -14389,43 +14406,52 @@ _PACK_ALLOWED_SCHEDULE_EXECUTORS = frozenset({"session", "agent", "awrun", "http
 
 
 def _read_manifest_from_local_ref(pack_ref: str) -> tuple[dict | None, str | None]:
-    """Read `.toolpack.yaml` from a local `.tar.gz`/`.tgz` bundle or pack directory.
+    """Read `pack.yaml` or `.toolpack.yaml` from a local bundle or pack directory.
 
     Returns ``(manifest_dict, error)``. ``(None, None)`` means *pack_ref* is not a
     local bundle or pack directory.
     """
     import tarfile
     import yaml
-    from adk.pack_author import MANIFEST, is_local_bundle
+    from adk.pack_author import MANIFEST, PACK_V2_MANIFEST, is_local_bundle
 
     path = Path(pack_ref).expanduser()
-    if is_local_bundle(pack_ref):
+    if path.is_dir():
+        for manifest_name in (PACK_V2_MANIFEST, MANIFEST):
+            manifest_path = path / manifest_name
+            if manifest_path.is_file():
+                try:
+                    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+                except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+                    return None, f"cannot read {manifest_path}: {exc}"
+                if not isinstance(data, dict):
+                    return None, f"{manifest_path} is not a mapping"
+                return data, None
+        return None, None
+
+    if path.is_file() and is_local_bundle(pack_ref):
         try:
             with tarfile.open(path) as tf:
+                found_v1: dict | None = None
                 for member in tf.getmembers():
                     if not member.isfile():
                         continue
                     parts = Path(member.name).parts
-                    if parts and parts[-1] == MANIFEST and len(parts) <= 2:
+                    if parts and parts[-1] in (PACK_V2_MANIFEST, MANIFEST) and len(parts) <= 2:
                         fh = tf.extractfile(member)
                         if fh is None:
                             continue
                         data = yaml.safe_load(fh.read().decode("utf-8"))
-                        if isinstance(data, dict):
+                        if not isinstance(data, dict):
+                            return None, f"{parts[-1]} in {path.name} is not a mapping"
+                        if parts[-1] == PACK_V2_MANIFEST:
                             return data, None
-                        return None, f"{MANIFEST} in {path.name} is not a mapping"
+                        found_v1 = data
+                if found_v1 is not None:
+                    return found_v1, None
         except (OSError, tarfile.TarError, UnicodeDecodeError, yaml.YAMLError) as exc:
             return None, f"cannot read {path.name}: {exc}"
         return None, f"{MANIFEST} not found in {path.name}"
-
-    if path.is_dir() and (path / MANIFEST).is_file():
-        try:
-            data = yaml.safe_load((path / MANIFEST).read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-            return None, f"cannot read {path / MANIFEST}: {exc}"
-        if not isinstance(data, dict):
-            return None, f"{path / MANIFEST} is not a mapping"
-        return data, None
 
     return None, None
 
@@ -14433,18 +14459,24 @@ def _read_manifest_from_local_ref(pack_ref: str) -> tuple[dict | None, str | Non
 def _find_pack_manifest_path(pack_id: str, installed_dir: Path | None = None) -> Path | None:
     """Locate the installed `.toolpack.yaml` for *pack_id*, or None."""
     from adk.pack_author import MANIFEST
+    from adk.pack_index import pack_id_candidates
 
     if installed_dir is not None:
         candidate = installed_dir / MANIFEST
         if candidate.is_file():
             return candidate
 
-    home_candidate = Path.home() / ".aitheros" / "packs" / pack_id / MANIFEST
-    if home_candidate.is_file():
-        return home_candidate
+    candidates = pack_id_candidates(pack_id)
+    for cid in candidates:
+        home_candidate = Path.home() / ".aitheros" / "packs" / cid / MANIFEST
+        if home_candidate.is_file():
+            return home_candidate
 
-    manifest_obj = _local_pack_manifests().get(pack_id)
-    if manifest_obj is not None:
+    local_manifests = _local_pack_manifests()
+    for cid in candidates:
+        manifest_obj = local_manifests.get(cid)
+        if manifest_obj is None:
+            continue
         for attr in ("source_dir", "pack_dir", "root", "path", "directory"):
             raw = getattr(manifest_obj, attr, None)
             if not raw:
@@ -14698,14 +14730,18 @@ def _cmd_pack_enable(pack_id: str, *, enable: bool, allow_community: bool = Fals
     import yaml
     from adk.addon_lock import lookup
     from adk.pack_author import MANIFEST, build, install_local, is_local_bundle
+    from adk.pack_index import canonical_pack_id, pack_id_candidates, resolve_pack as _resolve_unified_pack
 
     saved = load_saved_config()
     enabled = [p for p in (saved.get("required_packs") or []) if p]
-    bare = pack_id.split(":", 1)[1] if pack_id.split(":", 1)[0] in (
+    bare_raw = pack_id.split(":", 1)[1] if pack_id.split(":", 1)[0] in (
         "awpack", "library", "ext", "awnode-ext", "community") else pack_id
+    bare = canonical_pack_id(bare_raw)
+    candidates = pack_id_candidates(bare_raw)
 
     if not enable:
-        if bare not in enabled:
+        matching_enabled = [p for p in enabled if p in candidates]
+        if not matching_enabled:
             print(f"Pack '{bare}' is not enabled")
             return 1
         manifest_path = _find_pack_manifest_path(bare)
@@ -14718,7 +14754,7 @@ def _cmd_pack_enable(pack_id: str, *, enable: bool, allow_community: bool = Fals
                 )
             except (OSError, UnicodeDecodeError, yaml.YAMLError):
                 schedules = []
-        save_saved_config({"required_packs": [p for p in enabled if p != bare]})
+        save_saved_config({"required_packs": [p for p in enabled if p not in candidates]})
         _sync_pack_schedules(bare, schedules, enable=False)
         hub_reloaded = _reload_aw_hub_toolpacks()
         if hub_reloaded:
@@ -14735,7 +14771,7 @@ def _cmd_pack_enable(pack_id: str, *, enable: bool, allow_community: bool = Fals
 
     kind: str | None = None
     if local_manifest is not None:
-        local_id = str(local_manifest.get("id") or bare).strip()
+        local_id = canonical_pack_id(str(local_manifest.get("id") or bare).strip())
         tier = str(local_manifest.get("tier") or "free").strip().lower()
         if tier == "community" and not allow_community:
             print(
@@ -14753,17 +14789,12 @@ def _cmd_pack_enable(pack_id: str, *, enable: bool, allow_community: bool = Fals
 
         src_path = Path(pack_id).expanduser()
         try:
-            if is_local_bundle(pack_id):
-                target = install_local(src_path)
-            else:
-                with tempfile.TemporaryDirectory() as tmp:
-                    built = build(src_path, out_dir=tmp)
-                    target = install_local(built.tarball)
+            target = install_local(src_path)
         except (OSError, ValueError) as exc:
             print(f"install failed: {exc}")
             return 1
 
-        bare = target.name
+        bare = canonical_pack_id(target.name)
         installed_dir = target
         kind = "library"
         _record_pack_lock(
@@ -14777,24 +14808,40 @@ def _cmd_pack_enable(pack_id: str, *, enable: bool, allow_community: bool = Fals
         )
         print(f"Pack installed from {src_path.name} to {target}")
     else:
-        row = lookup(bare)
+        row = next((r for cid in candidates if (r := lookup(cid)) is not None), None)
         kind = (row or {}).get("kind")
-        if row is None and bare not in _local_pack_manifests():
-            from adk.pack_index import resolve_pack as _resolve_unified_pack
-
+        local_manifests = _local_pack_manifests()
+        local_hit = next((cid for cid in candidates if cid in local_manifests), None)
+        if row is None and local_hit is None:
             unified_hit = _resolve_unified_pack(bare)
             if unified_hit is not None and unified_hit.source_path:
-                bare = unified_hit.id
+                bare = canonical_pack_id(unified_hit.id)
                 installed_dir = Path(unified_hit.source_path)
                 kind = unified_hit.namespace
             else:
-                print(f"'{bare}' is not installed; installing it first.")
-                res = _addons_install(pack_id, allow_community=allow_community)
+                print(f"'{bare}' is not installed locally; attempting install first.")
+                install_ref = pack_id if ":" in pack_id else bare
+                res = _addons_install(install_ref, allow_community=allow_community)
                 if _print_addon_result(res):
+                    catalog_hit = _resolve_unified_pack(
+                        bare,
+                        catalog_entries=_load_pack_catalog(_get_genesis_url()),
+                    )
+                    canonical_name = canonical_pack_id(catalog_hit.id) if catalog_hit is not None else bare
+                    print()
+                    print(f"Pack '{canonical_name}' must be installed before enabling.")
+                    if catalog_hit is not None and catalog_hit.needs:
+                        print(f"  Required member packs: {', '.join(catalog_hit.needs)}")
+                    print("  Install with one of:")
+                    print(f"    adk pack install {canonical_name}            # or: adk pack repo sync")
+                    print(
+                        "    git clone https://github.com/Aitherium/awpack && "
+                        f"adk pack enable ./awpack/packs/{canonical_name}"
+                    )
                     return 1
                 kind = res.kind
                 if getattr(res, "id", None):
-                    bare = str(res.id)
+                    bare = canonical_pack_id(str(res.id))
 
     if kind == "awnode-ext":
         from adk.addons import _brick
@@ -14875,19 +14922,39 @@ def _reload_aw_hub_toolpacks() -> bool:
 def _pack_info_offline(pack_id: str, genesis_url: str) -> "dict | None":
     """``adk pack info`` without the per-pack route: the catalog ``pack list`` reads
     (Genesis, then the bundled catalog), then the manifest of a pack on this machine."""
+    from adk.pack_index import pack_id_candidates, resolve_pack as _resolve_unified_pack
+
+    candidates = set(pack_id_candidates(pack_id))
     for entry in _load_pack_catalog(genesis_url):
-        if entry.get("id") == pack_id:
+        entry_id = str(entry.get("id") or "")
+        entry_aliases = {str(a) for a in (entry.get("aliases") or [])}
+        if entry_id in candidates or (entry_aliases & candidates):
             return dict(entry)
-    m = _local_pack_manifests().get(pack_id)
+    local_manifests = _local_pack_manifests()
+    m = next((local_manifests[cid] for cid in pack_id_candidates(pack_id) if cid in local_manifests), None)
     if m is None:
         # Not a Library pack: awpack or an awnode extension (the same resolver).
         from adk import addons as _addons
         hit, _down = _addons.resolve(pack_id)
-        if hit is None:
-            return None
-        return {"id": hit.id, "name": hit.id, "version": hit.version or "?",
-                "type": hit.kind, "tier": "free", "category": hit.kind,
-                "description": hit.summary, "price_monthly_usd": 0}
+        if hit is not None:
+            return {"id": hit.id, "name": hit.id, "version": hit.version or "?",
+                    "type": hit.kind, "tier": "free", "category": hit.kind,
+                    "description": hit.summary, "price_monthly_usd": 0}
+        unified = _resolve_unified_pack(pack_id)
+        if unified is not None:
+            return {
+                "id": unified.id,
+                "name": unified.name,
+                "version": unified.version or "?",
+                "type": unified.kind,
+                "tier": unified.tier,
+                "category": unified.namespace,
+                "description": unified.summary,
+                "price_monthly_usd": 0,
+                "mcp_modules": list(unified.tools),
+                "needs": list(unified.needs),
+            }
+        return None
     return {"id": m.id, "name": m.name, "version": m.version or "?",
             "type": "tool_pack", "tier": m.tier, "category": m.category,
             "description": m.description, "price_monthly_usd": 0,
@@ -15292,21 +15359,31 @@ def _cmd_pack(args) -> int:
     if sub == "install":
         pack_id = args.pack_id
 
-        # A bundle on disk (`adk pack build` output): no Genesis, same verification gates.
-        from adk.pack_author import install_local, is_local_bundle
+        # A bundle or pack directory on disk: no Genesis, same verification gates.
+        from adk.pack_author import MANIFEST, PACK_V2_MANIFEST, install_local, is_local_bundle
         if is_local_bundle(pack_id):
             try:
-                target = install_local(pack_id)
+                target = install_local(pack_id, packs_dir=getattr(args, "dest", None))
             except (OSError, ValueError) as exc:
                 print(f"install failed: {exc}")
                 return 1
+            src_name = Path(pack_id).expanduser().resolve().name
             _record_pack_lock(target.name, version="local",
-                              source=f"file:{Path(pack_id).name}",
+                              source=f"file:{src_name}",
                               sha256=_local_marker_sha(target), trust="local",
                               hash_of="tarball", dest=str(target))
-            print(f"Pack installed from {Path(pack_id).name} to {target}")
+            print(f"Pack installed from {src_name} to {target}")
             print("Restart `adk mcp serve` to load new tools.")
             return 0
+        src_cand = Path(pack_id).expanduser()
+        if src_cand.is_dir() and (
+            "/" in pack_id or "\\" in pack_id or pack_id in (".", "..") or pack_id.startswith("~")
+        ):
+            print(
+                f"install failed: {pack_id!r} is a directory without "
+                f"{PACK_V2_MANIFEST} or {MANIFEST}"
+            )
+            return 1
 
         from adk.remote_pack_registry import is_remote_slug
         if is_remote_slug(pack_id):
@@ -15377,24 +15454,34 @@ def _cmd_pack(args) -> int:
 
         import hashlib
         import re as _pack_re
-        import shutil
         import tarfile
         from io import BytesIO
+        from adk.pack_install import _rmtree_writable
 
         import httpx
 
         if (
             not isinstance(pack_id, str)
-            or not _pack_re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", pack_id)
+            or not pack_id
+            or pack_id in (".", "..")
             or ".." in pack_id
+            or "/" in pack_id
+            or "\\" in pack_id
+            or "\x00" in pack_id
+            or not _pack_re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", pack_id)
         ):
             print(f"Invalid pack id: {pack_id!r}")
             return 1
 
         packs_dir = Path.home() / ".aitheros" / "packs"
         target = packs_dir / pack_id
-        if target.resolve().parent != packs_dir.resolve():
-            print(f"Unsafe pack target path for '{pack_id}'")
+        if target.is_symlink():
+            print(f"Refusing symlink pack target: {target}")
+            return 1
+        packs_resolved = packs_dir.resolve()
+        target_resolved = target.resolve()
+        if target_resolved.parent != packs_resolved or not target_resolved.is_relative_to(packs_resolved):
+            print(f"Refusing pack target outside {packs_dir}: {pack_id!r}")
             return 1
 
         try:
@@ -15498,8 +15585,11 @@ def _cmd_pack(args) -> int:
                     planned_bytes += member.size
                 validated_members.append((member, parts))
 
+            if target.is_symlink():
+                print(f"Refusing symlink pack target: {target}")
+                return 1
             if target.exists():
-                shutil.rmtree(target)
+                _rmtree_writable(target)
             target.mkdir(parents=True, exist_ok=True)
             target_resolved = target.resolve()
             extracted_bytes = 0
@@ -15577,14 +15667,36 @@ def _cmd_pack(args) -> int:
                                    as_json=bool(getattr(args, "json_output", False)))
 
     if sub == "remove":
-        import shutil
-        target = Path.home() / ".aitheros" / "packs" / args.pack_id
-        if not target.is_dir():
-            print(f"Pack '{args.pack_id}' is not installed")
+        import re as _re
+        from adk.pack_install import _rmtree_writable
+
+        raw_pack_id = str(getattr(args, "pack_id", "") or "")
+        if (
+            not raw_pack_id
+            or raw_pack_id in (".", "..")
+            or "/" in raw_pack_id
+            or "\\" in raw_pack_id
+            or "\x00" in raw_pack_id
+            or not _re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", raw_pack_id)
+        ):
+            print(f"Invalid pack id: {raw_pack_id!r}")
             return 1
-        shutil.rmtree(target)
+        packs_dir = Path.home() / ".aitheros" / "packs"
+        target = packs_dir / raw_pack_id
+        if target.is_symlink():
+            print(f"Refusing to remove symlink pack target: {target}")
+            return 1
+        packs_resolved = packs_dir.resolve()
+        target_resolved = target.resolve()
+        if target_resolved.parent != packs_resolved or not target_resolved.is_relative_to(packs_resolved):
+            print(f"Refusing pack path outside {packs_dir}: {raw_pack_id!r}")
+            return 1
+        if not target.is_dir():
+            print(f"Pack '{raw_pack_id}' is not installed")
+            return 1
+        _rmtree_writable(target)
         from adk.addon_lock import forget_install
-        forget_install("library", args.pack_id)
+        forget_install("library", raw_pack_id)
 
         # Trigger MCP reload so removed tools disappear without manual restart
         mcp_reloaded = False
@@ -16957,7 +17069,7 @@ class _GroupedArgumentParser(argparse.ArgumentParser):
                 order.append(name)
 
         lines = [
-            f"usage: {self.prog} [-h] [--version] [--self-test] <command> [args ...]",
+            f"usage: {self.prog} [-h] [-V] [--self-test] <command> [args ...]",
             "",
         ]
         if self.description:
@@ -16965,7 +17077,7 @@ class _GroupedArgumentParser(argparse.ArgumentParser):
             lines.append("")
         lines.append("options:")
         lines.append("  -h, --help                 show this help message and exit")
-        lines.append("  --version                  show program's version number and exit")
+        lines.append("  -V, --version              show program's version number and exit")
         lines.append("  --self-test, --selftest    run offline CLI and package self-test")
 
         seen: set[str] = set()
@@ -17036,7 +17148,7 @@ def get_parser() -> argparse.ArgumentParser:
             description="AitherADK — Build AI agent fleets with any LLM backend",
         )
         from adk import __version__ as _adk_version
-        _cached_parser.add_argument("--version", action="version", version=f"adk {_adk_version}")
+        _cached_parser.add_argument("-V", "--version", action="version", version=f"awdk {_adk_version}")
         _cached_parser.add_argument(
             "--self-test", "--selftest", dest="self_test", action="store_true",
             help="Run offline CLI and package self-test",
@@ -17387,7 +17499,7 @@ def _register_commands(sub):
     login_p.add_argument("--email", help="Use email/password instead of browser flow")
     login_p.add_argument("--password", help="Password (prompted if --email given without it)")
     login_p.add_argument("--tenant", "-t", default="",
-                         help="Required tenant slug or ID (e.g. tnt_garg, aitherium); fails closed on mismatch")
+                         help="Required tenant slug or ID (e.g. tnt_acme, aitherium); fails closed on mismatch")
     login_p.add_argument("--workspace", default="",
                          help="Optional workspace ID or slug to bind this session to")
     login_p.add_argument("--scope", action="append", default=None,
@@ -17828,6 +17940,7 @@ def _register_commands(sub):
 
     # adk fusion — AitherOS Fusion presets, policy, configure, usage & task runs (:8150 / :8362 fallback)
     _fusion_preset_choices = [
+        "byok-starter",
         "sovereign",
         "balanced",
         "max",
@@ -17858,7 +17971,7 @@ def _register_commands(sub):
 
     def _add_fusion_policy_flags(p: argparse.ArgumentParser) -> None:
         p.add_argument("--preset", choices=_fusion_preset_choices, default="",
-                       help="Apply preset (sovereign|balanced|max|fast|local-cpu|hybrid-deepseek|hybrid-neon|hybrid-deepseek-neon|cloud-byok)")
+                       help="Apply preset (byok-starter|sovereign|balanced|max|fast|local-cpu|hybrid-deepseek|hybrid-neon|hybrid-deepseek-neon|cloud-byok)")
         p.add_argument("--fast", dest="tier0_fast_model", default="", help="Tier-0 fast/scout model id")
         p.add_argument("--architect", dest="tier0_architect_model", default="", help="Tier-0 architect model id")
         p.add_argument("--builder", dest="tier1_builder_model", default="", help="Tier-1 builder model id")
@@ -17966,7 +18079,7 @@ def _register_commands(sub):
     claude_model_sub.add_parser("code", help="→ DeepSeek Flash (fast ultracode, 1M context)")
     claude_model_sub.add_parser("reason", help="→ DeepSeek Pro (deep reasoning, 1M context)")
     claude_model_sub.add_parser("kimi", help="→ Kimi K3 (1M context, thinking always on)")
-    claude_model_sub.add_parser("local", help="→ qwen3.6-27b on DGX")
+    claude_model_sub.add_parser("local", help="→ local self-hosted model")
     claude_model_sub.add_parser("fast", help="→ gemma4-12b for trivial tasks")
 
     # adk claude-account — manage multiple Claude Code logins
@@ -18126,8 +18239,8 @@ def _register_commands(sub):
                          help="Cloud API for reasoning (effort 7+) — hybrid mode")
     setup_p.add_argument("--reasoning-model", default="",
                          help="Specific model for reasoning backend")
-    setup_p.add_argument("--dgx-spark", metavar="URL",
-                         help="DGX Spark / remote vLLM URL (e.g. http://gpu-host:8000)")
+    setup_p.add_argument("--remote-vllm", dest="remote_vllm", metavar="URL",
+                         help="Remote vLLM inference URL (e.g. http://<host>:8000)")
     setup_p.add_argument("--stack", choices=["minimal", "core", "full", "headless", "gpu", "agents"],
                          help="Also deploy AitherOS services via AitherZero")
     setup_p.add_argument("--dry-run", action="store_true",
@@ -18805,7 +18918,7 @@ def _register_commands(sub):
 
     relay_prov_p = relay_sub.add_parser(
         "provision", help="Enroll a fleet agent so it may DM humans (binds nick -> your owner identity)")
-    relay_prov_p.add_argument("nick", help="Agent nick to enroll (e.g. optiplex-agent)")
+    relay_prov_p.add_argument("nick", help="Agent nick to enroll (e.g. worker-agent)")
     relay_prov_p.add_argument("--local", action="store_true",
                               help="Use the local mesh ACTA/portal-gateway "
                                    "(https://127.0.0.1:8206)")
@@ -21335,6 +21448,22 @@ def _fusion_byok_flags() -> dict[str, bool]:
 def _fusion_local_preset_catalog() -> list[dict[str, Any]]:
     return [
         {
+            "id": "byok-starter",
+            "label": "BYOK Starter (Zero-GPU Cloud Frontier Key)",
+            "description": "Zero-GPU quickstart using your own cloud API key (Anthropic, OpenAI, Gemini, DeepSeek, or OpenRouter).",
+            "est_cost_per_task_usd": 0.25,
+            "tier0_fast_model": "deepseek-v4-flash",
+            "tier0_architect_model": "gemini-4-neon",
+            "tier1_builder_model": "deepseek-reasoner",
+            "tier2_closer_model": "gemini-4-neon",
+            "tier0_fast_provider": "deepseek_direct",
+            "tier0_architect_provider": "google_direct",
+            "tier1_builder_provider": "deepseek_direct",
+            "tier2_provider": "google_direct",
+            "allow_cloud_egress": True,
+            "max_task_usd": 2.00,
+        },
+        {
             "id": "sovereign",
             "label": "Sovereign Local ($0/task)",
             "description": "100% local CPU/GPU inference ($0.00, zero cloud egress).",
@@ -21615,7 +21744,7 @@ def cmd_fusion(args: Any) -> int:
         print(
             "Usage:\n"
             "  adk fusion presets [--json]\n"
-            "  adk fusion configure [--preset sovereign|balanced|max|fast|local-cpu|hybrid-deepseek|hybrid-neon|hybrid-deepseek-neon|cloud-byok] [--fast ...] [--architect ...] [--builder ...] [--closer ...] [--deepseek-key ...] [--gemini-key ...] [--json]\n"
+            "  adk fusion configure [--preset byok-starter|sovereign|balanced|max|fast|local-cpu|hybrid-deepseek|hybrid-neon|hybrid-deepseek-neon|cloud-byok] [--fast ...] [--architect ...] [--builder ...] [--closer ...] [--deepseek-key ...] [--gemini-key ...] [--json]\n"
             "  adk fusion policy [--preset ...] [--allow-cloud|--no-cloud] [--json]\n"
             "  adk fusion usage [--json]\n"
             '  adk fusion run "<task>" [--preset ...] [--mode code_edit|qa] [--cwd .] [--json]'
@@ -22882,6 +23011,10 @@ def main():
     # builds a client. `import adk` already autoinstalls; this is the explicit,
     # checkable call (AWK006). A missing guard module never breaks the CLI.
     _install_air_gap_guard()
+    if len(sys.argv) == 2 and sys.argv[1] in ("-V", "--version"):
+        from adk import __version__ as _adk_version
+        print(f"awdk {_adk_version}")
+        sys.exit(0)
     global _cached_parser
     # Windows consoles default to a legacy code page (cp1252) that cannot encode
     # the Unicode glyphs (arrows, box-drawing, emoji) the CLI prints — which
@@ -22949,7 +23082,7 @@ def main():
     # The public bootstrap (aitherium.com/AGENTS.md) verifies an install with
     # `adk --version`; without this flag argparse exits 2 on a good install.
     from adk import __version__ as _adk_version
-    parser.add_argument("--version", action="version", version=f"adk {_adk_version}")
+    parser.add_argument("-V", "--version", action="version", version=f"awdk {_adk_version}")
     parser.add_argument(
         "--self-test", "--selftest", dest="self_test", action="store_true",
         help="Run offline CLI and package self-test",

@@ -349,12 +349,36 @@ class LocalBackend(StrataBackend):
     def _resolve(self, tenant: str, path: str) -> Path:
         """Resolve to an absolute filesystem path.
 
-        Normalises the path and prevents directory-traversal attacks by
-        ensuring the resolved path stays within the base directory.
+        Normalises the path and prevents cross-tenant and directory-traversal
+        attacks by confining the resolved path within the tenant directory.
         """
-        resolved = (self._base / tenant / path).resolve()
+        if (
+            not isinstance(tenant, str)
+            or not tenant
+            or tenant in (".", "..")
+            or "/" in tenant
+            or "\\" in tenant
+            or "\x00" in tenant
+            or os.path.isabs(tenant)
+            or (len(tenant) >= 2 and tenant[1] == ":")
+        ):
+            raise ValueError(f"Invalid tenant: {tenant!r}")
+        if (
+            not isinstance(path, str)
+            or "\x00" in path
+            or os.path.isabs(path)
+            or path.startswith(("/", "\\"))
+            or (len(path) >= 2 and path[1] == ":")
+        ):
+            raise ValueError(f"Path traversal detected: {path}")
+        if "\\" in path and ".." in path.replace("\\", "/").split("/"):
+            raise ValueError(f"Path traversal detected: {path}")
         base_resolved = self._base.resolve()
-        if not str(resolved).startswith(str(base_resolved)):
+        tenant_root = (base_resolved / tenant).resolve()
+        if tenant_root == base_resolved or not tenant_root.is_relative_to(base_resolved):
+            raise ValueError(f"Invalid tenant: {tenant!r}")
+        resolved = (tenant_root / path).resolve()
+        if not resolved.is_relative_to(tenant_root):
             raise ValueError(f"Path traversal detected: {path}")
         return resolved
 
@@ -370,7 +394,10 @@ class LocalBackend(StrataBackend):
 
     async def write(self, tenant: str, path: str, data: bytes | str) -> bool:
         try:
+            tenant_root = self._resolve(tenant, "")
             fp = self._resolve(tenant, path)
+            if fp == tenant_root:
+                raise ValueError(f"Path must not target tenant root: {path!r}")
             fp.parent.mkdir(parents=True, exist_ok=True)
             if isinstance(data, str):
                 fp.write_text(data, encoding="utf-8")
@@ -383,8 +410,11 @@ class LocalBackend(StrataBackend):
 
     async def delete(self, tenant: str, path: str) -> bool:
         try:
+            tenant_root = self._resolve(tenant, "")
             fp = self._resolve(tenant, path)
-            if fp.exists():
+            if fp == tenant_root:
+                return False
+            if fp.exists() and fp.is_file():
                 fp.unlink()
                 return True
             return False
@@ -401,7 +431,8 @@ class LocalBackend(StrataBackend):
 
     async def list(self, tenant: str, prefix: str = "") -> list[str]:
         try:
-            base = self._resolve(tenant, prefix) if prefix else (self._base / tenant)
+            tenant_root = self._resolve(tenant, "")
+            base = self._resolve(tenant, prefix) if prefix else tenant_root
             if not base.exists():
                 return []
             # If prefix points to a directory, list its contents recursively
@@ -410,11 +441,13 @@ class LocalBackend(StrataBackend):
             else:
                 # Prefix might be a partial filename — list parent and filter
                 scan_root = base.parent
-            tenant_root = (self._base / tenant).resolve()
             results = []
             for fp in scan_root.rglob("*"):
                 if fp.is_file():
-                    rel = fp.resolve().relative_to(tenant_root)
+                    fp_resolved = fp.resolve()
+                    if not fp_resolved.is_relative_to(tenant_root):
+                        continue
+                    rel = fp_resolved.relative_to(tenant_root)
                     rel_str = str(rel).replace("\\", "/")
                     if not prefix or rel_str.startswith(prefix.rstrip("/")):
                         results.append(rel_str)

@@ -27,7 +27,7 @@ networks:
 
 services:
   # -----------------------------------------------------------------------
-  # vLLM Orchestrator -- Nemotron-8B with TQ4 compression (~6.4GB VRAM)
+  # vLLM Orchestrator -- Nemotron-Orchestrator-8B
   # -----------------------------------------------------------------------
   adk-vllm-orchestrator:
     image: vllm/vllm-openai:latest
@@ -49,13 +49,10 @@ services:
     command: >
       --model ${ADK_VLLM_MODEL:-nvidia/Nemotron-Orchestrator-8B}
       --served-model-name aither-orchestrator
-      --quantization turboquant
       --gpu-memory-utilization 0.70
       --max-model-len 8192
-      --attention-backend TRITON_ATTN
       --dtype auto
       --trust-remote-code
-      --disable-log-requests
       --enable-auto-tool-choice
       --tool-call-parser hermes
       --enable-prefix-caching
@@ -95,7 +92,6 @@ services:
       --max-model-len 2048
       --dtype auto
       --trust-remote-code
-      --disable-log-requests
     networks: [grid-net]
     restart: unless-stopped
 
@@ -103,7 +99,6 @@ services:
   # ADK Node -- lightweight MCP server + routing
   # -----------------------------------------------------------------------
   adk-node:
-    image: ghcr.io/aitherium/adk-node:latest
     build:
       context: .
       dockerfile: Dockerfile

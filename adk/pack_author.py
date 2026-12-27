@@ -1198,12 +1198,17 @@ class BuildResult:
     size: int
 
 
-def build(pack_dir: str | Path, out_dir: str | Path | None = None) -> BuildResult:
+def build(
+    pack_dir: str | Path,
+    out_dir: str | Path | None = None,
+    *,
+    community: bool = True,
+) -> BuildResult:
     """A reproducible bundle: sorted entries, zeroed mtimes/owners, fixed gzip header.
     The same source tree yields the same bytes, so the published sha256 is checkable
     by anyone who rebuilds from the tag. Refuses a pack that does not validate."""
     pack_dir = Path(pack_dir).resolve()
-    rep = validate(pack_dir)
+    rep = validate(pack_dir, community=community)
     if not rep.ok:
         raise ValueError("pack does not validate:\n  " + "\n  ".join(map(str, rep.findings)))
     pid = str(rep.manifest["id"])
@@ -1242,14 +1247,22 @@ def build(pack_dir: str | Path, out_dir: str | Path | None = None) -> BuildResul
 LOCAL_MARKER = ".local-install"
 
 
-def is_local_bundle(arg: str) -> bool:
-    """True when ``adk pack install <arg>`` names a built bundle on disk, not a pack id."""
+def is_local_pack_dir(arg: str | Path) -> bool:
+    """True when *arg* is a local directory containing ``pack.yaml`` or ``.toolpack.yaml``."""
     p = Path(arg).expanduser()
-    return p.is_file() and p.name.endswith((".tar.gz", ".tgz", ".awpack"))
+    return p.is_dir() and ((p / PACK_V2_MANIFEST).is_file() or (p / MANIFEST).is_file())
+
+
+def is_local_bundle(arg: str | Path) -> bool:
+    """True when ``adk pack install <arg>`` names a local pack bundle or pack directory."""
+    p = Path(arg).expanduser()
+    if p.is_file() and p.name.endswith((".tar.gz", ".tgz", ".awpack")):
+        return True
+    return is_local_pack_dir(p)
 
 
 def install_local(bundle: str | Path, packs_dir: str | Path | None = None) -> Path:
-    """Install a ``adk pack build`` bundle from disk into ``~/.aitheros/packs/<id>``.
+    """Install a local pack bundle or pack directory into ``~/.aitheros/packs/<id>``.
 
     The same gates as a marketplace install, minus the download: the ``.sha256`` sidecar
     (when present) must match; a ``.sig`` sidecar is verified, and an absent one follows
@@ -1262,6 +1275,16 @@ def install_local(bundle: str | Path, packs_dir: str | Path | None = None) -> Pa
     from adk.pack_verifier import verify_pack_tarball
 
     bundle = Path(bundle).expanduser().resolve()
+    if bundle.is_dir():
+        if not ((bundle / PACK_V2_MANIFEST).is_file() or (bundle / MANIFEST).is_file()):
+            raise ValueError(
+                f"{bundle} is a directory without {PACK_V2_MANIFEST} or {MANIFEST}"
+            )
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="adk-pack-dir-") as build_tmp:
+            built = build(bundle, out_dir=build_tmp, community=False)
+            return install_local(built.tarball, packs_dir=packs_dir)
     data = bundle.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     side = bundle.with_name(bundle.name + ".sha256")

@@ -34,7 +34,7 @@ except Exception:  # pragma: no cover - standalone fallback
 # Default AitherMesh AitherSecrets URL (overrideable via AITHER_SECRETS_URL,
 # --secrets-url, ~/.aither/vault.json, or OS keyring).
 DEFAULT_LOCAL_SECRETS_URL = "https://127.0.0.1:8111"
-DEFAULT_MESH_SECRETS_URL = "https://100.64.0.2:8111"
+DEFAULT_MESH_SECRETS_URL = ""
 
 _VAULT_CONFIG_FILE = Path.home() / ".aither" / "vault.json"
 _VAULT_MESH_CONFIG_FILE = Path.home() / ".aither" / "vault-mesh.json"
@@ -209,10 +209,9 @@ def resolve_vault_config(
 ) -> tuple[str, dict[str, str], Any, Any]:
     """Resolve ``(base_url, headers, verify, cert)`` for talking to AitherSecrets.
 
-    Works zero-config on both ``desktop-wsl`` (local :8111) and mesh peers like
-    ``awnix0`` (via AITHER_SECRETS_URL, ~/.aither/vault-mesh.json,
-    ~/.aither/internal_key.txt, ~/.aither/tls/ca-bundle-with-fleet.pem, or the
-    default AitherMesh AitherSecrets endpoint https://100.64.0.2:8111).
+    Works zero-config on both local loopback (:8111) and configured mesh peers
+    (via AITHER_SECRETS_URL, AITHER_MESH_SECRETS_URL, ~/.aither/vault-mesh.json,
+    ~/.aither/internal_key.txt, or ~/.aither/tls/ca-bundle-with-fleet.pem).
     """
     vault_cfg = {**_read_json_file(_VAULT_CONFIG_FILE), **_read_json_file(_VAULT_MESH_CONFIG_FILE)}
     mesh_routes = _read_json_file(_MESH_ROUTES_FILE).get("routes", {})
@@ -238,7 +237,11 @@ def resolve_vault_config(
         if _tcp_open("127.0.0.1", 8111):
             url = DEFAULT_LOCAL_SECRETS_URL
         else:
-            url = DEFAULT_MESH_SECRETS_URL
+            url = (
+                os.environ.get("AITHER_MESH_SECRETS_URL")
+                or DEFAULT_MESH_SECRETS_URL
+                or DEFAULT_LOCAL_SECRETS_URL
+            )
     url = str(url).strip().rstrip("/")
 
     # 2. Credential resolution (internal secret / X-API-Key first, then Bearer)

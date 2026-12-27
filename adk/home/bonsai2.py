@@ -464,11 +464,17 @@ def fetch_verified(urls: List[str], dest: Path, sha: str, say: Say,
 
 
 def _safe_extract(archive: Path, into: Path) -> None:
+    import stat as _stat
     into.mkdir(parents=True, exist_ok=True)
     root = into.resolve()
     if archive.name.endswith(".zip"):
         with zipfile.ZipFile(archive) as z:
-            for name in z.namelist():
+            for info in z.infolist():
+                name = info.filename
+                if _stat.S_ISLNK(info.external_attr >> 16):
+                    raise HomeError(f"{archive.name}: unsafe symlink member {name!r}")
+                if "\x00" in name or name.startswith(("/", "\\")) or "\\" in name or ".." in Path(name).parts:
+                    raise HomeError(f"{archive.name}: unsafe path {name!r}")
                 if not (root / name).resolve().is_relative_to(root):
                     raise HomeError(f"{archive.name}: unsafe path {name!r}")
             z.extractall(into)
@@ -480,7 +486,10 @@ def _safe_extract(archive: Path, into: Path) -> None:
             if (m.issym() or m.islnk()) and not \
                     (root / m.name).parent.joinpath(m.linkname).resolve().is_relative_to(root):
                 raise HomeError(f"{archive.name}: link escapes the archive {m.name!r}")
-        t.extractall(into)
+        if hasattr(tarfile, "data_filter"):
+            t.extractall(into, filter="data")
+        else:
+            t.extractall(into)
 
 
 def _server_name(os_name: str) -> str:

@@ -288,12 +288,16 @@ def _probe_local_cpu_port(port: int, timeout: float = 0.5) -> dict[str, Any]:
 
 
 def opencopilot_dev_status() -> str:
-    """Check live health of the OpenCopilot Dev Env Pack: AitherZeal-35B (:8126),
-    awrouter Fusion API & live LoRA discovery (:8150), AitherApex-284B (Spark :8131),
-    awsh TUI daemon (:8362), local CPU inference ports, and mcp.aitherium.com.
-    Returns a compact JSON health summary."""
-    apex_url = os.environ.get("AITHER_APEX_URL", "http://100.64.0.1:8131").rstrip("/")
-    apex_timeout = 1.0 if not _is_loopback_url(apex_url) else 2.0
+    """Check live health of the OpenCopilot Dev Env Pack: local inference (:8126),
+    awrouter Fusion API & live LoRA discovery (:8150), optional remote apex peer
+    (AITHER_APEX_URL), awsh TUI daemon (:8362), local CPU inference ports, and
+    mcp.aitherium.com. Returns a compact JSON health summary."""
+    apex_url = os.environ.get("AITHER_APEX_URL", "").strip().rstrip("/")
+    if apex_url:
+        apex_timeout = 1.0 if not _is_loopback_url(apex_url) else 2.0
+        apex_probe: dict[str, Any] = _probe(f"{apex_url}/health", timeout=apex_timeout)
+    else:
+        apex_probe = {"configured": False, "ok": False, "status": 0, "url": ""}
     auth_headers = _resolve_auth_headers()
     cfg = _load_config()
     auth = _load_auth_profile()
@@ -301,7 +305,7 @@ def opencopilot_dev_status() -> str:
     report = {
         "aitherzeal_35b": _probe(f"{DEFAULT_ZEAL_URL}/v1/models"),
         "aitherzeal_loras": _probe(f"{DEFAULT_ZEAL_URL}/lora-adapters"),
-        "aitherapex_284b": _probe(f"{apex_url}/health", timeout=apex_timeout),
+        "aitherapex_284b": apex_probe,
         "aither_router_models": _probe(f"{DEFAULT_ROUTER_URL}/v1/models", headers=auth_headers),
         "aither_router_fusion": _probe(f"{DEFAULT_ROUTER_URL}/v1/fusion/presets", headers=auth_headers),
         "awsh_tui_daemon": _probe(f"{DEFAULT_AWSH_URL}/health"),
@@ -398,7 +402,7 @@ def opencopilot_dev_configure(client: str = "awsh", preset: str = "balanced", ro
                 f'export AITHER_ROUTER_URL="{base}"',
                 f'export AITHER_FUSION_PRESET="{preset}"',
                 f'export AITHER_DEFAULT_MODEL="{model}"',
-                "adk harness up",
+                "adk harness ensure",
                 "awsh",
             ]
         )
@@ -435,7 +439,7 @@ def opencopilot_dev_configure(client: str = "awsh", preset: str = "balanced", ro
             f'export AWROUTER_URL="{base}"',
             f'export AITHER_ROUTER_URL="{base}"',
             f'export AITHER_FUSION_PRESET="{preset}"',
-            f'adk solve --fusion --preset {preset} "Fix the failing tests and verify with pytest"',
+            f'adk fusion run --preset {preset} "Fix the failing tests and verify with pytest"',
         ]
     )
 
@@ -594,21 +598,21 @@ def opencopilot_dev_bootstrap_plan(os_target: str = "linux", preset: str = "bala
             "adk quickstart --cloud",
             "adk byok status",
             "adk byok sync --preset byok-starter",
-            "adk pack enable opencopilot-dev",
+            "adk pack install opencopilot-dev && adk pack enable opencopilot-dev",
             "awsh",
         ]
     else:
         steps = [
             "pip install awdk openaw-copilot",
             "adk login",
-            "adk pack enable opencopilot.dev",
+            "adk pack install opencopilot-dev && adk pack enable opencopilot-dev",
             f"awsettings set opencopilot.preset {preset}",
-            "adk harness up",
+            "adk harness ensure",
             "awsh",
         ]
     return json.dumps(
         {
-            "pack": "opencopilot.dev",
+            "pack": "opencopilot-dev",
             "preset": preset,
             "require_local_gpu": preset != "byok-starter",
             "os_target": os_target,

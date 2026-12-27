@@ -854,7 +854,7 @@ def _safe_extract_tar(archive_path: Path, dest_dir: Path) -> None:
                 raise AwpackError(f"refusing symlink/hardlink in archive: {member.name}")
             if member.isdev() or member.isfifo():
                 raise AwpackError(f"refusing special device entry in archive: {member.name}")
-            if "\\" in member.name:
+            if "\\" in member.name or "\x00" in member.name:
                 raise AwpackError(f"refusing unsafe path in archive: {member.name}")
             norm = Path(member.name)
             if norm.is_absolute() or ".." in norm.parts:

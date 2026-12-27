@@ -730,7 +730,7 @@ def _argv(step: List[str]) -> Optional[List[str]]:
             shell = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
             return [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
                     f"& ([scriptblock]::Create((irm {base}/install.ps1))) -Add {rest[0]}"]
-        return ["sh", "-c", f"curl -fsSL {base}/install.sh | sh -s -- --add {rest[0]}"]
+        return ["sh", "-c", f"curl -fsSL {base}/install.sh | bash -s -- --add {rest[0]}"]
     if head in ("npm", "git", "winget"):
         exe = shutil.which(head + ".cmd") or shutil.which(head) if head == "npm" \
             else shutil.which(head)

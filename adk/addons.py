@@ -111,6 +111,12 @@ def _brick(name: str, argv: "list[str]", timeout: int = _BRICK_TIMEOUT_S
         except (ImportError, ValueError):
             found = False
         if not found:
+            if name == "awpack":
+                return (
+                    127,
+                    "",
+                    "awpack CLI is not installed (use `adk pack repo` or clone https://github.com/Aitherium/awpack)",
+                )
             return 127, "", f"{name} is not installed (pip install {name})"
         cmd = [sys.executable, "-m", mod, *argv]
     kw: "dict[str, Any]" = {}
@@ -455,17 +461,20 @@ def _split(ref: str) -> "tuple[str | None, str]":
 
 def resolve(ref: str) -> "tuple[Addon | None, dict]":
     """Find *ref* (``id`` or ``<kind>:id``) in awpack, then Library, then awnode ext."""
+    from adk.pack_index import pack_id_candidates
+
     kind, aid = _split(ref)
     if ref.startswith("community:"):
         return Addon(kind="library", id=ref, trust="community", source="community"), {}
+    candidates = set(pack_id_candidates(aid))
     if kind == "skill":
         rows, why = _skills_list()
-        hit = next((a for a in rows if a.id == aid), None)
+        hit = next((a for a in rows if a.id in candidates), None)
         return hit, ({} if hit or not why else {"skill": why})
     down: "dict[str, str]" = {}
     for k in ((kind,) if kind else SOURCES):
         rows, why = _source(k)
-        hit = next((a for a in rows if a.id == aid), None)
+        hit = next((a for a in rows if a.id in candidates), None)
         if hit:
             return hit, down
         if why:
@@ -1242,10 +1251,21 @@ def install(
     return _install_awnode(hit)
 
 
+_SAFE_ADDON_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _is_safe_addon_id(aid: str) -> bool:
+    if not aid or aid in (".", "..") or "/" in aid or "\\" in aid or "\x00" in aid:
+        return False
+    return bool(_SAFE_ADDON_ID_RE.fullmatch(aid))
+
+
 def remove(ref: str) -> Result:
     """Remove an installed add-on through its own brick and drop its lock row."""
     from adk.addon_lock import forget_install, lookup
     kind, aid = _split(ref)
+    if not _is_safe_addon_id(aid):
+        return Result(False, kind or "library", aid, f"invalid pack id: {aid!r}")
     if kind == "skill":
         return remove_skill(aid)
     row = lookup(aid, kind)

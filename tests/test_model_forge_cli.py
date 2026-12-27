@@ -425,15 +425,16 @@ def test_sandbox_mint_refuses_symlinks_sealed_awseal_and_prod_tenants(
             assert mfc.dispatch_forge(args, adk_cli.cmd_forge) == 1
             capsys.readouterr()
 
-        for prod_tid in ("tnt_aitherium", "tnt_garg"):
-            args = parser.parse_args(
-                [
-                    "forge", "sandbox-mint", "--tenant", prod_tid,
-                    "--out", str(tmp_path / f"{prod_tid}.json"), "--json",
-                ]
-            )
-            assert mfc.dispatch_forge(args, adk_cli.cmd_forge) == 1
-            capsys.readouterr()
+        with patch.dict(os.environ, {"AITHER_PROTECTED_PROD_TENANTS": "tnt_prod_custom"}):
+            for prod_tid in ("tnt_aitherium", "tnt_prod_custom"):
+                args = parser.parse_args(
+                    [
+                        "forge", "sandbox-mint", "--tenant", prod_tid,
+                        "--out", str(tmp_path / f"{prod_tid}.json"), "--json",
+                    ]
+                )
+                assert mfc.dispatch_forge(args, adk_cli.cmd_forge) == 1
+                capsys.readouterr()
 
     assert http_mock.call_count == 0
 

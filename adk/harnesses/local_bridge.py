@@ -310,7 +310,7 @@ def default_upstreams() -> List[UpstreamSpec]:
     saved_cfg, bearer, secrets, offline = _bridge_saved_context()
 
     awzeal35_url = (os.environ.get("AITHER_AWZEAL35_URL") or "http://127.0.0.1:8126").strip().rstrip("/")
-    awzeal35_dgx_url = (os.environ.get("AITHER_AWZEAL35_DGX_URL") or "http://100.64.0.1:8124").strip().rstrip("/")
+    awzeal35_dgx_url = (os.environ.get("AITHER_AWZEAL35_DGX_URL") or "").strip().rstrip("/")
     bonsai2_url = (os.environ.get("AITHER_BONSAI2_URL") or "http://127.0.0.1:8098").strip().rstrip("/")
     bonsai4b_url = (os.environ.get("AITHER_BONSAI4B_URL") or "http://127.0.0.1:8267").strip().rstrip("/")
     micro_url = (
@@ -372,21 +372,26 @@ def default_upstreams() -> List[UpstreamSpec]:
             priority=1,
             multimodal=True,
         ),
-        UpstreamSpec(
-            name="aitherzeal-35b-dgx",
-            base_url=awzeal35_dgx_url,
-            default_model="aitherzeal-35b-dgx",
-            aliases=(
-                "aitherzeal-35b-dgx",
-                "aitherzeal-dgx",
-                "aither-long-context",
-                "long-context",
-            ),
-            context_window=1048576,
-            verify_tls=False,
-            priority=2,
-            multimodal=True,
-        ),
+    ])
+    if awzeal35_dgx_url:
+        lanes.append(
+            UpstreamSpec(
+                name="aitherzeal-35b-dgx",
+                base_url=awzeal35_dgx_url,
+                default_model="aitherzeal-35b-dgx",
+                aliases=(
+                    "aitherzeal-35b-dgx",
+                    "aitherzeal-dgx",
+                    "aither-long-context",
+                    "long-context",
+                ),
+                context_window=1048576,
+                verify_tls=False,
+                priority=2,
+                multimodal=True,
+            )
+        )
+    lanes.extend([
         UpstreamSpec(
             name="bonsai2.5",
             base_url=bonsai2_url,
@@ -651,6 +656,8 @@ def _virtual_fusion_preset(requested_model: str) -> str:
     low = (requested_model or "").strip().lower()
     if low.startswith("models/"):
         low = low[len("models/"):]
+    if low == "aither-fusion-byok-starter":
+        return "byok-starter"
     if low == "aither-fusion-sovereign":
         return "sovereign"
     if low == "aither-fusion-max":

@@ -94,10 +94,18 @@ def _nick_to_uuid(target: str) -> str:
 
 # ── relay transport (host loopback; mirrors the aither-presence hook) ───────
 
-def _ssl_context() -> ssl.SSLContext:
+def _ssl_context(url: str = "") -> ssl.SSLContext:
     if CA_BUNDLE.is_file():
         return ssl.create_default_context(cafile=str(CA_BUNDLE))
-    return ssl._create_unverified_context()  # loopback only; bundle missing
+    target_url = url or _relay_url()
+    try:
+        from adk.mesh_ssh import _mesh_core_ssl_context
+        ctx = _mesh_core_ssl_context(target_url)
+        if ctx is not None:
+            return ctx
+    except Exception:  # noqa: BLE001
+        pass
+    return ssl.create_default_context()
 
 
 def _relay_url() -> str:
@@ -127,7 +135,7 @@ def _request(
     data = json.dumps(body).encode("utf-8") if body is not None else None
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=10, context=_ssl_context()) as resp:
+        with urllib.request.urlopen(request, timeout=10, context=_ssl_context(url)) as resp:
             return resp.status, resp.read(8192).decode(errors="replace")
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read(8192).decode(errors="replace")

@@ -186,9 +186,9 @@ mail = ["awmail>=0.1.0"]
 # as "pip install awnboard", so this is an extra rather than a hard dependency.
 pool = ["awnboard>=0.1.0"]
 # Everything the family offers, for an agent that wants the lot.
-# Note: awharness, awengine, and awpatch are not published on PyPI yet and are
-# intentionally omitted from extras so `pip install awdk[aw|cognition|world-model]`
-# resolves cleanly.
+# Note: `awengine`, `awharness`, and `awpatch` are not yet published on PyPI
+# (see adk/data/family.json) and are intentionally omitted from pip extras so
+# `pip install "awdk[world-model|cognition|aw]"` resolves cleanly.
 world-model = ["awpredict>=0.3.0", "awmodel>=0.1.0"]
 cognition = [
     "awpredict>=0.3.0",

@@ -146,9 +146,19 @@ MODEL_FORGE_SUBCOMMANDS: frozenset[str] = frozenset({
 })
 
 #: Protected production tenants that CLI sandbox minting/hotload must never target.
+#: Operators may add extra protected tenant IDs via AITHER_PROTECTED_PROD_TENANTS (comma-separated).
 PROTECTED_PROD_TENANTS: frozenset[str] = frozenset({
     "tnt_aitherium",
 })
+
+def _protected_prod_tenants() -> frozenset[str]:
+    extra = {
+        t.strip().lower()
+        for t in os.environ.get("AITHER_PROTECTED_PROD_TENANTS", "").split(",")
+        if t.strip()
+    }
+    return PROTECTED_PROD_TENANTS | extra
+
 
 #: SHA-256 digests of additional protected production tenant IDs (hashed so
 #: customer identifiers are never shipped in plaintext inside the PyPI wheel).
@@ -183,7 +193,7 @@ def _is_protected_prod_tenant(tenant_id: str) -> bool:
     low = (tenant_id or "").strip().lower()
     if not low:
         return False
-    return low in PROTECTED_PROD_TENANTS or _sha256_lower(low) in _PROTECTED_PROD_TENANT_SHA256
+    return low in _protected_prod_tenants() or _sha256_lower(low) in _PROTECTED_PROD_TENANT_SHA256
 
 
 def _is_blocked_peer_hostname(clean: str) -> bool:

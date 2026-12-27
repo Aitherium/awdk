@@ -27,7 +27,7 @@ services:
     image: vllm/vllm-openai:latest
     container_name: adk-vllm-primary
     ports:
-      - "${ADK_VLLM_PORT_PRIMARY:-8200}:8000"
+      - "${ADK_VLLM_PORT_PRIMARY:-8000}:8000"
     volumes:
       - adk-hf-cache:/root/.cache/huggingface
     environment:
@@ -46,7 +46,6 @@ services:
       --max-model-len ${ADK_VLLM_CTX_PRIMARY:-8192}
       --dtype auto
       --trust-remote-code
-      --disable-log-requests
     networks:
       - adk-net
     restart: unless-stopped
@@ -86,7 +85,6 @@ services:
       --max-model-len ${ADK_VLLM_CTX_REASONING:-8192}
       --dtype auto
       --trust-remote-code
-      --disable-log-requests
     networks:
       - adk-net
     restart: unless-stopped

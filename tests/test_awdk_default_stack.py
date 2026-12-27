@@ -376,3 +376,84 @@ def test_readme_quickstart_and_hygiene():
     )
     for term in forbidden_terms:
         assert term not in top.lower(), f"forbidden term {term!r} found in README quickstart"
+
+
+# ── 8. C-02: Honest `awsh` CLI Binary vs Harness Daemon Separation ──────────
+
+
+def test_c02_awsh_cli_absent_daemon_down_reports_optional_not_installed():
+    bricks = ds.probe_stack_bricks(
+        profile="minimal",
+        inference_rows=[],
+        daemon_rows=[{"id": "awsh", "url": "http://127.0.0.1:8362/health", "up": False, "action": "stopped"}],
+        dist_version=lambda d: "4.2.9" if d == "awdk" else None,
+        module_present=lambda m: m == "adk.harnesses.daemon",
+        which=lambda _c: None,
+    )
+    awsh = {b["id"]: b for b in bricks}["awsh"]
+    assert awsh["badge"] == "OPTIONAL"
+    assert awsh["cli_installed"] is False
+    assert awsh["daemon_up"] is False
+    assert awsh["daemon_available"] is True
+    assert "awdk-shell" in awsh["detail"]
+    assert "awsh-tui" in awsh["remediation"]
+
+
+def test_c02_awsh_daemon_up_without_cli_binary_keeps_live_and_reports_cli_absent():
+    bricks = ds.probe_stack_bricks(
+        profile="minimal",
+        inference_rows=[],
+        daemon_rows=[{"id": "awsh", "url": "http://127.0.0.1:8362/health", "up": True, "action": "already-up"}],
+        dist_version=lambda _d: None,
+        module_present=lambda m: m == "adk.harnesses.daemon",
+        which=lambda c: "/usr/local/bin/awdk-shell" if c == "awdk-shell" else None,
+    )
+    awsh = {b["id"]: b for b in bricks}["awsh"]
+    assert awsh["badge"] == "LIVE"
+    assert awsh["daemon_up"] is True
+    assert awsh["cli_installed"] is False
+    assert awsh["fallback_cli"] == "/usr/local/bin/awdk-shell"
+    assert "awdk-shell" in awsh["detail"]
+    assert "awsh-tui" in awsh["remediation"]
+
+
+def test_c02_awsh_cli_present_daemon_down_reports_installed():
+    bricks = ds.probe_stack_bricks(
+        profile="minimal",
+        inference_rows=[],
+        daemon_rows=[{"id": "awsh", "url": "http://127.0.0.1:8362/health", "up": False, "action": "stopped"}],
+        dist_version=lambda _d: None,
+        module_present=lambda _m: False,
+        which=lambda c: "/usr/local/bin/awsh" if c == "awsh" else None,
+    )
+    awsh = {b["id"]: b for b in bricks}["awsh"]
+    assert awsh["badge"] == "INSTALLED"
+    assert awsh["cli_installed"] is True
+    assert awsh["cli_path"] == "/usr/local/bin/awsh"
+    assert awsh["daemon_up"] is False
+
+
+def test_c02_bootstrap_next_steps_uses_awdk_shell_when_awsh_not_on_path():
+    rep_no_awsh = ds.bootstrap_default_stack(
+        profile="minimal",
+        dry_run=True,
+        no_daemons=True,
+        no_agents=True,
+        hardware_fn=lambda: {"arch": "x86_64", "os_family": "linux", "vram_gb": 0.0},
+        inference_probe_fn=lambda: [],
+        which=lambda _c: None,
+    )
+    assert any(s.startswith("awdk-shell") for s in rep_no_awsh["next_steps"])
+    assert not any(s.startswith("awsh ") for s in rep_no_awsh["next_steps"])
+
+    rep_with_awsh = ds.bootstrap_default_stack(
+        profile="minimal",
+        dry_run=True,
+        no_daemons=True,
+        no_agents=True,
+        hardware_fn=lambda: {"arch": "x86_64", "os_family": "linux", "vram_gb": 0.0},
+        inference_probe_fn=lambda: [],
+        which=lambda c: "/usr/local/bin/awsh" if c == "awsh" else None,
+    )
+    assert any(s.startswith("awsh ") for s in rep_with_awsh["next_steps"])
+

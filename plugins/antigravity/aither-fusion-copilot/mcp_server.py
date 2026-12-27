@@ -1102,6 +1102,7 @@ def tool_fusion_deep_research(args: dict[str, Any]) -> dict[str, Any]:
 
 
 _FUSION_PRESET_ENUM = [
+    "byok-starter",
     "sovereign",
     "balanced",
     "max",

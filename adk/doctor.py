@@ -113,6 +113,10 @@ def check_vllm() -> tuple[bool, list[str]]:
             p_str = p_str.strip()
             if p_str.isdigit() and int(p_str) not in ports:
                 ports.append(int(p_str))
+    for env_key in ("ADK_VLLM_PORT_PRIMARY", "ADK_VLLM_PORT_REASONING"):
+        p_str = os.environ.get(env_key, "").strip()
+        if p_str.isdigit() and int(p_str) not in ports:
+            ports.append(int(p_str))
 
     found = []
     for port in ports:
@@ -172,7 +176,7 @@ def check_dgx() -> tuple[bool, list[str]]:
                         models = [m["id"] for m in data.get("data", [])]
                         if models:
                             found.extend(models)
-                            _ok(f"DGX Spark: {host}:{port} — {', '.join(models)}")
+                            _ok(f"DGX/Remote: {host}:{port} — {', '.join(models)}")
                             return True, found
                 except Exception as exc:
                     logger.debug("DGX/Remote probe %s:%s failed: %s", host, port, exc)

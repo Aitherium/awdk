@@ -17,7 +17,7 @@ Use the `awrouter` MCP server (backward-compatible alias: `aither-router`) to in
 | `router_policy_get(tenant_id, workspace_id)` | Read the active routing policy (`GET /v1/fusion/policy`). |
 | `router_policy_set(preset, tenant_id, workspace_id, allow_cloud_egress)` | Update the tenant/workspace routing preset and cloud egress flag (`PUT /v1/fusion/policy`). |
 | `router_usage(tenant_id, workspace_id)` | Read 24h and cumulative run/spend/local-share telemetry (`GET /v1/fusion/usage`). |
-| `router_doctor()` | Run a live parallel health probe across `:8150` (awrouter), `:8126` (RTX 5090 AitherZeal-35B + LoRAs), `:8098` (RTX 5090 Plane-1 / Bonsai Vision), `100.64.0.1:8124` (DGX Spark AitherZeal-35B-Engineer-Mixed), and `100.64.0.1:8131` (DGX Spark AitherApex-284B native `awzeal-d`). |
+| `router_doctor()` | Run a live parallel health probe across the configured `awrouter` URL (`:8150`), local loopback backends (`:8126`, `:8098`), and any explicitly configured remote peers (`AWROUTER_DOCTOR_TARGETS`, `AITHER_AWZEAL35_DGX_URL`, `AITHER_APEX_URL`). |
 
 ## Environment Variables
 
@@ -27,6 +27,6 @@ Use the `awrouter` MCP server (backward-compatible alias: `aither-router`) to in
 
 ## Recommended Workflow
 
-1. Call `router_mode()` and `router_doctor()` first to verify whether you are running in `$0` self-hosted mode and that local RTX 5090 + DGX Spark backends are healthy.
+1. Call `router_mode()` and `router_doctor()` first to verify whether you are running in `$0` self-hosted mode and that your local and configured remote inference backends are healthy.
 2. Call `router_presets()` and `router_policy_get()` before changing presets.
 3. Use `router_policy_set(preset="sovereign", allow_cloud_egress=False)` to lock execution 100% local ($0/task), or `preset="balanced"` for local-first with surgical cloud escalation.

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import html
 import http.client
+import ipaddress
 import json
 import logging
 import os
@@ -43,6 +44,8 @@ PROTOCOL_VERSION = "2024-11-05"
 
 DEFAULT_MAIL_URL = "https://127.0.0.1:8202"
 DEFAULT_CA_BUNDLE = ""
+
+_CONTAINER_NET_10_89 = ipaddress.ip_network("10.89.0.0/16")
 
 _CACHED_INTERNAL_SECRET: Optional[str] = None
 _WS_RE = re.compile(r"[ \t]+")
@@ -108,20 +111,10 @@ def _mail_base_url() -> str:
 
 def _find_aither_secret_tool() -> Optional[Path]:
     env_tool = (os.environ.get("AITHER_SECRET_TOOL") or "").strip()
-    candidates: list[Path] = []
-    if env_tool:
-        candidates.append(Path(env_tool))
-    candidates.append(Path(__file__).resolve().parents[3] / "AitherOS" / "dev" / "tools" / "aither_secret.py")
-    try:
-        from adk.shell._repo_roots import candidate_repo_roots
-        for root in candidate_repo_roots(include_cwd=False):
-            candidates.append(root / "AitherOS" / "dev" / "tools" / "aither_secret.py")
-    except Exception:
-        pass
-    for p in candidates:
-        if p.is_file():
-            return p
-    return None
+    if not env_tool:
+        return None
+    p = Path(env_tool).expanduser()
+    return p if p.is_file() else None
 
 
 def _resolve_internal_secret() -> str:
@@ -192,32 +185,54 @@ def _auth_headers() -> Dict[str, str]:
     return hdrs
 
 
-def _ssl_context(host: str) -> ssl.SSLContext:
-    ca_candidates: list[str] = [
-        os.environ.get("AITHER_CA_BUNDLE") or "",
-        os.environ.get("SSL_CERT_FILE") or "",
-        os.environ.get("REQUESTS_CA_BUNDLE") or "",
-        DEFAULT_CA_BUNDLE,
-    ]
-    data_dir = (os.environ.get("AITHER_DATA_DIR") or "").strip()
-    if data_dir:
-        ca_candidates.append(str(Path(data_dir).expanduser() / "tls" / "ca-chain.pem"))
-    ca_candidates.append(str(Path.home() / ".aither" / "ca-chain.pem"))
-    ca_candidates.append(str(Path.home() / ".aither" / "aithernet-ca-bundle.pem"))
-    for ca in ca_candidates:
-        if ca and Path(ca).is_file():
-            ctx = ssl.create_default_context(cafile=ca)
-            if host in ("127.0.0.1", "localhost") or host.startswith("10.89."):
-                ctx.check_hostname = False
-            return ctx
+def _is_local_mail_host(host: str) -> bool:
+    """Return True strictly for loopback hosts or valid IPv4 addresses inside 10.89.0.0/16."""
+    h = (host or "").strip().lower().strip("[]").rstrip(".")
+    if h in ("127.0.0.1", "localhost", "::1"):
+        return True
     try:
-        from adk._tls import ssl_context as _adk_ssl_context
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    return ip.is_loopback or (
+        isinstance(ip, ipaddress.IPv4Address) and ip in _CONTAINER_NET_10_89
+    )
 
-        ctx = _adk_ssl_context()
-        if isinstance(ctx, ssl.SSLContext):
-            return ctx
-    except Exception as exc:
-        logging.getLogger(__name__).debug("adk._tls ssl_context unavailable: %s", exc)
+
+def _ssl_context(host: str) -> ssl.SSLContext:
+    explicit_ca = (os.environ.get("AITHER_CA_BUNDLE") or DEFAULT_CA_BUNDLE or "").strip()
+    is_local = _is_local_mail_host(host)
+    if explicit_ca and Path(explicit_ca).is_file():
+        ctx = ssl.create_default_context(cafile=explicit_ca)
+        if is_local:
+            ctx.check_hostname = False
+        return ctx
+
+    verify: Any = True
+    try:
+        from adk._tls import tls_verify
+
+        verify = tls_verify()
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger(__name__).debug("adk._tls tls_verify unavailable: %s", exc)
+        flag = (os.environ.get("AITHER_TLS_VERIFY") or "true").strip().lower()
+        verify = False if flag in ("false", "0", "no", "off") else True
+
+    if verify is False:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    if isinstance(verify, str) and Path(verify).is_file():
+        ctx = ssl.create_default_context(cafile=verify)
+        if is_local:
+            ctx.check_hostname = False
+        return ctx
+    if is_local:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
     return ssl.create_default_context()
 
 

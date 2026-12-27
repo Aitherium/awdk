@@ -427,8 +427,23 @@ def _relay_reachable(base_url: str, now: Optional[float] = None) -> bool:
         url = f"{base_url.rstrip('/')}/health"
         kwargs: dict[str, Any] = {"timeout": 2}
         if url.lower().startswith("https://"):
-            host = (urllib.parse.urlparse(url).hostname or "").lower()
-            if host in ("127.0.0.1", "localhost", "::1") or host.startswith(("10.89.", "100.64.")):
+            import ipaddress
+
+            host = (urllib.parse.urlparse(url).hostname or "").strip().lower().strip("[]").rstrip(".")
+            is_local_mesh = host in ("127.0.0.1", "localhost", "::1")
+            if not is_local_mesh and host:
+                try:
+                    ip = ipaddress.ip_address(host)
+                    is_local_mesh = ip.is_loopback or (
+                        isinstance(ip, ipaddress.IPv4Address)
+                        and (
+                            ip in ipaddress.ip_network("10.89.0.0/16")
+                            or ip in ipaddress.ip_network("100.64.0.0/10")
+                        )
+                    )
+                except ValueError:
+                    is_local_mesh = False
+            if is_local_mesh:
                 ctx = ssl.create_default_context()
                 ctx.check_hostname = False
                 ctx.verify_mode = ssl.CERT_NONE

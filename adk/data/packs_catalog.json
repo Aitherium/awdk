@@ -1119,6 +1119,103 @@
         "research",
         "starter"
       ]
+    },
+    {
+      "id": "opencopilot-dev",
+      "name": "OpenCopilot Dev Environment",
+      "type": "tool_pack",
+      "version": "1.0.0",
+      "description": "OpenCopilot developer environment tools for inspecting, configuring, switching fusion presets, escalating tasks, and generating bootstrap plans across awdk, awsh, awrouter, and local inference endpoints.",
+      "tier": "free",
+      "category": "development",
+      "aliases": [
+        "opencopilot.dev",
+        "opencopilot_dev"
+      ],
+      "needs": [],
+      "tags": [
+        "opencopilot",
+        "dev",
+        "fusion",
+        "routing",
+        "bootstrap",
+        "presets"
+      ]
+    },
+    {
+      "id": "mode-business-desk",
+      "name": "Business Desk Mode",
+      "type": "bundle",
+      "version": "1.0.0",
+      "description": "Turnkey SMB operations and business desk bundle (leads, orders, invoicing, customer follow-up, mail/calendar, memory, and secure MCP).",
+      "tier": "free",
+      "category": "business",
+      "needs": [
+        "openaw",
+        "smb-ops-desk",
+        "smb-lead-response",
+        "smb-order-intake",
+        "smb-invoicing",
+        "smb-customer-followup",
+        "salescompel",
+        "zeroauthy",
+        "aither-mail-calendar",
+        "aither-brain-mcp",
+        "secure-mcp"
+      ],
+      "tags": [
+        "mode",
+        "business",
+        "smb",
+        "bundle"
+      ]
+    },
+    {
+      "id": "mode-engineering-team",
+      "name": "Engineering Team Mode",
+      "type": "bundle",
+      "version": "1.0.0",
+      "description": "Full engineering team bundle (OpenCopilot Dev, Fusion Coding, App Factory, security playbook, deep research, browser automation, and memory).",
+      "tier": "free",
+      "category": "development",
+      "needs": [
+        "opencopilot-dev",
+        "fusion-coding",
+        "app-factory",
+        "awpatch",
+        "microsec_playbook",
+        "deep-research",
+        "aitherbrowser",
+        "aither-brain-mcp",
+        "secure-mcp"
+      ],
+      "tags": [
+        "mode",
+        "engineering",
+        "development",
+        "bundle"
+      ]
+    },
+    {
+      "id": "mode-iris-eusyra-studio",
+      "name": "Iris & Eusyra Creative Studio Mode",
+      "type": "bundle",
+      "version": "1.0.0",
+      "description": "Creative studio mode bundle pairing Iris Studio, desktop persona, memory, and secure MCP.",
+      "tier": "free",
+      "category": "creative",
+      "needs": [
+        "iris-studio",
+        "persona",
+        "aither-brain-mcp",
+        "secure-mcp"
+      ],
+      "tags": [
+        "mode",
+        "creative",
+        "studio",
+        "bundle"
+      ]
     }
   ]
 }
