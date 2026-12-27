@@ -253,7 +253,7 @@ def _build_malicious_tar_bytes(entries: list[tuple[str, bytes | None, str | None
 
 
 def test_t5_c1_05_shell_download_and_deployer_refuse_tar_slip(tmp_path: Path, monkeypatch):
-    from adk.shell import cli as shell_cli
+    from adk.shell.cli import cli as shell_cli
     from adk.shell import deployer as shell_deployer
 
     abs_victim = tmp_path / "pwned_abs.txt"
@@ -801,7 +801,7 @@ def test_t5_c9_01a_shell_pack_remove_and_install_block_traversal_and_symlinks(
     tmp_path: Path, monkeypatch
 ):
     from click.testing import CliRunner
-    from adk.shell import cli as shell_cli
+    from adk.shell.cli import cli as shell_cli
 
     fake_home = tmp_path / "home"
     aitheros = fake_home / ".aitheros"

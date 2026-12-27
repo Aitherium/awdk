@@ -32,7 +32,7 @@ REM Default backend is set EXPLICITLY to "vllm", NOT "auto": config.py only
 REM consults saved config when llm_backend == "auto", so pinning a concrete
 REM local provider prevents ~/.aither/config.json from routing to cloud.
 if not defined AITHER_LLM_BACKEND set "AITHER_LLM_BACKEND=vllm"
-if not defined AITHER_LLM_BASE_URL set "AITHER_LLM_BASE_URL=https://127.0.0.1:8150/v1"
+if not defined AITHER_LLM_BASE_URL set "AITHER_LLM_BASE_URL=http://127.0.0.1:8000/v1"
 if not defined AITHER_MODEL set "AITHER_MODEL=aither-orchestrator"
 if defined AITHER_CA_BUNDLE (
     if exist "%AITHER_CA_BUNDLE%" (

@@ -95,7 +95,7 @@ def test_c10_windows_daemon_start_cmd_has_no_owner_paths_and_guards_ca():
     text = raw_bytes.decode("utf-8")
     assert "C:\\AitherOS-Fresh" not in text
     assert "https://127.0.0.1:8150" not in text
-    assert 'if not defined AITHER_LLM_BACKEND set "AITHER_LLM_BACKEND=auto"' in text
+    assert 'if not defined AITHER_LLM_BACKEND set "AITHER_LLM_BACKEND=vllm"' in text
     assert 'if not defined AITHER_LLM_BASE_URL set "AITHER_LLM_BASE_URL=http://127.0.0.1:8000/v1"' in text
     assert 'if not defined AITHER_CORE_LLM_URL set "AITHER_CORE_LLM_URL=http://127.0.0.1:8000"' in text
     assert "--backend %AITHER_LLM_BACKEND%" in text
@@ -134,7 +134,7 @@ def test_h09_adk_vllm_compose_aligns_with_doctor_check_vllm():
 
     def fake_urlopen(req, timeout=3):
         url = req.full_url if hasattr(req, "full_url") else str(req)
-        if url == "http://localhost:8000/v1/models":
+        if url in ("http://localhost:8000/v1/models", "http://127.0.0.1:8000/v1/models"):
             return _Resp(json.dumps({"data": [{"id": "nvidia/Nemotron-Orchestrator-8B"}]}).encode())
         raise OSError("connection refused")
 
