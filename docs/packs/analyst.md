@@ -1,12 +1,12 @@
 # Analyst Studio
 
-`analyst` · version `4.2.16` · 5.3 KB
+`analyst` · version `4.2.17` · 5.3 KB
 
-**[Download analyst-4.2.16.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.16/analyst-4.2.16.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.16/analyst-4.2.16.sha256)
+**[Download analyst-4.2.17.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.17/analyst-4.2.17.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.17/analyst-4.2.17.sha256)
 
 ```bash
-curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.16/analyst-4.2.16.tar.gz
-tar xzf analyst-4.2.16.tar.gz
+curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.17/analyst-4.2.17.tar.gz
+tar xzf analyst-4.2.17.tar.gz
 python analyst/install.py
 ```
 
@@ -41,5 +41,5 @@ skills/structured-inference.md
 
 ---
 
-sha256 `7fd417bbc8118dde3cf160119a5ce0e7b9bc9570a2f14be0c322fafadd9930fd`  
-Built from `v4.2.16` (adk 4.2.16). [All packs](../packs.md)
+sha256 `4574810d7df61d98e418338d382aa8e5e398474a562d003dde11a8bbf6fef97d`  
+Built from `v4.2.17` (adk 4.2.17). [All packs](../packs.md)

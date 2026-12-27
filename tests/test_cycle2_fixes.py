@@ -178,8 +178,8 @@ def test_n49_n50_n51_r2_r3_r4_r7_n54_serve_and_catalogue(tmp_path, monkeypatch):
     assert catalogue.DEFAULT_KV_QUANT == "fp16"
     assert serve.DEFAULT_KV_QUANT == "fp16"
 
-    # N50: pinned commit includes N49/R6/N52 fixes
-    assert serve.AWZEAL_CORE_PINNED_COMMIT == "5b20e4c28abcce6e1084f7a397d984abc3cc6466"
+    # N50: pinned commit includes native Superintelligence-1..3 + N49/R6/N52 fixes
+    assert serve.AWZEAL_CORE_PINNED_COMMIT == "9322a06f176ed92dee02fed3097e2708cdc068fc"
 
     # N49: default_cpu_threads respects 4-core CPU (never oversubscribes to 8)
     monkeypatch.delenv("AWZEAL_THREADS", raising=False)
@@ -192,9 +192,11 @@ def test_n49_n50_n51_r2_r3_r4_r7_n54_serve_and_catalogue(tmp_path, monkeypatch):
     (core / "build-win").mkdir(parents=True)
     (core / "python" / "awzeal_serve.py").write_text("# serve\n", encoding="utf-8")
     (core / "python" / "awzeal_qwen4_v2_serve.py").write_text("# qwen4\n", encoding="utf-8")
+    (core / "python" / "awzeal_superintelligence_serve.py").write_text("# si\n", encoding="utf-8")
     (core / "build-win" / "libawzeal_bonsai.dll").write_bytes(b"MZ")
     (core / "build-win" / "libawzeal_cuda.dll").write_bytes(b"MZ")
     (core / "build-win" / "libawzeal_qwen4_v2.dll").write_bytes(b"MZ")
+    (core / "build-win" / "libawzeal_superintelligence.dll").write_bytes(b"MZ")
 
     found_cpu = serve.find_awzeal_core(core)
     assert found_cpu is not None and found_cpu[1].name == "libawzeal_bonsai.dll"
@@ -202,6 +204,11 @@ def test_n49_n50_n51_r2_r3_r4_r7_n54_serve_and_catalogue(tmp_path, monkeypatch):
     assert found_cuda is not None and found_cuda.name == "libawzeal_cuda.dll"
     found_q4 = serve.find_awzeal_qwen4_v2(core)
     assert found_q4 is not None and found_q4[1].name == "libawzeal_qwen4_v2.dll"
+    found_si = serve.find_awzeal_superintelligence(core)
+    assert found_si is not None and found_si[1].name == "libawzeal_superintelligence.dll"
+    assert serve.is_superintelligence_model(
+        {"id": "superintelligence-1-q8", "runtime": "awzeal-superintelligence"}
+    ) is True
 
     # R2 in catalogue.awzeal_runtime_available()
     monkeypatch.delenv("AITHER_AWZEAL_AVAILABLE", raising=False)
@@ -227,6 +234,10 @@ def test_n49_n50_n51_r2_r3_r4_r7_n54_serve_and_catalogue(tmp_path, monkeypatch):
     assert serve.is_qwen4_v2_model({"id": "aithercore-8b-mixed", "runtime": "awzeal"}) is False
     q4_argv = serve.awzeal_qwen4_v2_args({"id": "aitherzeal-35b"}, gguf, found_q4[1], 8199)
     assert "--gguf" in q4_argv and "--kv-quant" in q4_argv
+    si_argv = serve.awzeal_superintelligence_args(
+        {"id": "superintelligence-1-q8", "max_ctx": 2048}, gguf, found_si[1], 8135
+    )
+    assert "--model" in si_argv and "--threads" in si_argv and "--ctx" in si_argv
 
     # N54: sync_tui_config updates ~/.aither/tui/config.yaml when tui dir exists
     aither_home = tmp_path / ".aither"
@@ -312,7 +323,7 @@ def test_g9_g11_g14_n2_probe_catalogue_and_401(monkeypatch):
     )
     assert "free" in hw.describe()
 
-    # G11 & G14: default rows hide unshipped superintelligence; aitherzeal-35b mentions >=16 GB
+    # G11 & G14: native awzeal-superintelligence is now shipped and visible; aitherzeal >=16 GB
     cat = catalogue.load()
     default_ids = {
         r["id"]
@@ -320,9 +331,8 @@ def test_g9_g11_g14_n2_probe_catalogue_and_401(monkeypatch):
             cat, 16384, include_refused=False, include_local_only=False, include_deprecated=False
         )
     }
-    all_ids = {r["id"] for r in catalogue.rows(cat, 16384, include_deprecated=True)}
-    assert not any(mid.startswith("superintelligence-") for mid in default_ids)
-    assert any(mid.startswith("superintelligence-") for mid in all_ids)
+    assert "superintelligence-1-q8" in default_ids
+    assert "superintelligence-1-q4" in default_ids
     az35 = cat["models"]["aitherzeal-35b-v2"]
     assert ">=16 GB GPUs" in az35["purpose"]
 

@@ -300,9 +300,9 @@ def licence_verdict(model: Dict[str, Any]) -> Verdict:
 
 
 #: Runtimes listed in the catalogue whose engine is not shipped/bundled with awdk.
-#: Models requiring one are excluded from ``fits()``, ``recommend()``, and default
-#: ``adk models fit`` unless the runtime binary is actually installed on the machine.
-UNSHIPPED_RUNTIMES = frozenset({"awzeal-superintelligence"})
+#: ``awzeal-superintelligence`` shipped in ``Aitherium/awzeal-core`` (9322a06f17) via
+#: ``libawzeal_superintelligence.{so,dll}`` + ``python/awzeal_superintelligence_serve.py``.
+UNSHIPPED_RUNTIMES: frozenset[str] = frozenset()
 
 
 def runtime_available(model: Dict[str, Any]) -> bool:

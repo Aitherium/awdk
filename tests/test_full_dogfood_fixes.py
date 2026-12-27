@@ -528,19 +528,25 @@ def test_g10_bonsai_local_reuses_models_pull_gguf(tmp_path, monkeypatch):
     assert adk_cli._bonsai_local_gguf_path(spec) == str(pulled)
 
 
-# ── G11: Superintelligence-1 excluded when runtime is not installed ─────────
+# ── G11: Superintelligence-1 shipped natively; unshipped runtimes fail closed ─
 
 
 def test_g11_superintelligence_excluded_when_runtime_missing(monkeypatch, capsys):
-    """G11: Superintelligence-1 is excluded from fits(), recommend(), and default fit."""
+    """G11: Superintelligence-1 is shipped natively; any unshipped runtime fails closed."""
     from adk.models import catalogue, probe
     from adk.models import cli as models_cli
 
+    # 1. Shipped native awzeal-superintelligence is available by default
+    cat = catalogue.load()
+    si_q8 = catalogue.get(cat, "superintelligence-1-q8")
+    assert catalogue.runtime_available(si_q8) is True
+    assert catalogue.fits(cat, si_q8, 16384, cpu_only=True, ram_mb=16384) is True
+
+    # 2. When a runtime IS in UNSHIPPED_RUNTIMES and absent on host, it is excluded cleanly
+    monkeypatch.setattr(catalogue, "UNSHIPPED_RUNTIMES", frozenset({"awzeal-superintelligence"}))
     monkeypatch.delenv("AITHER_SUPERINTELLIGENCE_BIN", raising=False)
     monkeypatch.setattr("shutil.which", lambda _name: None)
 
-    cat = catalogue.load()
-    si_q8 = catalogue.get(cat, "superintelligence-1-q8")
     assert catalogue.runtime_available(si_q8) is False
     assert catalogue.fits(cat, si_q8, 16384, cpu_only=True, ram_mb=16384) is False
     assert catalogue.fits(cat, si_q8, 16384, cpu_only=False, ram_mb=32768) is False

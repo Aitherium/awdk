@@ -1,12 +1,12 @@
 # OpenClaw Research Studio
 
-`openclaw` · version `4.2.16` · 5.1 KB
+`openclaw` · version `4.2.17` · 5.1 KB
 
-**[Download openclaw-4.2.16.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.16/openclaw-4.2.16.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.16/openclaw-4.2.16.sha256)
+**[Download openclaw-4.2.17.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.17/openclaw-4.2.17.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.17/openclaw-4.2.17.sha256)
 
 ```bash
-curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.16/openclaw-4.2.16.tar.gz
-tar xzf openclaw-4.2.16.tar.gz
+curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.17/openclaw-4.2.17.tar.gz
+tar xzf openclaw-4.2.17.tar.gz
 python openclaw/install.py
 ```
 
@@ -40,5 +40,5 @@ skills/web-research.md
 
 ---
 
-sha256 `3fe53f8392ae60dd6df87b9b067c77de1e1b3bb2508779a563121728d8b8cd0e`  
-Built from `v4.2.16` (adk 4.2.16). [All packs](../packs.md)
+sha256 `d3efc8a44ae98e54303c8d3ef2c154cadcf85648cfaf47c41221fac3b186d297`  
+Built from `v4.2.17` (adk 4.2.17). [All packs](../packs.md)

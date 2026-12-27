@@ -39,9 +39,9 @@ DEFAULT_AITHER_MODEL = "aitherbits-4b-v3-omni"
 DEFAULT_KV_QUANT = "fp16"
 DEFAULT_OMNI_CTX = 131072
 AWZEAL_CORE_REPO_URL = "https://github.com/Aitherium/awzeal-core"
-#: N50: Pinned awzeal-core commit carrying fp16 KV default, Windows CUDA DLL loading,
-#: auto CPU thread sizing (N49), GGUF stem default alias (N52), and XML tool calls.
-AWZEAL_CORE_PINNED_COMMIT = "5b20e4c28abcce6e1084f7a397d984abc3cc6466"
+#: N50: Pinned awzeal-core commit carrying native Superintelligence-1..3 C engine +
+#: OpenAI server, fp16 KV default, Windows CUDA/CPU DLLs, auto CPU threads, and GGUF alias.
+AWZEAL_CORE_PINNED_COMMIT = "9322a06f176ed92dee02fed3097e2708cdc068fc"
 AWZEAL_CORE_DEFAULT_CTX = 8192
 _AWZEAL_ID_PREFIXES = (
     "aithercore-",
@@ -266,7 +266,13 @@ def _pid_is_ours(pid: int, root: Path, recorded_cmd: str = "") -> bool:
 
     ours = str(server_binary(root)).replace("\\", "/").lower()
     cmdline = _cmdline(pid).replace("\\", "/").lower()
-    markers = ("llama-server", "awzeal_serve.py", "awzeal_qwen4_v2_serve.py", ours)
+    markers = (
+        "llama-server",
+        "awzeal_serve.py",
+        "awzeal_qwen4_v2_serve.py",
+        "awzeal_superintelligence_serve.py",
+        ours,
+    )
     if cmdline:
         return any(m and m in cmdline for m in markers)
     if sys.platform == "win32":
@@ -798,6 +804,82 @@ def awzeal_qwen4_v2_args(
     return argv
 
 
+def is_superintelligence_model(model: Dict[str, Any], gguf: Optional[Path] = None) -> bool:
+    """True when ``model`` uses the native AitherCore-Nano ``superintelligence`` engine."""
+    runtime = str(model.get("runtime") or "").strip().lower()
+    if runtime == "awzeal-superintelligence":
+        return True
+    mid = str(model.get("id") or "").strip().lower()
+    fname = (gguf.name if gguf is not None else str(model.get("file") or "")).lower()
+    blob = f"{mid} {fname}"
+    return "superintelligence-" in blob or "aithercore-nano" in blob
+
+
+def find_awzeal_superintelligence(
+    core_dir: Optional[Path] = None,
+) -> Optional[Tuple[Path, Path]]:
+    """Locate ``(awzeal_superintelligence_serve.py, libawzeal_superintelligence)``."""
+    lib_names = (
+        (
+            "libawzeal_superintelligence.dll",
+            "awzeal_superintelligence.dll",
+            "libawzeal_superintelligence.so",
+            "libawzeal_superintelligence.dylib",
+        )
+        if sys.platform == "win32"
+        else (
+            "libawzeal_superintelligence.so",
+            "libawzeal_superintelligence.dylib",
+            "libawzeal_superintelligence.dll",
+            "awzeal_superintelligence.dll",
+        )
+    )
+    for base in awzeal_core_search_dirs(core_dir):
+        serve_candidates = (
+            base / "python" / "awzeal_superintelligence_serve.py",
+            base / "awzeal_superintelligence_serve.py",
+        )
+        serve_script = next((p for p in serve_candidates if p.is_file()), None)
+        if serve_script is None:
+            continue
+        for bdir in (*_awzeal_build_subdirs(base), Path("/opt/awzeal/out-bonsai")):
+            lib_path = next((bdir / name for name in lib_names if (bdir / name).is_file()), None)
+            if lib_path is not None:
+                return serve_script, lib_path
+    return None
+
+
+def awzeal_superintelligence_args(
+    model: Dict[str, Any],
+    gguf: Path,
+    lib_path: Path,
+    port: int,
+    *,
+    ctx_size: int = 2048,
+    threads: Optional[int] = None,
+) -> List[str]:
+    """CLI arguments for ``awzeal-core/python/awzeal_superintelligence_serve.py``."""
+    alias = str(model.get("alias") or model.get("id") or gguf.stem).strip()
+    eff_threads = int(threads) if threads and int(threads) > 0 else default_cpu_threads()
+    eff_ctx = min(int(ctx_size or 2048), int(model.get("max_ctx") or 2048))
+    return [
+        "--model",
+        str(gguf),
+        "--lib",
+        str(lib_path),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
+        "--ctx",
+        str(eff_ctx),
+        "--threads",
+        str(eff_threads),
+        "--alias",
+        alias,
+    ]
+
+
 def start_awzeal_core(
     model: Dict[str, Any],
     gguf: Path,
@@ -812,8 +894,31 @@ def start_awzeal_core(
     threads: Optional[int] = None,
 ) -> int:
     """Serve ``gguf`` via the native ``awzeal-core`` engine (CUDA GPU or CPU) -> pid."""
+    use_si = is_superintelligence_model(model, gguf)
     use_qwen4 = is_qwen4_v2_model(model, gguf)
-    if use_qwen4:
+    if use_si:
+        si = find_awzeal_superintelligence(core_dir=core_dir)
+        if si is None:
+            ensure_awzeal_core(core_dir=core_dir, say=say)
+            si = find_awzeal_superintelligence(core_dir=core_dir)
+        if si is None:
+            instructions = awzeal_core_build_instructions(core_dir)
+            raise ServeError(
+                f"{gguf.name} requires libawzeal_superintelligence + "
+                "python/awzeal_superintelligence_serve.py from awzeal-core.\n"
+                "Build awzeal-core:\n"
+                f"{instructions}"
+            )
+        serve_script, si_lib = si
+        cmd = [
+            sys.executable,
+            str(serve_script),
+            *awzeal_superintelligence_args(
+                model, gguf, si_lib, port, ctx_size=ctx_size, threads=threads,
+            ),
+        ]
+        server_tag = "awzeal_superintelligence_serve.py"
+    elif use_qwen4:
         q4 = find_awzeal_qwen4_v2(core_dir=core_dir)
         if q4 is None:
             instructions = awzeal_core_build_instructions(core_dir)
