@@ -25,8 +25,12 @@ RUN_VALUE = "AitherNodeBeat"
 
 
 def default_identity() -> str:
-    return (os.environ.get("AITHER_IDP_URL") or os.environ.get("AITHER_IDP_BASE_URL")
-            or "https://idp.aitherium.com").rstrip("/")
+    return (
+        os.environ.get("AITHER_ENROLL_BASE")
+        or os.environ.get("AITHER_IDP_URL")
+        or os.environ.get("AITHER_IDP_BASE_URL")
+        or "https://idp.aitherium.com"
+    ).rstrip("/")
 
 
 def lock_path() -> Path:

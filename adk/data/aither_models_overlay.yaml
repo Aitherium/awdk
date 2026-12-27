@@ -1,0 +1,680 @@
+# Declarative Aither 5-family model overlay for gen_adk_model_catalogue.py.
+# Holds the 13 Aither 5-family models, live-HEAD audited metadata enrichments,
+# and 5-family Brain Presets. Licence snapshots are NEVER stored here: they are
+# always resolved dynamically from model_licenses.yaml at generation time.
+
+version: 1
+
+aither_models:
+  aitherapex-284b:
+    id: aitherapex-284b
+    role: chat
+    file: AitherApex-552B-PTQ1_0-Pruned192-Weights.gguf
+    size_mb: 62669
+    parts: 6
+    join: true
+    urls:
+      - https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192/resolve/main/AitherApex-552B-PTQ1_0-Pruned192-Weights.gguf.part-00
+      - https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192/resolve/main/AitherApex-552B-PTQ1_0-Pruned192-Weights.gguf.part-01
+      - https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192/resolve/main/AitherApex-552B-PTQ1_0-Pruned192-Weights.gguf.part-02
+      - https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192/resolve/main/AitherApex-552B-PTQ1_0-Pruned192-Weights.gguf.part-03
+      - https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192/resolve/main/AitherApex-552B-PTQ1_0-Pruned192-Weights.gguf.part-04
+      - https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192/resolve/main/AitherApex-552B-PTQ1_0-Pruned192-Weights.gguf.part-05
+    opt_in: true
+    on_ladder: false
+    quant: PTQ1_0
+    purpose: >-
+      AitherApex-284B / 552B-Pruned192 PTQ1_0-MoTE (192/384 pruned DeepSeek-V4.1 frontier tier,
+      61.201 GiB + NVMe Engram) for 96-128 GB unified/cluster hosts.
+    runtime: awzeal
+    family: AitherApex
+    kv_quant: tq2
+    max_ctx: 131072
+    licence_id: aitherapex-552b
+    size_bytes: 65713574336
+    min_vram_mb: 65536
+    min_ram_mb: 122880
+    min_disk_mb: 68000
+    roles: [flagship, reasoning, engineer]
+    supports_tools: true
+    supports_vision: false
+    supports_thinking: true
+    sha256: fe4aba5e043774816b7ffb8ca8f12c52aac28f82152c54ebdfc5dbb123d004ff
+    aliases:
+      - AitherApex-284B-PTQ1_0-MoTE.gguf
+      - aitherapex-pruned192
+
+  aitherapex-552b:
+    id: aitherapex-552b
+    role: chat
+    file: AitherApex-552B-PTQ1_0-Pruned192-Weights.gguf
+    size_mb: 62669
+    parts: 6
+    join: true
+    urls:
+      - https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192/resolve/main/AitherApex-552B-PTQ1_0-Pruned192-Weights.gguf.part-00
+      - https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192/resolve/main/AitherApex-552B-PTQ1_0-Pruned192-Weights.gguf.part-01
+      - https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192/resolve/main/AitherApex-552B-PTQ1_0-Pruned192-Weights.gguf.part-02
+      - https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192/resolve/main/AitherApex-552B-PTQ1_0-Pruned192-Weights.gguf.part-03
+      - https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192/resolve/main/AitherApex-552B-PTQ1_0-Pruned192-Weights.gguf.part-04
+      - https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192/resolve/main/AitherApex-552B-PTQ1_0-Pruned192-Weights.gguf.part-05
+    opt_in: true
+    on_ladder: false
+    quant: PTQ1_0
+    purpose: >-
+      AitherApex-552B PTQ1_0 Pruned192 (61.201 GiB + NVMe Engram) single-box 128 GB /
+      Blackwell frontier MoE.
+    runtime: awzeal
+    family: AitherApex
+    kv_quant: tq2
+    max_ctx: 131072
+    aliases:
+      - AitherApex-552B-PTQ1_0-Pruned192.gguf
+      - AitherApex-552B-1214-PTQ1_0-Full384
+    licence_id: aitherapex-552b
+    size_bytes: 65713574336
+    min_vram_mb: 65536
+    min_ram_mb: 122880
+    min_disk_mb: 68000
+    roles: [flagship, reasoning, engineer]
+    supports_tools: true
+    supports_vision: false
+    supports_thinking: true
+    sha256: fe4aba5e043774816b7ffb8ca8f12c52aac28f82152c54ebdfc5dbb123d004ff
+
+  aitherbits-2b-molmoweb2:
+    id: aitherbits-2b-molmoweb2
+    role: chat
+    file: AitherBits-2B-MolmoWeb2-Hadamard-PTQ2_A32.gguf
+    size_mb: 704
+    parts: 0
+    join: false
+    urls: []
+    local_only: true
+    opt_in: true
+    on_ladder: false
+    quant: Hadamard-PTQ2_A32
+    purpose: >-
+      Local-only 2B MolmoWeb2 Hadamard-PTQ2_A32 vision/web-agent model
+      (704 MiB, local weights only).
+    runtime: awzeal-bonsai
+    family: AitherBits
+    kv_quant: tq2
+    max_ctx: 131072
+    recommended_ctx: 131072
+    aliases:
+      - molmoweb2-2b
+      - aitherbits-2b-molmoweb
+    licence_id: aitherbits-2b-molmoweb2
+    size_bytes: 738554944
+    sha256: d5dcca3bc84b7fd6b28e150f4cf2a7b87a62197315acfe98f18940d5c81070eb
+    min_vram_mb: 1100
+    min_ram_mb: 1600
+    min_disk_mb: 800
+    roles: [edge, vision]
+    supports_tools: true
+    supports_vision: true
+    supports_thinking: false
+
+  aitherbits-4b-v3-omni:
+    id: aitherbits-4b-v3-omni
+    role: chat
+    file: AitherBits-4B-v3-Hadamard-PTQ2_A32.gguf
+    size_mb: 1433
+    parts: 0
+    join: false
+    urls:
+      - https://huggingface.co/Aitherium/AitherBits-4B-v3-Omni/resolve/main/AitherBits-4B-v3-Hadamard-PTQ2_A32.gguf
+    opt_in: true
+    on_ladder: false
+    quant: Hadamard-PTQ2_A32
+    purpose: "Compact 4B Hadamard-PTQ2_A32 model (1.40 GiB; chat-only on CPU — native vision/audio sidecars require CUDA awzeal-d)."
+    runtime: awzeal-bonsai
+    family: AitherBits
+    kv_quant: tq2
+    max_ctx: 131072
+    licence_id: aitherbits-4b-v3-omni
+    size_bytes: 1502550848
+    sha256: 475215361d12bd5661977426f3c5d2839916cee3aab791e8cc64036e645d3125
+    min_vram_mb: 1800
+    min_ram_mb: 2500
+    min_disk_mb: 1600
+    roles: [edge, flagship, assistant]
+    supports_tools: false
+    supports_vision: false
+    supports_thinking: true
+    cuda_vision: true
+    cuda_audio: true
+    summary: >-
+      Compact 4B Hadamard-PTQ2_A32 model (1.40 GiB): chat-only on CPU; native vision (mmproj)
+      and audio (AudioProj) sidecars require CUDA awzeal-d.
+
+  aithercore-14b-mixed:
+    id: aithercore-14b-mixed
+    role: chat
+    file: AitherCore-14B-Hadamard-Mixed.gguf
+    size_mb: 6184
+    parts: 0
+    join: false
+    urls:
+      - https://huggingface.co/Aitherium/AitherCore-14B-Hadamard-PTQ2_A32/resolve/main/AitherCore-14B-Hadamard-Mixed.gguf
+    opt_in: true
+    on_ladder: false
+    quant: Hadamard-Mixed
+    purpose: >-
+      AitherCore-14B Mixed (Q8_0-Attn + H_128 PTQ2_A32, 6.04 GiB, 262K YaRN)
+      flagship dense 8-12 GB model.
+    runtime: awzeal-bonsai
+    family: AitherCore
+    kv_quant: tq2
+    max_ctx: 262144
+    licence_id: aithercore-14b
+    size_bytes: 6484511712
+    sha256: 4c8774d3fad7a75957283eec70d3f52ceed1a304aedc445adf854ebe7ecb34b6
+    min_vram_mb: 7200
+    min_ram_mb: 9000
+    min_disk_mb: 6500
+    roles: [flagship, coding, engineer]
+    supports_tools: true
+    supports_vision: false
+    supports_thinking: true
+    recommended_ctx: 131072
+
+  aithercore-14b-ptq2:
+    id: aithercore-14b-ptq2
+    role: chat
+    file: AitherCore-14B-Hadamard-PTQ2_A32.gguf
+    size_mb: 4684
+    parts: 0
+    join: false
+    urls:
+      - https://huggingface.co/Aitherium/AitherCore-14B-Hadamard-PTQ2_A32/resolve/main/AitherCore-14B-Hadamard-PTQ2_A32.gguf
+    opt_in: true
+    on_ladder: false
+    quant: Hadamard-PTQ2_A32
+    purpose: "DEPRECATED (experimental): pure 2-bit PTQ2_A32 attention collapses coherence and tool calls — use aithercore-14b-spine-v2.1-mixed or aithercore-14b-mixed instead."
+    runtime: awzeal-bonsai
+    family: AitherCore
+    kv_quant: tq2
+    max_ctx: 262144
+    licence_id: aithercore-14b
+    size_bytes: 4911647712
+    sha256: 8eec4ed82bb5e1e0196c641ab946499a0d7a3fe028b00a908e875ff227fba24d
+    min_vram_mb: 5600
+    min_ram_mb: 7200
+    min_disk_mb: 5000
+    roles: [assistant, coding]
+    supports_tools: false
+    supports_vision: false
+    supports_thinking: true
+    recommended_ctx: 131072
+    deprecated: true
+    experimental: true
+    summary: >-
+      Deprecated/experimental: pure 2-bit PTQ2_A32 attention collapses coherence and tool calls;
+      use aithercore-14b-spine-v2.1-mixed or aithercore-14b-mixed instead.
+
+  aithercore-14b-spine-v2.1-mixed:
+    id: aithercore-14b-spine-v2.1-mixed
+    role: chat
+    file: AitherCore-14B-Spine-v2.1-Hadamard-Mixed.gguf
+    size_mb: 6184
+    parts: 0
+    join: false
+    urls:
+      - https://huggingface.co/Aitherium/AitherCore-14B-Hadamard-PTQ2_A32/resolve/main/AitherCore-14B-Spine-v2.1-Hadamard-Mixed.gguf
+    opt_in: true
+    on_ladder: false
+    quant: Hadamard-Mixed
+    purpose: >-
+      AitherCore-14B Spine v2.1 Mixed (Q8_0-Attn + H_128 PTQ2_A32, 6.04 GiB, 262K YaRN)
+      upgraded dense 8-12 GB coding & tool-calling flagship.
+    runtime: awzeal-bonsai
+    family: AitherCore
+    kv_quant: tq2
+    max_ctx: 262144
+    recommended_ctx: 131072
+    aliases:
+      - aithercore-14b-spine
+      - aithercore-14b-spine-v2.1
+      - AitherCore-14B-Spine-v2-Hadamard-Mixed.gguf
+    licence_id: aithercore-14b
+    size_bytes: 6484511712
+    sha256: 226df57f60a3b94b4d8bb18913ebaa8eaa81e2edcbd529b3735a44786ee671a3
+    min_vram_mb: 7200
+    min_ram_mb: 9000
+    min_disk_mb: 6500
+    roles: [flagship, coding, engineer]
+    supports_tools: true
+    supports_vision: false
+    supports_thinking: true
+
+  aithercore-3b-mixed:
+    id: aithercore-3b-mixed
+    role: chat
+    file: AitherCore-3B-Hadamard-Mixed.gguf
+    size_mb: 1810
+    parts: 0
+    join: false
+    urls:
+      - https://huggingface.co/Aitherium/AitherCore-3B-Hadamard-PTQ2_A32/resolve/main/AitherCore-3B-Hadamard-Mixed.gguf
+    opt_in: true
+    on_ladder: false
+    quant: Hadamard-Mixed
+    purpose: >-
+      AitherCore-3B Mixed (Q8_0-Attn + H_128 PTQ2_A32, 1.77 GiB, 262K YaRN) fast CPU/edge
+      chat model (chat-only; use aithercore-8b-mixed or bonsai2-4b for tools).
+    runtime: awzeal-bonsai
+    family: AitherCore
+    kv_quant: tq2
+    max_ctx: 262144
+    licence_id: aithercore-3b
+    size_bytes: 1897942592
+    sha256: df367e4b25dd40097839ec0be6e8077c6d4a2c165440201fafe8c62aef3c9a71
+    min_vram_mb: 2200
+    min_ram_mb: 2800
+    min_disk_mb: 2000
+    roles: [edge, assistant, flagship]
+    supports_tools: false
+    supports_vision: false
+    supports_thinking: true
+    recommended_ctx: 131072
+    summary: >-
+      AitherCore-3B Mixed (Q8_0-Attn + H_128 PTQ2_A32); coherent chat on CPU/edge,
+      empirically chat-only (use aithercore-8b-mixed or bonsai2-4b for native tool calls).
+
+  aithercore-3b-ptq2:
+    id: aithercore-3b-ptq2
+    role: chat
+    file: AitherCore-3B-Hadamard-PTQ2_A32.gguf
+    size_mb: 1225
+    parts: 0
+    join: false
+    urls:
+      - https://huggingface.co/Aitherium/AitherCore-3B-Hadamard-PTQ2_A32/resolve/main/AitherCore-3B-Hadamard-PTQ2_A32.gguf
+    opt_in: true
+    on_ladder: false
+    quant: Hadamard-PTQ2_A32
+    purpose: "DEPRECATED (experimental): pure 2-bit PTQ2_A32 attention degrades coherence and breaks tool calls — use aithercore-3b-mixed or bonsai2-4b instead."
+    runtime: awzeal-bonsai
+    family: AitherCore
+    kv_quant: tq2
+    max_ctx: 262144
+    licence_id: aithercore-3b
+    size_bytes: 1284525632
+    sha256: b90a25a543821a8748bd8a15696be3f21eed513aba167fbe91127bcfa889b473
+    min_vram_mb: 1600
+    min_ram_mb: 2200
+    min_disk_mb: 1400
+    roles: [edge, assistant]
+    supports_tools: false
+    supports_vision: false
+    supports_thinking: true
+    recommended_ctx: 131072
+    deprecated: true
+    experimental: true
+    summary: >-
+      Deprecated/experimental: pure 2-bit PTQ2_A32 attention degrades coherence and breaks
+      tool calls; use aithercore-3b-mixed or bonsai2-4b instead.
+
+  aithercore-8b-mixed:
+    id: aithercore-8b-mixed
+    role: chat
+    file: AitherCore-8B-Hadamard-Mixed.gguf
+    size_mb: 4079
+    parts: 0
+    join: false
+    urls:
+      - https://huggingface.co/Aitherium/AitherCore-8B-Hadamard-PTQ2_A32/resolve/main/AitherCore-8B-Hadamard-Mixed.gguf
+    opt_in: true
+    on_ladder: false
+    quant: Hadamard-Mixed
+    purpose: >-
+      AitherCore-8B Mixed (Q8_0-Attn + H_128 PTQ2_A32, 3.98 GiB, 262K YaRN)
+      high-accuracy 6-8 GB tier.
+    runtime: awzeal-bonsai
+    family: AitherCore
+    kv_quant: tq2
+    max_ctx: 262144
+    licence_id: aithercore-8b
+    size_bytes: 4276727616
+    sha256: 6185f9e1a0775dcd8f537785f86a84616aad15f754429d560e81cdbf132f175c
+    min_vram_mb: 4800
+    min_ram_mb: 6000
+    min_disk_mb: 4300
+    roles: [assistant, flagship, coding]
+    supports_tools: true
+    supports_vision: false
+    supports_thinking: true
+    recommended_ctx: 131072
+
+  aithercore-8b-ptq2:
+    id: aithercore-8b-ptq2
+    role: chat
+    file: AitherCore-8B-Hadamard-PTQ2_A32.gguf
+    size_mb: 3059
+    parts: 0
+    join: false
+    urls:
+      - https://huggingface.co/Aitherium/AitherCore-8B-Hadamard-PTQ2_A32/resolve/main/AitherCore-8B-Hadamard-PTQ2_A32.gguf
+    opt_in: true
+    on_ladder: false
+    quant: Hadamard-PTQ2_A32
+    purpose: "DEPRECATED (experimental): pure 2-bit PTQ2_A32 attention breaks native tool calls — use aithercore-8b-mixed instead."
+    runtime: awzeal-bonsai
+    family: AitherCore
+    kv_quant: tq2
+    max_ctx: 262144
+    licence_id: aithercore-8b
+    size_bytes: 3207180096
+    sha256: 43139a25fe52381a1c2b9a461d94e7748771c74dd2d1c66883b10208ed1087b3
+    min_vram_mb: 3600
+    min_ram_mb: 4800
+    min_disk_mb: 3300
+    roles: [assistant, edge]
+    supports_tools: false
+    supports_vision: false
+    supports_thinking: true
+    recommended_ctx: 131072
+    deprecated: true
+    experimental: true
+    summary: >-
+      Deprecated/experimental: pure 2-bit PTQ2_A32 attention breaks native tool calls;
+      use aithercore-8b-mixed instead.
+
+  aitherzeal-35b-v2-lb2:
+    id: aitherzeal-35b-v2-lb2
+    role: chat
+    file: AitherZeal-35B-v2-LB2-v2.gguf
+    size_mb: 5332
+    parts: 0
+    join: false
+    urls:
+      - https://huggingface.co/Aitherium/AitherZeal-35B-v2-LB2-v2/resolve/main/AitherZeal-35B-v2-LB2-v2.gguf
+    opt_in: true
+    on_ladder: false
+    quant: LB2
+    purpose: >-
+      Sub-1-bit AitherZeal-35B-v2-LB2 MoE (5.21 GiB, 3.20 GiB TQ2 KV @ 1M ctx)
+      for 8 GB+ GPUs & WebGPU.
+    runtime: awzeal-qwen4-v2
+    family: AitherZeal
+    kv_quant: tq2
+    max_ctx: 1048576
+    recommended_ctx: 131072
+    aliases:
+      - aitherzeal-35b-lb2
+      - zeal-lb2
+    licence_id: aitherzeal-35b
+    size_bytes: 5591492480
+    sha256: 53b1cc51655e4080f90eda69f98c4a35583608b947bc0af53e259da7e3346327
+    min_vram_mb: 6800
+    min_ram_mb: 10000
+    min_disk_mb: 6000
+    roles: [flagship, coding, edge]
+    supports_tools: true
+    supports_vision: false
+    supports_thinking: true
+
+  aitherzeal-35b-v2.1:
+    id: aitherzeal-35b-v2.1
+    role: chat
+    file: AitherZeal-35B-v2.1-PTQ1_0-MoTE.gguf
+    size_mb: 22460
+    parts: 0
+    join: false
+    urls:
+      - https://huggingface.co/Aitherium/AitherZeal-35B-v2.1-PTQ1_0-MoTE/resolve/main/AitherZeal-35B-v2.1-PTQ1_0-MoTE.gguf
+    opt_in: true
+    on_ladder: false
+    quant: PTQ1_0
+    purpose: >-
+      AitherZeal-35B v2.1 256E MoTE (~8.8 GiB VRAM via PLE, 1M ctx via tq2 aitherkvcache)
+      for 16 GB+ GPUs.
+    runtime: awzeal-qwen4-v2
+    family: AitherZeal
+    kv_quant: tq2
+    max_ctx: 1048576
+    recommended_ctx: 131072
+    aliases:
+      - aitherzeal-35b
+      - zeal
+    licence_id: aitherzeal-35b
+    size_bytes: 23550832512
+    sha256: 803c874467dad2fce052e506d6e9902158dabe9e75a5de6ba4dd8c20cf112d1d
+    min_vram_mb: 13500
+    min_ram_mb: 16000
+    min_disk_mb: 24500
+    roles: [flagship, coding, vision]
+    supports_tools: true
+    supports_vision: true
+    supports_thinking: true
+    vision_attachment: qwen4-35b-mmproj-q8
+    drafter_attachment: aitherzeal-35b-mtp-1207
+
+model_enrichments:
+  aither-code-embed:
+    urls:
+      - https://artifact.aitherium.com/aither-code-embed.q8_0.gguf
+      - https://github.com/Aitherium/aitherkvcache/releases/download/aither-code-embed-v1/aither-code-embed.q8_0.gguf
+    min_vram_mb: 800
+    min_ram_mb: 1024
+    min_disk_mb: 750
+
+  aither-voice:
+    companions:
+      - file: aither-voice.onnx.json
+        size_bytes: 7088
+        sha256: 754bd23cd559811254498ab78880e2ff21ab7aa67d9e2b20c24cf49295afdc29
+        urls:
+          - https://artifact.aitherium.com/aither-voice-v1/aither-voice.onnx.json
+          - https://github.com/Aitherium/aitherkvcache/releases/download/aither-voice-v1/aither-voice.onnx.json
+    min_vram_mb: 256
+    min_ram_mb: 256
+    min_disk_mb: 100
+
+  aitherbits-4b-abliterated:
+    family: AitherBits
+    kv_quant: tq2
+    max_ctx: 131072
+
+  aitherbits-4b-v2:
+    purpose: "Edge browser WebGPU and low-RAM/CPU local chat (2.39 GiB clean-room ternary; chat-only)."
+    family: AitherBits
+    kv_quant: tq2
+    max_ctx: 131072
+    supports_tools: false
+    summary: "Clean-room ternary 4B chat model (CPU/GPU/WebGPU); empirically chat-only (refuses native tool calls)."
+
+  aithergale-95b-mixedv3:
+    family: AitherGale
+    kv_quant: tq2
+    max_ctx: 131072
+
+  aithergale-95b-ptq1:
+    family: AitherGale
+    kv_quant: tq2
+    max_ctx: 131072
+
+  aitherzeal-35b-engineer-mixed:
+    family: AitherZeal
+    kv_quant: tq2
+    max_ctx: 1048576
+    recommended_ctx: 131072
+    aliases:
+      - AitherZeal-35B-Engineer-v1-Mixed.gguf
+      - aitherzeal-35b-engineer
+
+  aitherzeal-35b-v2:
+    family: AitherZeal
+    kv_quant: tq2
+    max_ctx: 1048576
+    recommended_ctx: 131072
+    aliases:
+      - Orchestrator-v2
+      - AitherZeal-35B-Orchestrator-v2
+      - aitherzeal-35b-orchestrator
+    min_vram_mb: 13500
+
+  aitherzeal-35b-v2-128e:
+    purpose: "Edge GPU flagship coding, reasoning and tools for 8-16 GB laptops (5.49 GiB GPU weights + RAM PLE, 1M ctx tq2)."
+    family: AitherZeal
+    kv_quant: tq2
+    max_ctx: 1048576
+    recommended_ctx: 1048576
+    aliases:
+      - aitherzeal-128e
+      - AitherZeal-35B-v2-128E
+
+  aitherzeal-35b-v2-body:
+    family: AitherZeal
+    kv_quant: tq2
+    max_ctx: 1048576
+    recommended_ctx: 131072
+
+  bonsai-1.7b:
+    min_vram_mb: 900
+    min_ram_mb: 1200
+    min_disk_mb: 550
+
+  bonsai-27b:
+    size_bytes: 7165121600
+    min_vram_mb: 7800
+    min_ram_mb: 9200
+    min_disk_mb: 7400
+
+  bonsai-4b:
+    min_vram_mb: 1600
+    min_ram_mb: 2200
+    min_disk_mb: 1200
+
+  bonsai-8b:
+    size_bytes: 2182184672
+    min_vram_mb: 2800
+    min_ram_mb: 3600
+    min_disk_mb: 2300
+
+  bonsai2-27b:
+    purpose: "Legacy PrismML Bonsai 2 27B ternary (PTQ1_0) for prism-llama.cpp; superseded by AitherZeal-35B / AitherCore-14B / AitherBits-4B on awzeal."
+
+  bonsai2-2b:
+    urls:
+      - https://artifact.aitherium.com/Ternary-Bonsai-2-2B-PTQ1_0.gguf
+      - https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf/resolve/main/Ternary-Bonsai-2-2B-PTQ1_0.gguf
+
+  bonsai2-4b:
+    urls:
+      - https://artifact.aitherium.com/Ternary-Bonsai-2-4B-PTQ1_0.gguf
+      - https://huggingface.co/prism-ml/Ternary-Bonsai-2-4B-gguf/resolve/main/Ternary-Bonsai-2-4B-PTQ1_0.gguf
+    purpose: "Fast 4B ternary chat + tool-calling model for CPU or 2-4 GB GPUs (verified chat/stream/tools)."
+    summary: "Fast 4B PTQ1_0 ternary model (905 MiB): verified chat, SSE stream, and native tool_calls on CPU (2.6–2.8 tok/s on prism-llama.cpp) and 2–4 GB GPUs."
+
+  bonsai2-9b:
+    urls:
+      - https://artifact.aitherium.com/Ternary-Bonsai-2-9B-PTQ1_0.gguf
+      - https://huggingface.co/prism-ml/Ternary-Bonsai-2-9B-gguf/resolve/main/Ternary-Bonsai-2-9B-PTQ1_0.gguf
+
+  bonsai2.5-27b:
+    summary: "Dense 27B PTQ1_0 ternary model with verified chat, stream, and native tool_calls; vision mmproj requires CUDA on awzeal-bonsai or CPU via prism-llama.cpp."
+
+  deepseek-v4-flash:
+    size_bytes: 22800000000
+    min_vram_mb: 24576
+    min_ram_mb: 32768
+    min_disk_mb: 24000
+
+  gemma4-12b:
+    size_bytes: 7662533088
+    min_vram_mb: 8500
+    min_ram_mb: 10000
+    min_disk_mb: 8000
+
+  lfm3-1.7b:
+    urls:
+      - https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q4_K_M.gguf
+    min_vram_mb: 1600
+    min_ram_mb: 2200
+    min_disk_mb: 1200
+
+  loyal-6gb:
+    purpose: "27B personal assistant quantized to 5.74 GiB TQ1_0; CUDA GPU only (8 GB+ NVIDIA VRAM; unsupported on CPU)."
+    gpu_only: true
+    requires_cuda: true
+    summary: "CUDA-only 27B TQ1_0 assistant (8 GB+ NVIDIA VRAM); unsupported on CPU runtimes (libawzeal_bonsai.so rc=-5 & llama-prism reject TQ1_0/explicit-post)."
+
+  orchestrator:
+    size_bytes: 8709518176
+    min_vram_mb: 9500
+    min_ram_mb: 11000
+    min_disk_mb: 9000
+
+  orchestrator-q4:
+    size_bytes: 5027783808
+    min_vram_mb: 6000
+    min_ram_mb: 7200
+    min_disk_mb: 5400
+
+  qwen38-27b:
+    size_mb: 15796
+    size_bytes: 16564259744
+    min_vram_mb: 17500
+    min_ram_mb: 20000
+    min_disk_mb: 17000
+
+presets:
+  flagship:
+    label: Aither Flagship
+    blurb: "Best 5-family Aither brain for your hardware (AitherApex, AitherGale-95B, AitherZeal-35B, AitherCore-3B/8B/14B, or AitherBits-4B)."
+    order:
+      - aitherapex-552b
+      - aitherapex-284b
+      - aitherzeal-35b-v2
+      - aitherzeal-35b-v2.1
+      - aithergale-95b-mixedv3
+      - aitherzeal-35b-v2-128e
+      - aitherzeal-35b-v2-lb2
+      - aithercore-14b-spine-v2.1-mixed
+      - aithercore-14b-mixed
+      - loyal-6gb
+      - aithercore-8b-mixed
+      - aitherbits-4b-v3-omni
+      - aithercore-3b-mixed
+      - aitherbits-4b-v2
+    default_companions: []
+
+  assistant:
+    label: Personal Assistant (Compact)
+    blurb: "Fast sovereign assistant across AitherCore-3B/8B, Loyal 6GB, and AitherBits-4B with tq2 aitherkvcache."
+    order:
+      - loyal-6gb
+      - aithercore-8b-mixed
+      - aitherbits-4b-v3-omni
+      - aithercore-3b-mixed
+      - aitherbits-4b-v2
+    default_companions: []
+
+  engineer:
+    label: Engineer & Coding Powerhouse
+    blurb: "Highest-precision AitherZeal-35B MoTE & AitherCore-14B coding models with tq2 aitherkvcache (128k-1M ctx)."
+    order:
+      - aitherzeal-35b-engineer-mixed
+      - aitherzeal-35b-v2-body
+      - aitherzeal-35b-v2
+      - aitherzeal-35b-v2.1
+      - aitherzeal-35b-v2-128e
+      - aithercore-14b-spine-v2.1-mixed
+      - aithercore-14b-mixed
+      - aitherzeal-35b-v2-lb2
+      - loyal-6gb
+      - aitherbits-4b-v3-omni
+      - aitherbits-4b-v2
+    default_companions: []
+
+  private:
+    label: Private Uncensored Local
+    blurb: "100% local, zero-cloud abliterated/uncensored cartridges."
+    order:
+      - aitherbits-4b-abliterated
+      - aitherbits-4b-v3-omni
+      - aitherbits-4b-v2
+    default_companions: []

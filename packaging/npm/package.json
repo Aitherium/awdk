@@ -1,6 +1,6 @@
 {
   "name": "aither-adk",
-  "version": "4.2.12",
+  "version": "4.2.13",
   "private": true,
   "description": "Unpublished local Node wrapper for AitherADK — install the canonical Python package via: pip install awdk or uv tool install awdk",
   "bin": {
