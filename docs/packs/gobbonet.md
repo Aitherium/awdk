@@ -86,7 +86,7 @@ unchanged and does not know the difference.
 
 ```bash
 pip install aither-adk
-git clone https://github.com/ElodineOfficial/GobboNet   # or your preferred MIT-1.5.3 fork (override via AITHER_GOBBONET_REPO)
+git clone https://github.com/wizzense/GobboNet   # the MIT fork adk gobbonet uses
 python -m adk.packs.gobbonet.server --ui ./GobboNet --port 11434
 ```
 
@@ -368,5 +368,5 @@ Then `pip install aither-adk aither-pack-myapp` and the pack is discovered autom
 
 ---
 
-sha256 `15d48b2704018f9806b886481f48a81fa1bdac2b77c637e291f4085086339e65`  
+sha256 `fe3160b0df6fe0d192bd4de42f6b751823b2146529ea797c8b5d31a58edeffdb`  
 Built from `v4.2.13` (adk 4.2.13). [All packs](../packs.md)

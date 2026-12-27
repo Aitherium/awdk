@@ -41,9 +41,9 @@ The rules it applies are the fleet's measured ones, not new ones:
 Usage::
 
     python -m adk.pool_role --self-test
-    python -m adk.pool_role --model deepseek-v4.1-flash-1017 --bind 192.0.2.50 \
-        --coordinator 192.0.2.10:8001 --json
-    adk grid join --model deepseek-v4.1-flash-1017 --bind <mesh-ip> --coordinator ...
+    python -m adk.pool_role --model deepseek-v4.1-flash-1017 --bind 192.168.1.50 \
+        --coordinator 192.168.1.121:8001 --json
+    adk grid join --model deepseek-v4.1-flash-1017 --bind 100.64.0.7 --coordinator ...
 
 Admission comes first: ``adk grid join`` refuses to probe or plan until the node
 presents a per-person awnboard invite for this pool (see ``adk.pool_admission``).

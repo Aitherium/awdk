@@ -26,7 +26,6 @@ from adk._tls import tls_verify
 import json
 import os
 import platform
-import re
 import shutil
 import subprocess
 import sys
@@ -46,14 +45,6 @@ except ImportError:
 AITHER_DIR = Path.home() / ".aither"
 APPS_DIR = AITHER_DIR / "apps"
 APPS_STATE_FILE = AITHER_DIR / "apps-state.json"
-
-_APP_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}")
-
-
-def _validate_app_slug(slug: Any) -> str:
-    if not isinstance(slug, str) or slug in ("", ".", "..") or "/" in slug or "\\" in slug or "\x00" in slug or not _APP_SLUG_RE.fullmatch(slug):
-        raise ValueError(f"Invalid app slug: {slug!r}")
-    return slug
 
 # ── Portal / Genesis URLs ─────────────────────────────────────────────────
 
@@ -292,13 +283,7 @@ class AppPlugin(SlashCommand):
             )
 
         slug = args[0].lower().strip()
-        try:
-            _validate_app_slug(slug)
-        except ValueError as e:
-            return f"ERROR: {e}"
         app_dir = APPS_DIR / slug
-        if app_dir.is_symlink() or app_dir.resolve().parent != APPS_DIR.resolve():
-            return f"ERROR: Refusing unsafe app directory for '{slug}'."
 
         print(f"\n{_C.BOLD}Pulling workspace app: {slug}{_C.RESET}\n")
 
@@ -514,18 +499,10 @@ class AppPlugin(SlashCommand):
             (app_dir / "data").mkdir(exist_ok=True)
 
         elif source == "genesis-scaffold":
-            # Write individual files from files dict (strictly confined inside app_dir)
+            # Write individual files from files dict
             files = spec.get("files", {})
-            resolved_app_dir = app_dir.resolve()
             for rel_path, content in files.items():
-                if not isinstance(rel_path, str) or not rel_path or "\x00" in rel_path:
-                    raise ValueError(f"Unsafe scaffold path: {rel_path!r}")
                 fp = app_dir / rel_path
-                resolved_fp = fp.resolve()
-                if resolved_fp == resolved_app_dir or resolved_app_dir not in resolved_fp.parents:
-                    raise ValueError(f"Unsafe scaffold path escaping app dir: {rel_path!r}")
-                if fp.is_symlink():
-                    raise ValueError(f"Refusing symlink scaffold target: {rel_path!r}")
                 fp.parent.mkdir(parents=True, exist_ok=True)
                 fp.write_text(content, encoding="utf-8")
             (app_dir / "data").mkdir(exist_ok=True)
@@ -797,10 +774,6 @@ volumes:
             return "Usage: `/app delete <slug>`"
 
         slug = args[0].lower()
-        try:
-            _validate_app_slug(slug)
-        except ValueError as e:
-            return f"ERROR: {e}"
         state = _load_apps_state()
         info = state.get("apps", {}).get(slug)
 
@@ -808,9 +781,6 @@ volumes:
             return f"App '{slug}' not found."
 
         app_dir = Path(info.get("dir", APPS_DIR / slug))
-        resolved_apps_dir = APPS_DIR.resolve()
-        if app_dir.is_symlink() or app_dir.resolve().parent != resolved_apps_dir:
-            return f"ERROR: Refusing to remove app directory outside {resolved_apps_dir}: {app_dir}"
         compose_file = app_dir / "docker-compose.yml"
 
         # Stop containers

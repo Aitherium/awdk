@@ -17,7 +17,7 @@
 # ============================================================================
 set -euo pipefail
 
-MODEL_URL="${1:-https://huggingface.co/bartowski/deepseek-ai_DeepSeek-R1-0528-Qwen3-8B-GGUF/resolve/main/deepseek-ai_DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf}"
+MODEL_URL="${1:-https://huggingface.co/bartowski/DeepSeek-R1-0528-Qwen3-8B-GGUF/resolve/main/DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf}"
 MODEL_DIR="${MODEL_DIR:-$HOME/aither/models}"
 LLAMACPP_PORT="${LLAMACPP_PORT:-8121}"
 
@@ -25,15 +25,6 @@ echo ""
 echo "  AitherADK Grid -- Mac Reasoning Node"
 echo "  ========================================"
 echo ""
-
-init_brew_path() {
-  if [ -x /opt/homebrew/bin/brew ]; then
-    eval "$(/opt/homebrew/bin/brew shellenv)"
-  elif [ -x /usr/local/bin/brew ]; then
-    eval "$(/usr/local/bin/brew shellenv)"
-  fi
-}
-init_brew_path
 
 # Step 1: Install llama.cpp via Homebrew
 if ! command -v llama-server &>/dev/null; then
@@ -43,30 +34,17 @@ if ! command -v llama-server &>/dev/null; then
   else
     echo "  [!] Homebrew not found. Installing Homebrew first..."
     /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-    init_brew_path
     brew install llama.cpp
   fi
 else
   echo "  [1/4] llama.cpp already installed"
 fi
 
-LLAMA_SERVER_BIN="$(command -v llama-server || true)"
-if [ -z "$LLAMA_SERVER_BIN" ]; then
-  echo "  [!] llama-server not found on PATH after installation"
-  exit 1
-fi
-
 # Step 2: Download model
 mkdir -p "$MODEL_DIR"
 if [ ! -f "$MODEL_DIR/model.gguf" ]; then
   echo "  [2/4] Downloading DeepSeek-R1 8B Q4_K_M (~5GB)..."
-  TMP_MODEL="${MODEL_DIR}/model.gguf.tmp.$$"
-  if ! curl -fsSL --progress-bar -o "$TMP_MODEL" "$MODEL_URL"; then
-    rm -f "$TMP_MODEL"
-    echo "  [!] Model download failed: $MODEL_URL"
-    exit 1
-  fi
-  mv -f "$TMP_MODEL" "$MODEL_DIR/model.gguf"
+  curl -L --progress-bar -o "$MODEL_DIR/model.gguf" "$MODEL_URL"
 else
   echo "  [2/4] Model already downloaded at $MODEL_DIR/model.gguf"
 fi
@@ -85,7 +63,7 @@ cat > "$PLIST_PATH" <<PLISTEOF
     <string>com.aitherium.llamacpp</string>
     <key>ProgramArguments</key>
     <array>
-        <string>${LLAMA_SERVER_BIN}</string>
+        <string>$(command -v llama-server)</string>
         <string>--model</string>
         <string>${MODEL_DIR}/model.gguf</string>
         <string>--host</string>
@@ -100,6 +78,7 @@ cat > "$PLIST_PATH" <<PLISTEOF
         <string>2</string>
         <string>--gpu-layers</string>
         <string>99</string>
+        <string>--api-oai</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
@@ -115,11 +94,9 @@ PLISTEOF
 
 mkdir -p "$HOME/aither/logs"
 
-# Unload old version if present, then bootstrap using modern launchctl API
-GUI_DOMAIN="gui/$(id -u)"
-launchctl bootout "${GUI_DOMAIN}/com.aitherium.llamacpp" 2>/dev/null || \
-  launchctl bootout "$GUI_DOMAIN" "$PLIST_PATH" 2>/dev/null || true
-launchctl bootstrap "$GUI_DOMAIN" "$PLIST_PATH"
+# Unload old version if present, then load
+launchctl unload "$PLIST_PATH" 2>/dev/null || true
+launchctl load "$PLIST_PATH"
 
 # Step 4: Verify
 echo "  [4/4] Verifying..."

@@ -55,7 +55,7 @@ def linux_script(code: str, *, node_class: str, inference_url: str, pip_spec: st
     pair_args = f"--node-class {shlex.quote(node_class)}"
     if inference_url:
         pair_args += f" --inference-url {shlex.quote(inference_url)}"
-    return f"""set -uo pipefail
+    return f"""set -u
 CODE={shlex.quote(code)}
 VENV="$HOME/.adk-venv"
 WHEEL={shlex.quote("/tmp/" + wheel_name if wheel_name else "/nonexistent")}
@@ -98,22 +98,11 @@ if [ ! -x "$VENV/bin/adk" ] || [ -n "${{AITHER_FORCE_REINSTALL:-}}" ] || [ -f "$
 fi
 VER_PY='from importlib.metadata import version;print(version("awdk"))'
 echo "@@adk $("$VENV/bin/python" -c "$VER_PY" 2>/dev/null)"
-PAIR_HELP=$("$VENV/bin/adk" pair --help 2>/dev/null || true)
-PAIR_RC=0
-case "$PAIR_HELP" in
-  *--inference-url*)
-    printf '%s\\n' "$CODE" | "$VENV/bin/adk" pair - {pair_args} 2>&1 | sed 's/^/@@pair /'
-    PAIR_RC=${{PIPESTATUS[1]}}
-    ;;
-  *)
-    echo "@@warn this awdk has no 'adk pair -'; the single-use code goes on argv"
-    "$VENV/bin/adk" pair "$CODE" --node-class {shlex.quote(node_class)} 2>&1 | sed 's/^/@@pair /'
-    PAIR_RC=${{PIPESTATUS[0]}}
-    ;;
-esac
-if [ "$PAIR_RC" -ne 0 ]; then
-  echo "@@fail pair adk pair exited with status $PAIR_RC"
-  exit "$PAIR_RC"
+if "$VENV/bin/adk" pair --help 2>/dev/null | grep -q -- --inference-url; then
+  printf '%s\\n' "$CODE" | "$VENV/bin/adk" pair - {pair_args} 2>&1 | sed 's/^/@@pair /'
+else
+  echo "@@warn this awdk has no 'adk pair -'; the single-use code goes on argv"
+  "$VENV/bin/adk" pair "$CODE" --node-class {shlex.quote(node_class)} 2>&1 | sed 's/^/@@pair /'
 fi
 NA_PY='import json,os;p=os.path.expanduser("~/.aither/node_auth.json")
 print(json.load(open(p)).get("node_id",""))'
@@ -150,44 +139,19 @@ def windows_script(code: str, *, node_class: str, inference_url: str, pip_spec: 
 $code = {q(code)}
 $venv = Join-Path $env:USERPROFILE '.adk-venv'
 Write-Output "@@os Windows $env:PROCESSOR_ARCHITECTURE"
-function Find-Python310 {{
-  $candidates = @(
-    @{{ Cmd = 'python';  Args = @() }},
-    @{{ Cmd = 'python3'; Args = @() }},
-    @{{ Cmd = 'py';      Args = @('-3') }}
-  )
-  foreach ($cand in $candidates) {{
-    $cmd = Get-Command $cand.Cmd -ErrorAction SilentlyContinue
-    if (-not $cmd) {{ continue }}
-    $cArgs = $cand.Args
-    $ver = & $cmd.Source @cArgs -c "import sys; print('%d.%d.%d' % sys.version_info[:3]) if sys.version_info >= (3, 10) else sys.exit(1)" 2>$null
-    if ($LASTEXITCODE -eq 0 -and $ver) {{
-      return @{{ Exe = $cmd.Source; Args = $cArgs; Version = (($ver | Select-Object -First 1) -as [string]).Trim() }}
-    }}
-  }}
-  return $null
-}}
-$py = Find-Python310
+$py = (Get-Command py -ErrorAction SilentlyContinue)
 if (-not $py) {{
-  if (Get-Command winget -ErrorAction SilentlyContinue) {{
-    winget install -e --id Python.Python.3.12 --scope user --silent `
-      --accept-package-agreements --accept-source-agreements | Out-Null
-    $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') + ';' + $env:Path
-    $py = Find-Python310
-  }}
+  winget install -e --id Python.Python.3.12 --scope user --silent `
+    --accept-package-agreements --accept-source-agreements | Out-Null
+  $env:Path = [Environment]::GetEnvironmentVariable('Path','User') + ';' + $env:Path
+  $py = (Get-Command py -ErrorAction SilentlyContinue)
 }}
 if (-not $py) {{
-  Write-Output '@@fail install python >=3.10 missing and winget could not install it'; exit 20
+  Write-Output '@@fail install python missing and winget could not install it'; exit 20
 }}
-Write-Output "@@python $($py.Version)"
 $wheel = Join-Path $env:USERPROFILE {q(wheel_name or 'none.whl')}
 if (-not (Test-Path (Join-Path $venv 'Scripts\\adk.exe')) -or (Test-Path $wheel)) {{
-  $pyExe = $py.Exe
-  $pyArgs = $py.Args
-  & $pyExe @pyArgs -m venv $venv
-  if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $venv 'Scripts\\python.exe'))) {{
-    Write-Output '@@fail install could not create a python venv'; exit 21
-  }}
+  & py -3 -m venv $venv
   $spec = {q(pip_spec)}
   if (Test-Path $wheel) {{ $spec = $wheel }}
   & (Join-Path $venv 'Scripts\\python.exe') -m pip install -q --upgrade pip | Out-Null
@@ -199,7 +163,6 @@ $verPy = 'from importlib.metadata import version;print(version(''awdk''))'
 Write-Output "@@adk $(& (Join-Path $venv 'Scripts\\python.exe') -c $verPy)"
 $adk = Join-Path $venv 'Scripts\\adk.exe'
 $code | & $adk pair - --node-class {q(node_class)}{infer} 2>&1 | ForEach-Object {{ "@@pair $_" }}
-if ($LASTEXITCODE -ne 0) {{ Write-Output "@@fail pair adk pair exited with status $LASTEXITCODE"; exit $LASTEXITCODE }}
 $naPath = Join-Path $env:USERPROFILE '.aither\\node_auth.json'
 $na = Get-Content $naPath -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
 Write-Output "@@node_id $($na.node_id)"
@@ -432,11 +395,6 @@ def onboard_remote(host: str, user: str, *, port: int = 22, key_path: str = "",
     proto = parse_protocol(out)
     if proto.get("fail"):
         name, _, why = str(proto["fail"]).partition(" ")
-        if name == "pair" and proto.get("adk"):
-            step("install", True, {"python": proto.get("python"), "awdk": proto.get("adk"),
-                                   "os": proto.get("os")})
-            pair_detail = " | ".join(proto.get("pair") or [])
-            why = f"{why}: {pair_detail}" if (why and pair_detail) else (pair_detail or why)
         step(name or "install", False, why)
         return done(False, output_tail=out.strip()[-600:])
     if not proto.get("adk"):

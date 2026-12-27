@@ -552,8 +552,9 @@ def normalize_tab_title(title: str) -> str:
     busy, a star while idle — so the title read from the console and the one
     read from the tab strip a moment later routinely differ in that glyph alone.
     It is dropped, with case and spacing. Everything else is KEPT, the trailing
-    clock above all: tabs often read ``"my-workspace develop HH:MM"`` and differ
-    ONLY in that clock — it is the session's start time, i.e. its identity, not noise.
+    clock above all: measured 2026-10-04, the owner's tabs read
+    ``"AitherOS-Fresh develop HH:MM"`` and nine of thirteen differ ONLY in that
+    clock — it is the session's start time, i.e. its identity, not noise.
     """
     text = (title or "").strip()
     start = 0
@@ -714,10 +715,10 @@ def _self_test() -> int:
         problems.append("_is_real_frame rejected a genuine frame")
 
     # Tab matching decides WHICH tab a card's "Go to that terminal" selects.
-    owner_tabs = ["◐ my-workspace develop 16:03", "✳ my-workspace develop 07:37"]
-    if match_tab(owner_tabs, "◑ my-workspace develop 07:37")[0] != 1:
+    owner_tabs = ["◐ AitherOS-Fresh develop 16:03", "✳ AitherOS-Fresh develop 07:37"]
+    if match_tab(owner_tabs, "◑ AitherOS-Fresh develop 07:37")[0] != 1:
         problems.append("match_tab lost a tab whose spinner glyph changed")
-    if match_tab(owner_tabs, "◑ my-workspace develop 07:38")[0] != -1:
+    if match_tab(owner_tabs, "◑ AitherOS-Fresh develop 07:38")[0] != -1:
         problems.append("match_tab matched a different session's clock")
     if match_tab(owner_tabs * 2, owner_tabs[0])[0] != -1:
         problems.append("match_tab guessed between two identical tabs")

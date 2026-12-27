@@ -1,7 +1,7 @@
 #!/bin/sh
 # AitherADK bootstrap installer (macOS / Linux) — no Python required.
 #
-#   curl -fsSL https://aitherium.com/install.sh | bash
+#   curl -fsSL https://aitherium.com/install.sh | sh
 #   (direct uv bootstrap: curl -fsSL https://raw.githubusercontent.com/Aitherium/awdk/main/install/install.sh | sh)
 #
 # What it does:
@@ -53,7 +53,7 @@ else
     say "Launching first-run wizard (ADK_NO_WIZARD=1 to skip)…"
     if [ -t 0 ]; then
         adk wizard
-    elif [ -r /dev/tty ] && ( : </dev/tty ) 2>/dev/null; then
+    elif ( : </dev/tty ) 2>/dev/null; then
         adk wizard </dev/tty
     else
         adk wizard --yes

@@ -5,7 +5,7 @@
 #
 # What it does (idempotent; re-run any time):
 #   1. uv + awdk + awsettings as uv tools (uv brings its own Python).
-#   2. The AitherOS checkout ($AITHER_REPO, default ~/AitherOS); cloned with
+#   2. The AitherOS checkout ($AITHER_REPO, default ~/AitherOS-Fresh); cloned with
 #      your own GitHub access when missing.
 #   3. adk login        -- browser device flow with YOUR Aitherium account.
 #   4. mint_session_bearer.py -- your per-user MCP bearer (~/.aither/session-bearer).
@@ -21,7 +21,7 @@
 set -eu
 
 PYTHON_PIN="${ADK_PYTHON:-3.12}"
-REPO="${AITHER_REPO:-$HOME/AitherOS}"
+REPO="${AITHER_REPO:-$HOME/AitherOS-Fresh}"
 SKIP=",${AITHER_TEAM_SKIP:-},"
 
 say()  { printf '\033[1;36m[aitherium-team]\033[0m %s\n' "$1"; }
@@ -59,13 +59,7 @@ TOOLS="$REPO/AitherOS/dev/tools"
 # -- 3 + 4. adk login (device flow, YOUR account) and the MCP session bearer ----
 if ! skipped login; then
     say "Signing in with your Aitherium account (browser device flow)..."
-    if [ -t 0 ]; then
-        adk login || fail "adk login failed"
-    elif [ -r /dev/tty ] && ( : </dev/tty ) 2>/dev/null; then
-        adk login </dev/tty || fail "adk login failed"
-    else
-        fail "Non-interactive stdin (no /dev/tty) — run 'adk login' interactively or set AITHER_TEAM_SKIP=login"
-    fi
+    adk login || fail "adk login failed"
     say "Minting your MCP session bearer..."
     uv run --no-project --python "$PYTHON_PIN" --with awdk --with httpx \
         python "$TOOLS/mint_session_bearer.py" || fail "mint_session_bearer.py failed"

@@ -3,7 +3,7 @@ name: CPU-only ComfyUI (SDXL-Turbo, no GPU)
 tier: cpu
 description: >-
   No usable GPU. Runs ComfyUI in --cpu mode against a turbo/few-step checkpoint so a
-  laptop, a compact desktop, or a cheap VPS can still generate images. This is the
+  laptop, an OptiPlex, or a cheap VPS can still generate images. This is the
   low-resource tier — correctness over speed. Expect tens of seconds to minutes per
   image, not the ~1s a GPU gives you.
 

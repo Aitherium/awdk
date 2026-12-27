@@ -1239,10 +1239,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Cloud or Aitherium API key",
     )
     parser.add_argument(
-        "--remote-vllm",
-        dest="remote_vllm",
+        "--dgx-spark",
         default=None,
-        help="Remote vLLM inference URL (e.g. http://<host>:8000)",
+        help="Remote DGX Spark / vLLM URL (e.g. http://gpu-host:8000)",
     )
     args = parser.parse_args(argv)
     from adk.setup_cli import cmd_setup

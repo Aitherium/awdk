@@ -17,7 +17,6 @@ import asyncio
 import json
 import logging
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -1245,19 +1244,7 @@ def download(pack_id, output_dir, extract, portal_url):
     aither download aither-knowledge -x          # Download and extract
     """
     import httpx
-    import re
     from pathlib import Path as P
-
-    if (
-        not pack_id
-        or pack_id in (".", "..")
-        or "/" in pack_id
-        or "\\" in pack_id
-        or "\x00" in pack_id
-        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", pack_id)
-    ):
-        print(f"Invalid pack id: {pack_id!r}")
-        raise SystemExit(1)
 
     base = portal_url or os.environ.get("AITHER_PORTAL_URL", "https://api.aitherium.com")
     headers = {"Content-Type": "application/json"}
@@ -1302,23 +1289,15 @@ def download(pack_id, output_dir, extract, portal_url):
 
             if extract:
                 import tarfile
-                from adk.pack_manager import AwpackError, _safe_extract_tar
-
-                extract_dir = out_path / pack_id
-                extract_dir.mkdir(parents=True, exist_ok=True)
-                try:
-                    _safe_extract_tar(filepath, extract_dir)
-                except AwpackError as exc:
-                    print(f"Refused unsafe archive: {exc}")
-                    raise SystemExit(1)
                 with tarfile.open(filepath, "r:gz") as tar:
-                    names = tar.getnames()
-                print(f"Extracted to: {extract_dir}")
-                # Show first 10 files in bundle
-                for member in names[:10]:
-                    print(f"  {member}")
-                if len(names) > 10:
-                    print(f"  ... and {len(names) - 10} more files")
+                    extract_dir = out_path / pack_id
+                    tar.extractall(path=str(extract_dir))
+                    print(f"Extracted to: {extract_dir}")
+                    # Show first 10 files in bundle
+                    for member in tar.getnames()[:10]:
+                        print(f"  {member}")
+                    if len(tar.getnames()) > 10:
+                        print(f"  ... and {len(tar.getnames()) - 10} more files")
 
             print(f"\nNext steps:")
             print(f"  cd {pack_id if extract else output_dir}")
@@ -3959,40 +3938,6 @@ def pack_search(query, output_json):
     click.echo(f"\n{len(matches)} pack(s) matching '{query}'")
 
 
-_PACK_ID_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
-
-
-def _validate_pack_target(pack_id: str) -> Path:
-    """Validate ``pack_id`` strictly and return its direct-child target under ~/.aitheros/packs."""
-    if (
-        not isinstance(pack_id, str)
-        or not pack_id
-        or pack_id in (".", "..")
-        or "/" in pack_id
-        or "\\" in pack_id
-        or "\x00" in pack_id
-        or not _PACK_ID_SLUG_RE.fullmatch(pack_id)
-    ):
-        raise ValueError(f"Invalid pack_id: {pack_id!r}")
-    packs_dir = Path.home() / ".aitheros" / "packs"
-    target = packs_dir / pack_id
-    if target.is_symlink():
-        raise ValueError(f"Refusing symlink pack target: {target}")
-    packs_resolved = packs_dir.resolve()
-    target_resolved = target.resolve()
-    if target_resolved.parent != packs_resolved:
-        raise ValueError(f"Refusing pack target outside {packs_resolved}: {pack_id!r}")
-    return target
-
-
-def _safe_rmtree_pack(target: Path) -> None:
-    """Remove a validated pack directory safely without following symlinks and handling read-only files."""
-    if target.is_symlink():
-        raise ValueError(f"Refusing symlink pack target: {target}")
-    from adk.pack_install import _rmtree_writable
-    _rmtree_writable(target)
-
-
 @pack.command("install")
 @click.argument("pack_id")
 @click.option("--json", "output_json", is_flag=True, help="JSON output")
@@ -4000,15 +3945,8 @@ def pack_install(pack_id, output_json):
     """Download and install a tool pack."""
     import httpx
 
-    try:
-        target = _validate_pack_target(pack_id)
-    except ValueError as e:
-        msg = str(e)
-        if output_json:
-            print(json.dumps({"ok": False, "error": msg, "pack_id": pack_id}))
-        else:
-            click.echo(msg, err=True)
-        sys.exit(1)
+    packs_dir = Path.home() / ".aitheros" / "packs"
+    target = packs_dir / pack_id
 
     # Check entitlement
     try:
@@ -4098,55 +4036,24 @@ def pack_install(pack_id, output_json):
     # Extract
     import tarfile
     from io import BytesIO
-
-    try:
-        target = _validate_pack_target(pack_id)
-    except ValueError as e:
-        msg = str(e)
-        if output_json:
-            print(json.dumps({"ok": False, "error": msg, "pack_id": pack_id}))
-        else:
-            click.echo(msg, err=True)
-        sys.exit(1)
+    import shutil
 
     if target.exists():
-        _safe_rmtree_pack(target)
+        shutil.rmtree(target)
     target.mkdir(parents=True, exist_ok=True)
 
     buf = BytesIO(resp.content)
     with tarfile.open(fileobj=buf, mode="r:gz") as tar:
-        # Security: reject path traversal, symlinks, hardlinks, devices/FIFOs, and realpath escapes
-        base_real = os.path.realpath(str(target))
+        # Security: reject path traversal
         for member in tar.getmembers():
-            name = member.name
-            if (
-                "\x00" in name
-                or name.startswith(("/", "\\"))
-                or "\\" in name
-                or ".." in Path(name).parts
-                or member.issym()
-                or member.islnk()
-                or member.isdev()
-                or member.isfifo()
-            ):
-                msg = f"Unsafe path in archive: {name}"
+            if member.name.startswith("/") or ".." in member.name:
+                msg = f"Unsafe path in archive: {member.name}"
                 if output_json:
                     print(json.dumps({"ok": False, "error": msg}))
                 else:
                     click.echo(msg, err=True)
                 sys.exit(1)
-            dest_real = os.path.realpath(os.path.join(base_real, name))
-            if not (dest_real == base_real or dest_real.startswith(base_real + os.sep)):
-                msg = f"Unsafe path in archive: {name}"
-                if output_json:
-                    print(json.dumps({"ok": False, "error": msg}))
-                else:
-                    click.echo(msg, err=True)
-                sys.exit(1)
-        if hasattr(tarfile, "data_filter"):
-            tar.extractall(target, filter="data")
-        else:
-            tar.extractall(target)
+        tar.extractall(target, filter="data")
     # Genesis nests members under `<pack>-<version>/`; the loader reads
     # `<pack>/.toolpack.yaml` one level down.
     pack_remote.hoist_single_root(target)
@@ -4183,16 +4090,9 @@ def pack_install(pack_id, output_json):
 @click.option("--json", "output_json", is_flag=True, help="JSON output")
 def pack_remove(pack_id, output_json):
     """Remove an installed tool pack."""
-    try:
-        target = _validate_pack_target(pack_id)
-    except ValueError as e:
-        msg = str(e)
-        if output_json:
-            print(json.dumps({"ok": False, "error": msg, "pack_id": pack_id}))
-        else:
-            click.echo(msg, err=True)
-        sys.exit(1)
+    import shutil
 
+    target = Path.home() / ".aitheros" / "packs" / pack_id
     if not target.is_dir():
         msg = f"Pack '{pack_id}' is not installed"
         if output_json:
@@ -4201,7 +4101,7 @@ def pack_remove(pack_id, output_json):
             click.echo(msg, err=True)
         sys.exit(1)
 
-    _safe_rmtree_pack(target)
+    shutil.rmtree(target)
 
     # Trigger MCP reload so removed tools disappear without manual restart
     mcp_reloaded = False

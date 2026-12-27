@@ -594,7 +594,7 @@ def default_http_get(url: str) -> bytes:
     """GET ``url`` as bytes from an https GitHub host only. Tests replace it."""
     check_url(url)
     request = urllib.request.Request(
-        url, headers={"User-Agent": "awdk-sandbox/1 (+https://github.com/Aitherium/awdk)"})
+        url, headers={"User-Agent": "awdk-sandbox/1 (+https://github.com/Aitherium/AitherOS)"})
     opener = urllib.request.build_opener(_CheckedRedirect)
     with opener.open(request, timeout=300) as response:  # noqa: S310
         check_url(response.geturl())

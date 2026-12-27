@@ -298,7 +298,7 @@ a:focus-visible, .jump a:focus-visible {
 <span class="o">installed bead-space -&gt; ~\.aither\packs\bead-space</span>
 <span class="o">verified: adk discovers &#x27;bead-space&#x27;</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>
-  <dl class="spec"><div><dt>Version</dt><dd>4.2.13</dd></div><div><dt>Size</dt><dd>2 KB</dd></div><div><dt>Licence</dt><dd>MIT</dd></div><div><dt>sha256</dt><dd>4be089c2690be9ad…</dd></div></dl>
+  <dl class="spec"><div><dt>Version</dt><dd>4.2.13</dd></div><div><dt>Size</dt><dd>2 KB</dd></div><div><dt>Licence</dt><dd>MIT</dd></div><div><dt>sha256</dt><dd>0fae011ca9db1960…</dd></div></dl>
 
   <section>
     <h2>What the pack adds</h2>
@@ -314,12 +314,12 @@ not affiliated with or endorsed by them.</p></div></section>
 
   <section>
     <h2>Verify</h2>
-    <p class="sub">sha256 <code>4be089c2690be9ade86cfeac2df0afabbca3af297f7b97d0c4f691a13b9e736a</code></p>
+    <p class="sub">sha256 <code>0fae011ca9db1960dafee2293f0ac4e5f65ad38edb3f1a387b3f89af3fe6e62f</code></p>
     <div class="lanes"><div class="lane"><span class="lane-tag">macOS / Linux</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># every artifact ships a checksum; check it before you trust it</span>
 <span class="p">$</span> sha256sum -c bead-space-4.2.13.sha256
 <span class="o">bead-space-4.2.13.tar.gz: OK</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div><div class="lane"><span class="lane-tag">Windows</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># there is no sha256sum on Windows; Get-FileHash is the equivalent</span>
-<span class="p">$</span> $want = &#x27;4BE089C2690BE9ADE86CFEAC2DF0AFABBCA3AF297F7B97D0C4F691A13B9E736A&#x27;
+<span class="p">$</span> $want = &#x27;0FAE011CA9DB1960DAFEE2293F0AC4E5F65AD38EDB3F1A387B3F89AF3FE6E62F&#x27;
 <span class="p">$</span> (Get-FileHash bead-space-4.2.13.tar.gz -Algorithm SHA256).Hash -eq $want
 <span class="o">True</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>

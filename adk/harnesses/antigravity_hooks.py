@@ -289,8 +289,8 @@ def daemon_base_url() -> str:
         if _tcp_reachable(gw_url):
             _DAEMON_URL_CACHE = gw_url
             return _DAEMON_URL_CACHE
-    # Secondary WSL fallback: reach a remote/host awsh daemon only when explicitly configured.
-    fallback = os.environ.get("AITHER_HARNESS_FALLBACK_URL", "").strip()
+    # Secondary WSL fallback: reach the Windows host awsh daemon on mesh/explicit IP.
+    fallback = os.environ.get("AITHER_HARNESS_FALLBACK_URL", "http://100.64.0.31:8362").strip()
     if fallback and fallback.lower() not in _DISABLED_VALUES and _tcp_reachable(fallback):
         _DAEMON_URL_CACHE = fallback.rstrip("/")
         return _DAEMON_URL_CACHE

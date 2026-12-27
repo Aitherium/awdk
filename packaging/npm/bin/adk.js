@@ -1,12 +1,10 @@
 #!/usr/bin/env node
 /**
- * AitherADK CLI wrapper for local npm testing.
+ * AitherADK CLI wrapper for npm distribution.
  *
- * Delegates to the installed Python `adk` / `awdk` CLI (avoiding any `aither`
- * binary collision with `@aitherium/awsh` / `awsh-tui`). If not yet installed,
- * runs the PEP 668-safe installer.
- *
- * Canonical install: uv tool install awdk  (or: pip install awdk)
+ * Delegates directly to `python -m adk.cli` (avoiding any `aither` binary
+ * collision with `@aitherium/awsh` / `awsh-tui`). If `awdk` is not yet
+ * importable in the detected Python 3.10+ environment, installs it via pip.
  *
  * Usage:
  *   adk init my-agent
@@ -14,60 +12,65 @@
  */
 
 const { execFileSync } = require("child_process");
-const fs = require("fs");
-const {
-  managedVenvBin,
-  findPython,
-  installAwdk,
-} = require("../scripts/postinstall.js");
 
-function findAdkCli() {
-  const venvAdk = managedVenvBin("adk");
-  if (fs.existsSync(venvAdk)) {
-    return { cmd: venvAdk, prefix: [] };
-  }
-  for (const bin of ["adk", "awdk"]) {
+function findPython() {
+  for (const cmd of ["python3", "python", "py"]) {
     try {
-      execFileSync(bin, ["--version"], {
+      const version = execFileSync(cmd, ["-c", "import sys; print(sys.version_info[:2])"], {
+        encoding: "utf-8",
         stdio: ["pipe", "pipe", "pipe"],
         timeout: 5000,
-      });
-      return { cmd: bin, prefix: [] };
+      }).trim();
+      const match = version.match(/\((\d+), (\d+)\)/);
+      if (match && (parseInt(match[1], 10) > 3 || (parseInt(match[1], 10) === 3 && parseInt(match[2], 10) >= 10))) {
+        return cmd;
+      }
     } catch {
       // try next
-    }
-  }
-  const python = findPython();
-  if (python) {
-    try {
-      execFileSync(python.cmd, [...python.prefix, "-c", "import adk"], {
-        stdio: ["pipe", "pipe", "pipe"],
-        timeout: 5000,
-      });
-      return { cmd: python.cmd, prefix: [...python.prefix, "-m", "adk.cli"] };
-    } catch {
-      // not importable
     }
   }
   return null;
 }
 
-let target = findAdkCli();
-if (!target) {
-  installAwdk();
-  target = findAdkCli();
+function hasAdk(python) {
+  try {
+    execFileSync(python, ["-c", "import adk"], {
+      stdio: ["pipe", "pipe", "pipe"],
+      timeout: 5000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-if (!target) {
-  console.error("Error: awdk CLI (`adk`) is not installed.");
-  console.error("Install via: uv tool install awdk  (or: pipx install awdk)");
+const python = findPython();
+if (!python) {
+  console.error("Error: Python 3.10+ is required but not found.");
+  console.error("");
+  console.error("Install Python:");
+  console.error("  Windows: winget install Python.Python.3.12");
+  console.error("  macOS:   brew install python@3.12");
+  console.error("  Linux:   sudo apt install python3.12");
   process.exit(1);
 }
 
+if (!hasAdk(python)) {
+  console.log("Installing awdk Python package...");
+  try {
+    execFileSync(python, ["-m", "pip", "install", "--quiet", "awdk"], {
+      stdio: "inherit",
+    });
+  } catch (e) {
+    console.error("Failed to install awdk. Try: pip install awdk");
+    process.exit(e.status || 1);
+  }
+}
+
 try {
-  execFileSync(target.cmd, [...target.prefix, ...process.argv.slice(2)], {
+  execFileSync(python, ["-m", "adk.cli"].concat(process.argv.slice(2)), {
     stdio: "inherit",
   });
 } catch (e) {
-  process.exit(typeof e.status === "number" ? e.status : 1);
+  process.exit(e.status || 1);
 }

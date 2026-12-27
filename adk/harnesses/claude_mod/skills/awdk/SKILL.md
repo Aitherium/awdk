@@ -21,7 +21,7 @@ adk onboard --quick             # detect hardware, stand up inference, install a
 adk run --agents openclaw       # run an agent locally
 ```
 
-`curl -fsSL https://aitherium.com/install.sh | bash` bootstraps the toolkit without a Python of your own.
+`curl -fsSL https://aitherium.com/install.sh | sh` bootstraps the toolkit without a Python of your own.
 After install, add an agent pack:
 
 ```bash

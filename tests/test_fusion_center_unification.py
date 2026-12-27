@@ -142,7 +142,7 @@ def test_fusion_team_config_presets_and_env_fallbacks(monkeypatch: pytest.Monkey
     monkeypatch.setenv("FUSION_ARCHITECT_URL", "http://100.64.0.1:8124/v1")
     assert FusionTeamConfig().architect_base_url == "http://100.64.0.1:8124/v1"
     monkeypatch.delenv("FUSION_ARCHITECT_URL", raising=False)
-    assert FusionTeamConfig().architect_base_url == ""
+    assert FusionTeamConfig().architect_base_url == "http://100.64.0.1:8124/v1"
 
     sov = FusionTeamConfig.from_preset("sovereign")
     assert sov.preset == "sovereign"

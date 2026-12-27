@@ -1552,7 +1552,6 @@ if ($Env:NODE_EXTRA_CA_CERTS -and -not (Test-Path $Env:NODE_EXTRA_CA_CERTS)) {{
     $CaCandidates = @(
         $Env:AITHER_CA_BUNDLE,
         $Env:SSL_CERT_FILE,
-        (Join-Path $Env:USERPROFILE '.aither\\tls\\ca-chain.pem'),
         (Join-Path $Env:USERPROFILE '.aither\\ca-chain.pem'),
         (Join-Path $Env:USERPROFILE '.aither\\aithernet-ca-bundle.pem')
     )

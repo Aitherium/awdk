@@ -34,7 +34,6 @@ import asyncio
 import json
 import os
 import platform
-import re
 import shutil
 import sys
 import tarfile
@@ -43,70 +42,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from adk.shell.plugins import SlashCommand
-
-_TENANT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
-
-
-def _validate_tenant_slug(tenant: str) -> str:
-    """Validate a tenant slug strictly against traversal, separators, and null bytes."""
-    if (
-        not isinstance(tenant, str)
-        or not tenant
-        or tenant in (".", "..")
-        or "/" in tenant
-        or "\\" in tenant
-        or "\x00" in tenant
-        or not _TENANT_SLUG_RE.fullmatch(tenant)
-    ):
-        raise ValueError(f"Invalid tenant slug: {tenant!r}")
-    return tenant
-
-
-def _safe_extract_strip_top(tarball: Path, target: Path) -> None:
-    """Safely extract ``tarball`` into ``target``, stripping the top-level directory.
-
-    Rejects symlinks, hardlinks, device/FIFO entries, null bytes, absolute paths,
-    ``..`` traversal components, and any member whose resolved path escapes ``target``.
-    """
-    if target.is_symlink():
-        raise ValueError(f"Refusing symlink extraction target: {target}")
-    target.mkdir(parents=True, exist_ok=True)
-    base = os.path.realpath(str(target))
-
-    with tarfile.open(tarball, "r:gz") as tf:
-        to_extract: List[tarfile.TarInfo] = []
-        for m in tf.getmembers():
-            raw_name = m.name
-            if "\x00" in raw_name or raw_name.startswith(("/", "\\")) or "\\" in raw_name:
-                raise ValueError(f"Unsafe archive member path: {raw_name!r}")
-            parts = raw_name.split("/", 1)
-            if len(parts) != 2:
-                continue
-            stripped = parts[1]
-            if not stripped or stripped == ".":
-                continue
-            if (
-                "\x00" in stripped
-                or stripped.startswith(("/", "\\"))
-                or "\\" in stripped
-                or os.path.isabs(stripped)
-                or ".." in Path(stripped).parts
-            ):
-                raise ValueError(f"Unsafe archive member path: {raw_name!r}")
-            if m.issym() or m.islnk() or m.isdev() or m.ischr() or m.isblk() or m.isfifo():
-                raise ValueError(f"Refusing unsafe non-regular archive member: {raw_name!r}")
-            dest_real = os.path.realpath(os.path.join(base, stripped))
-            if not (dest_real == base or dest_real.startswith(base + os.sep)):
-                raise ValueError(f"Archive member escapes target directory: {raw_name!r}")
-            m.name = stripped
-            to_extract.append(m)
-
-        use_filter = hasattr(tarfile, "data_filter")
-        for m in to_extract:
-            if use_filter:
-                tf.extract(m, target, filter="data")
-            else:
-                tf.extract(m, target)
 
 
 def _genesis_base(ctx: Dict[str, Any]) -> str:
@@ -259,26 +194,7 @@ class BundlePlugin(SlashCommand):
         if not args:
             return "Usage: /bundle pull <tenant> [--profile NAME] [--target PATH]"
         tenant, opts = self._parse(args)
-        try:
-            tenant = _validate_tenant_slug(tenant)
-        except ValueError as e:
-            return f"Invalid tenant: {e}"
-
-        if opts.get("target"):
-            target_raw = Path(opts["target"])
-            if target_raw.is_symlink():
-                return f"Refusing symlink target: {target_raw}"
-            target = target_raw.resolve()
-        else:
-            cwd = Path.cwd()
-            cwd_real = cwd.resolve()
-            target_raw = cwd / f"aitheros-{tenant}"
-            if target_raw.is_symlink():
-                return f"Refusing symlink target: {target_raw}"
-            target = target_raw.resolve()
-            if target.parent != cwd_real:
-                return f"Refusing target outside working directory: {target_raw}"
-
+        target = Path(opts.get("target") or f"./aitheros-{tenant}").resolve()
         tarball = target.parent / f"{target.name}.tar.gz"
         target.parent.mkdir(parents=True, exist_ok=True)
 
@@ -290,12 +206,23 @@ class BundlePlugin(SlashCommand):
             return f"Download failed: {e}"
 
         print(f"==> Extracting → {target}")
+        target.mkdir(parents=True, exist_ok=True)
         try:
-            _safe_extract_strip_top(tarball, target)
+            with tarfile.open(tarball, "r:gz") as tf:
+                # Strip top-level component to match the installer
+                members = tf.getmembers()
+                top = None
+                for m in members:
+                    parts = m.name.split("/", 1)
+                    if not top:
+                        top = parts[0]
+                    if len(parts) == 2:
+                        m.name = parts[1]
+                        tf.extract(m, target)
         except Exception as e:
             return f"Extract failed: {e}"
-        finally:
-            tarball.unlink(missing_ok=True)
+
+        tarball.unlink(missing_ok=True)
         result = {
             "tenant": tenant,
             "target": str(target),
@@ -328,8 +255,6 @@ class BundlePlugin(SlashCommand):
 
         # Treat as tenant slug
         pull_out = await self._pull(args, ctx)
-        if pull_out.startswith(("Invalid ", "Refusing ", "Download failed:", "Extract failed:")):
-            return pull_out
         # Parse tenant + target from args again
         tenant, opts = self._parse(args)
         target = Path(opts.get("target") or f"./aitheros-{tenant}").resolve()
@@ -340,10 +265,13 @@ class BundlePlugin(SlashCommand):
 
     async def _install_from_file(self, tar_path: Path, _: List[str], ctx: Dict[str, Any]) -> str:
         target = tar_path.with_suffix("").with_suffix("")  # strip .tar.gz
-        try:
-            _safe_extract_strip_top(tar_path, target)
-        except Exception as e:
-            return f"Extract failed: {e}"
+        target.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(tar_path, "r:gz") as tf:
+            for m in tf.getmembers():
+                parts = m.name.split("/", 1)
+                if len(parts) == 2:
+                    m.name = parts[1]
+                    tf.extract(m, target)
         return await self._run_installer(target, [], ctx)
 
     async def _install_from_url(self, url: str, _: List[str], ctx: Dict[str, Any]) -> str:

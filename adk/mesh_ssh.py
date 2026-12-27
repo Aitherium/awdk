@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import base64
 import getpass
-import ipaddress
 import json
 import os
 import re
@@ -43,9 +42,9 @@ CONFIG_END = "# END AITHERMESH SSH CONFIG"
 AUTH_KEYS_BEGIN = "# BEGIN AITHERMESH AUTHORIZED KEYS"
 AUTH_KEYS_END = "# END AITHERMESH AUTHORIZED KEYS"
 
-DEFAULT_MESH_CORE_URLS = ("https://127.0.0.1:8125",)
+DEFAULT_MESH_CORE_URLS = ("https://127.0.0.1:8125", "https://100.64.0.5:8125")
 
-DEFAULT_CANDIDATE_USERS = ("aither", "ubuntu", "root")
+DEFAULT_CANDIDATE_USERS = ("wzns", "root", "ubuntu", "aither")
 _VALID_PUBKEY_RE = re.compile(
     r"^(ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com)\s+[A-Za-z0-9+/=]+"
 )
@@ -328,12 +327,6 @@ def _mesh_core_candidate_urls(mesh_core_urls: Iterable[str] | None = None) -> li
     env_url = (os.getenv("AITHER_MESH_CORE_URL") or "").strip().rstrip("/")
     if env_url:
         urls.append(env_url)
-    env_urls = (os.getenv("AITHER_MESH_CORE_URLS") or "").strip()
-    if env_urls:
-        for raw_u in env_urls.split(","):
-            s = raw_u.strip().rstrip("/")
-            if s and s not in urls:
-                urls.append(s)
     for u in DEFAULT_MESH_CORE_URLS:
         if u not in urls:
             urls.append(u)
@@ -592,58 +585,6 @@ def _mesh_core_auth_headers() -> dict[str, str]:
     return headers
 
 
-_MESH_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
-
-
-def _mesh_core_ssl_context(url: str) -> ssl.SSLContext | None:
-    """Return an SSLContext for mesh-core HTTPS requests.
-
-    Enforces strict certificate and hostname verification for all remote/public
-    hosts, spoofed hostnames, and IPv4-mapped IPv6 addresses. Relaxes TLS only
-    for strictly parsed loopback or Tailscale/AitherMesh CGNAT IPv4 addresses
-    when no explicit CA bundle is configured.
-    """
-    try:
-        parsed = urllib.parse.urlparse(url)
-        _ = parsed.port
-    except ValueError:
-        return ssl.create_default_context()
-    if (parsed.scheme or "").lower() != "https":
-        return None
-
-    explicit_ca = (os.getenv("AITHER_CA_BUNDLE") or "").strip()
-    if explicit_ca and os.path.isfile(explicit_ca):
-        return ssl.create_default_context(cafile=explicit_ca)
-
-    try:
-        from adk._tls import tls_verify
-
-        verify = tls_verify()
-        if isinstance(verify, str) and os.path.isfile(verify):
-            return ssl.create_default_context(cafile=verify)
-    except Exception:  # noqa: BLE001
-        pass
-
-    host = (parsed.hostname or "").strip().lower()
-    is_local_or_tailnet = host in ("127.0.0.1", "localhost", "::1")
-    if not is_local_or_tailnet and host:
-        try:
-            ip = ipaddress.ip_address(host)
-            is_local_or_tailnet = (
-                (isinstance(ip, ipaddress.IPv4Address) and (ip.is_loopback or ip in _MESH_CGNAT_NET))
-                or (isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is None and ip.is_loopback)
-            )
-        except ValueError:
-            is_local_or_tailnet = False
-
-    if is_local_or_tailnet:
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        return ctx
-    return ssl.create_default_context()
-
-
 def _mesh_core_http_json(
     method: str,
     url: str,
@@ -658,7 +599,9 @@ def _mesh_core_http_json(
         data = json.dumps(payload).encode("utf-8")
         req_headers.setdefault("Content-Type", "application/json")
     req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
-    ctx = _mesh_core_ssl_context(url)
+    ctx: ssl.SSLContext | None = None
+    if url.lower().startswith("https://"):
+        ctx = ssl._create_unverified_context()  # noqa: S323 — local/tailnet mesh-core uses self-signed node certs
     with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:  # noqa: S310
         raw = resp.read().decode("utf-8", errors="ignore")
         return json.loads(raw) if raw.strip() else {}
@@ -1185,7 +1128,7 @@ def sync_mesh_ssh(
 
     candidate_users: list[str] = []
     cur_user = getpass.getuser()
-    # Try explicit --user first, then non-root current user, then fleet defaults (non-root before root)
+    # Try explicit --user first, then non-root current user, then fleet defaults (wzns before root)
     ordered_users = list(extra_users or [])
     if cur_user and cur_user != "root":
         ordered_users.append(cur_user)

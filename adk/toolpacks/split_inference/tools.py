@@ -70,7 +70,7 @@ def _parse_devices(text: str) -> list:
 
     Expected line shape:
       "  CUDA0: NVIDIA GeForce RTX 5090 (32606 MiB, 30927 MiB free)"
-      "  RPC0[remote-peer.local:50052]: RPC (24576 MiB, 24000 MiB free)"
+      "  RPC0[spark.local:50052]: RPC (24576 MiB, 24000 MiB free)"
     Unknown shapes are skipped rather than guessed at.
     """
     devices = []

@@ -193,24 +193,7 @@ def install_llama_server() -> Path | None:
     zip_path = dest_dir / "llama-cpp.zip"
     if not _download(url, zip_path, 1):  # size unknown; 1MB floor disables the skip
         return None
-    import stat as _stat
-    base_real = os.path.realpath(str(dest_dir))
     with zipfile.ZipFile(zip_path) as z:
-        for info in z.infolist():
-            name = info.filename
-            if _stat.S_ISLNK(info.external_attr >> 16):
-                raise ValueError(f"Refusing symlink member in archive: {name!r}")
-            if (
-                "\x00" in name
-                or name.startswith(("/", "\\"))
-                or "\\" in name
-                or os.path.isabs(name)
-                or ".." in Path(name).parts
-            ):
-                raise ValueError(f"Unsafe path in archive: {name!r}")
-            target_real = os.path.realpath(os.path.join(base_real, name))
-            if not (target_real == base_real or target_real.startswith(base_real + os.sep)):
-                raise ValueError(f"Archive member escapes destination: {name!r}")
         z.extractall(dest_dir)
     zip_path.unlink(missing_ok=True)
     if sysname != "Windows":

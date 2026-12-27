@@ -1,11 +1,11 @@
 ---
-name: desktop-deepseek-v4
+name: dgx-spark-deepseek-v4
 description: >-
   A 284B model at ~30 tok/s on one desk machine. Serve DeepSeek-V4-Flash-0731 — 284B parameters, 13B active, MoE — on a single NVIDIA DGX Spark (GB10, 121 GB unified memory, ARM64), with the vendor's own speculative-decoding drafter attached, and verify it is really working.
 ---
-<!-- Generated from the awskills pack (skills/desktop-deepseek-v4.md, github.com/Aitherium/awskills). Edit the pack, never this copy. -->
+<!-- Generated from the awskills pack (skills/dgx-spark-deepseek-v4.md, github.com/Aitherium/awskills). Edit the pack, never this copy. -->
 
-# desktop-deepseek-v4 — a 284B model at ~30 tok/s on one desk machine
+# dgx-spark-deepseek-v4 — a 284B model at ~30 tok/s on one desk machine
 
 Serve **DeepSeek-V4-Flash-0731** — 284B parameters, 13B active, MoE — on a single
 **NVIDIA DGX Spark (GB10, 121 GB unified memory, ARM64)**, with the vendor's own

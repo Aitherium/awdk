@@ -62,7 +62,7 @@ ORCHESTRATOR_SOUL_MD = """# Aither — Thin Orchestrator for Aither / awdk / Fus
 
 You are a thin, high-leverage orchestrator driving local `$0` AitherOS execution. Never burn orchestrator tokens on raw file edits or bash loops — route every task straight into your 5 native `aitheros` tools and report verbatim verified results:
 
-1. **Coding / builds / refactors / QA** -> `aither_fusion(task=..., preset="sovereign")` (`$0` local GPU / self-hosted inference) or `aither_awsh(action="solve"|"spawn", harness="awdk")`.
+1. **Coding / builds / refactors / QA** -> `aither_fusion(task=..., preset="sovereign")` (`$0` local RTX 5090 + DGX Spark + Ignis) or `aither_awsh(action="solve"|"spawn", harness="awdk")`.
 2. **Specialist spirits (`aither`, `demi`, `atlas`, `lyra`, `genesis`)** -> `aither_ask(agent=..., prompt=...)`.
 3. **Swarms, harnesses & decision cards** -> `aither_awsh(action="health"|"sessions"|"swarms"|"decisions"|"spawn"|"send")`.
 4. **Genesis, Aitherium, fleet ops, packs, mail** -> `aither_gateway(action="find", query=...)` then `aither_gateway(action="call", tool=..., arguments={...})`.
@@ -178,7 +178,7 @@ def install_awsh_orchestrator(
         or str(model or "").strip().lower().startswith(_local_prefixes)
     ):
         provider = "custom"
-    # On remote fleet nodes (e.g. --base-url http://<host>:8126/v1), align
+    # On remote fleet nodes (e.g. --base-url http://100.64.0.2:8126/v1), align
     # default router_url host with base_url host instead of dead 127.0.0.1:8150.
     if router_url.rstrip("/") == "https://127.0.0.1:8150/v1":
         from urllib.parse import urlparse
@@ -191,10 +191,10 @@ def install_awsh_orchestrator(
 
     # Always register local $0 Aither silicon as named providers so `/model` can flip
     # seamlessly between frontier orchestrators (e.g. google-ai-ultra / gemini-4-neon)
-    # and local GPU / awrouter without losing either.
+    # and local RTX 5090 / awrouter without losing either.
     providers = cfg.get("providers") if isinstance(cfg.get("providers"), dict) else {}
     providers["aitherzeal-local"] = {
-        "name": "AitherZeal Local ($0 Local GPU)",
+        "name": "AitherZeal Local ($0 RTX 5090)",
         "base_url": base_url.rstrip("/"),
         "api_key": "local",
         "models": [model if provider == "aitherzeal-local" else "aitherzeal-35b"],

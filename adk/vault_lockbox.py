@@ -316,7 +316,7 @@ def _categorize(item: dict) -> str:
     if m:
         return {"platform": "Platform", "tenant": "Tenant", "workspace": "Workspace",
                 "user": "User"}[m.group(1)]
-    if n.startswith(("MESH__", "HOST__", "NODE__")) or low.startswith(("node_", "node-", "host_", "host-")):
+    if n.startswith("MESH__") or low.startswith("optiplex"):
         return "Hosts & mesh"
     if n.endswith("_MTLS_ISSUED") or "mtls" in low:
         return "Service certs (mTLS)"
@@ -573,7 +573,7 @@ def cmd_setup(args) -> int:
                 print("PIN set. Value reveals will prompt for it (15-min sessions).")
                 break
             print("  PINs didn't match / empty — try again.")
-    print("\nTry:  adk vault get ADMIN_PASSWORD --copy")
+    print("\nTry:  adk vault get OPTIPLEX_7090_ADMIN_PASSWORD --copy")
     return 0
 
 

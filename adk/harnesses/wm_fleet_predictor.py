@@ -103,7 +103,7 @@ def encode_host_telemetry(
     else:
         role = str(telemetry.get("role") or telemetry.get("host") or "").lower()
         vram_total_mb = (
-            12288.0 if any(k in role for k in ("laptop", "media", "5070", "mobile", "12g")) else 24576.0
+            12288.0 if any(k in role for k in ("awnix0", "laptop", "media", "5070")) else 24576.0
         )
     vram_total_mb = max(vram_total_mb, vram_free_mb, 1024.0)
 

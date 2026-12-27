@@ -875,13 +875,13 @@ def _self_test() -> int:
 
     # The tab matcher is what decides WHICH tab gets selected; a regression here
     # selects a wrong tab and reports success, so its rules are pinned here too.
-    owner_tabs = ["◐ my-workspace develop 16:03", "✳ my-workspace develop 07:37",
-                  "◑ my-workspace develop 09:29"]
-    index, how = winproc.match_tab(owner_tabs, "◑ my-workspace develop 07:37")
+    owner_tabs = ["◐ AitherOS-Fresh develop 16:03", "✳ AitherOS-Fresh develop 07:37",
+                  "◑ AitherOS-Fresh develop 09:29"]
+    index, how = winproc.match_tab(owner_tabs, "◑ AitherOS-Fresh develop 07:37")
     check("a spinner-frame change still finds the tab", index == 1, how)
     index, how = winproc.match_tab(owner_tabs + [owner_tabs[1]], owner_tabs[1])
     check("two identical tabs are never guessed between", index == -1 and "2" in how, how)
-    index, how = winproc.match_tab(owner_tabs, "", ("my-workspace", "develop"))
+    index, how = winproc.match_tab(owner_tabs, "", ("AitherOS-Fresh", "develop"))
     check("hints that name three tabs pick none", index == -1, how)
     # The OWNER pid (claude.exe, say), not ours: a tool-spawned interpreter has
     # its own hidden console whose title is no tab's title.

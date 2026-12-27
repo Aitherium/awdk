@@ -35,46 +35,14 @@ NAMESPACE_PRECEDENCE: tuple[str, ...] = (
     "catalog",
 )
 
-#: Canonical hyphenated slug map for cross-repo pack ID compatibility.
-CANONICAL_PACK_ALIASES: dict[str, str] = {
-    "opencopilot.dev": "opencopilot-dev",
-    "opencopilot_dev": "opencopilot-dev",
-    "deep_research": "deep-research",
-}
-
-#: Known canonical ID aliases so dotted / hyphenated / underscored IDs resolve
-#: cleanly and symmetrically across shelves (e.g. ``opencopilot-dev`` <-> ``opencopilot.dev`` <-> ``opencopilot_dev``).
+#: Known canonical ID aliases so dotted / hyphenated IDs resolve cleanly across
+#: shelves (e.g. ``opencopilot-dev`` <-> ``opencopilot.dev``).
 _KNOWN_ALIASES: dict[str, tuple[str, ...]] = {
     "opencopilot-dev": ("opencopilot.dev", "opencopilot_dev"),
     "opencopilot.dev": ("opencopilot-dev", "opencopilot_dev"),
-    "opencopilot_dev": ("opencopilot-dev", "opencopilot.dev"),
     "deep-research": ("deep_research",),
     "deep_research": ("deep-research",),
 }
-
-
-def canonical_pack_id(pack_id: str) -> str:
-    """Return the canonical hyphenated pack slug for *pack_id*."""
-    raw = (pack_id or "").strip()
-    if not raw:
-        return ""
-    return CANONICAL_PACK_ALIASES.get(raw.lower(), raw)
-
-
-def pack_id_candidates(pack_id: str) -> tuple[str, ...]:
-    """Return *pack_id*, its canonical slug, and all known aliases (deduplicated)."""
-    raw = (pack_id or "").strip()
-    if not raw:
-        return ()
-    canonical = canonical_pack_id(raw)
-    out: list[str] = []
-    seen: set[str] = set()
-    for item in (canonical, raw, *_KNOWN_ALIASES.get(canonical, ()), *_KNOWN_ALIASES.get(raw, ())):
-        clean = item.strip()
-        if clean and clean not in seen:
-            seen.add(clean)
-            out.append(clean)
-    return tuple(out)
 
 _SKIP_DIR_NAMES = frozenset({
     "__pycache__",
@@ -257,11 +225,6 @@ def _aliases_for(pack_id: str, dir_name: str, data: dict[str, Any]) -> list[str]
         _add(item)
     for known in _KNOWN_ALIASES.get(pack_id, ()):
         _add(known)
-    canonical = canonical_pack_id(pack_id)
-    if canonical and canonical != pack_id:
-        _add(canonical)
-        for known in _KNOWN_ALIASES.get(canonical, ()):
-            _add(known)
     return out
 
 
@@ -312,8 +275,7 @@ def parse_pack_dir(
             raw_id = raw_name
         else:
             raw_id = pack_dir.name
-    raw_pack_id = raw_id or pack_dir.name
-    pack_id = canonical_pack_id(raw_pack_id)
+    pack_id = raw_id or pack_dir.name
 
     tools = _extract_tools(merged)
     if not tools and secondary_data:
@@ -332,8 +294,6 @@ def parse_pack_dir(
     license_name = str(merged.get("license") or merged.get("licence") or "").strip()
     tags = _extract_str_list(merged, "tags")
     aliases = _aliases_for(pack_id, pack_dir.name, merged)
-    if raw_pack_id and raw_pack_id != pack_id and raw_pack_id not in aliases:
-        aliases.append(raw_pack_id)
 
     enabled_set = enabled_ids or set()
     is_enabled = pack_id in enabled_set or any(a in enabled_set for a in aliases)

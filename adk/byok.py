@@ -82,6 +82,13 @@ BYOK_PROVIDERS: dict[str, dict[str, Any]] = {
         "egress_hosts": ("127.0.0.1",),
         "frontier": False,
     },
+    "exa": {
+        "label": "Exa (Web Search & Deep Research)",
+        "envs": ("EXA_API_KEY",),
+        "aliases": ("exa-ai", "exa.ai"),
+        "egress_hosts": ("api.exa.ai",),
+        "frontier": False,
+    },
 }
 
 _ALIAS_MAP: dict[str, str] = {}

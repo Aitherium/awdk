@@ -364,7 +364,7 @@ def relaunch_argv() -> list[str]:
     """This process's command line, with the CURRENT interpreter path.
 
     On Python 3.11+, inject ``-P`` (safe path) when not already present so a
-    daemon whose ``cwd`` happens to be a source checkout (e.g. ``C:\\Workspace\\awdk``)
+    daemon whose ``cwd`` happens to be a source checkout (e.g. ``C:\\AitherOS-Fresh\\awdk``)
     still imports the newly deployed ``adk`` package instead of re-importing
     ``cwd`` and entering a self-update restart loop.
     """

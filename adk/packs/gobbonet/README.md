@@ -20,7 +20,7 @@ unchanged and does not know the difference.
 
 ```bash
 pip install aither-adk
-git clone https://github.com/ElodineOfficial/GobboNet   # or your preferred MIT-1.5.3 fork (override via AITHER_GOBBONET_REPO)
+git clone https://github.com/wizzense/GobboNet   # the MIT fork adk gobbonet uses
 python -m adk.packs.gobbonet.server --ui ./GobboNet --port 11434
 ```
 

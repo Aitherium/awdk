@@ -35,47 +35,16 @@ DEFAULT_ROUTER_URL = "https://127.0.0.1:8150"
 HOSTED_ROUTER_URL = "https://api.aitherium.com"
 
 DOCTOR_TARGETS = [
-    {"name": "router", "label": "awrouter (:8150)", "url": "https://127.0.0.1:8150/health"},
-    {"name": "local_primary", "label": "Local primary inference (:8126)", "url": "http://127.0.0.1:8126/health"},
-    {"name": "local_vision", "label": "Local vision/companion (:8098)", "url": "http://127.0.0.1:8098/health"},
+    {"name": "router", "label": "AitherMicroScheduler (:8150)", "url": "https://127.0.0.1:8150/health"},
+    {"name": "aitherzeal_5090", "label": "RTX 5090 AitherZeal-35B (:8126)", "url": "http://127.0.0.1:8126/health"},
+    {"name": "bonsai_5090", "label": "RTX 5090 Bonsai 2.5 Vision (:8098)", "url": "http://127.0.0.1:8098/health"},
+    {
+        "name": "aitherzeal_spark",
+        "label": "DGX Spark AitherZeal-35B-Engineer-Mixed (100.64.0.1:8124)",
+        "url": "http://100.64.0.1:8124/health",
+    },
+    {"name": "aitherapex_spark", "label": "DGX Spark AitherApex-284B (100.64.0.1:8131)", "url": "http://100.64.0.1:8131/health"},
 ]
-
-
-def _doctor_targets() -> list[dict[str, str]]:
-    """Build live health probe targets from loopback defaults + explicit env peers."""
-    router_url = _router_base_url()
-    targets: list[dict[str, str]] = [
-        {"name": "router", "label": f"awrouter ({router_url})", "url": f"{router_url}/health"},
-        {"name": "local_primary", "label": "Local primary inference (:8126)", "url": "http://127.0.0.1:8126/health"},
-        {"name": "local_vision", "label": "Local vision/companion (:8098)", "url": "http://127.0.0.1:8098/health"},
-    ]
-    raw_extra = os.environ.get("AWROUTER_DOCTOR_TARGETS", "").strip()
-    if raw_extra:
-        try:
-            parsed = json.loads(raw_extra)
-            if isinstance(parsed, list):
-                for idx, item in enumerate(parsed):
-                    if isinstance(item, dict) and item.get("url"):
-                        targets.append({
-                            "name": str(item.get("name") or f"custom_{idx}"),
-                            "label": str(item.get("label") or item["url"]),
-                            "url": str(item["url"]),
-                        })
-                    elif isinstance(item, str) and item.strip():
-                        u = item.strip().rstrip("/")
-                        targets.append({"name": f"custom_{idx}", "label": u, "url": u if u.endswith("/health") else f"{u}/health"})
-        except Exception:
-            for idx, entry in enumerate(raw_extra.split(",")):
-                u = entry.strip().rstrip("/")
-                if u:
-                    targets.append({"name": f"custom_{idx}", "label": u, "url": u if u.endswith("/health") else f"{u}/health"})
-    dgx_url = os.environ.get("AITHER_AWZEAL35_DGX_URL", "").strip().rstrip("/")
-    if dgx_url:
-        targets.append({"name": "remote_engineer", "label": f"Remote engineer peer ({dgx_url})", "url": f"{dgx_url}/health"})
-    apex_url = os.environ.get("AITHER_APEX_URL", "").strip().rstrip("/")
-    if apex_url:
-        targets.append({"name": "remote_apex", "label": f"Remote apex peer ({apex_url})", "url": f"{apex_url}/health"})
-    return targets
 
 _TAILNET_NET = ipaddress.ip_network("100.64.0.0/10")
 
@@ -521,9 +490,8 @@ def _probe_target(target: dict[str, str]) -> dict[str, Any]:
 
 
 def tool_router_doctor(args: dict[str, Any]) -> dict[str, Any]:
-    targets = _doctor_targets()
-    with ThreadPoolExecutor(max_workers=max(1, len(targets))) as pool:
-        probes = list(pool.map(_probe_target, targets))
+    with ThreadPoolExecutor(max_workers=len(DOCTOR_TARGETS)) as pool:
+        probes = list(pool.map(_probe_target, DOCTOR_TARGETS))
     healthy = sum(1 for p in probes if p["ok"])
     mode_info = _classify_host(_router_base_url())
     return {
@@ -630,9 +598,9 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "router_doctor",
         "description": (
-            "Run a live parallel health probe across the configured awrouter URL, "
-            "local loopback inference endpoints (:8126, :8098), and any explicitly "
-            "configured remote peers (AWROUTER_DOCTOR_TARGETS, AITHER_AWZEAL35_DGX_URL, AITHER_APEX_URL)."
+            "Run a live parallel health probe across :8150 (Router), :8126 (5090 AitherZeal-35B), "
+            ":8098 (5090 Plane-1 / Bonsai Vision), 100.64.0.1:8124 "
+            "(Spark AitherZeal-35B-Engineer-Mixed), and 100.64.0.1:8131 (Spark AitherApex-284B)."
         ),
         "schema": {
             "type": "object",

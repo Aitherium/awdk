@@ -5,7 +5,6 @@ Reads the canonical version from awdk/pyproject.toml and updates:
   - packaging/npm/package.json
   - packaging/brew/awdk.rb
   - packaging/winget/*.yaml  (AitherShell — ASSERTED, not bumped: it versions separately)
-  - Dockerfile (org.opencontainers.image.version OCI label)
   - server.json (MCP Registry entry — carries the version TWICE)
 
 Usage:
@@ -338,29 +337,6 @@ def sync_init(version: str, check: bool) -> bool:
     return True
 
 
-def sync_dockerfile(version: str, check: bool) -> bool:
-    """Sync the org.opencontainers.image.version OCI label in Dockerfile."""
-    path = Path(__file__).parent.parent / "Dockerfile"
-    if not path.exists():
-        print("  dockerfile: absent (skipped)")
-        return True
-    text = path.read_text(encoding="utf-8")
-    pattern = r'(org\.opencontainers\.image\.version=")([^"]+)(")'
-    m = re.search(pattern, text)
-    if not m:
-        print("  dockerfile: no OCI version label found (skipped)")
-        return True
-    if m.group(2) == version:
-        print(f"  dockerfile: already {version}")
-        return True
-    if check:
-        print(f"  dockerfile: {m.group(2)} -> {version} (needs update)")
-        return False
-    path.write_text(re.sub(pattern, rf"\g<1>{version}\g<3>", text, count=1), encoding="utf-8")
-    print(f"  dockerfile: updated to {version}")
-    return True
-
-
 def main():
     check = "--check" in sys.argv
     version = get_version()
@@ -375,7 +351,6 @@ def main():
         all_ok &= sync_npm(version, check)
         all_ok &= sync_brew(version, check)
         all_ok &= sync_winget(version, check)
-        all_ok &= sync_dockerfile(version, check)
         all_ok &= sync_server_json(version, check)
 
     # Runs in --check too: a PUBLISHED version whose formula still carries a

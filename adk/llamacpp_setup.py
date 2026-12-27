@@ -657,35 +657,14 @@ def _extract(archive: Path, dest: Path, flatten: bool = False) -> None:
             kwargs = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
             tf.extractall(dest, members=members, **kwargs)
         return
-    import stat as _stat
-    base_real = os.path.realpath(str(dest))
     with zipfile.ZipFile(archive) as z:
-        infos = z.infolist()
-        for info in infos:
-            name = info.filename
-            if _stat.S_ISLNK(info.external_attr >> 16):
-                raise ValueError(f"Refusing symlink member in archive: {name!r}")
-            if (
-                "\x00" in name
-                or name.startswith(("/", "\\"))
-                or "\\" in name
-                or os.path.isabs(name)
-                or ".." in Path(name).parts
-            ):
-                raise ValueError(f"Unsafe path in archive: {name!r}")
-            target_real = os.path.realpath(os.path.join(base_real, name))
-            if not (target_real == base_real or target_real.startswith(base_real + os.sep)):
-                raise ValueError(f"Archive member escapes destination: {name!r}")
         if not flatten:
             z.extractall(dest)
             return
-        for info in infos:
+        for info in z.infolist():
             if info.is_dir():
                 continue
-            leaf = Path(info.filename).name
-            if not leaf or leaf in (".", "..") or "\x00" in leaf:
-                raise ValueError(f"Unsafe flattened filename in archive: {info.filename!r}")
-            with z.open(info) as src, open(dest / leaf, "wb") as out:
+            with z.open(info) as src, open(dest / Path(info.filename).name, "wb") as out:
                 shutil.copyfileobj(src, out)
 
 

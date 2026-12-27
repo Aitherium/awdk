@@ -1380,7 +1380,7 @@ def enable_beacon(*, directory: Optional[Path] = None, facts: Optional[Mapping[s
     sure avahi-daemon runs. This is the ONE entry point enrollment calls::
 
         from adk.lan_discovery import enable_beacon
-        enable_beacon(tenant="tnt_example")
+        enable_beacon(tenant="tnt_garg")
 
     Returns ``{"ok", "changed", "path", "txt", "advertising", "error"}``; never raises (a box
     without Avahi still enrolls -- the result says why it is not beaconing).

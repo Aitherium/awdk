@@ -307,7 +307,7 @@ _TOOLS: list[tuple[str, str, dict[str, Any], Any]] = [
         "Delegate a coding, refactor, build, or QA task to AitherOS Fusion ($0 local sovereign preset by default).",
         {
             "name": "aither_fusion",
-            "description": "Delegate a coding, refactor, build, or QA task to AitherOS Fusion (default preset='sovereign', $0 local GPU / self-hosted inference).",
+            "description": "Delegate a coding, refactor, build, or QA task to AitherOS Fusion (default preset='sovereign', $0 local RTX 5090 + DGX Spark + Ignis).",
             "parameters": {
                 "type": "object",
                 "properties": {

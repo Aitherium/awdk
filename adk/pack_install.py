@@ -220,100 +220,6 @@ def _contained_destination(root: Path, dest: Path) -> None:
         raise ValueError(f"install destination {dest} resolves outside the agents root")
 
 
-def _ensure_user_writable(root: Path, *, ignore_errors: bool = False) -> None:
-    """Make *root* and its regular-file/directory descendants user-writable without following symlinks."""
-    import stat
-
-    def _chmod_entry(entry_path: Path, is_dir: bool) -> None:
-        try:
-            st = os.lstat(entry_path)
-            if stat.S_ISLNK(st.st_mode):
-                return
-            cur = stat.S_IMODE(st.st_mode)
-            want = cur | (stat.S_IRWXU if is_dir else (stat.S_IRUSR | stat.S_IWUSR))
-            if want != cur:
-                os.chmod(entry_path, want)
-        except OSError:
-            if not ignore_errors:
-                raise
-
-    try:
-        st_root = os.lstat(root)
-    except OSError:
-        if ignore_errors:
-            return
-        raise
-    if stat.S_ISLNK(st_root.st_mode):
-        return
-    if not stat.S_ISDIR(st_root.st_mode):
-        _chmod_entry(root, is_dir=False)
-        return
-
-    root_resolved = root.resolve()
-    stack: list[Path] = [root_resolved]
-    while stack:
-        cur_dir = stack.pop()
-        _chmod_entry(cur_dir, is_dir=True)
-        try:
-            with os.scandir(cur_dir) as it:
-                for entry in it:
-                    p = Path(entry.path)
-                    try:
-                        if entry.is_symlink():
-                            continue
-                        if entry.is_dir(follow_symlinks=False):
-                            if p.resolve().is_relative_to(root_resolved):
-                                stack.append(p)
-                        elif entry.is_file(follow_symlinks=False):
-                            _chmod_entry(p, is_dir=False)
-                    except OSError:
-                        if not ignore_errors:
-                            raise
-        except OSError:
-            if not ignore_errors:
-                raise
-
-
-def _rmtree_writable(path: Path, *, ignore_errors: bool = False) -> None:
-    """Remove a file, symlink, or directory tree that may contain 0555/0444 entries."""
-    import stat
-
-    if not path.exists() and not path.is_symlink():
-        return
-    if path.is_symlink() or not path.is_dir():
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            if not ignore_errors:
-                raise
-        return
-
-    _ensure_user_writable(path, ignore_errors=True)
-
-    def _onexc(func, p, _exc):
-        try:
-            parent = Path(p).parent
-            if parent.exists() and not parent.is_symlink():
-                pst = os.lstat(parent)
-                os.chmod(parent, stat.S_IMODE(pst.st_mode) | stat.S_IRWXU)
-            st = os.lstat(p)
-            if not stat.S_ISLNK(st.st_mode):
-                extra = stat.S_IRWXU if stat.S_ISDIR(st.st_mode) else (stat.S_IRUSR | stat.S_IWUSR)
-                os.chmod(p, stat.S_IMODE(st.st_mode) | extra)
-            func(p)
-        except OSError:
-            if not ignore_errors:
-                raise
-
-    try:
-        shutil.rmtree(path, onexc=_onexc)
-    except TypeError:  # pragma: no cover - Python <3.12 fallback
-        shutil.rmtree(path, onerror=lambda f, p, ei: _onexc(f, p, ei[1]))
-    except OSError:
-        if not ignore_errors:
-            raise
-
-
 def install_pack_dir(src: Path | str, agents_root: Path | str | None = None, *,
                      overwrite: bool = False) -> dict[str, Any]:
     """Install ONE agent pack directory; returns what changed.
@@ -366,39 +272,29 @@ def install_pack_dir(src: Path | str, agents_root: Path | str | None = None, *,
             raise PackCollisionError(
                 name, dest, f"the existing agent declares identity '{prior_identity}'")
 
-    # Make existing read-only destination writable before copying over it
-    if not created:
-        _ensure_user_writable(dest)
-
     # Copy skills/, tools/, brain_pack.yaml verbatim. Existing files the source
     # does not carry — a live agent's oplog/ — are left alone.
+    shutil.copytree(src, dest, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("agent.yaml"))
+
+    normalized = normalize_agent_manifest(name, brain, manifest)
     try:
-        shutil.copytree(src, dest, dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns("agent.yaml"))
-        _ensure_user_writable(dest)
+        import yaml
+        text = yaml.safe_dump(normalized, sort_keys=False, allow_unicode=True)
+    except ImportError:  # pragma: no cover - yaml is an adk dependency
+        raise ValueError("PyYAML is required to write agent.yaml") from None
 
-        normalized = normalize_agent_manifest(name, brain, manifest)
+    agent_yaml = dest / "agent.yaml"
+    changed = True
+    if agent_yaml.is_file():
         try:
-            import yaml
-            text = yaml.safe_dump(normalized, sort_keys=False, allow_unicode=True)
-        except ImportError:  # pragma: no cover - yaml is an adk dependency
-            raise ValueError("PyYAML is required to write agent.yaml") from None
-
-        agent_yaml = dest / "agent.yaml"
-        changed = True
-        if agent_yaml.is_file():
-            try:
-                changed = agent_yaml.read_text(encoding="utf-8") != text
-            except OSError:
-                changed = True
-        if changed:
-            staging = agent_yaml.with_name("agent.yaml.installing")
-            staging.write_text(text, encoding="utf-8")
-            os.replace(staging, agent_yaml)
-    except Exception:
-        if created and (dest.exists() or dest.is_symlink()):
-            _rmtree_writable(dest, ignore_errors=True)
-        raise
+            changed = agent_yaml.read_text(encoding="utf-8") != text
+        except OSError:
+            changed = True
+    if changed:
+        staging = agent_yaml.with_name("agent.yaml.installing")
+        staging.write_text(text, encoding="utf-8")
+        os.replace(staging, agent_yaml)
 
     rec_cartridge = None
     try:

@@ -11,7 +11,7 @@ auto_select: false
 description: >-
   Anyone's own hardware, two commands, then aitherium.com talks to it. Wraps the
   PUBLIC upstream installer (PrismML-Eng/Bonsai-demo) rather than a fleet-side
-  script, so this recipe works on any desktop or laptop, not just a dedicated fleet node.
+  script, so this recipe works on a stranger's laptop, not just our OptiPlex.
   Defaults to Bonsai 2 27B (Ternary-Bonsai-2-27B: PQ2_0 on a CUDA/Metal GPU with
   10 GB+, PTQ1_0 everywhere else); the 8B/4B/1.7B sizes stay on Bonsai 1.
 

@@ -7,7 +7,7 @@ description: >-
 
 # ps5-bridge — an agent plays a PS5 game you own
 
-AnyPS5 (GPL-2.0; see the [ps5-bridge pack](https://github.com/Aitherium/awpack/tree/main/packs/ps5-bridge)) converts a PS5 executable into a native
+[AnyPS5](https://github.com/wizzense/AnyPS5) converts a PS5 executable into a native
 Windows or Linux program. It does not emulate anything: the game runs as a normal process
 against reimplemented system libraries. Its **Aither bridge** opens a local socket. The
 bridge reports every completed frame and accepts button presses. The `ps5-bridge` tool

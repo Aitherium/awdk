@@ -85,7 +85,7 @@ def build_symbol_index(graph: Any) -> dict:
     name is qualified, by its last segment (``stream_react``), because a model asks for
     the bare name. Markdown/yaml ``section`` chunks are not definitions and are left
     out. Values are the graph's own id strings, so the map adds references, not copies.
-    Measured 2026-10-14 on the 496,871-chunk index of the workspace tree: 2.0 s, 329k keys.
+    Measured 2026-10-14 on the 496,871-chunk index of the AitherOS-Fresh tree: 2.0 s, 329k keys.
     """
     index: dict = {}
     for cid, chunk in (getattr(graph, "chunks", None) or {}).items():

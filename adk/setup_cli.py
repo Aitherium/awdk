@@ -633,7 +633,6 @@ def find_aitherzero() -> Optional[Path]:
         candidates.append(parent / "AitherZero")
 
     candidates.extend([
-        Path.home() / "AitherZero",
         Path.home() / "AitherOS" / "AitherZero",
     ])
 
@@ -652,12 +651,11 @@ def deploy_stack(profile: str, dry_run: bool = False, api_key: str = "") -> int:
     if not az_root:
         warn("AitherZero not found — cannot deploy AitherOS stack")
         print()
-        print("  To deploy with AitherZero, clone the public repo:")
-        print(f"    {cyan('git clone https://github.com/Aitherium/AitherZero')}")
-        export_cmd = f'export AITHERZERO_PATH="$PWD/AitherZero" && adk setup --stack {profile}'
-        print(f"    {cyan(export_cmd)}")
+        print("  To deploy AitherOS, clone the repo:")
+        print(f"    {cyan('git clone https://github.com/Aitherium/AitherOS')}")
+        print(f"    {cyan('cd AitherOS && adk setup --stack ' + profile)}")
         print()
-        print(f"  Or use self-contained local commands without AitherZero: {cyan('adk up')} / {cyan('adk deploy')}")
+        print(f"  Or set {cyan('AITHERZERO_PATH')} to your AitherZero directory.")
         return 1
 
     pwsh = shutil.which("pwsh")
@@ -799,7 +797,7 @@ def _scan_existing_infra() -> ExistingInfra:
         except Exception:
             pass
 
-    # Remote vLLM (opt-in only via AITHER_DGX_URL or AITHER_DGX_HOSTS)
+    # DGX Spark / remote vLLM (opt-in only via AITHER_DGX_URL or AITHER_DGX_HOSTS)
     dgx_url = os.environ.get("AITHER_DGX_URL", "").strip()
     if not dgx_url:
         raw_hosts = os.environ.get("AITHER_DGX_HOSTS", "").strip()
@@ -1304,8 +1302,8 @@ def cmd_setup(args) -> int:
     elif setup_mode == "hybrid":
         return _setup_hybrid(args)
 
-    # Handle --remote-vllm (keep legacy args.dgx_spark attribute fallback for programmatic callers)
-    dgx_url = getattr(args, "remote_vllm", None) or getattr(args, "dgx_spark", None) or ""
+    # Handle --dgx-spark
+    dgx_url = getattr(args, "dgx_spark", None) or ""
 
     # Handle --reasoning-api → forces hybrid tier if no tier set
     reasoning_api = getattr(args, "reasoning_api", None) or ""

@@ -42,9 +42,9 @@ topology:
     gpu: NVIDIA GeForce RTX 5090
     vram_gb: 31
   rpc_backends:
-    - host: <remote-peer-host>   # remote peer reached over private LAN/mesh
+    - host: spark.local          # the DGX Spark, reached over the private LAN
       port: 50052
-      bind: 0.0.0.0              # inside the peer's private interface ONLY
+      bind: 0.0.0.0              # inside the DGX's own private interface ONLY
       transport: tcp
       notes: >-
         ~1ms LAN RTT. rpc-server is UNAUTHENTICATED — bind it to the private
@@ -61,7 +61,7 @@ serve:
   # (CUDA0 + RPC0...) using --tensor-split. Omit --tensor-split for an even spread.
   main_args:
     - --model /work/bonsai.gguf
-    - --rpc <remote-peer-host>:50052
+    - --rpc spark.local:50052
     - --gpu-layers 99
     - --host 0.0.0.0
     - --port 8080

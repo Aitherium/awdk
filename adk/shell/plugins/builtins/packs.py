@@ -6,7 +6,6 @@ Browse, purchase, and manage agent/skill/tool packs from the Aitherium marketpla
 import json
 import logging
 import os
-import re
 import tarfile
 import webbrowser
 from datetime import datetime
@@ -21,37 +20,6 @@ from adk.shell.plugins import SlashCommand
 __all__ = ["sync_entitled_packs"]
 
 logger = logging.getLogger(__name__)
-
-_PACK_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}")
-
-
-def _validate_pack_slug(value: Any, label: str = "pack_id") -> str:
-    """Validate a pack slug strictly against traversal, separators, and null bytes."""
-    if not isinstance(value, str):
-        raise ValueError(f"unsafe {label}: expected string, got {type(value).__name__}")
-    if (
-        not value
-        or value in (".", "..")
-        or "/" in value
-        or "\\" in value
-        or "\x00" in value
-        or not _PACK_SLUG_RE.fullmatch(value)
-    ):
-        raise ValueError(f"unsafe {label}: {value!r}")
-    return value
-
-
-def _safe_pack_dest(root: Path, slug: str, *, suffix: str = "", label: str = "pack_id") -> Path:
-    """Return a validated direct child of ``root``, refusing symlinks and escapes."""
-    safe_slug = _validate_pack_slug(slug, label=label)
-    resolved_root = root.resolve()
-    dest = root / f"{safe_slug}{suffix}"
-    if dest.is_symlink():
-        raise ValueError(f"refusing symlink destination for {label}: {dest}")
-    resolved_dest = dest.resolve()
-    if resolved_dest.parent != resolved_root:
-        raise ValueError(f"unsafe {label} outside {resolved_root}: {slug!r}")
-    return dest
 
 
 def _safe_extract(tar: tarfile.TarFile, path: str) -> None:
@@ -414,7 +382,6 @@ class PacksPlugin(SlashCommand):
         extract = "--extract" in args or "-x" in args
 
         try:
-            _validate_pack_slug(pack_id, label="pack_id")
             # Get pack info first to determine filename
             with httpx.Client(timeout=10.0) as client:
                 resp = client.get(
@@ -424,13 +391,7 @@ class PacksPlugin(SlashCommand):
                 resp.raise_for_status()
                 pack = resp.json()
 
-            raw_name = pack.get("name", pack_id) if isinstance(pack, dict) else pack_id
-            if not isinstance(raw_name, str) or not raw_name.strip():
-                return "ERROR: Invalid pack name returned by marketplace."
-            pack_name = raw_name.strip().lower().replace(" ", "-")
-            cwd = Path.cwd()
-            tar_path = _safe_pack_dest(cwd, pack_name, suffix=".tar.gz", label="pack name")
-            extract_path = _safe_pack_dest(cwd, pack_name, label="pack name")
+            pack_name = pack.get("name", pack_id).lower().replace(" ", "-")
             filename = f"{pack_name}.tar.gz"
 
             # Download bundle
@@ -441,19 +402,17 @@ class PacksPlugin(SlashCommand):
                 resp = client.get(download_url, headers=self.auth.get_headers())
                 resp.raise_for_status()
 
-                with open(tar_path, "wb") as f:
+                with open(filename, "wb") as f:
                     f.write(resp.content)
 
             result = f"Downloaded pack to '{filename}'"
 
             if extract:
                 extract_dir = pack_name
-                if extract_path.is_symlink():
-                    return f"ERROR: Refusing symlink extract directory '{extract_dir}'"
-                extract_path.mkdir(exist_ok=True)
+                os.makedirs(extract_dir, exist_ok=True)
 
-                with tarfile.open(tar_path, "r:gz") as tar:
-                    _safe_extract(tar, str(extract_path))
+                with tarfile.open(filename, "r:gz") as tar:
+                    _safe_extract(tar, extract_dir)
 
                 result += f"\nExtracted to directory '{extract_dir}'"
 
@@ -501,11 +460,11 @@ class PacksPlugin(SlashCommand):
         import shutil
 
         packs_root = self._packs_dir()
-        # Validate slug, refuse symlinks, and confine: a pack_id like "../../.ssh"
-        # must never escape the pack root into an arbitrary rmtree.
-        try:
-            dest = _safe_pack_dest(packs_root, pack_id, label="pack_id")
-        except ValueError:
+        # Resolve and confine: a pack_id like "../../.ssh" must never escape the
+        # pack root into an arbitrary rmtree.
+        dest = (packs_root / pack_id).resolve()
+        root = packs_root.resolve()
+        if dest == root or root not in dest.parents:
             return f"ERROR: refusing to remove {pack_id!r} — outside the pack root"
 
         if not dest.exists():
@@ -562,11 +521,7 @@ class PacksPlugin(SlashCommand):
 
         installed, skipped, failed = [], [], []
         for pack_id in entitled:
-            try:
-                dest = _safe_pack_dest(packs_root, pack_id, label="pack_id")
-            except ValueError as e:
-                failed.append(f"{pack_id}: {e}")
-                continue
+            dest = packs_root / pack_id
             if dest.is_dir() and any(dest.iterdir()):
                 skipped.append(pack_id)
                 if not dry_run:
@@ -594,9 +549,6 @@ class PacksPlugin(SlashCommand):
     def _download_verify_install(self, pack_id: str, dest: Path) -> tuple:
         """Download → verify signature → extract one pack. Returns (ok, message)."""
         try:
-            _validate_pack_slug(pack_id, label="pack_id")
-            if dest.is_symlink() or dest.name != pack_id or dest.resolve().parent != dest.parent.resolve():
-                return False, f"{pack_id}: unsafe destination path"
             with httpx.Client(timeout=60.0, follow_redirects=True) as client:
                 resp = client.get(
                     f"{self._base_url}/v1/packs/{pack_id}/download",
@@ -908,10 +860,6 @@ async def sync_entitled_packs(
     async def _download_verify_install(pack_id: str, dest: Path) -> bool:
         """Download → verify signature → extract one pack. Returns True on success."""
         try:
-            _validate_pack_slug(pack_id, label="pack_id")
-            if dest.is_symlink() or dest.name != pack_id or dest.resolve().parent != dest.parent.resolve():
-                log.warning("Pack %s: refusing unsafe destination path %s", pack_id, dest)
-                return False
             async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
                 headers = {"Authorization": f"Bearer {auth_token}", "Content-Type": "application/json"}
                 if tenant_id:
@@ -1004,12 +952,7 @@ async def sync_entitled_packs(
     packs_root = _packs_dir()
     installed, failed = 0, 0
     for pack_id in entitled:
-        try:
-            dest = _safe_pack_dest(packs_root, pack_id, label="pack_id")
-        except ValueError as e:
-            log.warning("Pack %s: %s", pack_id, e)
-            failed += 1
-            continue
+        dest = packs_root / pack_id
         if dest.is_dir() and any(dest.iterdir()):
             log.debug("Pack %s: already present, skipping", pack_id)
             record_entitlement(dest, by_pack[pack_id])

@@ -571,7 +571,7 @@ Switch Claude Code between DeepSeek, Kimi, local AitherOS models, and Anthropic
 - `adk claude-model code` — → DeepSeek Flash (fast ultracode, 1M context)
 - `adk claude-model reason` — → DeepSeek Pro (deep reasoning, 1M context)
 - `adk claude-model kimi` — → Kimi K3 (1M context, thinking always on)
-- `adk claude-model local` — → local self-hosted model
+- `adk claude-model local` — → qwen3.6-27b on DGX
 - `adk claude-model fast` — → gemma4-12b for trivial tasks
 
 ## `adk component`
@@ -1386,7 +1386,7 @@ Authenticate with Aitherium (browser device flow)
 |---|---|---|---|---|
 | `--email` | str |  |  | Use email/password instead of browser flow |
 | `--password` | str |  |  | Password (prompted if --email given without it) |
-| `--tenant`, `-t` | str |  |  | Required tenant slug or ID (e.g. tnt_acme, aitherium); fails closed on mismatch |
+| `--tenant`, `-t` | str |  |  | Required tenant slug or ID (e.g. tnt_garg, aitherium); fails closed on mismatch |
 | `--workspace` | str |  |  | Optional workspace ID or slug to bind this session to |
 | `--scope` | str |  |  | Requested scope(s), space/comma-separated or repeatable (default: least-privilege 'whoami chat packs:read'; e.g. --scope 'whoami chat film-desk') |
 | `--github` | str |  | `false` | Sign in with your GitHub identity (device flow) |
@@ -1868,7 +1868,7 @@ Interactive GPU setup wizard (vLLM/llama.cpp) + optional AitherOS stack
 | `--no-service` | str |  | `false` | llama.cpp: skip installing system service (systemd/launchd/scheduled task) |
 | `--reasoning-api` | str |  |  | Cloud API for reasoning (effort 7+) — hybrid mode |
 | `--reasoning-model` | str |  |  | Specific model for reasoning backend |
-| `--remote-vllm` | str |  |  | Remote vLLM inference URL (e.g. http://<host>:8000) |
+| `--dgx-spark` | str |  |  | DGX Spark / remote vLLM URL (e.g. http://192.168.0.33:8000) |
 | `--stack` | str |  |  | Also deploy AitherOS services via AitherZero |
 | `--dry-run` | str |  | `false` | Show what would happen without making changes |
 | `--non-interactive` | str |  | `false` | No prompts — auto-accept defaults (for CI/automation) |

@@ -62,8 +62,8 @@ def load_office_settings(path: Optional[Path] = None) -> Dict[str, Any]:
         "scout_model": "aitherzeal-35b",
         "local_model": "aitherzeal-35b",
         "local_url": "http://127.0.0.1:8126/v1",
-        "general_q4_model": "qwen4-35b-q4",
-        "general_q4_url": os.environ.get("AITHER_GENERAL_Q4_URL", "").strip() or "http://127.0.0.1:8125/v1",
+        "general_q4_model": "qwen4-35b-q4-dgx",
+        "general_q4_url": "http://100.64.0.1:8125/v1",
         "vision_model": "aitherzeal-35b",
         "vision_url": "http://127.0.0.1:8126/v1",
         "architect_model": "deepseek/deepseek-v4.1-flash",
@@ -420,8 +420,8 @@ def pick_local_tier(task_kind: str, settings: Optional[Dict[str, Any]] = None) -
     if kind in _Q4_PREFERRED_KINDS:
         return {
             "tier": "general_q4",
-            "model": str(cfg.get("general_q4_model") or "qwen4-35b-q4"),
-            "base_url": str(cfg.get("general_q4_url") or cfg.get("local_url") or "http://127.0.0.1:8126/v1"),
+            "model": str(cfg.get("general_q4_model") or "qwen4-35b-q4-dgx"),
+            "base_url": str(cfg.get("general_q4_url") or "http://100.64.0.1:8125/v1"),
         }
     return {
         "tier": "flagship_zeal",

@@ -72,7 +72,7 @@ def test_version_flag_exists_on_the_real_entry_point(monkeypatch, capsys):
     with pytest.raises(SystemExit) as exit_info:
         cli.main()
     assert exit_info.value.code == 0
-    assert capsys.readouterr().out.strip().startswith("awdk ")
+    assert capsys.readouterr().out.strip().startswith("adk ")
 
 
 def test_the_prompt_never_tells_the_agent_to_sign_in_for_the_person():

@@ -14,7 +14,7 @@ Live e2e is owner-gated on a Linux/KVM box.
 The M5 Tier-2 fan-out adapter enables Claude-Code to fork ~100 warm sandbox children from a parent snapshot in ~100ms, each KVM-isolated and pinned to a chosen M1 Tier-1 account. The forkd daemon (Linux/KVM, :8889) is the substrate; the AitherOS side provides the client, account multiplexing, and fallback strategy.
 
 **Constraints**:
-- Forkd requires Linux >= 5.7 + KVM (LIVE runs on Linux/KVM or WSL2 hosts, not native Windows)
+- Forkd requires Linux >= 5.7 + KVM (LIVE runs on OptiPlex/DGX/WSL2, not Windows)
 - Reuses M1 Tier-1 account layer (UsageMonitor, RunScope)
 - Per-child scope is a CEILING on the parent's scope: a wider request is denied (no privilege escalation)
 - Dead forkd daemon degrades gracefully to sequential spawns
@@ -740,7 +740,7 @@ python -m pytest tests/test_forkd_offline.py -v
 # Windows/WSL2: offline only
 pytest tests/test_forkd_offline.py -v
 
-# Linux/KVM or WSL2: include live tests
+# OptiPlex/DGX/WSL2 (Linux): include live tests
 pytest tests/test_forkd_live.py -v --live-e2e
 ```
 

@@ -243,7 +243,7 @@ def _default_rules_markdown() -> str:
         "`awrise`, `awrun`, `awgit`, `awsettings`, `awkno`, `awrelay`, `awm`, `awsh`, `awfocus`, "
         "`awdecide`, `awask`, or MCP tools via `aitheros` / `aither-local`) before authoring "
         "ad-hoc scripts or bare background processes.\n"
-        "- **Survey the workspace BEFORE building anything new.** When working in "
+        "- **Survey the 1.1T-token monorepo BEFORE building anything new.** When working in "
         "your AitherOS workspace root (or `$AITHEROS_ROOT`), read its root "
         "`AGENTS.md`, relevant subtree docs (`awdk/AGENTS.md`, `AitherOS/CLAUDE.md`, "
         "the aw-family and code-search rules under `.claude/rules/`), and check "
@@ -1147,7 +1147,7 @@ def add_parsers(ag_sub: Any) -> None:
         "--from",
         dest="source_peer",
         default="local",
-        help="AitherMesh SSH peer hostname (e.g. peer-host) or 'local' (default)",
+        help="AitherMesh SSH peer hostname (e.g. desktop-wsl) or 'local' (default)",
     )
     ho.add_argument("--out", default="", help="Write Markdown handoff brief to this file path")
     ho.add_argument(

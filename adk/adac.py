@@ -109,8 +109,8 @@ ADAC_RECIPES: list[dict[str, Any]] = [
         ),
         "method": "POST",
         "endpoint": "/admin/nodes/create",
-        "adk_cli": "adk admin create-token --name gpu-node-01",
-        "body": {"node_name": "gpu-node-01", "capabilities": ["mcp", "inference"]},
+        "adk_cli": "adk admin create-token --name dgx-spark-01",
+        "body": {"node_name": "dgx-spark-01", "capabilities": ["mcp", "inference"]},
         "awflow_stage": "fleet-node-enroll",
     },
     {

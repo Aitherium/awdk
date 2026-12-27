@@ -159,10 +159,10 @@ DEFAULT_AW_STACK: tuple[BrickSpec, ...] = (
         tier="core_runtime",
         profiles=("minimal", "standard", "full"),
         role="bash + AI persistent multi-harness daemon (:8362) + interactive TUI",
-        pip_dist="awsh-tui",
-        import_names=("adk.harnesses.daemon",),
-        cli_names=("awsh",),
-        remediation="uv tool install awsh-tui  # or: npm i -g @aitherium/awsh (built-in: awdk-shell)",
+        pip_dist="awdk",
+        import_names=("adk.harnesses.daemon", "adk.shell"),
+        cli_names=("awsh", "adk-shell"),
+        remediation="awdk up --no-tui",
         live_port=AWSH_DAEMON_PORT,
     ),
     BrickSpec(
@@ -585,7 +585,6 @@ def probe_stack_bricks(
         detail = ""
         remediation = ""
 
-        extra_fields: dict[str, Any] = {}
         if spec.id == "awzeal":
             opt_awzeal = Path("/opt/awzeal").is_dir()
             direct_awzeal = next(
@@ -609,39 +608,21 @@ def probe_stack_bricks(
                 badge = "OPTIONAL"
                 remediation = spec.remediation
         elif spec.id == "awsh":
-            awsh_cli_path = which("awsh")
-            fallback_cli_path = which("awdk-shell") or which("adk-shell")
-            daemon_up = bool(awsh_daemon and awsh_daemon.get("up"))
-            has_daemon_mod = module_present("adk.harnesses.daemon")
-            if daemon_up:
+            if awsh_daemon and awsh_daemon.get("up"):
                 badge = "LIVE"
-                url = str((awsh_daemon or {}).get("url") or f"{AWSH_DAEMON_URL}/health")
-                base_url = url[:-7] if url.endswith("/health") else url
-                if awsh_cli_path:
-                    detail = base_url
-                else:
-                    detail = f"{base_url} (daemon up; awsh CLI not on PATH — use awdk-shell)"
-                    remediation = spec.remediation
-            elif awsh_cli_path or ver:
+                url = str(awsh_daemon.get("url") or f"{AWSH_DAEMON_URL}/health")
+                detail = url[:-7] if url.endswith("/health") else url
+            elif has_mod or cli_path or ver:
                 badge = "INSTALLED"
                 action = str((awsh_daemon or {}).get("action") or "")
                 if action == "would-start":
                     detail = f"would start {AWSH_DAEMON_URL}"
                 else:
-                    detail = f"v{ver}" if ver else (awsh_cli_path or "")
-                    remediation = "awdk up --no-tui"
+                    detail = f"v{ver}" if ver else (cli_path or "adk.harnesses")
+                    remediation = spec.remediation
             else:
                 badge = "OPTIONAL"
-                if has_daemon_mod:
-                    detail = "daemon bundled (adk.harnesses.daemon); awsh CLI not installed — use awdk-shell"
                 remediation = spec.remediation
-            extra_fields = {
-                "cli_installed": bool(awsh_cli_path),
-                "cli_path": awsh_cli_path or "",
-                "daemon_up": daemon_up,
-                "daemon_available": bool(daemon_up or has_daemon_mod),
-                "fallback_cli": fallback_cli_path or "",
-            }
         else:
             if ver or has_mod or cli_path:
                 badge = "INSTALLED"
@@ -650,22 +631,21 @@ def probe_stack_bricks(
                 badge = "OPTIONAL"
                 remediation = spec.remediation
 
-        row: dict[str, Any] = {
-            "id": spec.id,
-            "tier": spec.tier,
-            "tier_label": TIER_LABELS[spec.tier],
-            "badge": badge,
-            "installed": badge in ("LIVE", "INSTALLED"),
-            "live": badge == "LIVE",
-            "version": ver or "",
-            "detail": detail,
-            "role": spec.role,
-            "pip_dist": spec.pip_dist,
-            "remediation": remediation,
-        }
-        if extra_fields:
-            row.update(extra_fields)
-        rows.append(row)
+        rows.append(
+            {
+                "id": spec.id,
+                "tier": spec.tier,
+                "tier_label": TIER_LABELS[spec.tier],
+                "badge": badge,
+                "installed": badge in ("LIVE", "INSTALLED"),
+                "live": badge == "LIVE",
+                "version": ver or "",
+                "detail": detail,
+                "role": spec.role,
+                "pip_dist": spec.pip_dist,
+                "remediation": remediation,
+            }
+        )
     return rows
 
 
@@ -918,7 +898,7 @@ def bootstrap_default_stack(
         )
     else:
         next_steps.append(
-            "awdk-shell                      # open built-in shell "
+            "awdk-shell                      # open awdk stack shell "
             "(or install awsh: uv tool install awsh-tui)"
         )
     next_steps.append("adk copilot workflows           # browse task-engineering workflow plugins")

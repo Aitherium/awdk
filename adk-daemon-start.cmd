@@ -1,6 +1,6 @@
 @echo off
 REM AitherADK Agent Daemon — Local Sovereign Runtime
-REM Standalone agent with local-first inference (override via AITHER_LLM_BASE_URL)
+REM Standalone agent with local-first inference (MicroScheduler :8150)
 REM MCP tools fallback to cloud when :8182 is down
 REM
 REM Usage:
@@ -22,40 +22,30 @@ if not "%~1"=="" (
     )
 )
 
-REM Configuration: Local-first inference (user-overridable via environment)
+REM Configuration: Local-first inference
 REM
-REM Override AITHER_LLM_BACKEND, AITHER_LLM_BASE_URL, AITHER_MODEL, or
-REM AITHER_CA_BUNDLE before invoking this script to point at a custom router
-REM or internal CA bundle.
+REM Backend is set EXPLICITLY to "vllm", NOT "auto". This matters: config.py:365 only
+REM consults saved config when llm_backend == "auto", so an explicit AITHER_LLM_BACKEND=auto
+REM is indistinguishable from "unset" and gets OVERRIDDEN by ~/.aither/config.json
+REM (default_backend was "openai" on this box) — the daemon then talked to the CLOUD while
+REM claiming to be local-first. Naming a concrete provider is what actually pins it local.
 REM
-REM Default backend is set EXPLICITLY to "vllm", NOT "auto": config.py only
-REM consults saved config when llm_backend == "auto", so pinning a concrete
-REM local provider prevents ~/.aither/config.json from routing to cloud.
-if not defined AITHER_LLM_BACKEND set "AITHER_LLM_BACKEND=vllm"
-if not defined AITHER_LLM_BASE_URL set "AITHER_LLM_BASE_URL=http://127.0.0.1:8000/v1"
-if not defined AITHER_MODEL set "AITHER_MODEL=aither-orchestrator"
-if defined AITHER_CA_BUNDLE (
-    if exist "%AITHER_CA_BUNDLE%" (
-        if not defined SSL_CERT_FILE set "SSL_CERT_FILE=%AITHER_CA_BUNDLE%"
-        if not defined REQUESTS_CA_BUNDLE set "REQUESTS_CA_BUNDLE=%AITHER_CA_BUNDLE%"
-    )
-)
+REM MicroScheduler is the canonical fleet LLM router (CLAUDE.md: never bypass it) and speaks
+REM OpenAI-compatible /v1 over HTTPS with the internal AitherNet CA — so SSL_CERT_FILE points
+REM at that CA bundle rather than disabling verification.
+set "AITHER_LLM_BACKEND=vllm"
+set "AITHER_LLM_BASE_URL=https://127.0.0.1:8150/v1"
+set "AITHER_MODEL=aither-orchestrator"
 if not defined SSL_CERT_FILE (
     if exist "%~dp0..\AitherOS\config\certs\aithernet-ca-bundle.pem" (
         set "SSL_CERT_FILE=%~dp0..\AitherOS\config\certs\aithernet-ca-bundle.pem"
-    ) else if exist "%USERPROFILE%\.aither\certs\aithernet-ca-bundle.pem" (
-        set "SSL_CERT_FILE=%USERPROFILE%\.aither\certs\aithernet-ca-bundle.pem"
     ) else if exist "%USERPROFILE%\.aither\aithernet-ca-bundle.pem" (
         set "SSL_CERT_FILE=%USERPROFILE%\.aither\aithernet-ca-bundle.pem"
     ) else if exist "%USERPROFILE%\.aither\ca-chain.pem" (
         set "SSL_CERT_FILE=%USERPROFILE%\.aither\ca-chain.pem"
     )
 )
-if defined SSL_CERT_FILE (
-    if exist "%SSL_CERT_FILE%" (
-        if not defined REQUESTS_CA_BUNDLE set "REQUESTS_CA_BUNDLE=%SSL_CERT_FILE%"
-    )
-)
+if defined SSL_CERT_FILE if not defined REQUESTS_CA_BUNDLE set "REQUESTS_CA_BUNDLE=%SSL_CERT_FILE%"
 REM Sovereign mode (adk/server.py:377): skip ALL cloud registration at startup — gateway
 REM MCP, secrets sync, AitherNet mesh join, IdP enrolment, relays. Without this the
 REM "local sovereign" daemon phones gateway.aitherium.com / idp.aitherium.com BEFORE it
@@ -74,7 +64,7 @@ if exist "%USERPROFILE%\.aither\daemon.env" (
         if /i "%%A"=="AITHER_API_KEY" set "AITHER_API_KEY=%%B"
     )
 )
-if not defined AITHER_CORE_LLM_URL set "AITHER_CORE_LLM_URL=http://127.0.0.1:8000"
+set "AITHER_CORE_LLM_URL=https://127.0.0.1:8150"
 set "AITHER_PREFER_LOCAL=true"
 set "AITHER_MCP_GATEWAY=127.0.0.1:8182"
 set "AITHER_PORT=%PORT%"
@@ -88,7 +78,7 @@ set "AITHER_JSON_LOGGING=false"
 
 REM Start the daemon in a new window (detached)
 echo Starting AitherADK daemon on 127.0.0.1:%PORT%
-echo   LLM:      %AITHER_LLM_BACKEND% (%AITHER_LLM_BASE_URL%)
+echo   LLM:      MicroScheduler (https://127.0.0.1:8150)
 echo   Fallback: Cloud APIs (set AITHER_API_KEY to enable)
 echo   MCP:      Local gateway (127.0.0.1:8182, cloud fallback)
 echo   Chat:     POST http://127.0.0.1:%PORT%/chat
@@ -114,7 +104,7 @@ if "%PORT%"=="9001" if exist "%USERPROFILE%\.aither\bin\hidden-tasks\AitherOS-Ad
 )
 
 REM Run daemon in a new detached window
-start "AitherADK Daemon :%PORT%" python -m adk.server --port %PORT% --backend %AITHER_LLM_BACKEND% --identity adk-daemon
+start "AitherADK Daemon :%PORT%" python -m adk.server --port %PORT% --backend vllm --identity adk-daemon
 
 REM Wait briefly to let the daemon start before returning
 timeout /t 2 /nobreak

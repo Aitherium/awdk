@@ -300,10 +300,8 @@ def bridge_status(
 
     hs_ok = False
     try:
-        from adk.mesh_ssh import _mesh_core_ssl_context
-        health_url = f"https://{headscale_host}/health"
-        ctx = _mesh_core_ssl_context(health_url)
-        with urllib.request.urlopen(health_url, timeout=4, context=ctx) as r:
+        ctx = ssl._create_unverified_context()
+        with urllib.request.urlopen(f"https://{headscale_host}/health", timeout=4, context=ctx) as r:
             hs_ok = r.status == 200
     except Exception:
         hs_ok = False
