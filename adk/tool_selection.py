@@ -91,13 +91,14 @@ def _builtin_category_map() -> dict[str, str]:
     return out
 
 
-def categorize(tools: Iterable[Any]) -> dict[str, list[Any]]:
-    """Group ToolDefs by category, in registration order. Core tools are excluded."""
+def categorize(tools: Iterable[Any], *, exclude: Iterable[str] = ()) -> dict[str, list[Any]]:
+    """Group ToolDefs by category, in registration order. Core and excluded tools are omitted."""
     builtin = _builtin_category_map()
+    skip = set(exclude or ())
     groups: dict[str, list[Any]] = {}
     for td in tools:
         name = getattr(td, "name", "")
-        if not name or name in CORE_TOOL_NAMES or name == LOAD_TOOLS_NAME:
+        if not name or name in CORE_TOOL_NAMES or name == LOAD_TOOLS_NAME or name in skip:
             continue
         cat = builtin.get(name)
         if cat is None:
@@ -142,22 +143,48 @@ class TurnToolSelection:
         filter_fn: the existing intent filter, applied when the turn IS classified.
     """
 
-    def __init__(self, tools: list[Any], intent_type: str | None, filter_fn,
-                 mode: str | None = None) -> None:
+    def __init__(
+        self,
+        tools: list[Any],
+        intent_type: str | None,
+        filter_fn,
+        mode: str | None = None,
+        always_include: Iterable[str] = (),
+        force_compact: bool = False,
+    ) -> None:
         self._all = list(tools)
         self.loaded: list[str] = []
+        self._always_include: frozenset[str] = frozenset(
+            str(n) for n in (always_include or ()) if n
+        )
         # ``mode`` is the AGENT's own choice and beats the env default: a curated
         # agent whose real tools are not in the core (Agent Home's remind_me /
         # follow_up / receipts) passes "all", or a small local model never loads
         # them and answers "I set a reminder" with nothing on disk.
         chosen = (mode or selection_mode()).strip().lower()
-        self.active = chosen == "core" and is_unclassified(intent_type)
+        # Compact when mode=="core" and either the turn is unclassified OR the target
+        # model has a small context window (<= 16K, e.g. bonsai-local 8K) where
+        # shipping 43-92 schemas overflows the window before the user prompt fits.
+        self.active = (chosen == "core" and is_unclassified(intent_type)) or (
+            bool(force_compact) and chosen != "all"
+        )
         if not self.active:
-            self._offered = list(filter_fn(self._all, intent_type))
+            filtered = list(filter_fn(self._all, intent_type))
+            if self._always_include:
+                seen = {getattr(t, "name", "") for t in filtered}
+                for t in self._all:
+                    tname = getattr(t, "name", "")
+                    if tname in self._always_include and tname not in seen:
+                        filtered.append(t)
+                        seen.add(tname)
+            self._offered = filtered
             self._groups: dict[str, list[Any]] = {}
             return
-        self._offered = [t for t in self._all if getattr(t, "name", "") in CORE_TOOL_NAMES]
-        self._groups = categorize(self._all)
+        # Always include custom user-defined @agent.tool tools alongside CORE_TOOL_NAMES
+        # so user tools are directly offered on Turn 1 without needing load_tools (P1-4/A9).
+        included_names = CORE_TOOL_NAMES | self._always_include
+        self._offered = [t for t in self._all if getattr(t, "name", "") in included_names]
+        self._groups = categorize(self._all, exclude=self._always_include)
 
     @property
     def offered(self) -> list[Any]:

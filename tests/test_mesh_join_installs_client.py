@@ -70,9 +70,21 @@ class TestJoinInstallsClient:
         monkeypatch.setattr(mesh, "overlay_status", lambda *a, **k: next(states))
         monkeypatch.setattr(mesh, "install_tailscale",
                             lambda: installs.append(1) or (True, "installed"))
-        assert cli._mesh_join_signed_in(self._args()) == 0
+        assert cli._mesh_join_signed_in(self._args(yes=True)) == 0
         assert installs == [1]
         assert "100.64.0.9" in capsys.readouterr().out
+
+    def test_missing_client_without_yes_does_not_install_silently(self, monkeypatch):
+        monkeypatch.setattr(mesh, "overlay_status",
+                            lambda *a, **k: {"joined": False, "code": "tailscale_missing",
+                                             "detail": ""})
+        monkeypatch.setattr(
+            mesh,
+            "install_tailscale",
+            lambda: (_ for _ in ()).throw(AssertionError("must not install without --yes")),
+        )
+        monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
+        assert cli._mesh_join_signed_in(self._args(yes=False)) == 3
 
     def test_no_install_flag_keeps_the_old_refusal(self, monkeypatch):
         monkeypatch.setattr(mesh, "overlay_status",
@@ -87,7 +99,7 @@ class TestJoinInstallsClient:
                             lambda *a, **k: {"joined": False, "code": "tailscale_missing",
                                              "detail": ""})
         monkeypatch.setattr(mesh, "install_tailscale", lambda: (False, "winget missing"))
-        assert cli._mesh_join_signed_in(self._args()) == 3
+        assert cli._mesh_join_signed_in(self._args(yes=True)) == 3
 
 
 class TestKeypairWithoutWg:

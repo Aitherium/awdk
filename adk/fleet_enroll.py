@@ -139,11 +139,32 @@ def _load_node_auth() -> Dict[str, Any]:
         return {}
 
 
+def _write_private_json(path: Path, data: Dict[str, Any]) -> None:
+    """Atomically write JSON with owner-only permissions (0600 on POSIX)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, indent=2).encode("utf-8")
+    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
+    if os.name != "nt":
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            os.write(fd, payload)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError as exc:
+            log.debug("could not chmod 0600 on %s: %s", path, exc)
+    else:
+        tmp.write_bytes(payload)
+        os.replace(tmp, path)
+
+
 def _save_node_auth(data: Dict[str, Any]) -> None:
-    """Persist node_auth.json."""
-    _AITHER_DIR.mkdir(parents=True, exist_ok=True)
+    """Persist node_auth.json with mode 0600 (owner read/write only)."""
     data["enrolled_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    _NODE_AUTH_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    _write_private_json(_NODE_AUTH_FILE, data)
 
 
 def _extract_tenant_id() -> str:
@@ -180,7 +201,7 @@ def _backfill_node_tenant_id(node_auth: Dict[str, Any]) -> None:
     data = dict(node_auth)
     data["tenant_id"] = tid
     try:
-        _NODE_AUTH_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        _write_private_json(_NODE_AUTH_FILE, data)
         node_auth["tenant_id"] = tid
     except OSError as exc:
         log.warning("Could not backfill tenant_id into node_auth.json: %s", exc)

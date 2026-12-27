@@ -628,8 +628,24 @@ def test_shipped_catalogue_fit_matrix_presets_on_hardware_tiers():
     assert mcpu["presets"]["flagship"]["recommended"] == "aithercore-14b-spine-v2.1-mixed"
     assert mcpu["presets"]["assistant"]["recommended"] == "aithercore-8b-mixed"
     assert mcpu["presets"]["private"]["recommended"] == "aitherbits-4b-abliterated"
-    assert catalogue.recommend_aither(cat_, 16384, cpu_only=True) == "aithercore-8b-mixed"
-    assert catalogue.recommend_aither(cat_, 4096, cpu_only=True) == "bonsai2-4b"
+    # Without awzeal installed, CPU recommend picks prism-llama.cpp models (bonsai2-4b / bonsai2-2b)
+    assert (
+        catalogue.recommend_aither(cat_, 16384, cpu_only=True, awzeal_available=False)
+        == "bonsai2-4b"
+    )
+    assert (
+        catalogue.recommend_aither(cat_, 4096, cpu_only=True, awzeal_available=False)
+        == "bonsai2-4b"
+    )
+    assert (
+        catalogue.recommend_aither(cat_, 1800, cpu_only=True, awzeal_available=False)
+        == "bonsai2-2b"
+    )
+    # With awzeal installed, 8+ GB CPU can run aithercore-8b-mixed
+    assert (
+        catalogue.recommend_aither(cat_, 16384, cpu_only=True, awzeal_available=True)
+        == "aithercore-8b-mixed"
+    )
 
 
 def test_fit_cli_json_and_text(capsys):
@@ -837,9 +853,10 @@ def test_shipped_default_list_has_zero_refused_and_all_shows_them(tmp_path, monk
 
 
 @pytest.mark.parametrize("kind,vram,ram,expected", [
+    ("ram", 0, 1800, "bonsai2-2b"),
     ("ram", 0, 4096, "bonsai2-4b"),
-    ("ram", 0, 8192, "aithercore-8b-mixed"),
-    ("ram", 0, 16384, "aithercore-8b-mixed"),
+    ("ram", 0, 8192, "bonsai2-4b"),
+    ("ram", 0, 16384, "bonsai2-4b"),
     ("nvidia", 8192, 16384, "aitherzeal-35b-v2-128e"),
     ("nvidia", 12227, 32768, "aitherzeal-35b-v2-128e"),
     ("nvidia", 24576, 65536, "aitherzeal-35b-v2"),
@@ -849,6 +866,7 @@ def test_shipped_recommend_cli_picks_pullable_aither_model_per_tier(
     kind, vram, ram, expected, tmp_path, monkeypatch, capsys
 ):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AITHER_AWZEAL_AVAILABLE", "0")
     monkeypatch.delenv("AITHER_MODEL_DIRS", raising=False)
     monkeypatch.setattr(catalogue, "_free_disk_mb", lambda _path=None: 102400)
     hw = probe.Hardware(kind, ram if kind == "ram" else vram, "mock-hw", ram)
@@ -859,11 +877,41 @@ def test_shipped_recommend_cli_picks_pullable_aither_model_per_tier(
     cat_ = catalogue.load()
     assert catalogue.is_pullable(cat_["models"][doc["recommended"]]) is True
     assert catalogue.is_deprecated(cat_["models"][doc["recommended"]]) is False
-    assert cat_["models"][doc["recommended"]].get("supports_tools") is True
+    if expected != "bonsai2-2b":
+        assert cat_["models"][doc["recommended"]].get("supports_tools") is True
 
     assert models_cli.main(["recommend"]) == 0
     text = capsys.readouterr().out
     assert f"Recommended: {expected}" in text
+
+
+def test_orrl_licence_truth_on_first_party_models_and_apache_on_bonsai():
+    """First-party Aitherium HF models report ORRL-1.0; prism-ml Bonsai stays Apache-2.0."""
+    cat_ = catalogue.load()
+    models = cat_["models"]
+    for mid in (
+        "aithercore-3b-mixed", "aithercore-8b-mixed", "aithercore-14b-mixed",
+        "aithercore-14b-spine-v2.1-mixed", "aitherbits-4b-v2", "aitherbits-4b-v3-omni",
+        "aitherzeal-35b-v2", "aitherzeal-35b-v2.1", "aitherzeal-35b-v2-lb2",
+        "aitherzeal-35b-v2-128e", "aitherapex-552b", "aitherapex-284b",
+    ):
+        assert models[mid]["licence"]["name"] == "ORRL-1.0", mid
+    for bid in (
+        "bonsai-4b", "bonsai2-2b", "bonsai2-4b", "bonsai2-9b", "bonsai2-27b", "bonsai2.5-27b"
+    ):
+        assert models[bid]["licence"]["name"] == "Apache-2.0", bid
+
+
+def test_serve_finds_bonsai_local_prism_binary(tmp_path, monkeypatch):
+    """`adk models use` discovers llama-server installed by `adk bonsai-local`."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("AITHER_BONSAI_ROOT", raising=False)
+    prism_bin = (
+        tmp_path / ".aither" / "bonsai" / "prism-b12128" / "llama-prism-b12128" / "llama-server"
+    )
+    prism_bin.parent.mkdir(parents=True)
+    prism_bin.write_bytes(b"#!/bin/sh\n")
+    assert serve.server_binary() == prism_bin
 
 
 def test_empirical_gguf_truth_flags_and_deprecation(capsys):

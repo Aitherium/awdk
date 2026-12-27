@@ -1229,12 +1229,14 @@ class AitherAgent:
         office_a2a: bool | None = None,
         fusion_preset: str | None = None,
         prefix_cache_stable: bool = True,
+        shared_memory: bool = False,
     ):
         self.fusion_preset = str(fusion_preset).strip().lower() if fusion_preset else None
         if self.fusion_preset == "standard":
             self.fusion_preset = "balanced"
         self.fusion_policy: Any = None
         self.prefix_cache_stable = bool(prefix_cache_stable)
+        self.shared_memory = bool(shared_memory)
         self._session_sys_prefix: dict[str, str] = {}
         self._session_sys_additions: dict[str, tuple[str, ...]] = {}
         self._session_tool_sels: dict[str, Any] = {}
@@ -1348,6 +1350,9 @@ class AitherAgent:
         # Tools
         self._tools = ToolRegistry()
         self._tools.agent_name = self.name  # stamped on captured tool-call rows
+        # Names of ALL developer-supplied tools (passed via tools=[...] or @agent.tool),
+        # always offered on Turn 1 without needing load_tools (N3 / P1-4).
+        self._user_tool_names: set[str] = set()
         if self.credential_grants:
             self._wrap_tools_with_agent_credential()
         if getattr(self, "crystal", None) is not None:
@@ -1356,13 +1361,22 @@ class AitherAgent:
             # pretending an empty answer.
             register_crystal_memory_tools(self, self.crystal)
         if tools:
-            items = tools if isinstance(tools, list) else [tools]
+            items = tools if isinstance(tools, (list, tuple, set)) else [tools]
             for item in items:
                 if isinstance(item, ToolRegistry):
                     for td in item.list_tools():
                         self._tools._tools[td.name] = td
+                        if td.name:
+                            self._user_tool_names.add(str(td.name))
+                elif isinstance(item, ToolDef):
+                    self._tools._tools[item.name] = item
+                    if item.name:
+                        self._user_tool_names.add(str(item.name))
                 elif callable(item):
-                    self._tools.register(item)
+                    td = self._tools.register(item)
+                    tname = getattr(td, "name", None) or getattr(item, "__name__", "")
+                    if tname:
+                        self._user_tool_names.add(str(tname))
 
         # Code locator — one indexed lookup instead of a grep chain (measured 83%
         # localization-token saving on the fleet monorepo). Registers the locate_code
@@ -1730,7 +1744,7 @@ class AitherAgent:
             return
 
         try:
-            from adk.licensing import get_license_manager
+            from adk.licensing import LicenseError, get_license_manager
         except ImportError:
             return
 
@@ -1738,7 +1752,7 @@ class AitherAgent:
 
         # Check if this specific agent identity is licensed
         if not lm.is_agent_licensed(self.name):
-            raise RuntimeError(
+            raise LicenseError(
                 f"Agent '{self.name}' requires a pack subscription. "
                 f"Visit api.aitherium.com/portal/marketplace/packs "
                 f"or use 'aither' (included in all tiers)."
@@ -1749,7 +1763,7 @@ class AitherAgent:
             # Only block if this is a truly custom identity (not in standard catalog)
             _catalog_names = set(lm.license.entitlements.named_agents)
             if self.name not in _catalog_names:
-                raise RuntimeError(
+                raise LicenseError(
                     f"Custom agent creation requires a Creator subscription ($999/mo). "
                     f"Current tier: {lm.license.tier.value}. "
                     f"Visit api.aitherium.com/portal/marketplace/packs"
@@ -2192,7 +2206,12 @@ class AitherAgent:
         """
         def decorator(f):
             extra = {"repeat_safe": True} if repeat_safe else {}
-            self._tools.register(f, name=name, description=description, **extra)
+            td = self._tools.register(f, name=name, description=description, **extra)
+            tname = getattr(td, "name", None) or name or getattr(f, "__name__", "")
+            if tname:
+                if not hasattr(self, "_user_tool_names"):
+                    self._user_tool_names = set()
+                self._user_tool_names.add(str(tname))
             return f
 
         if fn is not None:
@@ -2448,7 +2467,17 @@ class AitherAgent:
             _known_parts: list[str] = []
             if self._graph:
                 try:
-                    _rel = await self._graph.search(f"{message}\n{content}", limit=6)
+                    _allow_x = self._cross_session_memory_allowed()
+                    try:
+                        _rel = await self._graph.search(
+                            f"{message}\n{content}",
+                            limit=6,
+                            session_id=sid,
+                            allow_cross_session=_allow_x,
+                        )
+                    except TypeError:
+                        _rel = await self._graph.search(f"{message}\n{content}", limit=6)
+                    _rel = self._filter_graph_nodes_for_session(_rel, sid)
                     _known_parts += [
                         f"- {n.label}: {n.content[:500]}" for n in _rel if n.content]
                 except Exception:
@@ -2530,6 +2559,49 @@ class AitherAgent:
         self.office_blackboard = session.board
         return session
 
+    def _cross_session_memory_allowed(self) -> bool:
+        """True only when cross-session memory graph recall is explicitly opted in."""
+        if getattr(self, "shared_memory", False):
+            return True
+        return os.environ.get("AITHER_CROSS_SESSION_MEMORY", "").strip().lower() in (
+            "1", "true", "yes", "on",
+        )
+
+    def _filter_graph_nodes_for_session(self, nodes: list[Any], sid: str) -> list[Any]:
+        """Defense-in-depth session filter for graph memory recall (N8)."""
+        if not nodes:
+            return []
+        allow_cross = self._cross_session_memory_allowed()
+        if allow_cross:
+            return list(nodes)
+        try:
+            from adk.graph_memory import node_visible_to_session
+            return [
+                n for n in nodes
+                if node_visible_to_session(n, sid, allow_cross_session=False)
+            ]
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("graph session filter import fallback: %s", exc)
+            out = []
+            for n in nodes:
+                ns = str(getattr(n, "source_session", "") or "").strip()
+                if ns and not ns.startswith("text:") and ns != sid:
+                    continue
+                lbl = str(getattr(n, "label", "") or "").strip()
+                if lbl.startswith("session:") and lbl[len("session:"):] != sid:
+                    continue
+                out.append(n)
+            return out
+
+    def _resolve_session_id(self, session_id: str | None) -> str:
+        """Resolve an effective session ID, isolating anonymous callers cleanly."""
+        if isinstance(session_id, str) and session_id.strip():
+            return session_id.strip()
+        cur = str(getattr(self, "_session_id", "") or "").strip()
+        if cur and cur.lower() != "default":
+            return cur
+        return f"anon-{uuid.uuid4().hex[:12]}"
+
     @journaled("chat")
     async def chat(
         self,
@@ -2539,7 +2611,7 @@ class AitherAgent:
         **kwargs,
     ) -> AgentResponse:
         """Send a message and get a response. Uses tools if available."""
-        sid = session_id or self._session_id
+        sid = self._resolve_session_id(session_id)
         TOOL_SESSION_CTX.set(sid or "")  # conversation scope for stateful tools (repl)
         _chat_start = time.perf_counter()
 
@@ -2712,18 +2784,41 @@ class AitherAgent:
                 # Unified memory (AITHER_UNIFIED_MEMORY=on): authority + spreading
                 # activation recall, surfacing [CORRECTION]/[STALE]/… labels.
                 # Flag off → plain search(), byte-identical lines (no labels).
-                # Thread intent type for intent-aware chunk scoring (fail-open if unsupported).
+                # Session-scoped by default (N8) so another session's facts never
+                # leak into this session's prompt unless explicitly opted in.
                 from adk.graph_memory import unified_memory_mode as _unified_mode
+                _allow_cross = self._cross_session_memory_allowed()
                 if _unified_mode() == "on":
-                    relevant = await self._graph.recall_with_activation(message, limit=6)
+                    try:
+                        relevant = await self._graph.recall_with_activation(
+                            message,
+                            limit=6,
+                            session_id=sid,
+                            allow_cross_session=_allow_cross,
+                        )
+                    except TypeError:
+                        relevant = await self._graph.recall_with_activation(message, limit=6)
                 else:
                     try:
                         relevant = await self._graph.search(
-                            message, limit=6, intent_type=self._current_intent
+                            message,
+                            limit=6,
+                            session_id=sid,
+                            allow_cross_session=_allow_cross,
+                            intent_type=self._current_intent,
                         )
                     except TypeError:
-                        # Backend doesn't support intent_type — fall back to no-arg call
-                        relevant = await self._graph.search(message, limit=6)
+                        try:
+                            relevant = await self._graph.search(
+                                message,
+                                limit=6,
+                                session_id=sid,
+                                allow_cross_session=_allow_cross,
+                            )
+                        except TypeError:
+                            # Backend doesn't support session_id/intent_type
+                            relevant = await self._graph.search(message, limit=6)
+                relevant = self._filter_graph_nodes_for_session(relevant, sid)
                 if relevant:
                     graph_lines = []
                     for n in relevant:
@@ -2916,6 +3011,8 @@ class AitherAgent:
         # 2026-09-27: "reply ok" carried 55 schemas, ~5.2k of an 8k window.
         from adk.tool_selection import LOAD_TOOLS_NAME, TurnToolSelection
         _all_tools = self._tools.list_tools()
+        _user_tools = getattr(self, "_user_tool_names", set()) or set()
+        _small_ctx = self._is_small_context_model()
         _tsel_key = f"chat:{sid}"
         _cached_sel = self._session_tool_sels.get(_tsel_key) if self.prefix_cache_stable else None
         if _cached_sel is not None and len(getattr(_cached_sel, "_all", ())) == len(_all_tools):
@@ -2923,7 +3020,9 @@ class AitherAgent:
         else:
             _tool_sel = TurnToolSelection(
                 _all_tools, self._current_intent, _filter_tools_by_intent,
-                mode=getattr(self, "tool_selection", None))
+                mode=getattr(self, "tool_selection", None),
+                always_include=_user_tools,
+                force_compact=_small_ctx)
             if self.prefix_cache_stable:
                 self._remember_bounded(self._session_tool_sels, _tsel_key, _tool_sel)
         tools_schema = _tool_sel.schemas(self._tools.to_openai_format)
@@ -3301,9 +3400,19 @@ class AitherAgent:
                 if _limit_said > 0:
                     # the provider named the slot: budget against THAT from now on
                     self._context_limit_observed = int(_limit_said)
+                # P1-1/A8: if tool schemas drove the overflow (e.g. 43-92 tools on an 8K
+                # local model), shrink tools_schema to compact core + user tools before retrying.
+                _retry_tools = tools_schema
+                if _retry_tools and len(_retry_tools) > 12:
+                    _compact_sel = TurnToolSelection(
+                        _all_tools, None, _filter_tools_by_intent,
+                        mode="core", always_include=_user_tools, force_compact=True,
+                    )
+                    _retry_tools = _compact_sel.schemas(self._tools.to_openai_format)
+                    tools_schema = _retry_tools
                 logger.warning("[CONTEXT] overflow (%s tokens requested) -- compacting with "
-                               "overhead %d and retrying once", _requested or "?",
-                               self._context_overhead)
+                               "overhead %d (tools=%d) and retrying once", _requested or "?",
+                               self._context_overhead, len(_retry_tools or []))
                 messages, _ = await maybe_compact(
                     messages, model=getattr(self.llm, "model", None),
                     summarize=_summarize_history,
@@ -3313,7 +3422,7 @@ class AitherAgent:
                 )
                 _est_at_send = estimate_tokens(messages)
                 resp = await self.llm.chat(
-                    messages, tools=tools_schema, effort=_effort,
+                    messages, tools=_retry_tools, effort=_effort,
                     tool_choice=_tool_choice, top_p=_top_p,
                     repetition_penalty=_repetition_penalty,
                     advisor=(_advisor if _advisor_on else None),
@@ -3581,6 +3690,7 @@ class AitherAgent:
                             await self._graph.store(MemoryRecord(
                                 content=message, role=infer_role(message),
                                 source="user", confidence=0.7,
+                                scope_namespace=sid,
                             ))
                     except Exception:
                         pass
@@ -3994,6 +4104,7 @@ class AitherAgent:
                     await self._graph.store(MemoryRecord(
                         content=message, role=infer_role(message),
                         source="user", confidence=0.7,
+                        scope_namespace=sid,
                     ))
             except Exception:
                 pass
@@ -4340,7 +4451,7 @@ class AitherAgent:
         from adk.context_assembly import Source as _Source
         from adk.context_assembly import assemble as _assemble
         from adk.context_budget import context_limit_for, estimate_tokens, maybe_compact
-        sid = session_id or self._session_id
+        sid = self._resolve_session_id(session_id)
         TOOL_SESSION_CTX.set(sid or "")  # conversation scope for stateful tools (repl)
         _t0 = time.perf_counter()
 
@@ -4453,6 +4564,8 @@ class AitherAgent:
         # load_tools (adk.tool_selection); the ACTION handler below expands it.
         from adk.tool_selection import LOAD_TOOLS_NAME, TurnToolSelection
         _all_react_tools = self._tools.list_tools()
+        _react_user_tools = getattr(self, "_user_tool_names", set()) or set()
+        _react_small_ctx = self._is_small_context_model()
         _react_tsel_key = f"react:{sid}"
         _cached_react_sel = self._session_tool_sels.get(_react_tsel_key) if self.prefix_cache_stable else None
         if _cached_react_sel is not None and len(getattr(_cached_react_sel, "_all", ())) == len(_all_react_tools):
@@ -4460,7 +4573,9 @@ class AitherAgent:
         else:
             _tool_sel = TurnToolSelection(
                 _all_react_tools, _intent, _filter_tools_by_intent,
-                mode=getattr(self, "tool_selection", None))
+                mode=getattr(self, "tool_selection", None),
+                always_include=_react_user_tools,
+                force_compact=_react_small_ctx)
             if self.prefix_cache_stable:
                 self._remember_bounded(self._session_tool_sels, _react_tsel_key, _tool_sel)
 
@@ -4671,7 +4786,12 @@ class AitherAgent:
 
         async def _graph_block() -> str:
             fn = getattr(_turn_memory, "graph_block", None)
-            return await fn(self, message, 5) if fn is not None else ""
+            if fn is None:
+                return ""
+            try:
+                return await fn(self, message, 5, session_id=sid)
+            except TypeError:
+                return await fn(self, message, 5)
 
         async def _skills_block() -> str:
             fn = getattr(_turn_memory, "skills_block", None)
@@ -5879,6 +5999,38 @@ class AitherAgent:
             finish_reason="stop",
             effort_level=decision.effort,
         )
+
+    def _is_small_context_model(self) -> bool:
+        """True for small-context (<= 16384 tokens) local models such as bonsai-local 8K.
+
+        Used to force compact core + user-tool selection on Turn 1 so 43-92 built-in
+        schemas never overflow an 8K window on a simple prompt like "say hi" (P1-1/A8).
+        """
+        ctx_mgr = getattr(self, "_context_mgr", None)
+        limit = (
+            getattr(self, "_context_limit_observed", None)
+            or getattr(self, "_context_limit_discovered", None)
+            or (getattr(ctx_mgr, "max_tokens", None) if ctx_mgr else None)
+            or getattr(getattr(self, "config", None), "max_context", None)
+        )
+        try:
+            if limit and int(limit) > 0:
+                return int(limit) <= 16384
+        except (TypeError, ValueError) as exc:
+            logger.debug("ignoring non-numeric context limit %r: %s", limit, exc)
+        model_name = str(
+            getattr(getattr(self, "llm", None), "model", None)
+            or getattr(getattr(self, "config", None), "model", None)
+            or ""
+        ).strip().lower()
+        raw_backend = getattr(getattr(self, "config", None), "llm_backend", None) or ""
+        backend = str(raw_backend).strip().lower()
+        if backend == "bonsai-local":
+            return True
+        small_tokens = ("bonsai-local", "bonsai2-2b", "bonsai2-4b", "bonsai-4b", "bonsai-1.7b")
+        if any(tok in model_name for tok in small_tokens):
+            return True
+        return False
 
     def _compaction_limit(self) -> "int | None":
         """The window compaction budgets against. An explicit ``ADK_CONTEXT_LIMIT`` wins

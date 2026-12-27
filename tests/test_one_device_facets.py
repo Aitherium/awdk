@@ -139,7 +139,7 @@ def test_an_unwritable_device_file_still_beats(tmp_path, monkeypatch):
 def test_a_non_leader_sends_nothing(device_file, monkeypatch):
     from adk import enrollment
 
-    di.claim_lease("awnode", 60, pid=99999, now=__import__("time").time())
+    di.claim_lease("awnode", 60, pid=__import__("os").getppid(), now=__import__("time").time())
 
     class Client:
         posts = 0

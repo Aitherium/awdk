@@ -136,18 +136,18 @@ def _pna_kwargs() -> dict:
 def _default_bind_host(env: Optional[dict] = None) -> str:
     """The bind address when nothing on the command line names one.
 
-    An explicit AITHER_HARNESS_BIND_HOST or AITHER_HARNESS_HOST always wins. With neither
-    set, an OFFLINE box (AITHER_OFFLINE=1: an air-gapped appliance, where no container
-    needs the fleet path described above) binds loopback only, so the harness adds no
-    listener outside 127.0.0.1. Everywhere else the fleet-reachable default stands.
+    Defaults to loopback (127.0.0.1) so a freshly started harness daemon never exposes
+    a network listener uninvited. AITHER_OFFLINE always forces 127.0.0.1. Set
+    AITHER_HARNESS_BIND_HOST or AITHER_HARNESS_HOST (or pass --host) to bind another
+    interface when online.
     """
     env = os.environ if env is None else env
+    if (env.get("AITHER_OFFLINE") or "").strip().lower() in ("1", "true", "yes", "on"):
+        return "127.0.0.1"
     explicit = (env.get("AITHER_HARNESS_BIND_HOST") or env.get("AITHER_HARNESS_HOST") or "")
     if explicit.strip():
         return explicit.strip()
-    if (env.get("AITHER_OFFLINE") or "").strip().lower() in ("1", "true", "yes", "on"):
-        return "127.0.0.1"
-    return "0.0.0.0"  # noqa: S104
+    return "127.0.0.1"
 
 
 def _is_offline(env: Optional[dict] = None) -> bool:
@@ -7255,6 +7255,28 @@ def create_app(
         get_bridge_url_fn=get_bridge_url,
     )
 
+    # Fix OpenAPI schema generation (P2-9): several sub-route modules use
+    # `from __future__ import annotations` and annotate `-> JSONResponse` /
+    # `-> StreamingResponse` while importing the response class inside the route
+    # registration function, leaving Pydantic with an unresolved ForwardRef that
+    # breaks GET /openapi.json with HTTP 500. Clear response_field for those raw
+    # Starlette/FastAPI response return types so /openapi.json always succeeds.
+    from fastapi.routing import APIRoute as _APIRoute
+
+    _raw_response_names = frozenset({
+        "JSONResponse", "StreamingResponse", "PlainTextResponse",
+        "HTMLResponse", "Response", "RedirectResponse", "FileResponse",
+    })
+    for _route in app.routes:
+        if not isinstance(_route, _APIRoute):
+            continue
+        _ep = getattr(_route, "endpoint", None)
+        _ret = getattr(_ep, "__annotations__", {}).get("return")
+        if isinstance(_ret, str) and _ret.strip() in _raw_response_names:
+            _route.response_model = None
+            _route.response_field = None
+            _route.secure_cloned_response_field = None
+
     return app
 
 
@@ -7276,7 +7298,7 @@ def serve(host: str = "", port: int = 0, token: str = "") -> int:
     from adk.harnesses._win_no_console import install as _hide_child_consoles
 
     _hide_child_consoles()
-    bind_host = host or DEFAULT_BIND_HOST
+    bind_host = host or _default_bind_host()
     bind_port, port_note = resolve_windows_bind_port(port)
     if port_note:
         sys.stderr.write(f"[harness] {port_note}\n")

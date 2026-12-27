@@ -29,6 +29,7 @@ Stdlib only, Python 3.10-compatible.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -45,6 +46,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from adk import llamacpp_setup as lcs
 from adk._tls import urllib_context
 from adk.local_backends import local_install_name
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # What we serve
@@ -591,14 +594,75 @@ def serving(port: int) -> bool:
 
 
 def wait_until_serving(port: int, timeout_s: float = 300.0,
-                       sleep: Callable[[float], None] = time.sleep) -> bool:
+                       sleep: Callable[[float], None] = time.sleep,
+                       proc: Optional[subprocess.Popen] = None,
+                       poll_interval: float = 0.5) -> bool:
+    """Wait until ``serving(port)`` is True, aborting immediately if ``proc`` exits."""
     waited = 0.0
+    step = max(0.1, float(poll_interval))
     while waited < timeout_s:
+        if proc is not None and proc.poll() is not None:
+            return False
         if serving(port):
             return True
-        sleep(2)
-        waited += 2
+        if proc is not None and proc.poll() is not None:
+            return False
+        sleep(step)
+        waited += step
     return False
+
+
+def _read_new_log(offset: int, max_chars: int = 1200) -> str:
+    """Read log output appended to ``log_path()`` since byte ``offset``."""
+    lp = log_path()
+    try:
+        if not lp.is_file():
+            return ""
+        with open(lp, "rb") as f:
+            if offset > 0:
+                f.seek(offset)
+            raw = f.read()
+        text = raw.decode("utf-8", errors="replace").strip()
+        if len(text) > max_chars:
+            text = "...\n" + text[-max_chars:]
+        return text
+    except OSError:
+        return ""
+
+
+def _diagnose_startup_failure(stderr_text: str, port: int, exit_code: Optional[int]) -> str:
+    """Produce a concise, actionable hint from llama-server's stderr."""
+    low = (stderr_text or "").lower()
+    hints: List[str] = []
+    if "libgomp" in low or "cannot open shared object file" in low:
+        hints.append(
+            "Missing shared library (libgomp). Install it with "
+            "`sudo apt-get install -y libgomp1` (Debian/Ubuntu) or "
+            "`sudo dnf install -y libgomp` (Fedora/RHEL)."
+        )
+    if "couldn't bind" in low or "address already in use" in low or "failed to bind" in low:
+        hints.append(
+            f"Port {port} is already in use by another process — stop it or pass `--port <other>`."
+        )
+    if (
+        "invalid ggml" in low
+        or "failed to load model" in low
+        or "unknown model architecture" in low
+    ):
+        hints.append("The GGUF file could not be loaded by this llama-server build.")
+    if exit_code is not None:
+        prefix = f"llama-server exited immediately (code {exit_code})"
+    else:
+        prefix = f"the server did not answer on :{port}"
+    parts = [prefix]
+    if hints:
+        parts.append(" ".join(hints))
+    if stderr_text:
+        tail_lines = [ln.strip() for ln in stderr_text.splitlines() if ln.strip()][-6:]
+        if tail_lines:
+            parts.append("stderr: " + " | ".join(tail_lines))
+    parts.append(f"see {log_path()}")
+    return "; ".join(parts)
 
 
 SMOKE_TOOL = {
@@ -665,26 +729,87 @@ UNIT_NAME = f"{local_install_name('bonsai-local')}.service"
 LAUNCHD_LABEL = "com.aitherium.bonsai-local"
 
 
-def install_autostart(argv: List[str], os_family: str, dry_run: bool = False) -> bool:
+def pid_path() -> Path:
+    return home_dir() / "bonsai-local.pid"
+
+
+def _install_tag() -> str:
+    """Short stable suffix when ``home_dir()`` is not the default ``~/.aither``.
+
+    Prevents a second install for the same user (e.g. a dedicated home-lab dir)
+    from overwriting or removing the primary install's autostart entry.
+    """
+    import hashlib as _hashlib
+
+    try:
+        cur = home_dir().resolve()
+        default = (Path.home() / ".aither").resolve()
+        if cur == default:
+            return ""
+        return "-" + _hashlib.sha256(str(cur).encode("utf-8")).hexdigest()[:8]
+    except OSError:
+        return ""
+
+
+def _task_name() -> str:
+    return f"{TASK_NAME}{_install_tag()}"
+
+
+def _unit_name() -> str:
+    tag = _install_tag()
+    if not tag:
+        return UNIT_NAME
+    stem = UNIT_NAME[:-len(".service")] if UNIT_NAME.endswith(".service") else UNIT_NAME
+    return f"{stem}{tag}.service"
+
+
+def _launchd_label() -> str:
+    return f"{LAUNCHD_LABEL}{_install_tag()}"
+
+
+def _autostart_owned_by_us(entry_path: Path, binary: str = "") -> bool:
+    """True if an existing systemd/launchd autostart file belongs to this install."""
+    if not entry_path.is_file():
+        return True
+    try:
+        txt = entry_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return True
+    home_str = str(home_dir())
+    if home_str and home_str in txt:
+        return True
+    if binary and binary in txt:
+        return True
+    # Only treat as foreign if the file explicitly points to a different .aither/bonsai path
+    if "llama-server" in txt and home_str not in txt:
+        return False
+    return True
+
+
+def install_autostart(argv: List[str], os_family: str, dry_run: bool = False) -> Any:
     """Start at sign-in (no visible window on Windows) and start it now."""
     log_path().parent.mkdir(parents=True, exist_ok=True)
     if os_family == "windows":
-        return lcs._install_windows_task(argv, dry_run, task_name=TASK_NAME,
+        return lcs._install_windows_task(argv, dry_run, task_name=_task_name(),
                                          wrapper_dir=home_dir() / "bonsai",
                                          log_stem="bonsai-local")
     if os_family == "macos":
-        return lcs._install_launchd(argv, dry_run, label=LAUNCHD_LABEL, log_stem="bonsai-local")
+        return lcs._install_launchd(argv, dry_run, label=_launchd_label(), log_stem="bonsai-local")
     if lcs._systemd_available():
-        return lcs._install_systemd_user(argv, dry_run, unit_name=UNIT_NAME,
-                                         description="Aither local Bonsai model (llama.cpp)",
+        return lcs._install_systemd_user(argv, dry_run, unit_name=_unit_name(),
+                                         description=f"Aither local Bonsai model ({home_dir()})",
                                          log_stem="bonsai-local")
     print("  NOTE: no systemd here; starting the server now. It will not come back after "
           "a reboot -- run `adk bonsai-local` again then.")
     return True if dry_run else start_now(argv)
 
 
-def start_now(argv: List[str]) -> bool:
-    """Start the server detached, with no window, logging to ~/.aither/logs."""
+def start_now(argv: List[str]) -> Optional[subprocess.Popen]:
+    """Start the server detached, with no window, logging to ~/.aither/logs.
+
+    Returns the ``Popen`` handle (truthy on success, None on OSError) and writes
+    ``bonsai-local.pid`` so ``stop_server`` can stop it cleanly without ``pkill``.
+    """
     log_path().parent.mkdir(parents=True, exist_ok=True)
     kwargs: Dict[str, Any] = {"stdin": subprocess.DEVNULL, "cwd": str(Path(argv[0]).parent)}
     if sys.platform == "win32":
@@ -693,34 +818,141 @@ def start_now(argv: List[str]) -> bool:
         kwargs["start_new_session"] = True
     try:
         with open(log_path(), "ab") as log:
-            subprocess.Popen(argv, stdout=log, stderr=log, **kwargs)  # noqa: S603
+            proc = subprocess.Popen(argv, stdout=log, stderr=log, **kwargs)  # noqa: S603
+        try:
+            pid_path().parent.mkdir(parents=True, exist_ok=True)
+            pid_path().write_text(f"{proc.pid}\n", encoding="utf-8")
+        except OSError as exc:
+            logger.debug("could not write bonsai pidfile: %s", exc)
+        return proc
     except OSError as e:
         print(f"  ERROR: could not start {argv[0]}: {e}", file=sys.stderr)
-        return False
-    return True
+        return None
 
 
-def remove_autostart(os_family: str) -> None:
+def remove_autostart(os_family: str, *, binary: str = "") -> None:
     if os_family == "windows":
+        tname = _task_name()
         for verb in ("/end", "/delete"):
             extra = ["/f"] if verb == "/delete" else []
-            subprocess.run(["schtasks", verb, "/tn", TASK_NAME, *extra], capture_output=True,
+            subprocess.run(["schtasks", verb, "/tn", tname, *extra], capture_output=True,
                            check=False, creationflags=0x08000000)
     elif os_family == "macos":
-        plist = Path.home() / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
-        if plist.exists():
+        plist = Path.home() / "Library" / "LaunchAgents" / f"{_launchd_label()}.plist"
+        if plist.exists() and _autostart_owned_by_us(plist, binary=binary):
             subprocess.run(["launchctl", "unload", str(plist)], capture_output=True, check=False)
             plist.unlink(missing_ok=True)
     elif shutil.which("systemctl"):
-        subprocess.run(["systemctl", "--user", "disable", "--now", UNIT_NAME],
-                       capture_output=True, check=False)
-        (Path.home() / ".config" / "systemd" / "user" / UNIT_NAME).unlink(missing_ok=True)
+        uname = _unit_name()
+        unit_file = Path.home() / ".config" / "systemd" / "user" / uname
+        if not unit_file.exists() or _autostart_owned_by_us(unit_file, binary=binary):
+            subprocess.run(["systemctl", "--user", "disable", "--now", uname],
+                           capture_output=True, check=False)
+            unit_file.unlink(missing_ok=True)
 
 
-def stop_server(binary: str, os_family: str) -> None:
-    """Stop only processes running OUR binary -- never another llama-server on this box."""
-    if not binary:
-        return
+def _pid_alive(pid: int) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    # On Linux, an unreaped zombie still succeeds os.kill(pid, 0); treat State: Z as exited.
+    status_f = Path(f"/proc/{pid}/status")
+    try:
+        if status_f.is_file():
+            for line in status_f.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("State:"):
+                    return not line.split(":", 1)[1].strip().startswith("Z")
+    except OSError as exc:
+        logger.debug("could not read /proc/%s/status: %s", pid, exc)
+    return True
+
+
+def _read_pidfile() -> Optional[int]:
+    try:
+        raw = pid_path().read_text(encoding="utf-8").strip().split()[0]
+        pid = int(raw)
+        return pid if pid > 0 else None
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _find_bonsai_pids(
+    binary: str, pid_hint: Optional[int] = None, proc_root: str = "/proc"
+) -> List[int]:
+    """Pure-Python discovery of running PIDs for OUR ``binary`` (PID file + /proc scan)."""
+    me = os.getpid()
+    found: set[int] = set()
+    bin_norm = os.path.realpath(binary) if binary and os.path.exists(binary) else (binary or "")
+
+    for cand in (pid_hint, _read_pidfile()):
+        if isinstance(cand, int) and cand > 0 and cand != me and _pid_alive(cand):
+            # If /proc exists, verify the PID is not a recycled unrelated process
+            cmd_f = Path(proc_root) / str(cand) / "cmdline"
+            if cmd_f.is_file():
+                try:
+                    raw = (
+                        cmd_f.read_bytes()
+                        .replace(b"\x00", b" ")
+                        .decode("utf-8", errors="replace")
+                    )
+                    if (
+                        (not binary)
+                        or (binary in raw)
+                        or (bin_norm and bin_norm in raw)
+                        or ("llama-server" in raw)
+                    ):
+                        found.add(cand)
+                except OSError:
+                    found.add(cand)
+            else:
+                found.add(cand)
+
+    if binary and os.path.isdir(proc_root):
+        try:
+            for name in os.listdir(proc_root):
+                if not name.isdigit():
+                    continue
+                p = int(name)
+                if p == me or p in found:
+                    continue
+                pdir = Path(proc_root) / name
+                try:
+                    cmdline = (
+                        (pdir / "cmdline")
+                        .read_bytes()
+                        .replace(b"\x00", b" ")
+                        .decode("utf-8", errors="replace")
+                    )
+                except OSError:
+                    cmdline = ""
+                exe = ""
+                try:
+                    exe = os.readlink(pdir / "exe")
+                except OSError as exc:
+                    logger.debug("could not readlink /proc/%s/exe: %s", name, exc)
+                if (binary in cmdline) or (bin_norm and (bin_norm in cmdline or exe == bin_norm)):
+                    found.add(p)
+        except OSError as exc:
+            logger.debug("could not list %s: %s", proc_root, exc)
+    return sorted(found)
+
+
+def stop_server(binary: str, os_family: str, *, pid: Optional[int] = None,
+                timeout_s: float = 8.0) -> bool:
+    """Stop only processes running OUR binary -- pure-Python PID + /proc + SIGTERM->SIGKILL.
+
+    Never relies solely on ``pkill`` (which is absent on minimal Linux images).
+    Returns True iff all targeted processes actually exited (or none were running).
+    """
+    if not binary and pid is None and _read_pidfile() is None:
+        return True
     if os_family == "windows":
         script = ("Get-CimInstance Win32_Process -Filter \"Name='llama-server.exe'\" | "
                   "Where-Object { $_.ExecutablePath -eq $env:AW_BONSAI_BIN } | "
@@ -728,8 +960,62 @@ def stop_server(binary: str, os_family: str) -> None:
         subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
                        capture_output=True, check=False, creationflags=0x08000000,
                        env={**os.environ, "AW_BONSAI_BIN": binary})
-    elif shutil.which("pkill"):
-        subprocess.run(["pkill", "-f", binary], capture_output=True, check=False)
+        pid_path().unlink(missing_ok=True)
+        return True
+
+    import signal as _signal
+
+    pids = _find_bonsai_pids(binary, pid_hint=pid)
+    if not pids and os_family == "macos" and binary and shutil.which("pgrep"):
+        r = subprocess.run(
+            ["pgrep", "-f", binary],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        for ln in (r.stdout or "").splitlines():
+            if ln.strip().isdigit():
+                p = int(ln.strip())
+                if p != os.getpid():
+                    pids.append(p)
+
+    for p in pids:
+        try:
+            os.kill(p, _signal.SIGTERM)
+        except ProcessLookupError as exc:
+            logger.debug("bonsai pid %s already exited before SIGTERM: %s", p, exc)
+        except PermissionError as exc:
+            logger.debug("no permission to SIGTERM bonsai pid %s: %s", p, exc)
+
+    deadline = time.monotonic() + max(0.5, float(timeout_s))
+    while time.monotonic() < deadline:
+        alive = [p for p in pids if _pid_alive(p)]
+        if not alive:
+            pid_path().unlink(missing_ok=True)
+            return True
+        time.sleep(0.15)
+
+    # Escalate to SIGKILL for any stubborn survivor
+    alive = [p for p in pids if _pid_alive(p)]
+    for p in alive:
+        try:
+            os.kill(p, _signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError) as exc:
+            logger.debug("could not SIGKILL bonsai pid %s: %s", p, exc)
+    kill_deadline = time.monotonic() + 2.0
+    while time.monotonic() < kill_deadline:
+        alive = [p for p in pids if _pid_alive(p)]
+        if not alive:
+            pid_path().unlink(missing_ok=True)
+            return True
+        time.sleep(0.1)
+
+    still_alive = [p for p in pids if _pid_alive(p)]
+    if not still_alive:
+        pid_path().unlink(missing_ok=True)
+    return not still_alive
 
 
 # ---------------------------------------------------------------------------
@@ -837,29 +1123,36 @@ def install(model: str = "", auto: bool = False, port: int = DEFAULT_PORT,
     # Switching sizes: the old server holds the port until it is stopped.
     previous = read_state()
     if previous:
-        remove_autostart(accel.os_family)
-        stop_server(str(previous.get("binary") or ""), accel.os_family)
+        prev_bin = str(previous.get("binary") or "")
+        remove_autostart(accel.os_family, binary=prev_bin)
+        stop_server(prev_bin, accel.os_family, pid=previous.get("pid"))
         time.sleep(1)
     elif serving(port):
         return InstallOutcome(False, model=model,
                               error=f"another bonsai-local server already answers :{port}")
 
+    log_offset = log_path().stat().st_size if log_path().is_file() else 0
     if autostart:
         started = install_autostart(argv, accel.os_family)
     else:
         started = start_now(argv)
     if not started:
         return InstallOutcome(False, model=model, error="could not start the model server")
+    proc_handle = started if isinstance(started, subprocess.Popen) else None
+    proc_pid = proc_handle.pid if proc_handle is not None else _read_pidfile()
     write_state({"model": model, "quant": plan.quant, "placement": plan.placement,
                  "build": plan.build, "port": port, "binary": str(binary),
                  "weights": str(weights), "argv": argv, "cwd": str(binary.parent),
+                 "pid": proc_pid, "home": str(home_dir()),
                  "release": PRISM_RELEASE, "autostart": autostart,
                  "installed_at": time.strftime("%Y-%m-%dT%H:%M:%S")})
 
     print(f"  Waiting for {size.label} to load ...")
-    if not wait_until_serving(port):
-        return InstallOutcome(False, model=model, port=port,
-                              error=f"the server did not answer on :{port}; see {log_path()}")
+    if not wait_until_serving(port, proc=proc_handle):
+        exit_code = proc_handle.poll() if proc_handle is not None else None
+        stderr_tail = _read_new_log(log_offset)
+        err_msg = _diagnose_startup_failure(stderr_tail, port, exit_code)
+        return InstallOutcome(False, model=model, port=port, error=err_msg)
     if not smoke:
         return InstallOutcome(True, model=model, port=port)
     print("  Checking it answers and calls a tool ...")
@@ -873,16 +1166,26 @@ def install(model: str = "", auto: bool = False, port: int = DEFAULT_PORT,
 
 
 def stop() -> bool:
-    """Stop the server (autostart stays, so it comes back at the next sign-in)."""
+    """Stop the server (autostart stays, so it comes back at the next sign-in).
+
+    Verifies that the server process actually exited before returning True.
+    """
     state = read_state()
     if not state:
         return False
     accel_os = "windows" if sys.platform == "win32" else (
         "macos" if sys.platform == "darwin" else "linux")
     if accel_os == "windows":
-        subprocess.run(["schtasks", "/end", "/tn", TASK_NAME], capture_output=True,
+        subprocess.run(["schtasks", "/end", "/tn", _task_name()], capture_output=True,
                        check=False, creationflags=0x08000000)
-    stop_server(str(state.get("binary") or ""), accel_os)
+    exited = stop_server(
+        str(state.get("binary") or ""),
+        accel_os,
+        pid=state.get("pid") if isinstance(state.get("pid"), int) else None,
+    )
+    port = int(state.get("port") or DEFAULT_PORT)
+    if not exited or serving(port):
+        return False
     return True
 
 
@@ -891,9 +1194,11 @@ def remove(purge: bool = False) -> bool:
     state = read_state()
     os_family = "windows" if sys.platform == "win32" else (
         "macos" if sys.platform == "darwin" else "linux")
-    remove_autostart(os_family)
+    bin_path = str((state or {}).get("binary") or "")
+    remove_autostart(os_family, binary=bin_path)
     if state:
-        stop_server(str(state.get("binary") or ""), os_family)
+        stop_server(bin_path, os_family,
+                    pid=state.get("pid") if isinstance(state.get("pid"), int) else None)
     state_path().unlink(missing_ok=True)
     if purge:
         time.sleep(1)  # Windows holds the exe and the mapped GGUF until the process is gone

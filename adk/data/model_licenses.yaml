@@ -131,29 +131,29 @@ models:
   # ─── Aither 5-Family Local Models ─────────────────────────────────────────
   "aitherbits-4b-v3-omni":
     display_name: "AitherBits-4B v3 Omni (Hadamard-PTQ2_A32)"
-    license: "Apache-2.0"
-    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+    license: "ORRL-1.0"
+    license_url: "https://huggingface.co/Aitherium/AitherBits-4B-v3-Omni/blob/main/LICENSE"
     license_flags:
       commercial_ok: true
       attribution_required: true
       derivative_ok: true
       redistribution_ok: true
-    provenance: "Aitherium"
+    provenance: "Aitherium (ORRL-1.0)"
     hf_url: "https://huggingface.co/Aitherium/AitherBits-4B-v3-Omni"
-    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+    compliance_tags: ["orrl-1.0", "privileged_work_safe", "gdpr_compatible"]
 
   "aitherbits-4b-v2":
     display_name: "AitherBits-4B v2 (PTQ1_0 Ternary)"
-    license: "Apache-2.0"
-    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+    license: "ORRL-1.0"
+    license_url: "https://huggingface.co/Aitherium/AitherBits-4B-v2-PTQ1_0/blob/main/LICENSE"
     license_flags:
       commercial_ok: true
       attribution_required: true
       derivative_ok: true
       redistribution_ok: true
-    provenance: "Aitherium"
+    provenance: "Aitherium (ORRL-1.0)"
     hf_url: "https://huggingface.co/Aitherium/AitherBits-4B-v2-PTQ1_0"
-    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+    compliance_tags: ["orrl-1.0", "privileged_work_safe", "gdpr_compatible"]
 
   "aitherbits-2b-molmoweb2":
     display_name: "AitherBits-2B MolmoWeb2 (Hadamard-PTQ2_A32, local-only)"
@@ -170,55 +170,55 @@ models:
 
   "aithercore-3b":
     display_name: "AitherCore-3B (Hadamard-PTQ2_A32 / Mixed)"
-    license: "Apache-2.0"
-    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+    license: "ORRL-1.0"
+    license_url: "https://huggingface.co/Aitherium/AitherCore-3B-Hadamard-PTQ2_A32/blob/main/LICENSE"
     license_flags:
       commercial_ok: true
       attribution_required: true
       derivative_ok: true
       redistribution_ok: true
-    provenance: "Aitherium"
+    provenance: "Aitherium (ORRL-1.0)"
     hf_url: "https://huggingface.co/Aitherium/AitherCore-3B-Hadamard-PTQ2_A32"
-    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+    compliance_tags: ["orrl-1.0", "privileged_work_safe", "gdpr_compatible"]
 
   "aithercore-8b":
     display_name: "AitherCore-8B (Hadamard-PTQ2_A32 / Mixed)"
-    license: "Apache-2.0"
-    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+    license: "ORRL-1.0"
+    license_url: "https://huggingface.co/Aitherium/AitherCore-8B-Hadamard-PTQ2_A32/blob/main/LICENSE"
     license_flags:
       commercial_ok: true
       attribution_required: true
       derivative_ok: true
       redistribution_ok: true
-    provenance: "Aitherium"
+    provenance: "Aitherium (ORRL-1.0)"
     hf_url: "https://huggingface.co/Aitherium/AitherCore-8B-Hadamard-PTQ2_A32"
-    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+    compliance_tags: ["orrl-1.0", "privileged_work_safe", "gdpr_compatible"]
 
   "aithercore-14b":
     display_name: "AitherCore-14B (Hadamard-PTQ2_A32 / Mixed / Spine v2.1)"
-    license: "Apache-2.0"
-    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+    license: "ORRL-1.0"
+    license_url: "https://huggingface.co/Aitherium/AitherCore-14B-Hadamard-PTQ2_A32/blob/main/LICENSE"
     license_flags:
       commercial_ok: true
       attribution_required: true
       derivative_ok: true
       redistribution_ok: true
-    provenance: "Aitherium (Ministral-3-14B-Instruct-2512 base, Apache-2.0)"
+    provenance: "Aitherium (Ministral-3-14B-Instruct-2512 base, published under ORRL-1.0)"
     hf_url: "https://huggingface.co/Aitherium/AitherCore-14B-Hadamard-PTQ2_A32"
-    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+    compliance_tags: ["orrl-1.0", "privileged_work_safe", "gdpr_compatible"]
 
   "aitherzeal-35b":
     display_name: "AitherZeal-35B v2 / v2.1 (256E Prime, 128E Edge, LB2, Split-Body)"
-    license: "Apache-2.0"
-    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+    license: "ORRL-1.0"
+    license_url: "https://huggingface.co/Aitherium/AitherZeal-35B-Orchestrator-v2-PTQ1_0-MoTE/blob/main/LICENSE"
     license_flags:
       commercial_ok: true
       attribution_required: true
       derivative_ok: true
       redistribution_ok: true
-    provenance: "Aitherium (Qwen4-35B-A3B base, Apache-2.0)"
+    provenance: "Aitherium (Qwen4-35B-A3B base, published under ORRL-1.0)"
     hf_url: "https://huggingface.co/Aitherium/AitherZeal-35B-Orchestrator-v2-PTQ1_0-MoTE"
-    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+    compliance_tags: ["orrl-1.0", "privileged_work_safe", "gdpr_compatible"]
 
   "aithergale-95b":
     display_name: "AitherGale-95B (Mistral 5 Nano 95B-A7B, PTQ1_0 / MixedV3)"
@@ -233,18 +233,19 @@ models:
     hf_url: "https://huggingface.co/Aitherium/AitherGale-95B-PTQ1_0"
     compliance_tags: []
 
-  "aitherapex-mit":
+  "aitherapex-552b":
     display_name: "AitherApex-552B / 284B Pruned192 (DeepSeek-V4.1 PTQ1_0-MoTE)"
-    license: "MIT"
-    license_url: "https://opensource.org/licenses/MIT"
+    aliases: ["aitherapex-284b", "aitherapex-mit", "aitherapex-orrl"]
+    license: "ORRL-1.0"
+    license_url: "https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192/blob/main/LICENSE"
     license_flags:
       commercial_ok: true
-      attribution_required: false
+      attribution_required: true
       derivative_ok: true
       redistribution_ok: true
-    provenance: "Aitherium (DeepSeek-V4.1-Flash base, MIT)"
+    provenance: "Aitherium (DeepSeek-V4.1-Flash base, published under ORRL-1.0)"
     hf_url: "https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192"
-    compliance_tags: ["privileged_work_safe", "gdpr_compatible"]
+    compliance_tags: ["orrl-1.0", "privileged_work_safe", "gdpr_compatible"]
 
   "loyal-6gb":
     display_name: "Loyal 6GB (27B TQ1_0 Personal Assistant)"

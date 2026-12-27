@@ -279,8 +279,8 @@ def check_gpu() -> bool:
 
     gpu = detect_gpu()
     if gpu.vendor == "none":
-        _warn("GPU: none detected")
-        return False
+        _warn("GPU: none detected (CPU inference mode — local Bonsai models supported)")
+        return True
 
     vram = gpu.vram_mb / 1024 if gpu.vram_mb else 0
     extra = ""
@@ -564,7 +564,48 @@ def check_brain() -> bool:
         ok = await provider.health_check()
         name = router.provider_name or type(provider).__name__
         where = getattr(provider, "base_url", "") or ""
-        return ok, f"{name} {where}".strip()
+        label = f"{name} {where}".strip()
+        auth_err = ""
+        # P2-1: a remote/hosted endpoint (e.g. mcp.aitherium.com/v1) can answer 200 on
+        # GET /v1/models while returning 401 on POST /v1/chat/completions when no bearer
+        # token is configured. Verify chat auth on non-loopback endpoints before reporting [OK].
+        if ok and where and not any(
+            h in where.lower() for h in ("127.0.0.1", "localhost", "[::1]", "0.0.0.0")
+        ):
+            try:
+                import httpx
+
+                from adk._tls import ssl_context
+                base = where.rstrip("/")
+                chat_url = (
+                    f"{base}/chat/completions"
+                    if base.endswith("/v1")
+                    else f"{base}/v1/chat/completions"
+                )
+                headers = {"Content-Type": "application/json"}
+                api_key = getattr(provider, "api_key", "") or ""
+                if api_key:
+                    headers["Authorization"] = f"Bearer {api_key}"
+                probe_model = getattr(provider, "default_model", "") or "default"
+                async with httpx.AsyncClient(verify=ssl_context(True), timeout=5.0) as client:
+                    resp = await client.post(
+                        chat_url,
+                        headers=headers,
+                        json={
+                            "model": probe_model,
+                            "messages": [{"role": "user", "content": "hi"}],
+                            "max_tokens": 1,
+                        },
+                    )
+                    if resp.status_code in (401, 403):
+                        ok = False
+                        auth_err = (
+                            f"HTTP {resp.status_code} (authentication required — "
+                            "run `adk login` or start a local model with `adk bonsai-local`)"
+                        )
+            except Exception as _probe_exc:  # noqa: BLE001 -- health_check already succeeded
+                logger.debug("doctor brain auth probe skipped: %s", _probe_exc)
+        return ok, label, auth_err
 
     def _run():
         return asyncio.run(asyncio.wait_for(_probe(), 20))
@@ -573,11 +614,11 @@ def check_brain() -> bool:
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            ok, label = _run()  # normal CLI path: no loop running
+            ok, label, auth_err = _run()  # normal CLI path: no loop running
         else:  # called from async code: asyncio.run would refuse here
             import concurrent.futures
             with concurrent.futures.ThreadPoolExecutor(1) as pool:
-                ok, label = pool.submit(_run).result()
+                ok, label, auth_err = pool.submit(_run).result()
     except Exception as e:  # noqa: BLE001 -- unreachable is the answer, not a crash
         if "ADK_ALLOW_PAID_CLOUD=1" in str(e):
             _fail(
@@ -590,7 +631,10 @@ def check_brain() -> bool:
     if ok:
         _ok(f"Brain: {label} answers")
         return True
-    _fail(f"Brain: {label} did not pass its health check")
+    if auth_err:
+        _fail(f"Brain: {label} returned {auth_err}")
+    else:
+        _fail(f"Brain: {label} did not pass its health check")
     return False
 
 

@@ -356,6 +356,46 @@ def _record_fleet_sync_status(target: str, pushed: int, failed: int,
         logger.debug("graph sync status write failed: %s", exc)
 
 
+def node_visible_to_session(
+    node: GraphNode,
+    session_id: str | None,
+    *,
+    allow_cross_session: bool = False,
+) -> bool:
+    """Return True if *node* may be recalled inside *session_id*.
+
+    By default, facts captured from a session (carrying ``source_session`` or a
+    ``session:<id>`` label) are strictly isolated to that session so one user's
+    session can never leak into another user's prompt. Global/shared facts with
+    no session owner (or ``text:*`` corpus ingest) remain visible everywhere.
+    Cross-session recall requires explicit opt-in (``allow_cross_session=True``).
+    """
+    if allow_cross_session or not session_id:
+        return True
+    sid = str(session_id).strip()
+    if not sid:
+        return True
+    md = getattr(node, "metadata", None)
+    node_sess = str(getattr(node, "source_session", "") or "").strip()
+    if not node_sess and isinstance(md, dict):
+        node_sess = str(
+            md.get("source_session") or md.get("session_id") or ""
+        ).strip()
+    if node_sess and not node_sess.startswith("text:"):
+        return node_sess == sid
+    label = str(getattr(node, "label", "") or "").strip()
+    if label.startswith("session:"):
+        tag = label[len("session:"):]
+        if not tag:
+            return False
+        if tag == sid:
+            return True
+        if len(tag) == 8 and len(sid) >= 8 and sid[:8] == tag:
+            return True
+        return False
+    return True
+
+
 def _strip_voice_envelope(text: str) -> str:
     """Extract the user's utterance when text carries a '[Voice mode on ...]' wrapper.
 
@@ -1425,16 +1465,19 @@ class GraphMemory:
         relation: str,
         object_: str,
         metadata: dict | None = None,
+        source_session: str = "",
     ):
         """Store a knowledge triple (subject, relation, object)."""
         subj_node = await self.add_node(
             label=subject, node_type="entity",
             content=f"{subject} {relation} {object_}",
+            source_session=source_session,
             metadata=metadata,
         )
         obj_node = await self.add_node(
             label=object_, node_type="entity",
             content=f"{object_} (related to {subject})",
+            source_session=source_session,
         )
         await self.add_edge(subj_node.id, obj_node.id, relation, weight=0.8)
 
@@ -1489,10 +1532,17 @@ class GraphMemory:
             val = g(fld, None)
             if val is not None:
                 md[fld] = val
+        _src_sess = str(
+            g("source_session", "")
+            or md.get("source_session", "")
+            or md.get("session_id", "")
+            or g("scope_namespace", "")
+            or ""
+        )
         return await self.add_node(
             label=label, node_type=node_type, content=content, tags=tags,
             role=role, confidence=conf, tier=tier, metadata=md,
-            source_session=str(g("scope_namespace", "") or ""),
+            source_session=_src_sess,
         )
 
     async def _base_scores(
@@ -1614,6 +1664,8 @@ class GraphMemory:
         include_stale: bool = False,
         now: float | None = None,
         reinforce: bool = False,
+        session_id: str | None = None,
+        allow_cross_session: bool = False,
     ) -> list[GraphNode]:
         """Authority + spreading-activation recall.
 
@@ -1642,14 +1694,20 @@ class GraphMemory:
             # the write path (_reinforce_nodes) has no scorer dependency, and
             # silently skipping it here let actively-recalled nodes decay to
             # the sweep exactly when scoring was already degraded.
-            nodes = await self.search(query, limit=limit, node_type=node_type)
+            nodes = await self.search(
+                query,
+                limit=limit,
+                node_type=node_type,
+                session_id=session_id,
+                allow_cross_session=allow_cross_session,
+            )
             if reinforce and nodes:
                 self._reinforce_nodes([n.id for n in nodes], now=now)
             return nodes
 
         now = now if now is not None else time.time()
         scorer = get_scorer()
-        base = await self._base_scores(query, max(limit * 3, 20), node_type)
+        base = await self._base_scores(query, max(limit * 5, 40), node_type)
         if not base:
             return []
 
@@ -1658,6 +1716,10 @@ class GraphMemory:
         for nid, rel in base.items():
             node = await self.get_node(nid)
             if not node:
+                continue
+            if not node_visible_to_session(
+                node, session_id, allow_cross_session=allow_cross_session
+            ):
                 continue
             rec = self._node_to_record(node, relevance=rel, now=now)
             recs[nid] = rec
@@ -1688,8 +1750,13 @@ class GraphMemory:
             if nid in recs or len(recs) >= 50:
                 continue
             node = await self.get_node(nid)
-            if node:
-                recs[nid] = self._node_to_record(node, relevance=0.0, now=now)
+            if not node:
+                continue
+            if not node_visible_to_session(
+                node, session_id, allow_cross_session=allow_cross_session
+            ):
+                continue
+            recs[nid] = self._node_to_record(node, relevance=0.0, now=now)
 
         scored: list[tuple[float, str, Any]] = []
         for nid, rec in recs.items():
@@ -2084,6 +2151,8 @@ class GraphMemory:
         query: str,
         limit: int = 10,
         node_type: str | None = None,
+        session_id: str | None = None,
+        allow_cross_session: bool = False,
     ) -> list[GraphNode]:
         """Hybrid search: keyword + semantic, weighted by query type."""
         query = _strip_voice_envelope(query)
@@ -2095,6 +2164,7 @@ class GraphMemory:
         query_embedding = await self._embed(query)
 
         scores: dict[str, float] = {}
+        candidate_cap = max(limit * 6, 40) if session_id and not allow_cross_session else limit * 3
 
         with self._connect() as conn:
             # Stage 1: Keyword search via inverted index
@@ -2104,7 +2174,7 @@ class GraphMemory:
                     f"SELECT node_id, COUNT(*) as hits FROM keywords "
                     f"WHERE keyword IN ({placeholders}) GROUP BY node_id "
                     f"ORDER BY hits DESC LIMIT ?",
-                    (*keywords, limit * 3),
+                    (*keywords, candidate_cap),
                 ).fetchall()
                 max_hits = max((r[1] for r in rows), default=1)
                 for nid, hits in rows:
@@ -2129,20 +2199,27 @@ class GraphMemory:
                         if sim > 0.1:
                             scores[nid] = scores.get(nid, 0) + sim * sem_weight
 
-        # Stage 3: Rank and fetch
-        ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)[:limit]
+        # Stage 3: Rank and fetch (session-scoped unless cross-session is opted in)
+        ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
 
         nodes = []
-        for nid, score in ranked:
+        for nid, _score in ranked:
+            if len(nodes) >= limit:
+                break
             node = await self.get_node(nid)
-            if node:
-                # Increment access count
-                with self._connect() as conn:
-                    conn.execute(
-                        "UPDATE nodes SET access_count = access_count + 1 WHERE id = ?",
-                        (nid,),
-                    )
-                nodes.append(node)
+            if not node:
+                continue
+            if not node_visible_to_session(
+                node, session_id, allow_cross_session=allow_cross_session
+            ):
+                continue
+            # Increment access count
+            with self._connect() as conn:
+                conn.execute(
+                    "UPDATE nodes SET access_count = access_count + 1 WHERE id = ?",
+                    (nid,),
+                )
+            nodes.append(node)
         return nodes
 
     async def query(self, question: str, limit: int = 5) -> list[GraphNode]:
@@ -2193,10 +2270,10 @@ class GraphMemory:
             relations = extract_relations(all_text)
             for subj, rel, obj in relations:
                 try:
-                    await self.remember(subj, rel, obj)
+                    await self.remember(subj, rel, obj, source_session=session_id)
                     count += 2  # subject + object nodes
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("ingest_conversation triple skipped: %s", exc)
 
         # Store conversation as a session node
         try:
@@ -2207,15 +2284,15 @@ class GraphMemory:
             ]
             summary = "; ".join(user_msgs)[:300]
             await self.add_node(
-                label=f"session:{session_id[:8]}",
+                label=f"session:{session_id[:64]}",
                 node_type="session",
                 content=summary,
                 source_session=session_id,
                 tags=["conversation", "auto_ingested"],
             )
             count += 1
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("ingest_conversation session node skipped: %s", exc)
 
         if count:
             logger.debug("Ingested %d nodes from session %s", count, session_id[:8])

@@ -12,9 +12,12 @@ cannot sign, and says so.
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 SETTINGS_PATH = "/api/settings/preferences"
 SEAL_KEYS_PATH = "/v1/nodes/seal-keys"
@@ -261,14 +264,58 @@ def record_facet(facet: str, node_id: str, *, capabilities: Optional[list] = Non
     save_device(data, path)
 
 
+def _pid_alive(pid: int) -> bool:
+    """Return True if process ``pid`` exists on this host, False if it is definitely dead."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            process_query_limited_information = 0x1000
+            handle = ctypes.windll.kernel32.OpenProcess(
+                process_query_limited_information, False, pid
+            )
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return code.value == 259  # STILL_ACTIVE
+                return True
+            finally:
+                ctypes.windll.kernel32.CloseHandle(handle)
+        except Exception:
+            return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    status_f = Path(f"/proc/{pid}/status")
+    try:
+        if status_f.is_file():
+            for line in status_f.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("State:"):
+                    return not line.split(":", 1)[1].strip().startswith("Z")
+    except OSError as exc:
+        logger.debug("could not read /proc/%s/status: %s", pid, exc)
+    return True
+
+
 def claim_lease(facet: str, interval: float, *, pid: Optional[int] = None,
-                now: Optional[float] = None, path: Optional[Path] = None) -> bool:
+                now: Optional[float] = None, path: Optional[Path] = None,
+                check_pid: Optional[Any] = None) -> bool:
     """True when this process should send the device's heartbeat now (and renews it).
 
-    The holder keeps the lease while it renews; a higher-priority facet takes it at
-    once; anyone else takes it after the holder misses LEASE_MISSED intervals. A
-    device.json that cannot be written answers True: two beats beat none.
+    The holder keeps the lease while it renews and is alive; a higher-priority facet
+    takes it at once; anyone else takes it immediately if the recorded PID is dead
+    (e.g. after a crash or reboot) or after the holder misses LEASE_MISSED intervals.
+    A device.json that cannot be written answers True: two beats beat none.
     """
+    _synthetic = pid is not None and now is not None and check_pid is None
     pid = os.getpid() if pid is None else pid
     now = time.time() if now is None else now
     data = load_device(path)
@@ -278,7 +325,14 @@ def claim_lease(facet: str, interval: float, *, pid: Optional[int] = None,
         held_for = float(lease.get("interval") or interval)
         stale = now - float(lease.get("ts") or 0) > held_for * LEASE_MISSED
         outranks = FACET_PRIORITY.get(facet, 0) > FACET_PRIORITY.get(str(lease.get("facet")), 0)
-        if not (stale or outranks):
+        holder_dead = False
+        holder_pid = lease.get("pid")
+        if isinstance(holder_pid, int) and holder_pid > 0:
+            if check_pid is not None:
+                holder_dead = not bool(check_pid(holder_pid))
+            elif not _synthetic:
+                holder_dead = not _pid_alive(holder_pid)
+        if not (stale or outranks or holder_dead):
             return False
     entry = {"facet": facet, "pid": pid, "ts": now, "interval": interval}
     if mine and lease.get("ok_at"):

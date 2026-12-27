@@ -125,14 +125,14 @@
       "family": "AitherApex",
       "kv_quant": "tq2",
       "max_ctx": 131072,
-      "licence_id": "aitherapex-mit",
+      "licence_id": "aitherapex-552b",
       "licence": {
-        "record": "aitherapex-mit",
-        "name": "MIT",
-        "url": "https://opensource.org/licenses/MIT",
+        "record": "aitherapex-552b",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
-        "attribution_required": false
+        "attribution_required": true
       },
       "size_bytes": 65713574336,
       "min_vram_mb": 65536,
@@ -179,14 +179,14 @@
         "AitherApex-552B-PTQ1_0-Pruned192.gguf",
         "AitherApex-552B-1214-PTQ1_0-Full384"
       ],
-      "licence_id": "aitherapex-mit",
+      "licence_id": "aitherapex-552b",
       "licence": {
-        "record": "aitherapex-mit",
-        "name": "MIT",
-        "url": "https://opensource.org/licenses/MIT",
+        "record": "aitherapex-552b",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherApex-552B-PTQ1_0-Pruned192/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
-        "attribution_required": false
+        "attribution_required": true
       },
       "size_bytes": 65713574336,
       "min_vram_mb": 65536,
@@ -265,8 +265,8 @@
       "licence_id": "aitherbits-4b-v2",
       "licence": {
         "record": "aitherbits-4b-v2",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherBits-4B-v2-PTQ1_0/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -309,8 +309,8 @@
       "licence_id": "aitherbits-4b-v2",
       "licence": {
         "record": "aitherbits-4b-v2",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherBits-4B-v2-PTQ1_0/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -356,8 +356,8 @@
       "licence_id": "aitherbits-4b-v3-omni",
       "licence": {
         "record": "aitherbits-4b-v3-omni",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherBits-4B-v3-Omni/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -400,8 +400,8 @@
       "licence_id": "aithercore-14b",
       "licence": {
         "record": "aithercore-14b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherCore-14B-Hadamard-PTQ2_A32/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -442,8 +442,8 @@
       "licence_id": "aithercore-14b",
       "licence": {
         "record": "aithercore-14b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherCore-14B-Hadamard-PTQ2_A32/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -492,8 +492,8 @@
       "licence_id": "aithercore-14b",
       "licence": {
         "record": "aithercore-14b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherCore-14B-Hadamard-PTQ2_A32/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -533,8 +533,8 @@
       "licence_id": "aithercore-3b",
       "licence": {
         "record": "aithercore-3b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherCore-3B-Hadamard-PTQ2_A32/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -576,8 +576,8 @@
       "licence_id": "aithercore-3b",
       "licence": {
         "record": "aithercore-3b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherCore-3B-Hadamard-PTQ2_A32/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -620,8 +620,8 @@
       "licence_id": "aithercore-8b",
       "licence": {
         "record": "aithercore-8b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherCore-8B-Hadamard-PTQ2_A32/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -662,8 +662,8 @@
       "licence_id": "aithercore-8b",
       "licence": {
         "record": "aithercore-8b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherCore-8B-Hadamard-PTQ2_A32/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -801,8 +801,8 @@
       "licence_id": "aitherzeal-35b",
       "licence": {
         "record": "aitherzeal-35b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherZeal-35B-Orchestrator-v2-PTQ1_0-MoTE/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -862,8 +862,8 @@
       "licence_id": "aitherzeal-35b",
       "licence": {
         "record": "aitherzeal-35b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherZeal-35B-Orchestrator-v2-PTQ1_0-MoTE/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -921,8 +921,8 @@
       "licence_id": "aitherzeal-35b-v2-128e",
       "licence": {
         "record": "aitherzeal-35b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherZeal-35B-Orchestrator-v2-PTQ1_0-MoTE/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -978,8 +978,8 @@
       "licence_id": "aitherzeal-35b",
       "licence": {
         "record": "aitherzeal-35b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherZeal-35B-Orchestrator-v2-PTQ1_0-MoTE/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -1027,8 +1027,8 @@
       "licence_id": "aitherzeal-35b",
       "licence": {
         "record": "aitherzeal-35b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherZeal-35B-Orchestrator-v2-PTQ1_0-MoTE/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true
@@ -1073,8 +1073,8 @@
       "licence_id": "aitherzeal-35b",
       "licence": {
         "record": "aitherzeal-35b",
-        "name": "Apache-2.0",
-        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "name": "ORRL-1.0",
+        "url": "https://huggingface.co/Aitherium/AitherZeal-35B-Orchestrator-v2-PTQ1_0-MoTE/blob/main/LICENSE",
         "redistribution_ok": true,
         "commercial_ok": true,
         "attribution_required": true

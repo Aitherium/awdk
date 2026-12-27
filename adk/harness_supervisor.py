@@ -14,10 +14,12 @@ install cannot fork-bomb the box.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -28,7 +30,7 @@ from adk.rc import default_harness_url
 
 log = logging.getLogger("adk.harness_supervisor")
 
-__all__ = ["harness_up", "ensure_started", "supervise", "autostart_enabled"]
+__all__ = ["harness_up", "ensure_started", "supervise", "autostart_enabled", "stop_owned"]
 
 _OFF = frozenset({"0", "false", "no", "off"})
 _LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -38,6 +40,46 @@ MIN_SPAWN_GAP_S = 90.0
 GIVE_UP_AFTER = 5
 GIVE_UP_EVERY_S = 600.0
 LOG_PATH = Path.home() / ".aither" / "logs" / "harness-supervised.log"
+
+_OWNED_LOCK = threading.Lock()
+_OWNED_PROCS: List[subprocess.Popen] = []
+
+
+def stop_owned(timeout: float = 3.0) -> int:
+    """Terminate any harness daemon process spawned by this process.
+
+    Ensures the child harness daemon started by ``adk run`` does not outlive
+    ``adk run`` on exit or SIGTERM. Pre-existing harness daemons that we did
+    not spawn are left untouched.
+    """
+    with _OWNED_LOCK:
+        procs = list(_OWNED_PROCS)
+        _OWNED_PROCS.clear()
+    stopped = 0
+    for proc in procs:
+        try:
+            if proc.poll() is not None:
+                continue
+            proc.terminate()
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired as exc:
+                    log.debug("harness child did not exit after kill: %s", exc)
+            stopped += 1
+        except Exception as exc:  # noqa: BLE001 -- shutdown must never crash
+            log.debug(
+                "failed to stop owned harness child pid=%s: %s",
+                getattr(proc, "pid", None),
+                exc,
+            )
+    return stopped
+
+
+atexit.register(stop_owned)
 
 
 def autostart_enabled() -> bool:
@@ -55,9 +97,14 @@ def harness_up(url: str, timeout: float = 1.5) -> bool:
         return False
 
 
-def _spawn(port: int) -> bool:
-    """Start ``adk harness serve`` detached. True when the process was created."""
-    cmd: List[str] = [sys.executable, "-m", "adk", "harness", "serve", "--port", str(port)]
+def _spawn(port: int, host: str = "127.0.0.1") -> bool:
+    """Start ``adk harness serve`` bound to ``host:port`` and track it for cleanup."""
+    bind_host = (host or "127.0.0.1").strip() or "127.0.0.1"
+    cmd: List[str] = [
+        sys.executable, "-m", "adk", "harness", "serve",
+        "--host", bind_host,
+        "--port", str(port),
+    ]
     kwargs: Dict[str, Any] = {}
     if os.name == "nt":
         # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP; never DETACHED_PROCESS (see claude_runner).
@@ -70,8 +117,10 @@ def _spawn(port: int) -> bool:
     except OSError:
         sink = subprocess.DEVNULL
     try:
-        subprocess.Popen(  # noqa: S603 -- a fixed argv, no shell
+        proc = subprocess.Popen(  # noqa: S603 -- a fixed argv, no shell
             cmd, stdin=subprocess.DEVNULL, stdout=sink, stderr=sink, close_fds=True, **kwargs)
+        with _OWNED_LOCK:
+            _OWNED_PROCS.append(proc)
     except (OSError, ValueError) as exc:
         log.warning("could not start the awsh session service: %s", exc)
         return False
@@ -81,8 +130,17 @@ def _spawn(port: int) -> bool:
     return True
 
 
-def ensure_started(*, url: Optional[str] = None, up: Callable[[str], bool] = harness_up,
-                   spawn: Callable[[int], bool] = _spawn) -> str:
+def _call_spawn(spawn: Callable[..., bool], port: int, host: str) -> bool:
+    """Invoke ``spawn`` propagating ``host`` when accepted (keeps 1-arg test mocks working)."""
+    try:
+        return bool(spawn(port, host=host))
+    except TypeError:
+        return bool(spawn(port))
+
+
+def ensure_started(*, url: Optional[str] = None, host: str = "127.0.0.1",
+                   up: Callable[[str], bool] = harness_up,
+                   spawn: Callable[..., bool] = _spawn) -> str:
     """One look: ``running`` | ``started`` | ``failed`` | ``disabled`` | ``external``."""
     base = (url or default_harness_url()).rstrip("/")
     if up(base):
@@ -92,39 +150,45 @@ def ensure_started(*, url: Optional[str] = None, up: Callable[[str], bool] = har
     parsed = urlparse(base)
     if (parsed.hostname or "") not in _LOOPBACK:
         return "external"
-    return "started" if spawn(parsed.port or 8362) else "failed"
+    return "started" if _call_spawn(spawn, parsed.port or 8362, host) else "failed"
 
 
-async def supervise(*, url: Optional[str] = None, interval: float = CHECK_EVERY_S,
+async def supervise(*, url: Optional[str] = None, host: str = "127.0.0.1",
+                    interval: float = CHECK_EVERY_S,
                     up: Callable[[str], bool] = harness_up,
-                    spawn: Callable[[int], bool] = _spawn,
+                    spawn: Callable[..., bool] = _spawn,
                     clock: Callable[[], float] = time.monotonic,
                     first_wait: float = 3.0) -> None:
     """Run until cancelled: keep the harness answering, never faster than ``MIN_SPAWN_GAP_S``."""
     last_spawn = -MIN_SPAWN_GAP_S
     misses = 0
     wait = first_wait  # let uvicorn finish binding before the first look
-    while True:
-        await asyncio.sleep(wait)
-        wait = interval
-        try:
-            base = url or default_harness_url()
-            if await asyncio.to_thread(up, base):
-                misses = 0
-                continue
-            now = clock()
-            if now - last_spawn < MIN_SPAWN_GAP_S:
-                continue
-            if misses >= GIVE_UP_AFTER:
-                wait = GIVE_UP_EVERY_S
-            last_spawn = now
-            outcome = await asyncio.to_thread(ensure_started, url=base, up=up, spawn=spawn)
-            if outcome in ("disabled", "external"):
-                return  # nothing here is ours to supervise
-            if outcome in ("started", "failed"):
-                misses += 1  # reset by the next look that finds it up
-                log.info("started the awsh session service on %s", base)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 -- a supervisor must outlive its own bug
-            log.debug("harness supervisor look failed: %s", exc)
+    try:
+        while True:
+            await asyncio.sleep(wait)
+            wait = interval
+            try:
+                base = url or default_harness_url()
+                if await asyncio.to_thread(up, base):
+                    misses = 0
+                    continue
+                now = clock()
+                if now - last_spawn < MIN_SPAWN_GAP_S:
+                    continue
+                if misses >= GIVE_UP_AFTER:
+                    wait = GIVE_UP_EVERY_S
+                last_spawn = now
+                outcome = await asyncio.to_thread(
+                    ensure_started, url=base, host=host, up=up, spawn=spawn
+                )
+                if outcome in ("disabled", "external"):
+                    return  # nothing here is ours to supervise
+                if outcome in ("started", "failed"):
+                    misses += 1  # reset by the next look that finds it up
+                    log.info("started the awsh session service on %s (bind %s)", base, host)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 -- a supervisor must outlive its own bug
+                log.debug("harness supervisor look failed: %s", exc)
+    finally:
+        stop_owned()

@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 import platform
 import re
@@ -1340,16 +1341,25 @@ def _install_windows_task(cmd: list[str], dry_run: bool, task_name: str = "Aithe
 # Config registration
 # ---------------------------------------------------------------------------
 
-def register_config(port: int, model_path: Path, quant: str, accel: AccelInfo) -> None:
+def register_config(
+    port: int,
+    model_path: Path,
+    quant: str,
+    accel: AccelInfo,
+    backend: str = "llamacpp",
+) -> None:
     AITHER_HOME.mkdir(parents=True, exist_ok=True)
     cfg: dict = {}
     if CONFIG_PATH.exists():
         try:
-            cfg = json.loads(CONFIG_PATH.read_text())
-        except Exception:
+            cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             cfg = {}
-    cfg["default_backend"] = "openai"
-    cfg["setup_backend"] = "llamacpp"
+    resolved_backend = (backend or "llamacpp").strip() or "llamacpp"
+    if resolved_backend == "openai":
+        resolved_backend = "llamacpp"
+    cfg["default_backend"] = resolved_backend
+    cfg["setup_backend"] = resolved_backend
     cfg["inference_url"] = f"http://localhost:{port}/v1"
     cfg["orchestrator_model"] = DEFAULT_SERVED_NAME
     cfg["llamacpp"] = {
@@ -1359,7 +1369,7 @@ def register_config(port: int, model_path: Path, quant: str, accel: AccelInfo) -
         "accel": accel.kind,
         "accel_name": accel.name,
     }
-    CONFIG_PATH.write_text(json.dumps(cfg, indent=2))
+    CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     print(f"  Config saved: {CONFIG_PATH}")
 
 
@@ -1400,19 +1410,50 @@ def status(port: int = DEFAULT_PORT, served_name: str = DEFAULT_SERVED_NAME) -> 
     )
 
 
-def smoke_test(port: int = DEFAULT_PORT, timeout: int = 60) -> bool:
+def smoke_test(port: int = DEFAULT_PORT, timeout: int = 60, model: Optional[str] = None) -> bool:
+    """Verify the local OpenAI-compatible server returns a real completion.
+
+    Uses ``max_tokens: 64`` and ``chat_template_kwargs: {"enable_thinking": False}``
+    (with fallback to ``reasoning_content``/``reasoning``) so thinking-tuned models
+    do not spend a tiny token cap inside reasoning and return empty ``content`` (P1-5/A7).
+    """
+    served_model = (model or "").strip()
+    if not served_model:
+        try:
+            with urllib.request.urlopen(f"http://localhost:{port}/v1/models", timeout=5) as mresp:
+                mdata = json.loads(mresp.read())
+                mids = [
+                    m.get("id", "")
+                    for m in (mdata.get("data") or [])
+                    if isinstance(m, dict) and m.get("id")
+                ]
+                if DEFAULT_SERVED_NAME in mids:
+                    served_model = DEFAULT_SERVED_NAME
+                elif mids:
+                    served_model = mids[0]
+        except Exception as exc:
+            logging.getLogger(__name__).debug(
+                "could not query /v1/models on port %s: %s", port, exc
+            )
+    if not served_model:
+        served_model = DEFAULT_SERVED_NAME
+
     url = f"http://localhost:{port}/v1/chat/completions"
     payload = json.dumps({
-        "model": DEFAULT_SERVED_NAME,
+        "model": served_model,
         "messages": [{"role": "user", "content": "Reply with exactly: OK"}],
-        "max_tokens": 5,
+        "max_tokens": 64,
+        "chat_template_kwargs": {"enable_thinking": False},
     }).encode()
     try:
         req = urllib.request.Request(url, data=payload,
                                      headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read())
-            content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+            msg = data.get("choices", [{}])[0].get("message", {}) or {}
+            content = (msg.get("content") or "").strip()
+            if not content:
+                content = (msg.get("reasoning_content") or msg.get("reasoning") or "").strip()
             print(f"  Smoke test: {content!r}")
             return bool(content)
     except Exception as e:

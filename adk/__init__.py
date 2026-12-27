@@ -14,7 +14,7 @@ def _resolve_version() -> str:
     try:
         return _pkg_version("awdk")
     except PackageNotFoundError:  # running from a source checkout without install
-        __version__ = "4.2.11"  # kept in sync by packaging/sync_versions.py
+        __version__ = "4.2.12"  # kept in sync by packaging/sync_versions.py
         return __version__
 
 
@@ -64,6 +64,7 @@ __all__ = [
     "hard_checks",
     "tool",
     "ToolRegistry",
+    "get_global_registry",
     "LLMRouter",
     "Config",
     "AgentRegistry",
@@ -239,6 +240,11 @@ def __getattr__(name):
 
         globals()[name] = AitherAgent
         return AitherAgent
+    if name == "get_global_registry":
+        from adk.tools import get_global_registry
+
+        globals()[name] = get_global_registry
+        return get_global_registry
     if name == "Config":
         from adk.config import Config
 

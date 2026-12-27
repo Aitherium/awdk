@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import subprocess
@@ -85,7 +86,11 @@ from adk.llm import LLMBackendUnreachable
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
+from tools import get_status, search_docs
+
 agent = AitherAgent("{name}")
+agent.tool(search_docs)
+agent.tool(get_status)
 
 
 @agent.tool
@@ -183,15 +188,22 @@ def cmd_init(args):
         _TOOLS_TEMPLATE, encoding="utf-8"
     )
 
+    # Detect isolated uv tool venv (or non-default Python) so the printed command
+    # never fails with `ModuleNotFoundError: No module named 'adk'` (P1-6/A6).
+    _exe = sys.executable or "python"
+    _exe_norm = _exe.replace("\\", "/")
+    _in_uv_tool = ("uv/tools" in _exe_norm) or ("pipx/venvs" in _exe_norm)
+    _direct_cmd = f"{_exe} agent.py" if _in_uv_tool else "python agent.py"
+
     print(f"Created AitherADK project at {target}/")
-    print("  agent.py   — Your agent definition")
+    print("  agent.py   — Your agent definition (imports tools.py)")
     print("  config.yaml — Configuration")
     print("  tools.py   — Custom tools")
     print()
     print("Next steps:")
     print(f"  cd {target}")
-    print("  adk run              # Start the server")
-    print("  python agent.py      # Run directly")
+    print("  adk run              # Start the server (recommended)")
+    print(f"  {_direct_cmd:<20s} # Run directly")
     print()
     print("Using an AI agent? Run `adk agent-prompt` for a copy-paste setup guide.")
 
@@ -721,6 +733,8 @@ def cmd_run(args):
         sys_args += ["--port", str(args.port)]
     if args.host:
         sys_args += ["--host", args.host]
+    if getattr(args, "allow_unauthenticated", False):
+        sys_args += ["--allow-unauthenticated"]
     if args.backend:
         sys_args += ["--backend", args.backend]
     if args.model:
@@ -2126,17 +2140,24 @@ def cmd_bonsai_local(args) -> int:
             print("  [+] Local model removed." if had else "  [=] Nothing was installed.")
         return 0
     if getattr(args, "stop", False):
-        autostarts = bool((bn.read_state() or {}).get("autostart"))
+        _st = bn.read_state()
+        autostarts = bool((_st or {}).get("autostart"))
+        if not _st:
+            if as_json:
+                print(_json.dumps({"ok": True, "stopped": False, "installed": False}))
+            else:
+                print("  [=] No native bonsai-local is installed (a container: add --container).")
+            return 0
         stopped = bn.stop()
         if as_json:
-            print(_json.dumps({"ok": True, "stopped": stopped}))
+            print(_json.dumps({"ok": bool(stopped), "stopped": bool(stopped), "installed": True}))
         elif stopped:
             print("  [+] Stopped." + (" It starts again at your next sign-in "
                                       "(adk bonsai-local --remove stops that)."
                                       if autostarts else ""))
         else:
-            print("  [=] No native bonsai-local is installed (a container: add --container).")
-        return 0
+            print("  [-] ERROR: bonsai-local server did not exit (still running).", file=sys.stderr)
+        return 0 if stopped else 1
 
     model = getattr(args, "model", "") or ""
     if model and model not in bn.BONSAI_SIZES:
@@ -9451,8 +9472,15 @@ def _mesh_join_signed_in(args) -> int:
 
     def _joined(st: dict) -> int:
         print(f"  Joined your mesh: {st.get('tailnet_ip')} (tailscale {st.get('backend_state')})")
-        # Auto-converge N×N SSH trust & ~/.ssh/config on join (fail-soft, never blocks join).
-        if not os.getenv("AITHER_SKIP_MESH_SSH_SYNC"):
+        # SSH key exchange/sync is OPT-IN (default OFF) so joining a mesh never silently
+        # modifies ~/.ssh/authorized_keys or distributes SSH keys without consent.
+        # Honors both --sync-ssh-keys / AITHER_MESH_SSH_SYNC=1 and AITHER_SKIP_MESH_SSH_SYNC=1.
+        _want_ssh_sync = (
+            bool(getattr(args, "sync_ssh_keys", False))
+            or os.getenv("AITHER_MESH_SSH_SYNC", "").strip().lower() in ("1", "true", "yes", "on")
+        )
+        _skip_ssh_sync = bool(os.getenv("AITHER_SKIP_MESH_SSH_SYNC", "").strip())
+        if _want_ssh_sync and not _skip_ssh_sync:
             try:
                 from adk.mesh_ssh import sync_mesh_ssh
                 ssh_rep = sync_mesh_ssh(verify_ssh=False)
@@ -9460,14 +9488,46 @@ def _mesh_join_signed_in(args) -> int:
                     print(f"  Mesh SSH synced across {ssh_rep.get('reachable_count', 1)} endpoint(s)")
             except Exception:  # noqa: BLE001
                 pass
+        elif not _skip_ssh_sync:
+            print(
+                "  Mesh SSH key sync is off by default "
+                "(pass --sync-ssh-keys or set AITHER_MESH_SSH_SYNC=1 to enable)."
+            )
         return 0
 
     st = _mesh.overlay_status(hs_url)
     if st["joined"]:
         return _joined(st)
     if st["code"] == "tailscale_missing" and not getattr(args, "no_install_client", False):
-        # The join installs its own client, as the installers do: telling a signed-in
-        # user to go install Tailscale by hand was the step people stopped at.
+        # Installing Tailscale modifies system packages/services — require explicit --yes
+        # or interactive confirmation instead of installing silently.
+        _auto_ts = os.getenv("AITHER_AUTO_INSTALL_TAILSCALE", "").strip().lower()
+        _auto_yes = (
+            bool(getattr(args, "yes", False))
+            or os.getenv("AITHER_YES", "").strip().lower() in ("1", "true", "yes", "on")
+            or _auto_ts in ("1", "true", "yes", "on")
+        )
+        _confirmed = _auto_yes
+        if not _confirmed:
+            if sys.stdin.isatty():
+                try:
+                    prompt = (
+                        "  Tailscale is required for AitherMesh and is not installed. "
+                        "Install Tailscale now? [y/N] "
+                    )
+                    ans = input(prompt).strip().lower()
+                    _confirmed = ans in ("y", "yes")
+                except EOFError:
+                    _confirmed = False
+            else:
+                return _mesh_join_fail(
+                    f"Tailscale is not installed ({_mesh.TAILSCALE_INSTALL_URL}). "
+                    "Refusing to install Tailscale non-interactively without --yes.",
+                    "adk mesh join --yes", code=3)
+        if not _confirmed:
+            return _mesh_join_fail(
+                "Tailscale installation declined by user.",
+                "install Tailscale manually or run: adk mesh join --yes", code=3)
         print("  Installing the mesh client (Tailscale)...")
         ok, detail = _mesh.install_tailscale()
         print(f"  Tailscale: {detail}")
@@ -9489,19 +9549,38 @@ def _mesh_join_signed_in(args) -> int:
         return _mesh_join_fail(st["detail"], "tailscale logout ; adk mesh join", code=4)
 
     from adk.auth import AuthStore
-    prof = AuthStore().get_active_profile() or {}
-    token = str(prof.get("access_token") or "")
-    if not token or prof.get("token_type") == "local" or prof.get("endpoint") == "local":
-        return _mesh_join_fail("this device is not signed in to an Aitherium account.",
-                               "adk login ; adk mesh join", code=5)
     from adk.server import (
         _remember_node_registration,
         _update_node_record,
         identity_base_for_profile,
     )
-    idp = identity_base_for_profile(prof)
+    prof = AuthStore().get_active_profile() or {}
+    token = str(prof.get("access_token") or "")
+    using_node_token = False
+    node_auth = _load_node_auth()
+    if not token or prof.get("token_type") == "local" or prof.get("endpoint") == "local":
+        # Allow a device already paired via `adk pair` to join the mesh using its own
+        # device bearer_token from ~/.aither/node_auth.json without a separate user login.
+        _node_tok = str(node_auth.get("bearer_token") or "").strip()
+        if _node_tok:
+            token = _node_tok
+            using_node_token = True
+        else:
+            return _mesh_join_fail(
+                "this device is not signed in to an Aitherium account "
+                "(and has no paired device token in ~/.aither/node_auth.json).",
+                "adk login ; adk mesh join  (or: adk pair <CODE> ; adk mesh join)", code=5)
+    if using_node_token:
+        from adk.devices import enroll_base as _enroll_base
+        idp = (
+            str(node_auth.get("enroll_base") or "").strip()
+            or os.getenv("AITHER_IDENTITY_URL", "").strip()
+            or _enroll_base()
+        ).rstrip("/")
+    else:
+        idp = identity_base_for_profile(prof)
     # The node `adk pair`/`adk enroll` registered stays the node: one machine, one entry.
-    node_id = (str(_load_node_auth().get("node_id") or "")
+    node_id = (str(node_auth.get("node_id") or "")
                or os.getenv("AITHER_NODE_NAME", "") or _platform.node())
     conductor = (getattr(args, "conductor", "") or os.getenv("AITHER_CONDUCTOR_URL", "")
                  or "https://conductor.aitherium.com").rstrip("/")
@@ -9510,11 +9589,23 @@ def _mesh_join_signed_in(args) -> int:
         async with httpx.AsyncClient(timeout=15.0) as client:
             r = await client.post(f"{idp}/v1/mesh-keys/issue",
                                   headers={"Authorization": f"Bearer {token}"})
+            if using_node_token and r.status_code in (401, 403, 404):
+                # Fallback to device-authenticated mesh key endpoint when paired via code
+                r_dev = await client.post(
+                    f"{idp}/v1/nodes/device/mesh-key",
+                    headers={"Authorization": f"Bearer {token}"},
+                    json={"node_id": node_id},
+                )
+                if r_dev.status_code == 200:
+                    r = r_dev
         refusal = enrollment.classify_refusal(r.status_code, r.text)
         if refusal:
             return 7, f"the platform refused a mesh key ({refusal['code']}): {refusal.get('hint') or ''}"
         if r.status_code == 401:
-            return 5, "this device's sign-in has expired (run: adk login)"
+            return 5, (
+                "this device's pairing token was rejected (re-run: adk pair <CODE> or adk login)"
+                if using_node_token else "this device's sign-in has expired (run: adk login)"
+            )
         if r.status_code == 403:
             return 7, "your account has no workspace yet -- create or join one first"
         if r.status_code != 200:
@@ -9522,21 +9613,31 @@ def _mesh_join_signed_in(args) -> int:
         mesh_key = str((r.json() or {}).get("mesh_key") or "")
         if not mesh_key:
             return 2, "Identity returned no mesh key"
-        enroll = await enrollment.rich_enroll(idp, token, node_id, enable_heartbeat=False,
-                                              node_class=node_class)
-        if not enroll.get("enrolled"):
-            refusal = enrollment.classify_refusal(enroll.get("http_status"), enroll.get("body", ""))
-            why = (refusal or {}).get("code") or enroll.get("error") or "unknown"
-            return 7, f"registering this device failed: {why}"
-        _remember_node_registration(node_id, idp, enroll)
-        bearer = str(enroll.get("bearer_token") or "")
-        if not bearer:
-            return 2, "Identity returned no node capability token; the Conductor cannot admit this node"
+        if using_node_token:
+            bearer = token
+            tenant_id = str(node_auth.get("tenant_id") or "")
+        else:
+            enroll = await enrollment.rich_enroll(idp, token, node_id, enable_heartbeat=False,
+                                                  node_class=node_class)
+            if not enroll.get("enrolled"):
+                refusal = enrollment.classify_refusal(
+                    enroll.get("http_status"), enroll.get("body", "")
+                )
+                why = (refusal or {}).get("code") or enroll.get("error") or "unknown"
+                return 7, f"registering this device failed: {why}"
+            _remember_node_registration(node_id, idp, enroll)
+            bearer = str(enroll.get("bearer_token") or "")
+            tenant_id = str(enroll.get("tenant_id") or "")
+            if not bearer:
+                return 2, (
+                    "Identity returned no node capability token; "
+                    "the Conductor cannot admit this node"
+                )
         try:
             result = await _mesh.join(
                 conductor, node_id, role="worker", headscale=True,
                 headscale_auth_key=mesh_key, psk=bearer,
-                tenant_id=str(enroll.get("tenant_id") or ""), node_class=node_class,
+                tenant_id=tenant_id, node_class=node_class,
                 headscale_url=hs_url, wireguard_fallback=False,
             )
         except (RuntimeError, httpx.HTTPError) as exc:
@@ -12331,19 +12432,37 @@ def cmd_quickstart_local(args):
     # Step 2: Pick backend
     print()
     print("  [2/5] Selecting backend...")
+    prefer_backend = getattr(args, "backend", "auto") or "auto"
+    requested_model = (getattr(args, "model", None) or "").strip()
     backend = pick_backend(
         accel,
-        prefer=getattr(args, "backend", "auto"),
+        prefer=prefer_backend,
         docker_available_override=docker_available(),
     )
-    # Bonsai without Docker (2026-10-14, a customer's Windows PC): the weights and the
-    # llama-server that install-bonsai.ps1 installed are on disk, so start THAT server
-    # natively; only with neither a native server nor Docker fall to plain llama.cpp.
-    # This used to go straight to the Docker-only `adk bonsai-local` and fail.
+    # Bonsai without Docker: native `adk bonsai-local` (adk.bonsai_native) installs and
+    # serves Bonsai sizes (bonsai2-2b/4b/9b, bonsai-1.7b/4b/8b) directly without Docker.
+    # Never silently downgrade an explicit `--backend bonsai` to llama.cpp (which would
+    # download the 5 GB aither-orchestrator instead of the requested Bonsai model, N25).
+    from adk import bonsai_native as _bn
     from adk import local_model_server as _lms
     native_server = _lms.find_local_model_server() if backend == "bonsai" else None
-    if backend == "bonsai" and native_server is None and not docker_available():
-        print("  (Bonsai needs its installed server or Docker; neither is here -> llama.cpp)")
+    if (
+        native_server is not None
+        and requested_model
+        and str(native_server.get("model") or "").strip().lower() != requested_model.lower()
+    ):
+        native_server = None
+    _bonsai_is_native_size = (
+        (not requested_model) or (requested_model in _bn.BONSAI_SIZES)
+    )
+    if (
+        backend == "bonsai"
+        and prefer_backend == "auto"
+        and native_server is None
+        and not _bonsai_is_native_size
+        and not docker_available()
+    ):
+        print("  (Bonsai container model needs Docker; not here -> llama.cpp)")
         backend = "llamacpp"
     print(f"  Backend: {backend}")
     if backend == "aithercore":
@@ -12428,28 +12547,44 @@ def cmd_quickstart_local(args):
         endpoint = native_server["inference_url"]
         model_name = native_server["model"]
     elif backend == "bonsai":
-        # pick_backend returns "bonsai" on a CPU-only box with Docker; this
-        # branch did not exist, so quickstart-local printed "unknown backend
-        # bonsai" for the very backend it had just chosen (2026-09-12).
         _requested_model = (
-            getattr(args, "model", None)
-            or os.environ.get("AITHER_BONSAI_MODEL")
-            or "bonsai2-27b"
+            requested_model
+            or os.environ.get("AITHER_BONSAI_MODEL", "").strip()
         )
+        _use_container = bool(
+            _requested_model and _requested_model in BONSAI_LOCAL_MODELS
+        )
+        if not _requested_model and docker_available() and prefer_backend == "auto":
+            _use_container = False
+        _b_port = getattr(args, "port", None) or BONSAI_LOCAL_PORT
+
         class _BArgs:
-            port = getattr(args, "port", None) or BONSAI_LOCAL_PORT
+            port = _b_port
             dry_run = getattr(args, "dry_run", False)
             stop = False
-            container = True  # this branch is the Docker one; see pick_backend
+            status = False
+            remove = False
+            json = False
+            container = _use_container
             model = _requested_model
+            auto = not bool(_requested_model)
+            backend = ""
+            quant = ""
+            no_autostart = False
+            no_smoke = False
+            no_configure = False
+
         rc = cmd_bonsai_local(_BArgs())
         if rc != 0:
-            print("  ERROR: adk bonsai-local failed (see above). Without the Docker image, "
-                  "run:  curl -fsSL https://aitherium.com/install-bonsai.sh | sh -s -- --with-adk",
-                  file=sys.stderr)
+            print(
+                "  ERROR: adk bonsai-local failed (see above). "
+                "Retry with:  adk bonsai-local --model "
+                + (_requested_model or "bonsai2-4b"),
+                file=sys.stderr,
+            )
             return 1
-        endpoint = f"http://127.0.0.1:{_BArgs.port}/v1"
-        model_name = _requested_model
+        endpoint = f"http://127.0.0.1:{_b_port}/v1"
+        model_name = _requested_model or _bn.SERVED_NAME
     else:
         print(f"  ERROR: unknown backend {backend}", file=sys.stderr)
         return 1
@@ -12474,7 +12609,10 @@ def cmd_quickstart_local(args):
                 time.sleep(2)
             ok = llamacpp_setup.smoke_test(port=verify_port)
         else:  # bonsai
-            ok = llamacpp_setup.smoke_test(port=int(endpoint.rsplit(":", 1)[1].split("/")[0]))
+            ok = llamacpp_setup.smoke_test(
+                port=int(endpoint.rsplit(":", 1)[1].split("/")[0]),
+                model=model_name,
+            )
         if not ok:
             print(
                 "  ERROR: Smoke test failed — the endpoint did not return a valid "
@@ -12487,16 +12625,14 @@ def cmd_quickstart_local(args):
 
     # Step 5: Persist config (skipped on --dry-run; zero writes)
     print()
+    _default_backend_name = "bonsai-local" if backend == "bonsai" else backend
     _persist = {
+        "default_backend": _default_backend_name,
         "setup_backend": backend,
         "inference_url": endpoint,
         "inference_model": model_name,
+        "default_model": model_name,
     }
-    if backend == "bonsai":
-        # Make it the explicit backend too, so the router's explicit branch
-        # (not just the desktop/inference_url sniff) selects it.
-        _persist["default_backend"] = "bonsai-local"
-        _persist["default_model"] = model_name
     if getattr(args, "dry_run", False):
         print("  [5/5] Configuration (dry-run — no files written)...")
         print("  [DRY] Would write to ~/.aither/config.json:")
@@ -12529,6 +12665,103 @@ def cmd_quickstart_local(args):
     print("    adk doctor             Check system health")
     print()
 
+    return 0
+
+
+def cmd_uninstall(args):
+    """Remove ~/.aither cache/models/settings and print shell rc + package removal steps."""
+    import shutil
+
+    full = bool(getattr(args, "full", False))
+    dry_run = bool(getattr(args, "dry_run", False))
+    yes = bool(getattr(args, "yes", False))
+
+    home = Path.home()
+    aither_dir = home / ".aither"
+    aitherium_bonsai = home / ".aitherium" / "bonsai"
+
+    targets: list[Path] = []
+    if full:
+        if aither_dir.exists():
+            targets.append(aither_dir)
+        if aitherium_bonsai.exists():
+            targets.append(aitherium_bonsai)
+    else:
+        for subname in ("cache", "logs", "models", "bonsai", "tmp", "sessions", "conversations"):
+            p = aither_dir / subname
+            if p.exists():
+                targets.append(p)
+        if aitherium_bonsai.exists():
+            targets.append(aitherium_bonsai)
+
+    # Detect shell rc files that contain AITHER_* lines
+    rc_hits: list[Path] = []
+    for rc_name in (".bashrc", ".zshrc", ".profile", ".bash_profile"):
+        rc_path = home / rc_name
+        try:
+            if rc_path.is_file():
+                rc_text = rc_path.read_text(encoding="utf-8", errors="ignore")
+                if "AITHER_" in rc_text:
+                    rc_hits.append(rc_path)
+        except OSError as exc:
+            logging.getLogger(__name__).debug("could not inspect %s: %s", rc_path, exc)
+
+    if not targets:
+        suffix = " or ~/.aitherium/bonsai." if full else " (cache/models/logs)."
+        print("Nothing to remove under ~/.aither" + suffix)
+    else:
+        verb = "Would remove" if dry_run else "Will remove"
+        scope_desc = (
+            "full" if full else "cache/models/logs — pass --full to include config/auth"
+        )
+        print(f"{verb} ({scope_desc}):")
+        for t in targets:
+            print(f"  - {t}")
+
+    if not dry_run and targets:
+        if not yes:
+            try:
+                ans = input("Proceed with removal? [y/N] ").strip().lower()
+            except EOFError:
+                ans = ""
+            if ans not in ("y", "yes"):
+                print("Cancelled.")
+                return 1
+        # Stop local bonsai server if running before deleting binaries/models
+        try:
+            from adk.bonsai_native import stop_server as _stop_bonsai
+            _stop_bonsai()
+        except Exception as exc:
+            logging.getLogger(__name__).debug("could not stop local bonsai server: %s", exc)
+        removed = 0
+        for t in targets:
+            try:
+                if t.is_dir() and not t.is_symlink():
+                    shutil.rmtree(t)
+                else:
+                    t.unlink(missing_ok=True)
+                removed += 1
+            except OSError as exc:
+                print(f"  warning: could not remove {t}: {exc}", file=sys.stderr)
+        print(f"Removed {removed} path(s).")
+
+    # Print package & shell rc cleanup guidance
+    print()
+    print("Remaining cleanup steps:")
+    exe_norm = (sys.executable or "").replace("\\", "/")
+    if "uv/tools" in exe_norm:
+        print("  Package (uv):   uv tool uninstall awdk")
+        print("                  uv tool uninstall awsh-tui   # if installed")
+    elif "pipx/venvs" in exe_norm:
+        print("  Package (pipx): pipx uninstall awdk")
+    else:
+        print("  Package (pip):  pip uninstall -y awdk")
+    if rc_hits:
+        print("  Shell rc files with AITHER_* exports (review and remove lines):")
+        for rc in rc_hits:
+            print(f"    - {rc}")
+    if not full and aither_dir.exists():
+        print("  Config/auth kept in ~/.aither — pass --full to remove everything.")
     return 0
 
 
@@ -12707,6 +12940,18 @@ def cmd_status(args):
     return 0
 
 
+_WORKSPACE_SCAN_EXCLUDE_DIRS: frozenset[str] = frozenset({
+    ".git", "__pycache__", "node_modules", ".venv", "venv",
+    ".tox", "dist", "build", ".mypy_cache", ".pytest_cache",
+    ".ruff_cache", "site-packages",
+    # Home/kit/toolchain directories that must never be indexed when running
+    # `adk start` from $HOME (N24).
+    ".aither", ".aitherium", ".aitheros", ".local", ".cache",
+    ".npm", ".cargo", ".rustup", ".config", ".ssh", ".gnupg",
+    ".pyenv", ".nvm", ".conda",
+})
+
+
 def cmd_start(args):
     """Zero-config agent start — index, connect, chat. Works for anyone."""
     import asyncio
@@ -12722,8 +12967,7 @@ def cmd_start(args):
     print()
 
     # ── Step 1: Detect project ──────────────────────────────────────
-    skip_dirs = {".git", "__pycache__", "node_modules", ".venv", "venv",
-                 ".tox", "dist", "build", ".mypy_cache", "site-packages"}
+    skip_dirs = _WORKSPACE_SCAN_EXCLUDE_DIRS
 
     def _count_files(root, ext):
         count = 0
@@ -16883,7 +17127,9 @@ def _register_commands(sub):
     run_p = sub.add_parser("run", help="Start the agent server")
     run_p.add_argument("-i", "--identity", help="Agent identity")
     run_p.add_argument("-p", "--port", type=int, help="Server port")
-    run_p.add_argument("--host", help="Server host")
+    run_p.add_argument("--host", help="Server host (default: 127.0.0.1)")
+    run_p.add_argument("--allow-unauthenticated", action="store_true",
+                       help="Allow non-loopback bind without AITHER_SERVER_API_KEY")
     run_p.add_argument("-b", "--backend", help="LLM backend")
     run_p.add_argument("-m", "--model", help="Model name")
     run_p.add_argument("-f", "--fleet", help="Fleet YAML config")
@@ -17188,9 +17434,36 @@ def _register_commands(sub):
         "--no-autostart", action="store_true",
         help="Do not install the per-user heartbeat autostart (python -m adk.node_beat)")
     pair_p.add_argument(
+        "--index-files", action="store_true",
+        help="Opt in to installing and scheduling local file indexing in Strata (off by default)")
+    pair_p.add_argument(
         "--join", action="store_true",
         help="No code: ask to join and approve on your phone by matching a six-digit "
              "number (not signed in here: shows a code/QR a member approves)")
+
+    # adk uninstall — cleanly remove ~/.aither state/cache/models and show rc/package removal steps
+    uninstall_p = sub.add_parser(
+        "uninstall",
+        help="Remove local ~/.aither cache/models/settings and print package & shell cleanup steps",
+    )
+    uninstall_p.add_argument(
+        "--full",
+        action="store_true",
+        help=(
+            "Remove all ~/.aither data including config, credentials, models, "
+            "and ~/.aitherium/bonsai"
+        ),
+    )
+    uninstall_p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show what would be removed without deleting anything",
+    )
+    uninstall_p.add_argument(
+        "-y", "--yes",
+        action="store_true",
+        help="Skip confirmation prompt",
+    )
 
     # adk pair-mode — advertise on the LAN so a member's device can approve this one
     from adk.lan_pair import add_parser as _add_pair_mode
@@ -18828,6 +19101,12 @@ def _register_commands(sub):
     mesh_join_p.add_argument(
         "--no-install-client", action="store_true",
         help="Do not install Tailscale when it is missing (fail instead)")
+    mesh_join_p.add_argument(
+        "-y", "--yes", action="store_true",
+        help="Confirm Tailscale installation non-interactively if it is missing")
+    mesh_join_p.add_argument(
+        "--sync-ssh-keys", action="store_true",
+        help="Opt in to exchanging and syncing SSH keys across mesh peers (off by default)")
     mesh_join_p.add_argument(
         "--conductor", default=os.getenv("AITHER_CONDUCTOR_URL", "https://conductor.aitherium.com"),
         help="Conductor URL (default: $AITHER_CONDUCTOR_URL or conductor.aitherium.com)")
@@ -22761,6 +23040,8 @@ def main():
     elif args.command == "pair":
         from adk.node_pairing import cmd_pair
         sys.exit(cmd_pair(args))
+    elif args.command == "uninstall":
+        sys.exit(cmd_uninstall(args))
     elif args.command == "pair-mode":
         from adk.lan_pair import cmd_pair_mode
         sys.exit(cmd_pair_mode(args))

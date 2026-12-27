@@ -1940,10 +1940,22 @@ def create_app(
         # daemon up so a machine where only awdk came up still has a host (adk.harness_supervisor).
         from adk import harness_supervisor as _harness_supervisor
         if _harness_supervisor.autostart_enabled():
-            _state["harness_supervisor_task"] = asyncio.create_task(_harness_supervisor.supervise())
+            _harness_bind = (
+                config.server_host
+                if _is_loopback_host(config.server_host)
+                else config.server_host
+            )
+            _state["harness_supervisor_task"] = asyncio.create_task(
+                _harness_supervisor.supervise(host=_harness_bind or "127.0.0.1")
+            )
 
         yield
         # ── Shutdown cleanup ──
+        # Cancel any in-flight chat turns immediately so SIGTERM stops `adk run`
+        # cleanly instead of waiting minutes for a CPU model generation (P2-2).
+        for _sid, _turn_fut in list(_TURN_TASKS.items()):
+            if _turn_fut and not _turn_fut.done():
+                _turn_fut.cancel()
         for _task_key in ("heartbeat_task", "workflow_mirror_task", "harness_supervisor_task"):
             _bg_task = _state.get(_task_key)
             if _bg_task and not _bg_task.done():
@@ -1954,6 +1966,10 @@ def create_app(
                     logger.debug("%s cancelled on shutdown", _task_key)
                 except Exception as exc:  # noqa: BLE001 -- shutdown must finish
                     logger.debug("%s ended with %s on shutdown", _task_key, exc)
+        try:
+            _harness_supervisor.stop_owned()
+        except Exception as exc:  # noqa: BLE001 -- shutdown must finish
+            logger.debug("harness child cleanup failed: %s", exc)
         try:
             from adk import enrollment as _enrollment_mod
             await _enrollment_mod.stop_heartbeat()
@@ -2465,6 +2481,42 @@ def create_app(
                     tok, request.url.path, request.method,
                     origin=request.headers.get("origin")):
                 request.state.extension_paired = True
+            client_host = request.client.host if request.client else ""
+            forwarded = any((request.headers.get(h) or "").strip() for h in _PROXY_HEADERS)
+            is_local_peer = (
+                (
+                    client_host in ("127.0.0.1", "::1", "localhost", "testclient")
+                    or client_host.startswith("127.")
+                )
+                and not forwarded
+            )
+            if is_local_peer:
+                return await call_next(request)
+            # Non-loopback / forwarded caller with no AITHER_SERVER_API_KEY configured:
+            # NEVER expose sensitive exec/secrets routes unauthenticated over the network.
+            _path = request.url.path
+            _is_sensitive_remote = (
+                _path == "/admin/cli/exec"
+                or _path.startswith("/admin/cli/")
+                or _path.startswith("/secrets")
+                or _path.startswith("/admin/secrets")
+            )
+            _allow_unauth_remote = (
+                os.getenv("AITHER_ALLOW_UNAUTHENTICATED_REMOTE", "").strip().lower()
+                in ("1", "true", "yes", "on")
+            )
+            if _path in ("/health", "/.well-known/agent.json"):
+                return await call_next(request)
+            if _is_sensitive_remote or not _allow_unauth_remote:
+                return JSONResponse(
+                    status_code=401,
+                    content={
+                        "error": (
+                            "Remote unauthenticated access blocked. Bind 127.0.0.1 or set "
+                            "AITHER_SERVER_API_KEY and send Authorization: Bearer <key>."
+                        ),
+                    },
+                )
             return await call_next(request)
 
         # Genuine local access is trusted — no token needed when you're on the box.
@@ -2507,7 +2559,10 @@ def create_app(
         from adk import turn_journal
 
         try:
-            report = await turn_journal.resume_open_turns(get_agent)
+            report = await turn_journal.resume_open_turns(
+                get_agent,
+                auto_resume=turn_journal.auto_resume_enabled(),
+            )
         except Exception as exc:  # noqa: BLE001 -- never blocks or fails startup
             logger.warning("turn resume failed: %s: %s", type(exc).__name__, exc)
             report = {"error": f"{type(exc).__name__}: {exc}"}
@@ -5734,6 +5789,20 @@ def create_app(
 
     from adk.llm import LLMBackendUnreachable
 
+    from adk.licensing import LicenseError as _LicenseError
+
+    @app.exception_handler(_LicenseError)
+    async def _license_error_handler(request: Request, exc: _LicenseError):
+        return JSONResponse(
+            status_code=402,
+            content={
+                "error": "entitlement_required",
+                "message": str(exc),
+                "detail": str(exc),
+                "upgrade_url": "https://aitherium.com/pricing",
+            },
+        )
+
     @app.exception_handler(LLMBackendUnreachable)
     async def _backend_unreachable_handler(request: Request, exc: LLMBackendUnreachable):
         # One line naming the endpoint and the remedy, not a transport traceback.
@@ -5799,7 +5868,13 @@ def create_app(
             return msg_err
         if not (message or "").strip():
             raise HTTPException(status_code=400, detail="empty_message")
-        session_id = body.get("session_id")
+        # P1-10: isolate callers that omit session_id instead of sharing one global conversation.
+        _raw_sid = body.get("session_id")
+        session_id = (
+            _raw_sid.strip()
+            if isinstance(_raw_sid, str) and _raw_sid.strip()
+            else f"anon-{uuid.uuid4().hex[:12]}"
+        )
         request_id = get_trace_id()
 
         a = await get_agent(agent_name)
@@ -5960,7 +6035,14 @@ def create_app(
         message, msg_err = _validate_chat_fields(body)
         if msg_err is not None:
             return msg_err
-        session_id = body.get("session_id")
+        # P1-10: isolate anonymous /chat callers when session_id is omitted so two
+        # separate requests never share one global conversation or cross-pollinate memory.
+        _raw_sid = body.get("session_id")
+        session_id = (
+            _raw_sid.strip()
+            if isinstance(_raw_sid, str) and _raw_sid.strip()
+            else f"anon-{uuid.uuid4().hex[:12]}"
+        )
         # The platform gateway's ask_agent sends `persona` (Genesis's field name);
         # reading only `agent` silently answered with the default agent instead.
         agent_name = body.get("agent") or body.get("persona")
@@ -6014,7 +6096,20 @@ def create_app(
 
         a = await get_agent(agent_name)
         start = time.time()
-        resp = await a.chat(message, session_id=session_id, **chat_kwargs)
+        try:
+            resp = await a.chat(message, session_id=session_id, **chat_kwargs)
+        except Exception as _chat_exc:
+            if type(_chat_exc).__name__ == "ContextOverflowError":
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "error": "context_overflow",
+                        "detail": str(_chat_exc),
+                        "requested_tokens": getattr(_chat_exc, "requested_tokens", 0),
+                        "limit_tokens": getattr(_chat_exc, "limit_tokens", 0),
+                    },
+                )
+            raise
         latency_ms = (time.time() - start) * 1000
 
         # Record metrics (safe — latency_ms may be MagicMock in tests)
@@ -6625,6 +6720,12 @@ def create_app(
 
         if last_user:
             chat_kw: dict[str, Any] = dict(opt_gen)
+            _v1_sid = body.get("session_id") or body.get("user")
+            chat_kw["session_id"] = (
+                _v1_sid.strip()
+                if isinstance(_v1_sid, str) and _v1_sid.strip()
+                else f"anon-{uuid.uuid4().hex[:12]}"
+            )
             if history_for_chat:
                 chat_kw["history"] = history_for_chat
             if model:
@@ -10485,6 +10586,41 @@ def _is_offline(env: Optional[dict] = None) -> bool:
     return str(env.get("AITHER_OFFLINE", "")).strip().lower() in _OFFLINE_TRUE
 
 
+def _is_loopback_host(host: str) -> bool:
+    """True iff ``host`` is a loopback address (127.x.x.x, ::1, localhost)."""
+    h = (host or "").strip().lower()
+    if h in ("127.0.0.1", "::1", "localhost"):
+        return True
+    if h.startswith("127."):
+        return True
+    return False
+
+
+def validate_bind_security(
+    host: str,
+    *,
+    allow_unauthenticated: bool = False,
+    env: Optional[dict] = None,
+) -> Optional[str]:
+    """Return an error string if binding ``host`` without auth must be refused, else None."""
+    if _is_loopback_host(host):
+        return None
+    env_map = os.environ if env is None else env
+    if (env_map.get("AITHER_SERVER_API_KEY") or "").strip():
+        return None
+    raw_allow = (env_map.get("AITHER_ALLOW_UNAUTHENTICATED_REMOTE") or "").strip().lower()
+    env_allow = raw_allow in _OFFLINE_TRUE
+    if allow_unauthenticated or env_allow:
+        return None
+    return (
+        f"Refusing to bind non-loopback address {host!r} without AITHER_SERVER_API_KEY. "
+        "Bind 127.0.0.1 (the default), set AITHER_SERVER_API_KEY, or pass "
+        "--allow-unauthenticated (or AITHER_ALLOW_UNAUTHENTICATED_REMOTE=1) to override "
+        "(note: /admin/cli/exec and /secrets routes remain blocked for "
+        "unauthenticated remote callers)."
+    )
+
+
 def resolve_bind_host(cli_host: Optional[str], config_host: str,
                       env: Optional[dict] = None) -> str:
     """The address the daemon binds.
@@ -10497,7 +10633,7 @@ def resolve_bind_host(cli_host: Optional[str], config_host: str,
         return cli_host
     if _is_offline(env):
         return "127.0.0.1"
-    return config_host
+    return config_host or "127.0.0.1"
 
 
 def _install_air_gap_guard() -> bool:
@@ -10673,8 +10809,11 @@ def main(agent: "AitherAgent | None" = None):
                              "agent, then config.yaml `identity:`, then aither)")
     parser.add_argument("--port", "-p", type=int, default=None, help="Port (default: 8080)")
     parser.add_argument("--host", default=None,
-                        help="Host (default: $AITHER_HOST or 0.0.0.0; "
-                             "127.0.0.1 when AITHER_OFFLINE=1)")
+                        help="Host (default: $AITHER_HOST or 127.0.0.1; "
+                             "pass --host 0.0.0.0 with AITHER_SERVER_API_KEY to expose)")
+    parser.add_argument("--allow-unauthenticated", action="store_true",
+                        help="Allow binding a non-loopback host without AITHER_SERVER_API_KEY "
+                             "(/admin/cli/exec and /secrets remain blocked remotely)")
     parser.add_argument("--backend", "-b", help="LLM backend: llamacpp, vllm, openai, anthropic")
     parser.add_argument("--model", "-m", help="Model name override")
     parser.add_argument("--fleet", "-f", default=None, help="Fleet YAML config file for multi-agent mode")
@@ -10705,6 +10844,12 @@ def main(agent: "AitherAgent | None" = None):
             and config.server_host not in ("127.0.0.1", "::1", "localhost")):
         logger.info("AITHER_OFFLINE=1: binding %s (ignoring AITHER_HOST=%s; "
                     "pass --host to override)", host, config.server_host)
+    _bind_err = validate_bind_security(host, allow_unauthenticated=bool(args.allow_unauthenticated))
+    if _bind_err:
+        print(f"Error: {_bind_err}", file=sys.stderr)
+        sys.exit(2)
+    if args.allow_unauthenticated:
+        os.environ["AITHER_ALLOW_UNAUTHENTICATED_REMOTE"] = "1"
     # Write the resolved port/host back so lifespan helpers (_join_aithernet,
     # invoke_url, gateway/fleet registration) all see the actual bound port —
     # not the config default. Without this, --port diverges from config.server_port
@@ -10837,9 +10982,22 @@ def main(agent: "AitherAgent | None" = None):
         )
     except Exception as exc:  # noqa: BLE001 - detection is an aid, never a reason not to serve
         print(f"  self-update watcher not started: {exc}")
+    _graceful_timeout = int(os.getenv("AITHER_SHUTDOWN_TIMEOUT", "5") or "5")
     try:
-        uvicorn.run(app, host=host, port=port, log_level="info", loop=_uvicorn_loop())
+        uvicorn.run(
+            app,
+            host=host,
+            port=port,
+            log_level="info",
+            loop=_uvicorn_loop(),
+            timeout_graceful_shutdown=_graceful_timeout,
+        )
     finally:
+        try:
+            from adk import harness_supervisor as _hs_cleanup
+            _hs_cleanup.stop_owned()
+        except Exception as exc:
+            logger.debug("failed to stop owned harness children on shutdown: %s", exc)
         if clear_daemon_url:
             clear_daemon_url()
 

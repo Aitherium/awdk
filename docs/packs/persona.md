@@ -1,12 +1,12 @@
 # Persona
 
-`persona` · version `4.2.11` · 1.5 KB
+`persona` · version `4.2.12` · 1.5 KB
 
-**[Download persona-4.2.11.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.11/persona-4.2.11.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.11/persona-4.2.11.sha256)
+**[Download persona-4.2.12.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.12/persona-4.2.12.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.12/persona-4.2.12.sha256)
 
 ```bash
-curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.11/persona-4.2.11.tar.gz
-tar xzf persona-4.2.11.tar.gz
+curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.12/persona-4.2.12.tar.gz
+tar xzf persona-4.2.12.tar.gz
 python persona/install.py
 ```
 
@@ -35,5 +35,5 @@ brain_pack.yaml
 
 ---
 
-sha256 `e533c3779dc876d419fc67c15f32ff4583e0f1f2c8744b1cecfabf99041cca0c`  
-Built from `v4.2.11` (adk 4.2.11). [All packs](../packs.md)
+sha256 `b6e77de23727379bbddd92c5acc0f1f4991d0125c967fe65eb72b6260e3af251`  
+Built from `v4.2.12` (adk 4.2.12). [All packs](../packs.md)
