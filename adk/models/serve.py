@@ -573,7 +573,8 @@ def find_awzeal_qwen4_v2(
 
 def _awzeal_core_base_dir(serve_script: Path) -> Path:
     """Resolve the awzeal-core repo root from a discovered serve script path."""
-    return serve_script.parent.parent if serve_script.parent.name == "python" else serve_script.parent
+    parent = serve_script.parent
+    return parent.parent if parent.name == "python" else parent
 
 
 def _sha_matches(installed: str, pinned: str) -> bool:

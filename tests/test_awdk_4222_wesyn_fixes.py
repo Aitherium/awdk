@@ -74,8 +74,12 @@ def test_followup_id_reference_forces_tool_after_prior_numeric_id_call() -> None
     # Arithmetic, calendar years, acknowledgments, and unrelated questions must NOT force
     assert not _is_followup_id_reference("What is 250 plus 300?", prior_traces, _ORDER_USER_TOOLS)
     assert not _is_followup_id_reference("250 times 3", prior_traces, _ORDER_USER_TOOLS)
-    assert not _is_followup_id_reference("What is 1000 plus 2000?", prior_traces, _ORDER_USER_TOOLS)
-    assert not _is_followup_id_reference("In 1995 we visited Rome.", prior_traces, _ORDER_USER_TOOLS)
+    assert not _is_followup_id_reference(
+        "What is 1000 plus 2000?", prior_traces, _ORDER_USER_TOOLS
+    )
+    assert not _is_followup_id_reference(
+        "In 1995 we visited Rome.", prior_traces, _ORDER_USER_TOOLS
+    )
     assert not _is_followup_id_reference("Thanks for checking!", prior_traces, _ORDER_USER_TOOLS)
     assert not _is_followup_id_reference(
         "What is the status of the Japanese economy?", prior_traces, _ORDER_USER_TOOLS
@@ -175,7 +179,13 @@ def test_agent_chat_e2e_forces_tool_on_9246_and_not_japanese_economy(tmp_path: P
                 return LLMResponse(
                     content="",
                     model="fake-small-4b",
-                    tool_calls=[ToolCall(id="tc_1", name="lookup_order", arguments={"order_id": "7701"})],
+                    tool_calls=[
+                        ToolCall(
+                            id="tc_1",
+                            name="lookup_order",
+                            arguments={"order_id": "7701"},
+                        )
+                    ],
                     finish_reason="tool_calls",
                 )
             if has_7701_result and "economy" not in last_user:
@@ -613,9 +623,32 @@ def test_v4_to_v5_migration_backs_up_and_warns_before_deleting(
 
     # 3. Live migrated DB purged the legacy unscoped session row and preserved global row
     with gm2._connect() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM nodes WHERE id = ?", (legacy_id,)).fetchone()[0] == 0
-        assert conn.execute("SELECT COUNT(*) FROM nodes WHERE id = ?", (global_id,)).fetchone()[0] == 1
+        legacy_count = conn.execute(
+            "SELECT COUNT(*) FROM nodes WHERE id = ?", (legacy_id,)
+        ).fetchone()[0]
+        global_count = conn.execute(
+            "SELECT COUNT(*) FROM nodes WHERE id = ?", (global_id,)
+        ).fetchone()[0]
+        assert legacy_count == 0
+        assert global_count == 1
         meta_row = conn.execute(
             "SELECT value FROM meta WHERE key = 'v5_migration_backup'"
         ).fetchone()
         assert meta_row is not None and meta_row[0] == str(backup_file)
+
+
+def test_cli_supports_short_version_flag(capsys) -> None:
+    from adk import cli
+
+    parser = cli.get_parser()
+    with pytest.raises(SystemExit) as exc_short:
+        parser.parse_args(["-V"])
+    assert exc_short.value.code == 0
+    out_short = capsys.readouterr().out
+    assert "adk " in out_short
+
+    with pytest.raises(SystemExit) as exc_long:
+        parser.parse_args(["--version"])
+    assert exc_long.value.code == 0
+    out_long = capsys.readouterr().out
+    assert out_short == out_long
