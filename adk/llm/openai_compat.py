@@ -442,8 +442,20 @@ class ModelFamilyProfile:
 
 _BUILTIN_MODEL_FAMILY_PROFILES: tuple[ModelFamilyProfile, ...] = (
     ModelFamilyProfile(
+        family="aitherzeal",
+        patterns=("aitherzeal-35b", "aither-zeal-35b", "aitherzeal", "qwen4"),
+        temperature=0.2,
+        top_p=0.95,
+        top_k=20,
+        min_p=0.05,
+        presence_penalty=1.0,
+        supports_reasoning_budget=True,
+        disable_thinking_on_low_effort=False,
+        reasoning_effort_high_tiers=False,
+    ),
+    ModelFamilyProfile(
         family="bonsai",
-        patterns=("bonsai", "aither-zeal", "aitherzeal", "zeal-27b", "qwen4", "qwen35", "qwen3.5", "qwen3_5"),
+        patterns=("bonsai", "aither-zeal", "zeal-27b", "qwen35", "qwen3.5", "qwen3_5"),
         temperature=0.2,
         top_p=0.95,
         top_k=20,
@@ -1364,9 +1376,24 @@ class OpenAIProvider(LLMProvider):
             and effort_tier <= 2
             and (profile is None or profile.disable_thinking_on_low_effort)
         )
+        # AitherZeal-35B routes tool decisions inside <think>: never disable thinking on
+        # tool-equipped turns; keep reasoning bounded (default 160 tokens on L1-L2/unset)
+        # so personal-agent turns stay both accurate (~100% vs ~50%) and fast (~1-2s).
+        is_zeal_tool_turn = (
+            profile is not None
+            and profile.family == "aitherzeal"
+            and bool(tools)
+            and reasoning_budget != 0
+        )
+        if is_zeal_tool_turn and (resolved_rb is None or resolved_rb == 0):
+            resolved_rb = 160
+            payload["reasoning_budget"] = resolved_rb
+            payload["reasoning_budget_tokens"] = resolved_rb
         if not _has_env_ctk:
             if resolved_rb == 0 or low_effort_no_think:
                 _ctk = {**(_ctk or {}), "enable_thinking": False}
+            elif is_zeal_tool_turn:
+                _ctk = {**(_ctk or {}), "enable_thinking": True}
             elif _ctk and (
                 (resolved_rb is not None and resolved_rb > 0)
                 or (is_local and effort_tier is not None and effort_tier >= 3)

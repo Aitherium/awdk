@@ -39,9 +39,9 @@ DEFAULT_AITHER_MODEL = "aitherbits-4b-v3-omni"
 DEFAULT_KV_QUANT = "fp16"
 DEFAULT_OMNI_CTX = 131072
 AWZEAL_CORE_REPO_URL = "https://github.com/Aitherium/awzeal-core"
-#: N50: Pinned awzeal-core commit carrying native Superintelligence-1..3 C engine +
-#: OpenAI server, fp16 KV default, Windows CUDA/CPU DLLs, auto CPU threads, and GGUF alias.
-AWZEAL_CORE_PINNED_COMMIT = "9322a06f176ed92dee02fed3097e2708cdc068fc"
+#: N50: Pinned awzeal-core commit carrying AitherZeal brief tool thinking + Windows
+#: mmap PLE default, native Superintelligence-1..3, fp16 KV, and auto CPU threads.
+AWZEAL_CORE_PINNED_COMMIT = "023a83cd7a233c4ba130859a51b1c3fe99311010"
 AWZEAL_CORE_DEFAULT_CTX = 8192
 _AWZEAL_ID_PREFIXES = (
     "aithercore-",
@@ -796,6 +796,8 @@ def awzeal_qwen4_v2_args(
         str(port),
         "--kv-quant",
         eff_kv,
+        "--ple-mode",
+        "auto",
         "--model-id",
         alias,
     ]

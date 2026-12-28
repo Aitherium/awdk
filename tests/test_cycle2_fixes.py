@@ -178,8 +178,8 @@ def test_n49_n50_n51_r2_r3_r4_r7_n54_serve_and_catalogue(tmp_path, monkeypatch):
     assert catalogue.DEFAULT_KV_QUANT == "fp16"
     assert serve.DEFAULT_KV_QUANT == "fp16"
 
-    # N50: pinned commit includes native Superintelligence-1..3 + N49/R6/N52 fixes
-    assert serve.AWZEAL_CORE_PINNED_COMMIT == "9322a06f176ed92dee02fed3097e2708cdc068fc"
+    # N50: pinned commit includes AitherZeal Wesyn tool/RAM/budget + Superintelligence + N49/R6/N52
+    assert serve.AWZEAL_CORE_PINNED_COMMIT == "023a83cd7a233c4ba130859a51b1c3fe99311010"
 
     # N49: default_cpu_threads respects 4-core CPU (never oversubscribes to 8)
     monkeypatch.delenv("AWZEAL_THREADS", raising=False)
@@ -234,6 +234,7 @@ def test_n49_n50_n51_r2_r3_r4_r7_n54_serve_and_catalogue(tmp_path, monkeypatch):
     assert serve.is_qwen4_v2_model({"id": "aithercore-8b-mixed", "runtime": "awzeal"}) is False
     q4_argv = serve.awzeal_qwen4_v2_args({"id": "aitherzeal-35b"}, gguf, found_q4[1], 8199)
     assert "--gguf" in q4_argv and "--kv-quant" in q4_argv
+    assert "--ple-mode" in q4_argv and q4_argv[q4_argv.index("--ple-mode") + 1] == "auto"
     si_argv = serve.awzeal_superintelligence_args(
         {"id": "superintelligence-1-q8", "max_ctx": 2048}, gguf, found_si[1], 8135
     )
@@ -361,3 +362,35 @@ def test_awbricks_reasoning_stack_wired():
         assert "instruments" in bt.IDENTITY_DEFAULTS[ident]
         assert "graph" in bt.IDENTITY_DEFAULTS[ident]
     assert "git" in bt.IDENTITY_DEFAULTS["aither"]
+
+
+def test_aitherzeal_35b_tool_turn_keeps_brief_thinking_enabled():
+    """AitherZeal 35B keeps brief thinking (budget=160) on low-effort tool turns (Wesyn)."""
+    from adk.llm.base import Message
+    from adk.llm.openai_compat import OpenAIProvider, resolve_model_family_profile
+
+    prof = resolve_model_family_profile("aitherzeal-35b-v2")
+    assert prof is not None and prof.family == "aitherzeal"
+    assert prof.disable_thinking_on_low_effort is False
+
+    prov = OpenAIProvider(api_key="none", base_url="http://127.0.0.1:8199/v1")
+    payload = prov._build_chat_payload(
+        [Message(role="user", content="Remind me tomorrow at 9am to call the dentist.")],
+        model="aitherzeal-35b",
+        temperature=None,
+        max_tokens=None,
+        tools=[{"type": "function", "function": {"name": "remind_me", "parameters": {}}}],
+        tool_choice=None,
+        top_p=None,
+        repetition_penalty=None,
+        presence_penalty=None,
+        reasoning_budget=None,
+        call_priority=None,
+        call_effort=2,
+        top_k=None,
+        min_p=None,
+        reasoning_effort=None,
+        metadata=None,
+    )
+    assert payload.get("chat_template_kwargs", {}).get("enable_thinking") is True
+    assert payload.get("reasoning_budget") == 160

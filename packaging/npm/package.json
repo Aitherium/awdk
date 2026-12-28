@@ -1,6 +1,6 @@
 {
   "name": "aither-adk",
-  "version": "4.2.17",
+  "version": "4.2.18",
   "description": "AitherADK CLI \u2014 build AI agent fleets with any LLM backend",
   "bin": {
     "adk": "bin/adk.js",
