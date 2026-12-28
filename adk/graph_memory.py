@@ -2837,13 +2837,16 @@ class GraphMemory:
     ):
         """Detect and create edges for a new/updated node."""
         with self._connect() as conn:
-            # 1. TAG_SIBLING: shared tags (via keyword index on tag values)
+            # 1. TAG_SIBLING: shared tags (scoped to matching source_session to
+            # prevent cross-caller graph linking)
             if tags:
                 for tag in tags:
                     tag_lower = tag.lower()
                     rows = conn.execute(
-                        "SELECT id, tags FROM nodes WHERE id != ? AND tags LIKE ?",
-                        (node_id, f'%"{tag_lower}"%'),
+                        "SELECT id, tags FROM nodes "
+                        "WHERE id != ? AND source_session = ? AND LOWER(label) != LOWER(?) "
+                        "AND tags LIKE ?",
+                        (node_id, source_session, label, f'%"{tag_lower}"%'),
                     ).fetchall()
                     for other_id, other_tags_json in rows:
                         other_tags = json.loads(other_tags_json or "[]")
@@ -2875,12 +2878,16 @@ class GraphMemory:
                     except sqlite3.IntegrityError:
                         pass
 
-            # 3. RELATED: embedding similarity
+            # 3. RELATED: embedding similarity (scoped to matching source_session
+            # and excluding identical-label self-links to prevent cross-caller
+            # edge leakage when live embeddings are enabled)
             if embedding:
                 rows = conn.execute(
-                    "SELECT id, embedding FROM nodes WHERE id != ? AND embedding IS NOT NULL "
+                    "SELECT id, embedding FROM nodes "
+                    "WHERE id != ? AND embedding IS NOT NULL "
+                    "AND source_session = ? AND LOWER(label) != LOWER(?) "
                     "ORDER BY created_at DESC LIMIT ?",
-                    (node_id, _MAX_CANDIDATES_FOR_SIM),
+                    (node_id, source_session, label, _MAX_CANDIDATES_FOR_SIM),
                 ).fetchall()
                 related_count = 0
                 for other_id, emb_blob in rows:

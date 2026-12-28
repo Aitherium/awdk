@@ -460,6 +460,74 @@ def test_recall_and_get_related_fail_closed_and_warn_without_session_id(
     asyncio.run(_run())
 
 
+def test_auto_detect_edges_never_links_across_sessions_or_same_label_with_live_embeddings(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Deterministic regression test with non-empty constant embeddings:
+    similarity auto-linking (EdgeType.RELATED) and TAG_SIBLING must never link
+    nodes across different sessions or self-link identical labels across scopes.
+    """
+    db = tmp_path / "embed_isolation.db"
+    gm = GraphMemory(agent_name="test-agent", db_path=str(db))
+
+    async def _const_embed(_text: str) -> list[float]:
+        return [1.0, 0.0, 0.0]
+
+    monkeypatch.setattr(gm, "_embed", _const_embed)
+
+    async def _run() -> None:
+        await gm.remember("Policy", "has", "30-day return window")
+        await gm.remember("Policy", "override", "VIP-Alice-999", source_session="sess-a")
+        await gm.remember("Policy", "override", "VIP-Bob-888", source_session="sess-b")
+
+        # recall() and get_related() must never return 'Policy' as a self-linked object
+        # or leak another caller's session facts even when live embeddings match 1.0.
+        triples_a = await gm.recall("Policy", session_id="sess-a")
+        assert {r["object"] for r in triples_a} == {"30-day return window", "VIP-Alice-999"}
+        triples_all = await gm.recall("Policy", all_sessions=True)
+        assert {r["object"] for r in triples_all} == {
+            "30-day return window",
+            "VIP-Alice-999",
+            "VIP-Bob-888",
+        }
+        sub_a = await gm.get_related("Policy", depth=1, session_id="sess-a")
+        assert {e["entity"] for e in sub_a.get("Policy", [])} == {
+            "30-day return window",
+            "VIP-Alice-999",
+        }
+        sub_all = await gm.get_related("Policy", depth=1, all_sessions=True)
+        assert {e["entity"] for e in sub_all.get("Policy", [])} == {
+            "30-day return window",
+            "VIP-Alice-999",
+            "VIP-Bob-888",
+        }
+
+        # Shared tags across two different sessions must also never create cross-session edges
+        await gm.add_node(
+            "NoteA", content="Alpha secret", tags=["billing", "vip"], source_session="sess-a"
+        )
+        await gm.add_node(
+            "NoteB", content="Beta secret", tags=["billing", "vip"], source_session="sess-b"
+        )
+        with gm._connect() as conn:
+            cross_edges = conn.execute(
+                "SELECT s.source_session, t.source_session, e.relation "
+                "FROM edges e "
+                "JOIN nodes s ON e.source_id = s.id "
+                "JOIN nodes t ON e.target_id = t.id "
+                "WHERE s.source_session != t.source_session"
+            ).fetchall()
+            assert cross_edges == [], f"Found cross-session edges: {cross_edges}"
+
+        sub_a2 = await gm.get_related("Policy", depth=1, session_id="sess-a")
+        entities_a2 = {e["entity"] for e in sub_a2.get("Policy", [])}
+        assert "NoteB" not in entities_a2
+        assert "VIP-Bob-888" not in entities_a2
+        assert "Policy" not in entities_a2
+
+    asyncio.run(_run())
+
+
 # ── 4. Pre-migration backup, upfront notice, and no false "migration skipped" ──
 
 
