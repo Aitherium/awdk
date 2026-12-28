@@ -35,11 +35,12 @@ def test_n57_skill_store_isolates_session_extracted_skills(tmp_path: Path) -> No
     assert skill_a.session_id == "session-caller-a"
     store.save(skill_a)
 
-    # Static shared skill (session_id == "") remains visible to everyone
+    # Explicitly shared static skill remains visible to everyone
     static_skill = Skill(
         name="Invoice lookup guide",
         description="Standard invoice lookup procedure for billing questions",
         tools_used=["lookup_invoice"],
+        tags=["shared"],
         session_id="",
     )
     store.save(static_skill)

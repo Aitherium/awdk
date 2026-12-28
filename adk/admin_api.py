@@ -1080,7 +1080,16 @@ def register_admin_routes(
             return {"related": {}, "note": "graph memory not enabled for this agent"}
         if not entity:
             return {"related": {}}
-        return {"entity": entity, "related": await agent._graph.get_related(entity, depth=max(1, min(depth, 4)))}
+        session_id = request.query_params.get("session_id", "").strip()
+        if session_id:
+            related = await agent._graph.get_related(
+                entity, depth=max(1, min(depth, 4)), session_id=session_id
+            )
+        else:
+            related = await agent._graph.get_related(
+                entity, depth=max(1, min(depth, 4)), all_sessions=True
+            )
+        return {"entity": entity, "related": related}
 
     @app.get("/admin/graph/stats")
     async def admin_graph_stats():

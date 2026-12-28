@@ -159,8 +159,15 @@ class SkillStore:
 
         scored: list[tuple[int, Skill]] = []
         for skill in self.list_all():
-            if skill.session_id and skill.session_id != (session_id or ""):
-                continue  # N57: never leak one caller's extracted skill to another caller
+            if session_id is not None:
+                is_shared = any(t in ("shared", "builtin") for t in (skill.tags or ()))
+                if not skill.session_id:
+                    if not is_shared:
+                        continue  # N57 upgrade: ignore legacy ownerless learned skills
+                elif skill.session_id != session_id:
+                    continue  # N57: never leak one caller's extracted skill to another caller
+            elif skill.session_id:
+                continue  # Never recall session-private skills when caller session is absent
             if is_context_dump(skill.description):
                 continue  # learned from a preamble, not a task: never recalled
             blob = set(_words(" ".join([

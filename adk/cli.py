@@ -17146,7 +17146,7 @@ class _GroupedArgumentParser(argparse.ArgumentParser):
                 order.append(name)
 
         lines = [
-            f"usage: {self.prog} [-h] [--version] [--self-test] <command> [args ...]",
+            f"usage: {self.prog} [-h] [-V] [--self-test] <command> [args ...]",
             "",
         ]
         if self.description:
@@ -17154,7 +17154,7 @@ class _GroupedArgumentParser(argparse.ArgumentParser):
             lines.append("")
         lines.append("options:")
         lines.append("  -h, --help                 show this help message and exit")
-        lines.append("  --version                  show program's version number and exit")
+        lines.append("  -V, --version              show program's version number and exit")
         lines.append("  --self-test, --selftest    run offline CLI and package self-test")
 
         seen: set[str] = set()
@@ -17225,7 +17225,9 @@ def get_parser() -> argparse.ArgumentParser:
             description="AitherADK — Build AI agent fleets with any LLM backend",
         )
         from adk import __version__ as _adk_version
-        _cached_parser.add_argument("--version", action="version", version=f"adk {_adk_version}")
+        _cached_parser.add_argument(
+            "-V", "--version", action="version", version=f"adk {_adk_version}"
+        )
         _cached_parser.add_argument(
             "--self-test", "--selftest", dest="self_test", action="store_true",
             help="Run offline CLI and package self-test",
@@ -23138,7 +23140,9 @@ def main():
     # The public bootstrap (aitherium.com/AGENTS.md) verifies an install with
     # `adk --version`; without this flag argparse exits 2 on a good install.
     from adk import __version__ as _adk_version
-    parser.add_argument("--version", action="version", version=f"adk {_adk_version}")
+    parser.add_argument(
+        "-V", "--version", action="version", version=f"adk {_adk_version}"
+    )
     parser.add_argument(
         "--self-test", "--selftest", dest="self_test", action="store_true",
         help="Run offline CLI and package self-test",

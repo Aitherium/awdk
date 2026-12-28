@@ -28,6 +28,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import warnings
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -39,9 +40,10 @@ DEFAULT_AITHER_MODEL = "aitherbits-4b-v3-omni"
 DEFAULT_KV_QUANT = "fp16"
 DEFAULT_OMNI_CTX = 131072
 AWZEAL_CORE_REPO_URL = "https://github.com/Aitherium/awzeal-core"
-#: N50: Pinned awzeal-core commit carrying AitherZeal brief tool thinking + Windows
-#: mmap PLE default, native Superintelligence-1..3, fp16 KV, and auto CPU threads.
-AWZEAL_CORE_PINNED_COMMIT = "e509183bf87caa88d95a7b62031bb14ebd6c99cc"
+#: N50: Pinned awzeal-core commit carrying FP16 TensorCore prefill, Ada-safe MoEC,
+#: dropped-tool-call signaling, CSRF/503 health hardening, and Windows CUDA MTP.
+AWZEAL_CORE_PINNED_COMMIT = "1655819bcf2584d5f50065404f1a37825fd9639f"
+AWZEAL_CORE_BUILD_STAMP = ".awzeal_built_commit"
 AWZEAL_CORE_DEFAULT_CTX = 8192
 _AWZEAL_ID_PREFIXES = (
     "aithercore-",
@@ -569,117 +571,144 @@ def find_awzeal_qwen4_v2(
     return None
 
 
-def ensure_awzeal_core(
+def _awzeal_core_base_dir(serve_script: Path) -> Path:
+    """Resolve the awzeal-core repo root from a discovered serve script path."""
+    parent = serve_script.parent
+    return parent.parent if parent.name == "python" else parent
+
+
+def _sha_matches(installed: str, pinned: str) -> bool:
+    """Return True when two git commit SHAs refer to the same commit."""
+    a = (installed or "").strip().lower()
+    b = (pinned or "").strip().lower()
+    if len(a) < 7 or len(b) < 7:
+        return False
+    return a == b or a.startswith(b) or b.startswith(a)
+
+
+def _is_hex_sha(value: str) -> bool:
+    s = (value or "").strip().lower()
+    return 7 <= len(s) <= 40 and all(ch in "0123456789abcdef" for ch in s)
+
+
+def awzeal_core_installed_commit(base: Path) -> Optional[str]:
+    """Return the installed git commit SHA for an ``awzeal-core`` checkout, or None."""
+    if (base / ".git").exists():
+        try:
+            res = subprocess.run(
+                ["git", "-C", str(base), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                check=False,
+            )
+            if res.returncode == 0:
+                sha = (res.stdout or "").strip().lower()
+                if _is_hex_sha(sha):
+                    return sha
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.debug("git rev-parse HEAD failed for %s: %s", base, exc)
+    stamp = base / AWZEAL_CORE_BUILD_STAMP
+    if stamp.is_file():
+        try:
+            sha = stamp.read_text(encoding="utf-8").strip().lower()
+            if _is_hex_sha(sha):
+                return sha
+        except OSError as exc:
+            logger.debug("reading %s failed: %s", stamp, exc)
+    return None
+
+
+def _awzeal_commit_is_ancestor(base: Path, ancestor: str) -> bool:
+    """Return True when ``ancestor`` is already an ancestor of HEAD in ``base``."""
+    if not (base / ".git").exists():
+        return False
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(base), "merge-base", "--is-ancestor", ancestor, "HEAD"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("git merge-base check failed for %s: %s", base, exc)
+        return False
+
+
+def is_awzeal_core_stale(
+    base: Path,
     *,
-    core_dir: Optional[Path] = None,
-    say: Say = print,
-) -> Tuple[Path, Path]:
-    """Find or bootstrap the native ``awzeal-core`` CPU engine.
+    pinned: str = AWZEAL_CORE_PINNED_COMMIT,
+) -> Tuple[bool, Optional[str]]:
+    """Detect whether an existing ``awzeal-core`` checkout/build predates ``pinned``.
 
-    Never falls back to ``llama-server``. Raises :class:`ServeError` with the exact
-    2-line manual build instructions when offline or when build tools are absent.
+    Returns ``(is_stale, installed_commit)``. Unmanaged non-git directories with no
+    build stamp return ``(False, None)``. Checkouts whose HEAD already contains
+    ``pinned`` as an ancestor are treated as up-to-date unless their build stamp
+    indicates binaries were compiled from an older commit.
     """
-    found = find_awzeal_core(core_dir)
-    if found is not None:
-        return found
+    installed = awzeal_core_installed_commit(base)
+    if installed is None:
+        return False, None
 
-    default_target = Path.home() / ".aither" / "awzeal-core"
-    env_dir = os.environ.get("AITHER_AWZEAL_CORE_DIR", "").strip()
-    if core_dir is not None:
-        target = Path(core_dir).expanduser()
-    elif env_dir:
-        target = Path(env_dir).expanduser()
-    else:
-        target = default_target
+    built_stamp = ""
+    stamp_file = base / AWZEAL_CORE_BUILD_STAMP
+    if stamp_file.is_file():
+        try:
+            raw = stamp_file.read_text(encoding="utf-8").strip().lower()
+            if _is_hex_sha(raw):
+                built_stamp = raw
+        except OSError as exc:
+            logger.debug("reading %s failed: %s", stamp_file, exc)
 
-    hint_dir = None if target == default_target else target
-    instructions = awzeal_core_build_instructions(hint_dir)
+    if _sha_matches(installed, pinned):
+        if built_stamp and not _sha_matches(built_stamp, pinned):
+            return True, built_stamp
+        return False, installed
 
-    offline = os.environ.get("AITHER_OFFLINE", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
-    if offline:
-        raise ServeError(
-            "awzeal-core CPU engine is not built and AITHER_OFFLINE=1 disables "
-            "auto-bootstrap. This model requires awzeal-core and cannot run on "
-            "stock/Bonsai llama-server.\n"
-            "Build awzeal-core manually:\n"
-            f"{instructions}"
-        )
+    if _awzeal_commit_is_ancestor(base, pinned):
+        if built_stamp and not (
+            _sha_matches(built_stamp, installed) or _sha_matches(built_stamp, pinned)
+        ):
+            return True, built_stamp
+        return False, installed
 
-    needs_clone = not (target / "Makefile").is_file()
+    return True, installed
+
+
+def _awzeal_update_instructions(target: Path, pinned: str = AWZEAL_CORE_PINNED_COMMIT) -> str:
     if sys.platform == "win32":
-        missing_win: List[str] = []
-        if needs_clone and not shutil.which("git"):
-            missing_win.append("git")
-        ps_exe = shutil.which("pwsh") or shutil.which("powershell")
-        if not ps_exe:
-            missing_win.append("powershell")
-        if missing_win:
-            raise ServeError(
-                f"awzeal-core engine is not built and required tools are missing "
-                f"({', '.join(missing_win)}). This model requires awzeal-core.\n"
-                "Build awzeal-core manually:\n"
-                f"{instructions}"
-            )
-    else:
-        missing: List[str] = []
-        if needs_clone and not shutil.which("git"):
-            missing.append("git")
-        if not shutil.which("make"):
-            missing.append("make")
-        if not (shutil.which("gcc") or shutil.which("cc")):
-            missing.append("gcc/cc")
-        if missing:
-            raise ServeError(
-                f"awzeal-core CPU engine is not built and required build tools are missing "
-                f"({', '.join(missing)}). This model requires awzeal-core and cannot run "
-                f"on stock/Bonsai llama-server.\n"
-                "Install the missing tools and run:\n"
-                f"{instructions}"
-            )
+        return (
+            f"  git -C {target} fetch --depth 1 origin {pinned}\n"
+            f"  git -C {target} checkout --detach {pinned}\n"
+            f"  powershell -ExecutionPolicy Bypass -File {target}\\tools\\build_windows.ps1"
+        )
+    return (
+        f"  git -C {target} fetch --depth 1 origin {pinned}\n"
+        f"  git -C {target} checkout --detach {pinned}\n"
+        f"  make -C {target} cpu"
+    )
 
-    if needs_clone:
-        say(f"  bootstrapping awzeal-core ({AWZEAL_CORE_PINNED_COMMIT[:10]}) into {target} ...")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        clone_res = subprocess.run(
-            ["git", "clone", "--depth", "1", AWZEAL_CORE_REPO_URL, str(target)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=300,
-            check=False,
-        )
-        if clone_res.returncode != 0:
-            detail = (clone_res.stderr or clone_res.stdout or "").strip()
-            raise ServeError(
-                f"failed to clone awzeal-core ({detail or f'exit {clone_res.returncode}'}).\n"
-                "Build awzeal-core manually:\n"
-                f"{instructions}"
-            )
-        # N50: pin checkout to AWZEAL_CORE_PINNED_COMMIT (N49 thread cap, R6 CUDA DLLs, N52 alias).
-        subprocess.run(
-            [
-                "git", "-C", str(target), "fetch", "--depth", "1",
-                "origin", AWZEAL_CORE_PINNED_COMMIT,
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=120,
-            check=False,
-        )
-        subprocess.run(
-            ["git", "-C", str(target), "checkout", "--detach", AWZEAL_CORE_PINNED_COMMIT],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=60,
-            check=False,
-        )
 
+def _write_awzeal_build_stamp(target: Path, commit: str) -> None:
+    try:
+        (target / AWZEAL_CORE_BUILD_STAMP).write_text(f"{commit.strip()}\n", encoding="utf-8")
+    except OSError as exc:
+        logger.debug("could not write %s: %s", target / AWZEAL_CORE_BUILD_STAMP, exc)
+
+
+def _build_awzeal_core(
+    target: Path,
+    *,
+    instructions: str,
+    say: Say,
+    pinned: str = AWZEAL_CORE_PINNED_COMMIT,
+) -> None:
+    """Compile the native awzeal-core CPU/Windows engine and record the built commit."""
     if sys.platform == "win32":
         ps_exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
         build_ps1 = target / "tools" / "build_windows.ps1"
@@ -718,6 +747,273 @@ def ensure_awzeal_core(
             "Build awzeal-core manually:\n"
             f"{instructions}"
         )
+    built_sha = awzeal_core_installed_commit(target) or pinned
+    _write_awzeal_build_stamp(target, built_sha)
+
+
+def _check_awzeal_build_tools(*, needs_git: bool, instructions: str, reason: str) -> None:
+    if sys.platform == "win32":
+        missing_win: List[str] = []
+        if needs_git and not shutil.which("git"):
+            missing_win.append("git")
+        if not (shutil.which("pwsh") or shutil.which("powershell")):
+            missing_win.append("powershell")
+        if missing_win:
+            raise ServeError(
+                f"{reason} and required tools are missing ({', '.join(missing_win)}). "
+                "This model requires awzeal-core.\n"
+                "Build awzeal-core manually:\n"
+                f"{instructions}"
+            )
+    else:
+        missing: List[str] = []
+        if needs_git and not shutil.which("git"):
+            missing.append("git")
+        if not shutil.which("make"):
+            missing.append("make")
+        if not (shutil.which("gcc") or shutil.which("cc")):
+            missing.append("gcc/cc")
+        if missing:
+            raise ServeError(
+                f"{reason} and required build tools are missing ({', '.join(missing)}). "
+                "This model requires awzeal-core and cannot run on stock/Bonsai llama-server.\n"
+                "Install the missing tools and run:\n"
+                f"{instructions}"
+            )
+
+
+def _update_stale_awzeal_core(
+    target: Path,
+    *,
+    installed: str,
+    pinned: str = AWZEAL_CORE_PINNED_COMMIT,
+    say: Say = print,
+    allow_rebuild: bool = True,
+) -> None:
+    """Upgrade a stale ``awzeal-core`` checkout to ``pinned`` or refuse silent carry-over."""
+    update_cmds = _awzeal_update_instructions(target, pinned)
+    stale_msg = (
+        f"awzeal-core at {target} is stale (installed {installed[:10]}, "
+        f"required {pinned[:10]})"
+    )
+    logger.warning(stale_msg)
+    say(f"  {stale_msg}; updating ...")
+
+    allow_stale = os.environ.get("AITHER_AWZEAL_ALLOW_STALE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    if allow_stale:
+        override_msg = (
+            f"{stale_msg}. Continuing with stale engine ONLY because "
+            "AITHER_AWZEAL_ALLOW_STALE=1 is set."
+        )
+        logger.warning(override_msg)
+        warnings.warn(override_msg, UserWarning, stacklevel=3)
+        say(f"  WARNING: {override_msg}")
+        return
+
+    offline = os.environ.get("AITHER_OFFLINE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    if offline:
+        raise ServeError(
+            f"{stale_msg} and AITHER_OFFLINE=1 disables auto-update. Refusing to "
+            "silently run an outdated engine.\n"
+            "Update and rebuild awzeal-core manually:\n"
+            f"{update_cmds}\n"
+            "(Set AITHER_AWZEAL_ALLOW_STALE=1 only to explicitly override.)"
+        )
+
+    if not allow_rebuild:
+        raise ServeError(
+            f"{stale_msg}. Refusing to silently run an outdated engine.\n"
+            "Update and rebuild awzeal-core manually:\n"
+            f"{update_cmds}\n"
+            "(Set AITHER_AWZEAL_ALLOW_STALE=1 only to explicitly override.)"
+        )
+
+    if not (target / ".git").exists():
+        raise ServeError(
+            f"{stale_msg}, and {target} is not a git checkout so auto-update cannot run. "
+            "Refusing to silently run an outdated engine.\n"
+            "Re-clone and rebuild awzeal-core:\n"
+            f"{awzeal_core_build_instructions(target)}\n"
+            "(Set AITHER_AWZEAL_ALLOW_STALE=1 only to explicitly override.)"
+        )
+
+    _check_awzeal_build_tools(
+        needs_git=True,
+        instructions=update_cmds,
+        reason=f"{stale_msg} (refusing silent stale carry-over)",
+    )
+
+    fetch_res = subprocess.run(
+        ["git", "-C", str(target), "fetch", "--depth", "1", "origin", pinned],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+    if fetch_res.returncode != 0:
+        detail = (fetch_res.stderr or fetch_res.stdout or "").strip()
+        raise ServeError(
+            f"{stale_msg}: failed to fetch {pinned[:10]} "
+            f"({detail or f'exit {fetch_res.returncode}'}). Refusing silent stale carry-over.\n"
+            "Update and rebuild awzeal-core manually:\n"
+            f"{update_cmds}"
+        )
+
+    co_res = subprocess.run(
+        ["git", "-C", str(target), "checkout", "--detach", pinned],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
+    if co_res.returncode != 0:
+        detail = (co_res.stderr or co_res.stdout or "").strip()
+        raise ServeError(
+            f"{stale_msg}: failed to checkout {pinned[:10]} "
+            f"({detail or f'exit {co_res.returncode}'}). Refusing silent stale carry-over.\n"
+            "Update and rebuild awzeal-core manually:\n"
+            f"{update_cmds}"
+        )
+
+    _build_awzeal_core(target, instructions=update_cmds, say=say, pinned=pinned)
+    now_stale, now_sha = is_awzeal_core_stale(target, pinned=pinned)
+    if now_stale:
+        raise ServeError(
+            f"awzeal-core at {target} is still at {(now_sha or 'unknown')[:10]} "
+            f"after update (expected {pinned[:10]}). Refusing silent stale carry-over.\n"
+            "Update and rebuild awzeal-core manually:\n"
+            f"{update_cmds}"
+        )
+    say(f"  updated awzeal-core to {pinned[:10]}")
+
+
+def ensure_awzeal_core(
+    *,
+    core_dir: Optional[Path] = None,
+    say: Say = print,
+) -> Tuple[Path, Path]:
+    """Find, verify freshness of, or bootstrap the native ``awzeal-core`` engine.
+
+    Never falls back to ``llama-server`` and never silently carries over a stale
+    ``awzeal-core`` checkout whose commit predates ``AWZEAL_CORE_PINNED_COMMIT``.
+    Raises :class:`ServeError` with exact update/build instructions when offline
+    or when build tools are absent.
+    """
+    found = find_awzeal_core(core_dir)
+    if found is not None:
+        base = _awzeal_core_base_dir(found[0])
+        stale, installed = is_awzeal_core_stale(base)
+        if not stale:
+            return found
+        _update_stale_awzeal_core(base, installed=installed or "unknown", say=say)
+        refreshed = find_awzeal_core(base)
+        if refreshed is None:
+            raise ServeError(
+                f"awzeal-core update finished in {base}, but python/awzeal_serve.py or "
+                "build/libawzeal_bonsai.so was not found.\n"
+                "Build awzeal-core manually:\n"
+                f"{_awzeal_update_instructions(base)}"
+            )
+        return refreshed
+
+    default_target = Path.home() / ".aither" / "awzeal-core"
+    env_dir = os.environ.get("AITHER_AWZEAL_CORE_DIR", "").strip()
+    if core_dir is not None:
+        target = Path(core_dir).expanduser()
+    elif env_dir:
+        target = Path(env_dir).expanduser()
+    else:
+        target = default_target
+
+    hint_dir = None if target == default_target else target
+    instructions = awzeal_core_build_instructions(hint_dir)
+
+    offline = os.environ.get("AITHER_OFFLINE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    if offline:
+        raise ServeError(
+            "awzeal-core CPU engine is not built and AITHER_OFFLINE=1 disables "
+            "auto-bootstrap. This model requires awzeal-core and cannot run on "
+            "stock/Bonsai llama-server.\n"
+            "Build awzeal-core manually:\n"
+            f"{instructions}"
+        )
+
+    needs_clone = not (target / "Makefile").is_file()
+    _check_awzeal_build_tools(
+        needs_git=needs_clone,
+        instructions=instructions,
+        reason="awzeal-core CPU engine is not built",
+    )
+
+    if needs_clone:
+        say(f"  bootstrapping awzeal-core ({AWZEAL_CORE_PINNED_COMMIT[:10]}) into {target} ...")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        clone_res = subprocess.run(
+            ["git", "clone", "--depth", "1", AWZEAL_CORE_REPO_URL, str(target)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+            check=False,
+        )
+        if clone_res.returncode != 0:
+            detail = (clone_res.stderr or clone_res.stdout or "").strip()
+            raise ServeError(
+                f"failed to clone awzeal-core ({detail or f'exit {clone_res.returncode}'}).\n"
+                "Build awzeal-core manually:\n"
+                f"{instructions}"
+            )
+        # N50: pin checkout to AWZEAL_CORE_PINNED_COMMIT (N49 thread cap, R6 CUDA DLLs, N52 alias).
+        fetch_res = subprocess.run(
+            [
+                "git", "-C", str(target), "fetch", "--depth", "1",
+                "origin", AWZEAL_CORE_PINNED_COMMIT,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=120,
+            check=False,
+        )
+        co_res = subprocess.run(
+            ["git", "-C", str(target), "checkout", "--detach", AWZEAL_CORE_PINNED_COMMIT],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=60,
+            check=False,
+        )
+        if fetch_res.returncode != 0 or co_res.returncode != 0:
+            logger.warning(
+                "could not pin fresh awzeal-core checkout to %s (fetch=%s checkout=%s)",
+                AWZEAL_CORE_PINNED_COMMIT[:10],
+                fetch_res.returncode,
+                co_res.returncode,
+            )
+    else:
+        stale, installed = is_awzeal_core_stale(target)
+        if stale:
+            _update_stale_awzeal_core(target, installed=installed or "unknown", say=say)
+
+    _build_awzeal_core(target, instructions=instructions, say=say)
 
     found = find_awzeal_core(target)
     if found is None:
@@ -912,6 +1208,12 @@ def start_awzeal_core(
     use_qwen4 = is_qwen4_v2_model(model, gguf)
     if use_si:
         si = find_awzeal_superintelligence(core_dir=core_dir)
+        if si is not None:
+            si_base = _awzeal_core_base_dir(si[0])
+            stale, installed = is_awzeal_core_stale(si_base)
+            if stale:
+                _update_stale_awzeal_core(si_base, installed=installed or "unknown", say=say)
+                si = find_awzeal_superintelligence(core_dir=si_base)
         if si is None:
             ensure_awzeal_core(core_dir=core_dir, say=say)
             si = find_awzeal_superintelligence(core_dir=core_dir)
@@ -934,6 +1236,16 @@ def start_awzeal_core(
         server_tag = "awzeal_superintelligence_serve.py"
     elif use_qwen4:
         q4 = find_awzeal_qwen4_v2(core_dir=core_dir)
+        if q4 is not None:
+            q4_base = _awzeal_core_base_dir(q4[0])
+            stale, installed = is_awzeal_core_stale(q4_base)
+            if stale:
+                _update_stale_awzeal_core(
+                    q4_base,
+                    installed=installed or "unknown",
+                    say=say,
+                    allow_rebuild=False,
+                )
         if q4 is None:
             instructions = awzeal_core_build_instructions(core_dir)
             raise ServeError(
