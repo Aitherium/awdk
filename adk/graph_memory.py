@@ -40,8 +40,10 @@ import os
 import re
 import sqlite3
 import struct
+import sys
 import time
 import uuid
+import warnings
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -74,6 +76,21 @@ def unified_memory_mode() -> str:
 def unified_memory_enabled() -> bool:
     """True when the unified-memory governance machinery should run."""
     return unified_memory_mode() in ("on", "shadow")
+
+
+def graph_memory_enabled() -> bool:
+    """Return False when AITHER_GRAPH_MEMORY explicitly disables local graph memory."""
+    v = os.getenv("AITHER_GRAPH_MEMORY", "true").strip().lower()
+    return v not in ("0", "false", "no", "off", "disabled")
+
+
+def _make_node_id(label: str, node_type: str, source_session: str = "") -> str:
+    """Compute a deterministic node ID, scoped by source_session when set (N62)."""
+    if source_session:
+        raw = f"{label}:{node_type}:{source_session}"
+    else:
+        raw = f"{label}:{node_type}"
+    return hashlib.md5(raw.encode()).hexdigest()[:12]
 
 
 # Map graph-edge relation strings onto the unified EdgeType vocabulary used by
@@ -568,7 +585,7 @@ class GraphMemory:
                 logger.debug("unified-memory governance init failed: %s", exc)
                 self._governed = None
 
-    _SCHEMA_VERSION = 4
+    _SCHEMA_VERSION = 5
 
     def _init_db(self):
         with self._connect() as conn:
@@ -598,6 +615,7 @@ class GraphMemory:
                     relation TEXT NOT NULL,
                     weight REAL DEFAULT 1.0,
                     created_at REAL,
+                    last_accessed REAL DEFAULT 0.0,
                     metadata TEXT DEFAULT '{}',
                     PRIMARY KEY (source_id, target_id, relation),
                     FOREIGN KEY (source_id) REFERENCES nodes(id),
@@ -633,44 +651,171 @@ class GraphMemory:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_nodes_synced ON nodes(synced)")
             conn.commit()
 
+    @staticmethod
+    def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+        rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+        return {str(r[1]) for r in rows}
+
+    def _backup_db_before_migration(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        tag: str = "pre-v5",
+    ) -> Optional[Path]:
+        """Create a consistent SQLite backup before a destructive schema migration."""
+        db_str = str(self._db_path or "")
+        if not db_str or db_str == ":memory:":
+            return None
+        db_file = Path(db_str)
+        if not db_file.is_file():
+            return None
+        ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        suffix = db_file.suffix or ".db"
+        backup_path = db_file.with_name(f"{db_file.stem}.{tag}-backup-{ts}{suffix}")
+        counter = 1
+        while backup_path.exists():
+            backup_path = db_file.with_name(
+                f"{db_file.stem}.{tag}-backup-{ts}-{counter}{suffix}"
+            )
+            counter += 1
+        with sqlite3.connect(str(backup_path)) as dst:
+            conn.backup(dst)
+        return backup_path
+
     def _migrate(self, conn: sqlite3.Connection):
         """Run schema migrations for the graph database."""
         row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
         current = row[0] if row else 0
         if current >= self._SCHEMA_VERSION:
             return
+
+        # Brand-new / empty store: tables were just created at the latest schema.
+        # Record schema_version cleanly without running redundant ALTER TABLEs or
+        # emitting false "migration skipped" warnings.
+        if current == 0:
+            node_count = conn.execute("SELECT COUNT(*) FROM nodes").fetchone()[0]
+            edge_count = conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
+            if node_count == 0 and edge_count == 0:
+                edge_cols = self._table_columns(conn, "edges")
+                if "last_accessed" not in edge_cols:
+                    conn.execute("ALTER TABLE edges ADD COLUMN last_accessed REAL DEFAULT 0.0")
+                node_cols = self._table_columns(conn, "nodes")
+                for col, ddl in (
+                    ("role", "ALTER TABLE nodes ADD COLUMN role TEXT DEFAULT 'fact'"),
+                    ("confidence", "ALTER TABLE nodes ADD COLUMN confidence REAL DEFAULT 0.7"),
+                    ("tier", "ALTER TABLE nodes ADD COLUMN tier TEXT DEFAULT 'persistent'"),
+                    ("synced", "ALTER TABLE nodes ADD COLUMN synced INTEGER DEFAULT 0"),
+                ):
+                    if col not in node_cols:
+                        conn.execute(ddl)
+                conn.execute("DELETE FROM schema_version")
+                conn.execute(
+                    "INSERT INTO schema_version (version) VALUES (?)",
+                    (self._SCHEMA_VERSION,),
+                )
+                conn.commit()
+                return
+
         if current < 1:
             pass  # v1: initial schema
         if current < 2:
             # v2: add edge weight decay timestamp
-            try:
-                conn.execute("ALTER TABLE edges ADD COLUMN last_accessed REAL DEFAULT 0.0")
-            except sqlite3.OperationalError:
-                pass
+            if "last_accessed" not in self._table_columns(conn, "edges"):
+                try:
+                    conn.execute("ALTER TABLE edges ADD COLUMN last_accessed REAL DEFAULT 0.0")
+                except sqlite3.OperationalError as exc:
+                    logger.warning("Graph DB v1->v2 migration skipped: %s", exc)
         if current < 3:
             # v3: typed-activation columns (role/confidence/tier) for unified
-            # memory. Migration-safe: ALTER guarded so pre-existing DBs still open.
-            for ddl in (
-                "ALTER TABLE nodes ADD COLUMN role TEXT DEFAULT 'fact'",
-                "ALTER TABLE nodes ADD COLUMN confidence REAL DEFAULT 0.7",
-                "ALTER TABLE nodes ADD COLUMN tier TEXT DEFAULT 'persistent'",
+            # memory. Migration-safe: inspect columns first so existing DBs open cleanly.
+            node_cols = self._table_columns(conn, "nodes")
+            for col, ddl in (
+                ("role", "ALTER TABLE nodes ADD COLUMN role TEXT DEFAULT 'fact'"),
+                ("confidence", "ALTER TABLE nodes ADD COLUMN confidence REAL DEFAULT 0.7"),
+                ("tier", "ALTER TABLE nodes ADD COLUMN tier TEXT DEFAULT 'persistent'"),
             ):
-                try:
-                    conn.execute(ddl)
-                except sqlite3.OperationalError:
-                    pass
+                if col not in node_cols:
+                    try:
+                        conn.execute(ddl)
+                    except sqlite3.OperationalError as exc:
+                        logger.warning("Graph DB v2->v3 migration skipped: %s", exc)
         if current < 4:
             # v4: per-tenant dataplane sync — track which nodes have been
-            # replicated to the fleet/dataplane. Migration-safe ALTER.
+            # replicated to the fleet/dataplane.
+            if "synced" not in self._table_columns(conn, "nodes"):
+                try:
+                    conn.execute("ALTER TABLE nodes ADD COLUMN synced INTEGER DEFAULT 0")
+                except sqlite3.OperationalError as exc:
+                    logger.warning("Graph DB v3->v4 migration skipped: %s", exc)
+        if current < 5:
+            # v5 (N62): Purge legacy session-owned nodes that used unscoped
+            # md5(label:node_type) IDs, because another caller sharing a common
+            # word could overwrite content while keeping the first caller's
+            # source_session. Future session nodes use session-scoped IDs.
             try:
-                conn.execute("ALTER TABLE nodes ADD COLUMN synced INTEGER DEFAULT 0")
-            except sqlite3.OperationalError:
-                pass
+                rows = conn.execute(
+                    "SELECT id, label, node_type, source_session FROM nodes "
+                    "WHERE source_session != '' AND source_session NOT LIKE 'text:%'"
+                ).fetchall()
+                stale_ids = [
+                    nid for nid, lbl, ntype, _sess in rows
+                    if nid == _make_node_id(lbl, ntype, "")
+                ]
+                if stale_ids:
+                    backup_path: Optional[Path] = None
+                    try:
+                        backup_path = self._backup_db_before_migration(conn, tag="pre-v5")
+                    except (OSError, sqlite3.Error) as exc:
+                        err_msg = (
+                            f"Graph DB v{current}->v{self._SCHEMA_VERSION} migration aborted "
+                            f"for {self._db_path}: failed to create pre-migration backup "
+                            f"before clearing {len(stale_ids)} legacy row(s): {exc}"
+                        )
+                        logger.error(err_msg)
+                        raise RuntimeError(err_msg) from exc
+
+                    self.last_migration_backup: Optional[str] = (
+                        str(backup_path) if backup_path is not None else None
+                    )
+                    backup_note = (
+                        f" Full pre-migration backup saved to {backup_path}."
+                        if backup_path is not None
+                        else ""
+                    )
+                    msg = (
+                        f"Graph DB v{current}->v{self._SCHEMA_VERSION} migration: "
+                        f"about to clear {len(stale_ids)} legacy pre-4.2.20 "
+                        "session-memory row(s) to enforce per-caller isolation (N62)."
+                        f"{backup_note}"
+                    )
+                    # Surface the notice upfront BEFORE any destructive DELETE runs.
+                    logger.warning(msg)
+                    warnings.warn(msg, UserWarning, stacklevel=3)
+                    try:
+                        sys.stderr.write(f"[awdk] {msg}\n")
+                        sys.stderr.flush()
+                    except OSError as exc:
+                        logger.debug("migration stderr notice skipped: %s", exc)
+
+                    for nid in stale_ids:
+                        conn.execute("DELETE FROM keywords WHERE node_id = ?", (nid,))
+                        conn.execute(
+                            "DELETE FROM edges WHERE source_id = ? OR target_id = ?",
+                            (nid, nid),
+                        )
+                        conn.execute("DELETE FROM nodes WHERE id = ?", (nid,))
+                    if backup_path is not None:
+                        conn.execute(
+                            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                            ("v5_migration_backup", str(backup_path)),
+                        )
+            except sqlite3.OperationalError as exc:
+                logger.warning("N62 v4->v5 graph migration skipped: %s", exc)
         conn.execute("DELETE FROM schema_version")
         conn.execute("INSERT INTO schema_version (version) VALUES (?)", (self._SCHEMA_VERSION,))
         conn.commit()
         if current > 0:
-            logger.info("Graph DB migrated %d → %d", current, self._SCHEMA_VERSION)
+            logger.info("Graph DB migrated %d -> %d", current, self._SCHEMA_VERSION)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._db_path)
@@ -1262,7 +1407,7 @@ class GraphMemory:
         feature flag (additive, never read by the legacy :meth:`search`); when
         unset, ``role`` is inferred from content and ``tier`` from the role.
         """
-        node_id = hashlib.md5(f"{label}:{node_type}".encode()).hexdigest()[:12]
+        node_id = _make_node_id(label, node_type, source_session)
         now = time.time()
         tags = tags or []
         embedding = await self._embed(f"{label} {content}")
@@ -1284,11 +1429,18 @@ class GraphMemory:
         conf = 0.7 if confidence is None else float(confidence)
 
         with self._connect() as conn:
-            # Upsert node
+            # Upsert node (N62: never overwrite a node owned by a different session)
             existing = conn.execute(
-                "SELECT id, access_count, content, metadata FROM nodes WHERE id = ?",
-                (node_id,)
+                "SELECT id, access_count, content, metadata, source_session "
+                "FROM nodes WHERE id = ?",
+                (node_id,),
             ).fetchone()
+            if existing and (existing[4] or "") != (source_session or ""):
+                # Defensive collision guard: never mutate another session's node
+                node_id = hashlib.md5(
+                    f"{label}:{node_type}:{source_session}:{uuid.uuid4().hex[:8]}".encode()
+                ).hexdigest()[:12]
+                existing = None
 
             if existing:
                 # Re-storing the same content must REINFORCE, not reset: the
@@ -1481,19 +1633,96 @@ class GraphMemory:
         )
         await self.add_edge(subj_node.id, obj_node.id, relation, weight=0.8)
 
-    async def recall(self, subject: str, relation: str | None = None) -> list[dict]:
-        """Query triples by subject. Returns [{relation, object, weight}]."""
-        node_id = hashlib.md5(f"{subject}:entity".encode()).hexdigest()[:12]
-        results = []
+    def _recall_sync(
+        self,
+        subject: str,
+        relation: str | None = None,
+        session_id: str | None = None,
+        all_sessions: bool = False,
+    ) -> list[dict]:
+        results: list[dict] = []
+        seen: dict[tuple[str, str], float] = {}
         with self._connect() as conn:
-            q = "SELECT e.relation, n.label, e.weight FROM edges e JOIN nodes n ON e.target_id = n.id WHERE e.source_id = ?"
-            params: list = [node_id]
+            if all_sessions:
+                node_rows = conn.execute(
+                    "SELECT id FROM nodes WHERE LOWER(label) = LOWER(?) "
+                    "AND node_type = 'entity'",
+                    (subject,),
+                ).fetchall()
+            elif session_id:
+                node_rows = conn.execute(
+                    "SELECT id FROM nodes WHERE LOWER(label) = LOWER(?) "
+                    "AND node_type = 'entity' "
+                    "AND (source_session = ? OR source_session = '')",
+                    (subject, str(session_id)),
+                ).fetchall()
+            else:
+                # Fail-closed: restrict to global (unscoped) facts only.
+                node_rows = conn.execute(
+                    "SELECT id FROM nodes WHERE LOWER(label) = LOWER(?) "
+                    "AND node_type = 'entity' "
+                    "AND source_session = ''",
+                    (subject,),
+                ).fetchall()
+            source_ids = [r[0] for r in node_rows]
+            if not source_ids:
+                source_ids = [_make_node_id(subject, "entity", str(session_id or ""))]
+            placeholders = ",".join("?" for _ in source_ids)
+            q = (
+                "SELECT e.relation, n.label, e.weight FROM edges e "
+                "JOIN nodes n ON e.target_id = n.id "
+                f"WHERE e.source_id IN ({placeholders})"
+            )
+            params: list[Any] = list(source_ids)
+            if not all_sessions:
+                if session_id:
+                    q += " AND (n.source_session = ? OR n.source_session = '')"
+                    params.append(str(session_id))
+                else:
+                    q += " AND n.source_session = ''"
             if relation:
                 q += " AND e.relation = ?"
                 params.append(relation)
-            for row in conn.execute(q, params).fetchall():
-                results.append({"relation": row[0], "object": row[1], "weight": row[2]})
+            for rel, obj_lbl, wt in conn.execute(q, params).fetchall():
+                key = (rel, obj_lbl)
+                if key not in seen or wt > seen[key]:
+                    seen[key] = wt
+        for (rel, obj_lbl), wt in seen.items():
+            results.append({"relation": rel, "object": obj_lbl, "weight": wt})
         return results
+
+    async def recall(
+        self,
+        subject: str,
+        relation: str | None = None,
+        *,
+        session_id: str | None = None,
+        all_sessions: bool = False,
+    ) -> list[dict]:
+        """Query triples by subject. Returns [{relation, object, weight}].
+
+        Fails closed against cross-caller leakage (N62):
+        - Pass ``session_id=<id>`` to recall that caller's session facts plus
+          global (unscoped) facts.
+        - Pass ``session_id=""`` to recall only global (unscoped) facts silently.
+        - Pass ``all_sessions=True`` to explicitly opt into cross-session recall.
+        - Calling without ``session_id`` and without ``all_sessions=True`` emits
+          a warning and restricts results to global (unscoped) facts only.
+        """
+        if session_id is not None and all_sessions:
+            raise ValueError("Cannot combine session_id with all_sessions=True")
+        if session_id is None and not all_sessions:
+            msg = (
+                "GraphMemory.recall() called without session_id; restricting results "
+                "to global (unscoped) facts only to prevent cross-caller leakage. "
+                "Pass session_id=<id> for session facts or all_sessions=True to "
+                "explicitly query across all sessions."
+            )
+            logger.warning(msg)
+            warnings.warn(msg, UserWarning, stacklevel=2)
+        return await asyncio.to_thread(
+            self._recall_sync, subject, relation, session_id, all_sessions
+        )
 
     # ─── Unified typed-activation memory (flag-gated additions) ──────────
 
@@ -2310,42 +2539,125 @@ class GraphMemory:
 
     # ─── Graph Traversal ────────────────────────────────────────────────
 
-    async def get_related(self, entity: str, depth: int = 2) -> dict:
-        """BFS expansion from entity. Returns subgraph as adjacency dict."""
-        node_id = hashlib.md5(f"{entity}:entity".encode()).hexdigest()[:12]
-        visited = set()
-        subgraph: dict[str, list[dict]] = {}
-        queue = [(node_id, 0)]
+    def _get_related_sync(
+        self,
+        entity: str,
+        depth: int = 2,
+        session_id: str | None = None,
+        all_sessions: bool = False,
+    ) -> dict:
+        def _session_allowed(node_sess: str) -> bool:
+            if all_sessions:
+                return True
+            if not node_sess:
+                return True
+            if session_id:
+                return node_sess == str(session_id)
+            return False
 
-        while queue:
-            current_id, current_depth = queue.pop(0)
-            if current_id in visited or current_depth > depth:
-                continue
-            visited.add(current_id)
+        with self._connect() as conn:
+            if all_sessions:
+                rows = conn.execute(
+                    "SELECT id FROM nodes WHERE LOWER(label) = LOWER(?) "
+                    "AND node_type = 'entity'",
+                    (entity,),
+                ).fetchall()
+            elif session_id:
+                rows = conn.execute(
+                    "SELECT id FROM nodes WHERE LOWER(label) = LOWER(?) "
+                    "AND node_type = 'entity' "
+                    "AND (source_session = ? OR source_session = '')",
+                    (entity, str(session_id)),
+                ).fetchall()
+            else:
+                # Fail-closed: restrict to global (unscoped) facts only.
+                rows = conn.execute(
+                    "SELECT id FROM nodes WHERE LOWER(label) = LOWER(?) "
+                    "AND node_type = 'entity' "
+                    "AND source_session = ''",
+                    (entity,),
+                ).fetchall()
+            seed_ids = [r[0] for r in rows] or [
+                _make_node_id(entity, "entity", str(session_id or ""))
+            ]
+            visited: set[str] = set()
+            subgraph: dict[str, list[dict]] = {}
+            queue = [(sid, 0) for sid in seed_ids]
 
-            node = await self.get_node(current_id)
-            if not node:
-                continue
+            while queue:
+                current_id, current_depth = queue.pop(0)
+                if current_id in visited or current_depth > depth:
+                    continue
+                visited.add(current_id)
 
-            neighbors = await self.get_neighbors(current_id)
-            subgraph[node.label] = []
-            for n in neighbors:
-                # Get edge details
-                with self._connect() as conn:
-                    edge = conn.execute(
-                        "SELECT relation, weight FROM edges "
-                        "WHERE (source_id = ? AND target_id = ?) OR (source_id = ? AND target_id = ?)",
-                        (current_id, n.id, n.id, current_id),
-                    ).fetchone()
-                rel = edge[0] if edge else "related"
-                weight = edge[1] if edge else 0.5
-                subgraph[node.label].append({
-                    "entity": n.label, "relation": rel, "weight": weight,
-                })
-                if n.id not in visited and current_depth + 1 <= depth:
-                    queue.append((n.id, current_depth + 1))
+                nrow = conn.execute(
+                    "SELECT id, label, source_session FROM nodes WHERE id = ?",
+                    (current_id,),
+                ).fetchone()
+                if not nrow:
+                    continue
+                cur_label = nrow[1]
+                cur_sess = nrow[2] or ""
+                if not _session_allowed(cur_sess):
+                    continue
+
+                nb_rows = conn.execute(
+                    "SELECT DISTINCT n.id, n.label, n.source_session, e.relation, e.weight "
+                    "FROM edges e JOIN nodes n ON "
+                    "(e.source_id = ? AND e.target_id = n.id) OR "
+                    "(e.target_id = ? AND e.source_id = n.id)",
+                    (current_id, current_id),
+                ).fetchall()
+                subgraph.setdefault(cur_label, [])
+                seen_edges = {(e["entity"], e["relation"]) for e in subgraph[cur_label]}
+                for nid, nlabel, nsess, rel, wt in nb_rows:
+                    nsess_s = nsess or ""
+                    if not _session_allowed(nsess_s):
+                        continue
+                    rel_s = rel or "related"
+                    wt_f = float(wt) if wt is not None else 0.5
+                    if (nlabel, rel_s) not in seen_edges:
+                        seen_edges.add((nlabel, rel_s))
+                        subgraph[cur_label].append({
+                            "entity": nlabel, "relation": rel_s, "weight": wt_f,
+                        })
+                    if nid not in visited and current_depth + 1 <= depth:
+                        queue.append((nid, current_depth + 1))
 
         return subgraph
+
+    async def get_related(
+        self,
+        entity: str,
+        depth: int = 2,
+        *,
+        session_id: str | None = None,
+        all_sessions: bool = False,
+    ) -> dict:
+        """BFS expansion from entity. Returns subgraph as adjacency dict.
+
+        Fails closed against cross-caller leakage (N62):
+        - Pass ``session_id=<id>`` to restrict traversal to that caller's
+          session plus global (unscoped) facts.
+        - Pass ``session_id=""`` to traverse only global (unscoped) facts silently.
+        - Pass ``all_sessions=True`` to explicitly opt into cross-session traversal.
+        - Calling without ``session_id`` and without ``all_sessions=True`` emits
+          a warning and restricts traversal to global (unscoped) facts only.
+        """
+        if session_id is not None and all_sessions:
+            raise ValueError("Cannot combine session_id with all_sessions=True")
+        if session_id is None and not all_sessions:
+            msg = (
+                "GraphMemory.get_related() called without session_id; restricting "
+                "traversal to global (unscoped) facts only to prevent cross-caller "
+                "leakage. Pass session_id=<id> for session facts or all_sessions=True "
+                "to explicitly traverse across all sessions."
+            )
+            logger.warning(msg)
+            warnings.warn(msg, UserWarning, stacklevel=2)
+        return await asyncio.to_thread(
+            self._get_related_sync, entity, depth, session_id, all_sessions
+        )
 
     # ─── Stats ──────────────────────────────────────────────────────────
 

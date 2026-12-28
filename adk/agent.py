@@ -902,20 +902,70 @@ _CONVERSATIONAL_ACK_EXACT = frozenset((
 ))
 _CONVERSATIONAL_ACK_PREFIXES = (
     "thanks ", "thank you ", "thx ", "got it ", "ok ", "okay ", "great ", "cool ",
-    "awesome ", "perfect ", "bye ", "goodbye ",
+    "awesome ", "perfect ", "bye ", "goodbye ", "that is all", "that's all",
+    "thats all", "nothing else", "all done", "all good",
 )
+_TOOL_MATCH_STOPWORDS = frozenset((
+    "the", "and", "for", "with", "that", "this", "from", "have", "has", "was",
+    "were", "are", "you", "your", "can", "could", "would", "should", "will",
+    "what", "where", "when", "who", "why", "how", "about", "into", "onto",
+    "get", "set", "use", "using", "used", "give", "given", "return", "returns",
+    "string", "number", "integer", "boolean", "object", "array", "value",
+    "data", "info", "information", "item", "items", "input", "output", "result",
+    "today", "please", "just", "some", "any", "all", "one", "two", "more",
+    # Generic operational / inquiry terms that must not false-match unrelated
+    # questions like "What is the status of the Japanese economy?" against tool
+    # descriptions such as "Look up customer order status".
+    "status", "state", "check", "checking", "look", "lookup", "find", "list",
+    "show", "view", "search", "query", "fetch", "retrieve", "details", "detail",
+    "summary", "current", "latest", "recent", "general", "help", "tell",
+    "new", "old", "last", "next", "first", "update", "create", "delete",
+    "remove", "send", "make", "run", "start", "stop", "read", "write", "edit",
+    "open", "close", "add", "tool", "tools", "action", "actions", "request",
+    "requests",
+))
+
+
+_ACK_NEW_REQUEST_RE = re.compile(
+    r"(?i)\b(?:can\s+you|could\s+you|would\s+you|will\s+you|please|also|next|"
+    r"now\s+(?:check|find|get|look|send|create|delete|update))\b"
+)
+_GENERAL_HOWTO_RE = re.compile(r"(?i)^\s*how\s+(?:do\s+i|can\s+i|would\s+i|to)\b")
+_CODING_HINT_RE = re.compile(
+    r"(?i)(?:file|code|repo|branch|commit|test|pytest|git|shell|script|directory|"
+    r"folder|path|error|log|function|class|module|server|container|\.[a-z]{1,4}\b|[/\\])"
+)
+_ARITHMETIC_EXPR_RE = re.compile(
+    r"(?i)\b\d+(?:\.\d+)?\s*(?:plus|minus|times|multiplied\s+by|divided\s+by|"
+    r"mod|modulo|[+\-*/=^])\s*\d+(?:\.\d+)?\b"
+)
+_YEAR_PHRASE_RE = re.compile(
+    r"(?i)\b(?:in|since|before|after|during|around|circa|year|born\s+in)\s+"
+    r"(?:1[89]\d{2}|20\d{2})\b"
+    r"|\bfrom\s+(?:1[89]\d{2}|20\d{2})\s+to\s+(?:1[89]\d{2}|20\d{2})\b"
+)
+_ID_PARAM_KEY_RE = re.compile(
+    r"(?i)(?:^|_)(?:id|num|number|no|code|ref|order|ticket|invoice|case|"
+    r"account|sku|tracking)(?:$|_)"
+)
+_UNIT_AFTER_NUM_RE = re.compile(
+    r"(?i)^\s*(?:dollars?|cents?|usd|eur|gbp|km|mi|miles?|meters?|metres?|"
+    r"feet|ft|cm|mm|kg|lbs?|oz|grams?|seconds?|secs?|minutes?|mins?|hours?|"
+    r"hrs?|days?|weeks?|months?|years?|percent|%)\b"
+)
+_PREFIXED_ID_RE = re.compile(r"(?:#\d+|\b[A-Z]{2,}-\d+\b)")
+_FOUR_DIGIT_NUM_RE = re.compile(r"\b\d{4,}\b")
+_SHORT_NUM_RE = re.compile(r"\b\d{2,3}\b")
 
 
 def _is_conversational_ack(message: str) -> bool:
     """Return True for pure acknowledgments, thanks, greetings, or sign-offs (N58).
 
     Prevents N44 reused-session tool steering from forcing a tool call when the
-    user replies "Thanks" or "Got it" after a tool-using turn.
+    user replies "Thanks", "Thanks for checking!", or "Thanks, that is all for today.".
     """
     raw = (message or "").strip()
     if not raw or "?" in raw or any(ch.isdigit() for ch in raw):
-        return False
-    if _ACTION_PATTERNS.search(raw):
         return False
     norm = re.sub(r"[^a-z0-9'\s]+", " ", raw.lower()).strip()
     norm = re.sub(r"\s+", " ", norm)
@@ -924,20 +974,178 @@ def _is_conversational_ack(message: str) -> bool:
     if norm in _CONVERSATIONAL_ACK_EXACT:
         return True
     words = norm.split()
-    if len(words) <= 4 and any(norm.startswith(p) for p in _CONVERSATIONAL_ACK_PREFIXES):
+    if (
+        len(words) <= 10
+        and any(norm.startswith(p) for p in _CONVERSATIONAL_ACK_PREFIXES)
+        and not _ACK_NEW_REQUEST_RE.search(raw)
+    ):
         return True
     return False
 
 
-def _should_steer_tool_use(message: str, tool_choice: str | dict | None) -> bool:
+def _message_matches_user_tools(
+    message: str,
+    tools_schema: list[dict] | None,
+    user_tools: set[str] | frozenset[str],
+) -> bool:
+    """Return True when ``message`` plausibly targets one of ``user_tools`` (N58).
+
+    Prevents N44 reused-session tool steering from forcing ``tool_choice=required``
+    on unrelated questions (e.g. "What is the capital of Japan?", "How do I build a
+    birdhouse?", or arbitrary 3-digit numbers like "250").
+    """
+    raw = (message or "").strip()
+    if not raw or not user_tools or not tools_schema:
+        return False
+    msg_tokens = {
+        t for t in re.findall(r"[a-z0-9]{3,}", raw.lower())
+        if t not in _TOOL_MATCH_STOPWORDS
+    }
+    tool_tokens: set[str] = set()
+    has_param = False
+    for entry in tools_schema:
+        fn = entry.get("function") if isinstance(entry, dict) else None
+        if not isinstance(fn, dict):
+            continue
+        name = str(fn.get("name") or "")
+        if name not in user_tools:
+            continue
+        parts = [name.replace("_", " ").replace("-", " "), str(fn.get("description") or "")]
+        params = fn.get("parameters") or {}
+        props = params.get("properties") if isinstance(params, dict) else None
+        if isinstance(props, dict) and props:
+            has_param = True
+            for pname, pdef in props.items():
+                parts.append(str(pname).replace("_", " ").replace("-", " "))
+                if isinstance(pdef, dict) and pdef.get("description"):
+                    parts.append(str(pdef["description"]))
+        for tok in re.findall(r"[a-z0-9]{3,}", " ".join(parts).lower()):
+            if tok not in _TOOL_MATCH_STOPWORDS:
+                tool_tokens.add(tok)
+    if msg_tokens & tool_tokens:
+        return True
+    if has_param and re.search(r"(?:#\d+|\b[A-Z]{2,}-\d+\b)", raw):
+        return True
+    return False
+
+
+def _iter_arg_scalars(obj: Any, key: str = "") -> list[tuple[str, str]]:
+    """Flatten tool call argument payloads into ``(key, value_str)`` pairs."""
+    pairs: list[tuple[str, str]] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            pairs.extend(_iter_arg_scalars(v, str(k)))
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            pairs.extend(_iter_arg_scalars(item, key))
+    elif obj is not None:
+        pairs.append((key, str(obj)))
+    return pairs
+
+
+def _is_followup_id_reference(
+    message: str,
+    prior_traces: list[dict] | None,
+    user_tools: set[str] | frozenset[str] | None = None,
+) -> bool:
+    """Return True when the prior tool call took a numeric ID and ``message``
+    references another numeric ID (e.g. "What about 9246?").
+
+    Excludes arithmetic expressions ("What is 250 plus 300?", "250 times 3"),
+    explicit calendar year phrases ("In 1995 we visited Rome."), and pure
+    conversational acknowledgments.
+    """
+    raw = (message or "").strip()
+    if not raw or not prior_traces or _is_conversational_ack(raw):
+        return False
+    if _ARITHMETIC_EXPR_RE.search(raw):
+        return False
+
+    # Inspect the most recent prior turn that invoked a matching tool.
+    last_calls: list[dict] = []
+    for trace in reversed(prior_traces):
+        if not isinstance(trace, dict):
+            continue
+        calls = trace.get("calls") or []
+        matching = [
+            c for c in calls
+            if isinstance(c, dict)
+            and (not user_tools or c.get("name") in user_tools)
+        ]
+        if matching:
+            last_calls = matching
+            break
+    if not last_calls:
+        return False
+
+    prior_took_4digit = False
+    prior_took_short_id = False
+    for call in last_calls:
+        raw_args = call.get("arguments")
+        parsed: Any = raw_args
+        if isinstance(raw_args, str):
+            try:
+                parsed = json.loads(raw_args)
+            except (ValueError, TypeError):
+                parsed = raw_args
+        for k, val in _iter_arg_scalars(parsed):
+            if _FOUR_DIGIT_NUM_RE.search(val) or _PREFIXED_ID_RE.search(val):
+                prior_took_4digit = True
+            elif _ID_PARAM_KEY_RE.search(k) and _SHORT_NUM_RE.search(val):
+                prior_took_short_id = True
+
+    if not (prior_took_4digit or prior_took_short_id):
+        return False
+
+    cleaned = _YEAR_PHRASE_RE.sub(" ", raw)
+    if _PREFIXED_ID_RE.search(cleaned):
+        return True
+    if _FOUR_DIGIT_NUM_RE.search(cleaned):
+        return True
+    if prior_took_short_id and len(cleaned.split()) <= 12:
+        for match in _SHORT_NUM_RE.finditer(cleaned):
+            if not _UNIT_AFTER_NUM_RE.match(cleaned[match.end():]):
+                return True
+    return False
+
+
+def _should_steer_tool_use(
+    message: str,
+    tool_choice: str | dict | None,
+    *,
+    tools_schema: list[dict] | None = None,
+    user_tools: set[str] | frozenset[str] | None = None,
+    prior_traces: list[dict] | None = None,
+) -> bool:
     """Determine if we should retry with tool-steering on turn 1.
 
     Only steers when: tool_choice was explicitly set, OR the message
-    contains action verbs that strongly suggest tool use is needed.
-    Simple greetings like "Hello" should NOT trigger steering.
+    contains action verbs relevant to the available tools, OR the message is a
+    numeric-ID follow-up to a previous turn's ID-taking tool call.
+    Pure acknowledgments ("Thanks for checking!") and unrelated questions
+    ("How do I build a birdhouse?", "What is the status of the Japanese economy?")
+    should NOT trigger steering.
     """
     if tool_choice and tool_choice != "auto":
         return True
+    if _is_conversational_ack(message):
+        return False
+    if tools_schema and user_tools:
+        offered = {
+            str((entry.get("function") or {}).get("name") or "")
+            for entry in tools_schema
+            if isinstance(entry, dict)
+        }
+        offered.discard("")
+        # When the agent only exposes custom user tools, require domain relevance
+        # or a numeric-ID follow-up to a prior tool call.
+        if offered and offered <= set(user_tools):
+            return (
+                _message_matches_user_tools(message, tools_schema, user_tools)
+                or _is_followup_id_reference(message, prior_traces, user_tools)
+            )
+    if _GENERAL_HOWTO_RE.search(message or "") and not _CODING_HINT_RE.search(message or ""):
+        return False
     return bool(_ACTION_PATTERNS.search(message))
 _conversations_store = None
 
@@ -1573,12 +1781,14 @@ class AitherAgent:
         except Exception:
             pass
 
-        # Graph memory (knowledge graph with embeddings) — non-fatal
+        # Graph memory (knowledge graph with embeddings) — non-fatal.
+        # Opt-out via AITHER_GRAPH_MEMORY=false (N62).
         self._graph = None
         if not self.sandbox_only:
             try:
-                from adk.graph_memory import GraphMemory
-                self._graph = GraphMemory(agent_name=self.name)
+                from adk.graph_memory import GraphMemory, graph_memory_enabled
+                if graph_memory_enabled():
+                    self._graph = GraphMemory(agent_name=self.name)
             except Exception:
                 pass
 
@@ -3067,7 +3277,8 @@ class AitherAgent:
         # subject? Drives the never-fabricate gate below.
         _mem_grounded = False
         _seen_graph_norms: set[str] = set()
-        if self._graph:
+        from adk.graph_memory import graph_memory_enabled as _gm_enabled
+        if self._graph and _gm_enabled():
             try:
                 # Unified memory (AITHER_UNIFIED_MEMORY=on): authority + spreading
                 # activation recall, surfacing [CORRECTION]/[STALE]/… labels.
@@ -3881,6 +4092,10 @@ class AitherAgent:
                     _user_tools
                     and _prior_traces
                     and not _is_conversational_ack(message)
+                    and (
+                        _message_matches_user_tools(message, tools_schema, _user_tools)
+                        or _is_followup_id_reference(message, _prior_traces, _user_tools)
+                    )
                     and any(
                         c.get("name") in _user_tools
                         for tr in _prior_traces
@@ -3888,7 +4103,16 @@ class AitherAgent:
                     )
                 )
                 if (_loop_idx == 0 and tools_schema and not _steered_once
-                        and (_should_steer_tool_use(message, _tool_choice) or _reuse_needs_tool)):
+                        and (
+                            _should_steer_tool_use(
+                                message,
+                                _tool_choice,
+                                tools_schema=tools_schema,
+                                user_tools=_user_tools,
+                                prior_traces=_prior_traces,
+                            )
+                            or _reuse_needs_tool
+                        )):
                     _steered_once = True
                     logger.debug("[REACT] Turn-1 no tool call — injecting steering retry")
                     messages.append(Message(role="assistant", content=resp.content or "",
@@ -3987,7 +4211,7 @@ class AitherAgent:
                     except Exception:
                         pass
                 # Auto-ingest conversation into graph memory (fire-and-forget)
-                if self._graph and not coherence.is_memory_question(message):
+                if self._graph and _gm_enabled() and not coherence.is_memory_question(message):
                     try:
                         # FEEDBACK-LOOP GUARD: ingest ONLY the user's turn (ground
                         # truth they shared) — never the assistant's own generated
@@ -4418,7 +4642,7 @@ class AitherAgent:
         # generated reply (a fabrication stored as memory recalls + compounds).
         # Skip memory-QUESTIONS: a question is not a fact, and ingesting it lets
         # the question self-ground on the next ask, defeating the never-fabricate gate.
-        if self._graph and not coherence.is_memory_question(message):
+        if self._graph and _gm_enabled() and not coherence.is_memory_question(message):
             try:
                 await self._graph.ingest_conversation(sid, [
                     {"role": "user", "content": message},
