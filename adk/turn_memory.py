@@ -194,13 +194,20 @@ def _skill_score(skill: Any, tokens: set[str]) -> int:
     return sum(1 for t in tokens if t in blob)
 
 
-async def skills_block(agent: Any, message: str, k: int = 3) -> str:
+async def skills_block(
+    agent: Any,
+    message: str,
+    k: int = 3,
+    *,
+    session_id: str | None = None,
+) -> str:
     """The ``k`` learned skills/procedures that best match ``message``, as one block.
 
     Args:
         agent: the ``AitherAgent`` running the turn.
         message: the user's message for this turn.
         k: at most this many skills.
+        session_id: caller session ID used to isolate runtime-extracted skills (N57).
 
     Returns a block of at most ``SKILLS_BLOCK_MAX_CHARS`` characters, or "" when no
     skill matches or the skill store raised (fail open, logged).
@@ -215,7 +222,12 @@ async def skills_block(agent: Any, message: str, k: int = 3) -> str:
         # ranking counts every substring hit and does not expose the score.
         # SkillStore.search globs and parses every skill JSON file: run it off the event
         # loop, since this block is built before the turn's first token.
-        candidates = await asyncio.to_thread(store.search, message, max(10, k * 4)) or []
+        def _run_search() -> list:
+            try:
+                return store.search(message, max(10, k * 4), session_id=session_id) or []
+            except TypeError:
+                return store.search(message, max(10, k * 4)) or []
+        candidates = await asyncio.to_thread(_run_search)
     except Exception as exc:  # noqa: BLE001 -- fail open
         logger.warning("[TURN-MEMORY] skill search failed: %s", exc)
         return ""

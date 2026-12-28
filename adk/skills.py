@@ -25,6 +25,7 @@ class Skill:
     last_used: str | None = None  # ISO-8601
     tags: list[str] = field(default_factory=list)
     version: int = 1
+    session_id: str = ""  # Non-empty for runtime-extracted skills (N57 cross-caller isolation)
 
     def touch(self) -> None:
         """Record a successful use of this skill."""
@@ -130,7 +131,7 @@ class SkillStore:
         skills.sort(key=lambda s: s.success_count, reverse=True)
         return skills
 
-    def search(self, query: str, k: int = 5) -> list[Skill]:
+    def search(self, query: str, k: int = 5, *, session_id: str | None = None) -> list[Skill]:
         """Search skills by keyword matching against name, description, steps, and tags.
 
         Each skill is scored by the number of query tokens that appear
@@ -140,6 +141,9 @@ class SkillStore:
         Args:
             query: Free-text search query.
             k: Maximum number of results.
+            session_id: Optional caller session ID. Runtime-extracted skills with a
+                non-empty ``skill.session_id`` are only returned when their session
+                matches ``session_id`` (N57 cross-caller privacy isolation).
 
         Returns:
             Up to *k* matching skills.
@@ -155,6 +159,8 @@ class SkillStore:
 
         scored: list[tuple[int, Skill]] = []
         for skill in self.list_all():
+            if skill.session_id and skill.session_id != (session_id or ""):
+                continue  # N57: never leak one caller's extracted skill to another caller
             if is_context_dump(skill.description):
                 continue  # learned from a preamble, not a task: never recalled
             blob = set(_words(" ".join([
@@ -261,6 +267,8 @@ class SkillExtractor:
         self,
         messages: list[dict[str, Any]],
         tools_called: list[str] | None = None,
+        *,
+        session_id: str = "",
     ) -> Skill | None:
         """Extract a skill from a completed session.
 
@@ -300,6 +308,7 @@ class SkillExtractor:
             success_count=1,
             last_used=datetime.now(timezone.utc).isoformat(),
             tags=tags,
+            session_id=str(session_id or ""),
         )
 
     # ------------------------------------------------------------------

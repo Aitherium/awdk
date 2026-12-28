@@ -41,7 +41,7 @@ DEFAULT_OMNI_CTX = 131072
 AWZEAL_CORE_REPO_URL = "https://github.com/Aitherium/awzeal-core"
 #: N50: Pinned awzeal-core commit carrying AitherZeal brief tool thinking + Windows
 #: mmap PLE default, native Superintelligence-1..3, fp16 KV, and auto CPU threads.
-AWZEAL_CORE_PINNED_COMMIT = "023a83cd7a233c4ba130859a51b1c3fe99311010"
+AWZEAL_CORE_PINNED_COMMIT = "e509183bf87caa88d95a7b62031bb14ebd6c99cc"
 AWZEAL_CORE_DEFAULT_CTX = 8192
 _AWZEAL_ID_PREFIXES = (
     "aithercore-",
@@ -741,15 +741,19 @@ def awzeal_core_args(
     kv_quant: str = "fp16",
     threads: Optional[int] = None,
     cuda_lib: Optional[Path] = None,
+    slots: Optional[int] = None,
 ) -> List[str]:
     """CLI arguments for ``awzeal-core/python/awzeal_serve.py`` on loopback.
 
-    Defaults to ``--kv-quant fp16`` (G1), auto-sized CPU threads (N49), and attaches
-    ``--cuda-lib`` whenever a CUDA library is available on a GPU host (R3).
+    Defaults to ``--kv-quant fp16`` (G1), ``--slots 1`` for single-workstation VRAM
+    headroom (fits 32K FP16 KV on 14B models inside 16 GB GPUs), auto-sized CPU
+    threads (N49), and attaches ``--cuda-lib`` whenever a CUDA library is available
+    on a GPU host (R3).
     """
     alias = str(model.get("alias") or model.get("id") or gguf.stem).strip()
     eff_kv = str(kv_quant or "fp16").strip() or "fp16"
     eff_threads = int(threads) if threads and int(threads) > 0 else default_cpu_threads()
+    eff_slots = max(1, int(slots)) if slots is not None and int(slots) > 0 else 1
     argv = [
         "--model",
         str(gguf),
@@ -761,6 +765,8 @@ def awzeal_core_args(
         str(port),
         "--ctx",
         str(int(ctx_size)),
+        "--slots",
+        str(eff_slots),
         "--kv-quant",
         eff_kv,
         "--threads",
@@ -779,8 +785,10 @@ def awzeal_qwen4_v2_args(
     lib_path: Path,
     port: int,
     *,
+    ctx_size: Optional[int] = None,
     kv_quant: str = "fp16",
     ple_file: Optional[Path] = None,
+    n_slots: Optional[int] = None,
 ) -> List[str]:
     """CLI arguments for ``awzeal-core/python/awzeal_qwen4_v2_serve.py`` (R4)."""
     alias = str(model.get("alias") or model.get("id") or gguf.stem).strip()
@@ -801,6 +809,10 @@ def awzeal_qwen4_v2_args(
         "--model-id",
         alias,
     ]
+    if ctx_size is not None and int(ctx_size) > 0:
+        argv.extend(["--max-ctx", str(int(ctx_size))])
+    if n_slots is not None and int(n_slots) > 0:
+        argv.extend(["--n-slots", str(max(1, int(n_slots)))])
     if ple_file is not None and Path(ple_file).is_file():
         argv.extend(["--ple-file", str(ple_file)])
     return argv
@@ -940,7 +952,15 @@ def start_awzeal_core(
         cmd = [
             sys.executable,
             str(serve_script),
-            *awzeal_qwen4_v2_args(model, gguf, q4_lib, port, kv_quant=kv_quant, ple_file=ple_cand),
+            *awzeal_qwen4_v2_args(
+                model,
+                gguf,
+                q4_lib,
+                port,
+                ctx_size=ctx_size,
+                kv_quant=kv_quant,
+                ple_file=ple_cand,
+            ),
         ]
         server_tag = "awzeal_qwen4_v2_serve.py"
     else:

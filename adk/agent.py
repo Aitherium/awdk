@@ -888,6 +888,47 @@ _ACTION_PATTERNS = re.compile(
 )
 
 
+_CONVERSATIONAL_ACK_EXACT = frozenset((
+    "thanks", "thank you", "thank u", "thx", "ty", "tysm", "tyvm", "cheers",
+    "appreciate it", "much appreciated", "many thanks", "thanks a lot",
+    "thanks so much", "thank you so much", "thank you very much",
+    "ok", "okay", "k", "kk", "got it", "gotcha", "understood", "makes sense",
+    "sounds good", "sounds great", "cool", "great", "awesome", "nice", "perfect",
+    "wonderful", "excellent", "all set", "all good", "will do", "noted",
+    "no thanks", "no thank you", "never mind", "nevermind", "nothing else",
+    "that's all", "thats all", "i'm good", "im good", "we're good", "were good",
+    "bye", "goodbye", "good bye", "see ya", "see you", "later", "take care",
+    "hi", "hello", "hey", "yes", "yep", "yeah", "no", "nope", "sure",
+))
+_CONVERSATIONAL_ACK_PREFIXES = (
+    "thanks ", "thank you ", "thx ", "got it ", "ok ", "okay ", "great ", "cool ",
+    "awesome ", "perfect ", "bye ", "goodbye ",
+)
+
+
+def _is_conversational_ack(message: str) -> bool:
+    """Return True for pure acknowledgments, thanks, greetings, or sign-offs (N58).
+
+    Prevents N44 reused-session tool steering from forcing a tool call when the
+    user replies "Thanks" or "Got it" after a tool-using turn.
+    """
+    raw = (message or "").strip()
+    if not raw or "?" in raw or any(ch.isdigit() for ch in raw):
+        return False
+    if _ACTION_PATTERNS.search(raw):
+        return False
+    norm = re.sub(r"[^a-z0-9'\s]+", " ", raw.lower()).strip()
+    norm = re.sub(r"\s+", " ", norm)
+    if not norm:
+        return True
+    if norm in _CONVERSATIONAL_ACK_EXACT:
+        return True
+    words = norm.split()
+    if len(words) <= 4 and any(norm.startswith(p) for p in _CONVERSATIONAL_ACK_PREFIXES):
+        return True
+    return False
+
+
 def _should_steer_tool_use(message: str, tool_choice: str | dict | None) -> bool:
     """Determine if we should retry with tool-steering on turn 1.
 
@@ -2444,7 +2485,14 @@ class AitherAgent:
             return decorator(fn)
         return decorator
 
-    async def _learn_after(self, message: str, content: str, tool_calls_made: list) -> None:
+    async def _learn_after(
+        self,
+        message: str,
+        content: str,
+        tool_calls_made: list,
+        *,
+        session_id: str = "",
+    ) -> None:
         """Continual learning after a run: reinforce skills we reused (success_count++),
         and extract+save a NEW skill from a successful multi-tool run. Non-fatal.
 
@@ -2534,15 +2582,22 @@ class AitherAgent:
             # A clock question is answered from the clock; tools on that turn were a
             # detour, and saved as its "skill" they were replayed on the next ask
             # (2026-10-29: "what time is it" learned arc_register + arc_solo).
+            # N57: Never persist skills extracted from anonymous per-request HTTP
+            # callers (`adk-*`) or unscoped sessions, and stamp `session_id` on every
+            # extracted skill so Caller A's prompt can never leak into Caller B.
             from adk.situation import asks_clock
-            if len(tools) >= 2 and not asks_clock(message):  # a real multi-step procedure
+            _sid_clean = str(session_id or "").strip()
+            _allow_extract = bool(_sid_clean and not _sid_clean.startswith("adk-"))
+            if (_allow_extract and len(tools) >= 2
+                    and not asks_clock(message)):  # a real multi-step procedure
                 skill = self._skill_extractor.extract_from_session(
                     messages=[
                         {"role": "user", "content": message},
                         {"role": "assistant", "content": content,
                          "tool_calls": [{"name": t} for t in tools]},
                     ],
-                    tools_called=tools)
+                    tools_called=tools,
+                    session_id=_sid_clean)
                 if skill:
                     self._skills.save(skill)
         except Exception as exc:  # noqa: BLE001 -- learning never fails the turn
@@ -3171,7 +3226,10 @@ class AitherAgent:
         # model reuses proven procedures instead of re-deriving them (non-fatal).
         if self._skills:
             try:
-                matches = self._skills.search(message, k=3)
+                try:
+                    matches = self._skills.search(message, k=3, session_id=sid)
+                except TypeError:
+                    matches = self._skills.search(message, k=3)
                 # A skill whose tools this agent no longer has cannot be followed;
                 # recalled anyway, the model calls the missing names (2026-10-29).
                 matches = [s for s in matches
@@ -3822,6 +3880,7 @@ class AitherAgent:
                 _reuse_needs_tool = bool(
                     _user_tools
                     and _prior_traces
+                    and not _is_conversational_ack(message)
                     and any(
                         c.get("name") in _user_tools
                         for tr in _prior_traces
@@ -3954,7 +4013,7 @@ class AitherAgent:
                             ))
                     except Exception:
                         pass
-                await self._learn_after(message, content, tool_calls_made)
+                await self._learn_after(message, content, tool_calls_made, session_id=sid)
                 # Turn finished (model stopped calling tools) — clear any approval pause
                 # so a later identical gated call re-prompts instead of reusing a decision.
                 try:
@@ -4377,7 +4436,7 @@ class AitherAgent:
                     ))
             except Exception:
                 pass
-        await self._learn_after(message, content, tool_calls_made)
+        await self._learn_after(message, content, tool_calls_made, session_id=sid)
         # Turn completed without (re-)pausing — clear any approval state for this session
         # so a later identical tool call re-prompts instead of reusing a stale decision.
         try:
@@ -5071,7 +5130,12 @@ class AitherAgent:
 
         async def _skills_block() -> str:
             fn = getattr(_turn_memory, "skills_block", None)
-            return await fn(self, message, 3) if fn is not None else ""
+            if fn is None:
+                return ""
+            try:
+                return await fn(self, message, 3, session_id=sid)
+            except TypeError:
+                return await fn(self, message, 3)
 
         _ctl = None
         try:
