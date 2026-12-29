@@ -19,6 +19,8 @@ server to the whole network.
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import logging
 import os
@@ -29,6 +31,7 @@ import time
 import urllib.error
 import urllib.request
 import warnings
+import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -40,9 +43,11 @@ DEFAULT_AITHER_MODEL = "aitherbits-4b-v3-omni"
 DEFAULT_KV_QUANT = "fp16"
 DEFAULT_OMNI_CTX = 131072
 AWZEAL_CORE_REPO_URL = "https://github.com/Aitherium/awzeal-core"
-#: N50: Pinned awzeal-core commit carrying FP16 TensorCore prefill, Ada-safe MoEC,
-#: dropped-tool-call signaling, CSRF/503 health hardening, and Windows CUDA MTP.
-AWZEAL_CORE_PINNED_COMMIT = "1655819bcf2584d5f50065404f1a37825fd9639f"
+#: Pinned awzeal-core v1.8.0 commit carrying binding tool_choice & response_format
+#: JSON Schema constrained decoding, Prefix-KV pool eviction on -103, deterministic FP32
+#: prefill, streamed [ARGS] / unoffered tool filtering, and prebuilt Windows x64 DLLs.
+AWZEAL_CORE_RELEASE_TAG = "v1.8.0"
+AWZEAL_CORE_PINNED_COMMIT = "1038a38433a2a44026702bee2964f071409becd0"
 AWZEAL_CORE_BUILD_STAMP = ".awzeal_built_commit"
 AWZEAL_CORE_DEFAULT_CTX = 8192
 _AWZEAL_ID_PREFIXES = (
@@ -701,6 +706,86 @@ def _write_awzeal_build_stamp(target: Path, commit: str) -> None:
         logger.debug("could not write %s: %s", target / AWZEAL_CORE_BUILD_STAMP, exc)
 
 
+def _download_prebuilt_windows_dlls(
+    target: Path,
+    *,
+    release_tag: str = AWZEAL_CORE_RELEASE_TAG,
+    say: Say = print,
+    timeout: int = 180,
+) -> bool:
+    """Download and SHA-256 verify prebuilt Windows x64 DLLs from the pinned GitHub Release.
+
+    Extracts ``*.dll`` directly into ``target / "build-win"`` so Windows workstations do not
+    need local MinGW/MSVC/CUDA toolchains. Returns True on verified success, False to allow
+    falling back to ``tools/build_windows.ps1``.
+    """
+    if sys.platform != "win32" or not release_tag:
+        return False
+    if os.environ.get("AITHER_OFFLINE", "").strip().lower() in ("1", "true", "yes", "on"):
+        return False
+    if os.environ.get("AITHER_AWZEAL_BUILD_FROM_SOURCE", "").strip().lower() in ("1", "true", "yes", "on"):
+        return False
+
+    zip_name = f"awzeal-win64-dlls-{release_tag}.zip"
+    sums_name = f"awzeal-win64-dlls-{release_tag}.SHA256SUMS.txt"
+    base_url = f"{AWZEAL_CORE_REPO_URL.rstrip('/')}/releases/download/{release_tag}"
+    zip_url = f"{base_url}/{zip_name}"
+    sums_url = f"{base_url}/{sums_name}"
+
+    try:
+        say(f"  downloading prebuilt Windows engine DLLs ({release_tag}) ...")
+        req_sums = urllib.request.Request(sums_url, headers={"User-Agent": "awdk/4.2.23"})
+        with urllib.request.urlopen(req_sums, timeout=30) as r:
+            sums_text = r.read().decode("utf-8", errors="replace")
+        expected_sha: Optional[str] = None
+        for line in sums_text.splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2 and parts[-1].lstrip("*").endswith(zip_name):
+                expected_sha = parts[0].strip().lower()
+                break
+        if not expected_sha or len(expected_sha) != 64:
+            logger.warning("SHA256SUMS.txt for %s missing entry for %s", release_tag, zip_name)
+            return False
+
+        req_zip = urllib.request.Request(zip_url, headers={"User-Agent": "awdk/4.2.23"})
+        with urllib.request.urlopen(req_zip, timeout=timeout) as r:
+            zip_bytes = r.read()
+
+        actual_sha = hashlib.sha256(zip_bytes).hexdigest().lower()
+        if actual_sha != expected_sha:
+            logger.warning(
+                "SHA-256 mismatch for %s: expected %s got %s",
+                zip_name,
+                expected_sha[:16],
+                actual_sha[:16],
+            )
+            return False
+
+        out_dir = target / "build-win"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        extracted = 0
+        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                fname = Path(info.filename).name
+                if not fname.lower().endswith(".dll"):
+                    continue
+                dest = out_dir / fname
+                tmp_dest = out_dir / f".{fname}.tmp"
+                tmp_dest.write_bytes(zf.read(info))
+                os.replace(tmp_dest, dest)
+                extracted += 1
+        if extracted == 0 or not (out_dir / "libawzeal_bonsai.dll").is_file():
+            logger.warning("prebuilt archive %s contained no libawzeal_bonsai.dll", zip_name)
+            return False
+        say(f"  installed {extracted} verified Windows DLLs ({release_tag}) into {out_dir}")
+        return True
+    except (OSError, urllib.error.URLError, zipfile.BadZipFile, ValueError) as exc:
+        logger.info("prebuilt Windows DLL download unavailable (%s); falling back to source build", exc)
+        return False
+
+
 def _build_awzeal_core(
     target: Path,
     *,
@@ -710,6 +795,12 @@ def _build_awzeal_core(
 ) -> None:
     """Compile the native awzeal-core CPU/Windows engine and record the built commit."""
     if sys.platform == "win32":
+        if _sha_matches(pinned, AWZEAL_CORE_PINNED_COMMIT) and _download_prebuilt_windows_dlls(
+            target, release_tag=AWZEAL_CORE_RELEASE_TAG, say=say
+        ):
+            built_sha = awzeal_core_installed_commit(target) or pinned
+            _write_awzeal_build_stamp(target, built_sha)
+            return
         ps_exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
         build_ps1 = target / "tools" / "build_windows.ps1"
         if not build_ps1.is_file():
