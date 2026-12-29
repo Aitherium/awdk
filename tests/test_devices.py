@@ -27,7 +27,28 @@ def aither_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(fleet_enroll, "_CONFIG_FILE", tmp_path / "config.json")
     monkeypatch.delenv("AITHER_NODE_TOKEN", raising=False)
     monkeypatch.setenv("AITHER_ENROLL_BASE", "https://identity.test/")
+    # resolve_bearer's last rung is adk.config.load_saved_config, which reads
+    # ~/.aither/config.yaml|json and backfills from ~/.aither/auth.json under the REAL
+    # home. Without this the developer's own login token became "the bearer" in these
+    # tests, and a failing assert printed it in full (2026-10-18).
+    from adk import config as adk_config
+    home = tmp_path / "home"
+    (home / ".aither").mkdir(parents=True)
+    monkeypatch.setattr(adk_config, "_CONFIG_PATH_YAML", home / ".aither" / "config.yaml")
+    monkeypatch.setattr(adk_config, "_CONFIG_PATH_JSON", home / ".aither" / "config.json")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     return tmp_path
+
+
+def test_the_fixture_never_sees_the_real_login(aither_dir):
+    """The isolation above, pinned: no store under the real home is readable here."""
+    from pathlib import Path
+
+    from adk import config as adk_config
+    assert Path.home() == aither_dir / "home"
+    assert adk_config.load_saved_config() == {}
+    assert devices.resolve_bearer() == ""
 
 
 @pytest.fixture

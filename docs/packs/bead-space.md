@@ -35,5 +35,5 @@ brain_pack.yaml
 
 ---
 
-sha256 `be46e6afcb567a332f0f89e9d921bc617143deecab66670e4955f2d7c8abef65`  
+sha256 `5d1793f943d5b6acde4f402edd627e7a325cfe99660d6ea7b442dd1c6abbc63c`  
 Built from `v4.2.22` (adk 4.2.22). [All packs](../packs.md)
