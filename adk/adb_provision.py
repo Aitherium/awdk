@@ -9,7 +9,7 @@ or APK sideloading.
 
 Usage:
     adk devices add --adb [--serial <id>] [--binary <path>] [--dry-run]
-    python3.11 awdk/adk/adb_provision.py --self-test
+    python -m adk.adb_provision --self-test
 """
 from __future__ import annotations
 
@@ -137,7 +137,15 @@ def _run_adb(adb: str, serial: Optional[str], *args: str, timeout: float = 20.0)
     if serial:
         cmd.extend(["-s", serial])
     cmd.extend(args)
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
 
 
 def probe_adb_device(adb: str, serial: str, state: str = "device") -> AdbDeviceInfo:

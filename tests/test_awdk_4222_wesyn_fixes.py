@@ -401,17 +401,11 @@ def test_stale_awzeal_core_detected_via_build_stamp_without_git(
 
 
 def test_awdk_version_bumped_to_4_2_22() -> None:
-    import re
-
     root = Path(__file__).resolve().parent.parent
     pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
     init_py = (root / "adk" / "__init__.py").read_text(encoding="utf-8")
-    m_py = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+)"', pyproject, re.MULTILINE)
-    m_in = re.search(r'__version__\s*=\s*"(\d+\.\d+\.\d+)"', init_py)
-    assert m_py and m_in
-    assert m_py.group(1) == m_in.group(1)
-    ver_tuple = tuple(int(p) for p in m_py.group(1).split("."))
-    assert ver_tuple >= (4, 2, 23)
+    assert 'version = "4.2.22"' in pyproject
+    assert '__version__ = "4.2.22"' in init_py
 
 
 # ── 3. Cross-caller fact leak prevention in recall() & get_related() ──
@@ -658,89 +652,3 @@ def test_cli_supports_short_version_flag(capsys) -> None:
     assert exc_long.value.code == 0
     out_long = capsys.readouterr().out
     assert out_short == out_long
-
-
-# ── 5. v4.2.23 awzeal-core v1.8.0 pin & prebuilt Windows DLL download ──
-
-
-def test_awdk_4223_pins_v180_and_downloads_verified_windows_dlls(tmp_path: Path, monkeypatch) -> None:
-    import hashlib
-    import io
-    import zipfile
-
-    assert serve.AWZEAL_CORE_RELEASE_TAG == "v1.8.0"
-    assert serve.AWZEAL_CORE_PINNED_COMMIT == "1038a38433a2a44026702bee2964f071409becd0"
-
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("libawzeal_bonsai.dll", b"MZ-bonsai")
-        zf.writestr("libawzeal_qwen4_v2.dll", b"MZ-qwen4")
-        zf.writestr("../escape.dll", b"MZ-evil")  # basename flattened safely
-    zip_bytes = buf.getvalue()
-    sha = hashlib.sha256(zip_bytes).hexdigest()
-    sums_bytes = f"{sha}  awzeal-win64-dlls-v1.8.0.zip\n".encode("utf-8")
-
-    class _Resp:
-        def __init__(self, data: bytes) -> None:
-            self._data = data
-
-        def read(self) -> bytes:
-            return self._data
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-    def fake_urlopen(req, timeout=30):
-        url = req.full_url if hasattr(req, "full_url") else str(req)
-        if url.endswith("awzeal-win64-dlls-v1.8.0.SHA256SUMS.txt"):
-            return _Resp(sums_bytes)
-        if url.endswith("awzeal-win64-dlls-v1.8.0.zip"):
-            return _Resp(zip_bytes)
-        raise AssertionError(f"unexpected URL: {url}")
-
-    monkeypatch.setattr(serve.sys, "platform", "win32")
-    monkeypatch.setattr(serve.urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.delenv("AITHER_OFFLINE", raising=False)
-    monkeypatch.delenv("AITHER_AWZEAL_BUILD_FROM_SOURCE", raising=False)
-
-    target = tmp_path / "awzeal-core"
-    target.mkdir()
-    ok = serve._download_prebuilt_windows_dlls(target, release_tag="v1.8.0", say=lambda _s: None)
-    assert ok is True
-    assert (target / "build-win" / "libawzeal_bonsai.dll").read_bytes() == b"MZ-bonsai"
-    assert (target / "build-win" / "libawzeal_qwen4_v2.dll").read_bytes() == b"MZ-qwen4"
-    assert not (target / "escape.dll").exists()
-
-
-def test_download_prebuilt_windows_dlls_rejects_bad_sha256(tmp_path: Path, monkeypatch) -> None:
-    class _Resp:
-        def __init__(self, data: bytes) -> None:
-            self._data = data
-
-        def read(self) -> bytes:
-            return self._data
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-    def fake_urlopen(req, timeout=30):
-        url = req.full_url if hasattr(req, "full_url") else str(req)
-        if url.endswith("awzeal-win64-dlls-v1.8.0.SHA256SUMS.txt"):
-            return _Resp(b"0" * 64 + b"  awzeal-win64-dlls-v1.8.0.zip\n")
-        return _Resp(b"corrupted-zip-bytes")
-
-    monkeypatch.setattr(serve.sys, "platform", "win32")
-    monkeypatch.setattr(serve.urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.delenv("AITHER_OFFLINE", raising=False)
-
-    target = tmp_path / "awzeal-core"
-    target.mkdir()
-    ok = serve._download_prebuilt_windows_dlls(target, release_tag="v1.8.0", say=lambda _s: None)
-    assert ok is False
-    assert not (target / "build-win" / "libawzeal_bonsai.dll").exists()

@@ -36,28 +36,28 @@ Built from `v4.2.22` (adk 4.2.22).
 | **[GobboPack](packs/gobbonet.md)** | `4.2.22` | [gobbonet-4.2.22.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.22/gobbonet-4.2.22.tar.gz) | 66.2 KB | GobboNet Companion — an agent harness for a local-first chat client |
 | **[Hermes Architecture Studio](packs/hermes.md)** | `4.2.22` | [hermes-4.2.22.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.22/hermes-4.2.22.tar.gz) | 6.2 KB | Hermes — Architecture & Reasoning Agent Brain Pack |
 | **[Iris Visual Artisan](packs/iris.md)** | `4.2.22` | [iris-4.2.22.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.22/iris-4.2.22.tar.gz) | 8.2 KB | Iris — Visual Artisan Brain Pack |
-| **[OpenClaw Research Studio](packs/openclaw.md)** | `4.2.22` | [openclaw-4.2.22.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.22/openclaw-4.2.22.tar.gz) | 5.2 KB | OpenClaw — Web Research Agent Brain Pack |
+| **[OpenClaw Research Studio](packs/openclaw.md)** | `4.2.22` | [openclaw-4.2.22.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.22/openclaw-4.2.22.tar.gz) | 5.1 KB | OpenClaw — Web Research Agent Brain Pack |
 | **[Persona](packs/persona.md)** | `4.2.22` | [persona-4.2.22.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.22/persona-4.2.22.tar.gz) | 1.5 KB | Persona — an aither-adk agent pack for persona |
 
 ## Contents
 
 - **aither** `4.2.22` — skills  
-  `sha256:ce193fdb990b44e4…`
+  `sha256:b305122e1c11e3af…`
 - **analyst** `4.2.22` — agent config, skills  
-  `sha256:798e1f2628239833…`
+  `sha256:37e8093cbec8e351…`
 - **bead-space** `4.2.22` — brain pack only  
-  `sha256:75fb7c37396d4968…`
+  `sha256:994076ce530c54fd…`
 - **claude-code** `4.2.22` — agent config, skills  
-  `sha256:ce0915474c872874…`
+  `sha256:d2d2caaccf8c1848…`
 - **dgg_research** `4.2.22` — agent config, skills  
-  `sha256:4fcec1da081bde80…`
+  `sha256:d3df2d28054de86a…`
 - **gobbonet** `4.2.22` — agent config, Python  
-  `sha256:47b74b49cdbee79e…`
+  `sha256:e766407001c618ca…`
 - **hermes** `4.2.22` — agent config, skills, Python  
-  `sha256:03ffae659c589701…`
+  `sha256:1d3b8c8ccc91f71a…`
 - **iris** `4.2.22` — skills  
-  `sha256:374d347e89c0437b…`
+  `sha256:aa2f014b3c45450e…`
 - **openclaw** `4.2.22` — agent config, skills  
-  `sha256:c23482302b3dec20…`
+  `sha256:b4ac5155c8f352ae…`
 - **persona** `4.2.22` — brain pack only  
-  `sha256:7d0b656f07ffe97f…`
+  `sha256:aee5196179839867…`
