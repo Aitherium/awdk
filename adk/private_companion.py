@@ -674,6 +674,320 @@ class PrivateCompanionVault:
         return self.import_backup(
             Path(path).read_bytes(), backup_passphrase, overwrite=overwrite)
 
+    # ===========================================================================
+    # CHARACTER.AI / CARD CUSTOMIZABLE IMPORT & AWSAFETY POLICY
+    # ===========================================================================
+
+    def import_character_card(
+        self,
+        raw: bytes | str,
+        *,
+        filename: str = "",
+        user_name: str = "User",
+        overrides: Optional[Dict[str, Any]] = None,
+        safety_policy: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Import a Character.AI / SillyTavern V1-V3 / PNG / .charx / transcript card
+        into the encrypted vault with customizable field overrides and awsafety policy.
+
+        Security invariant: ``untrusted_source`` is ALWAYS True; card ``system_prompt``
+        remains inside the companion persona text and is NEVER promoted to operator/tool grants.
+        """
+        from adk.safety import AwSafetyPolicy
+
+        parsed = parse_character_card_payload(raw, filename=filename)
+        ov = overrides or {}
+        name = str(ov.get("name") or parsed.get("name") or "Private Companion").strip()
+        u_name = str(ov.get("user_name") or user_name or "User").strip()
+        description = str(
+            ov.get("description") if "description" in ov else parsed.get("description", "")
+        ).strip()
+        personality = str(
+            ov.get("personality") if "personality" in ov else parsed.get("personality", "")
+        ).strip()
+        scenario = str(
+            ov.get("scenario") if "scenario" in ov else parsed.get("scenario", "")
+        ).strip()
+        greeting = str(
+            ov.get("greeting") if "greeting" in ov else parsed.get("greeting", "")
+        ).strip()
+        example_dialogue = str(
+            ov.get("example_dialogue")
+            if "example_dialogue" in ov
+            else parsed.get("example_dialogue", "")
+        ).strip()
+        card_sys_note = str(
+            ov.get("persona_notes") if "persona_notes" in ov else parsed.get("persona_notes", "")
+        ).strip()
+        lorebook = list(ov.get("lorebook") if "lorebook" in ov else parsed.get("lorebook") or [])
+        import_history = bool(ov.get("import_history", True))
+        history = list(parsed.get("history") or []) if import_history else []
+
+        pol_dict = dict(safety_policy or {})
+        pol_dict.setdefault("allow_tools", False)
+        policy = AwSafetyPolicy.from_dict(pol_dict)
+
+        def _macro(s: str) -> str:
+            return (
+                s.replace("{{char}}", name)
+                .replace("{{CHAR}}", name)
+                .replace("<BOT>", name)
+                .replace("{{user}}", u_name)
+                .replace("{{USER}}", u_name)
+                .replace("<USER>", u_name)
+            )
+
+        sections = [f"You are {name}."]
+        if description:
+            sections.append(f"Description:\n{_macro(description)}")
+        if personality:
+            sections.append(f"Personality:\n{_macro(personality)}")
+        if scenario:
+            sections.append(f"Scenario:\n{_macro(scenario)}")
+        if card_sys_note:
+            sections.append(f"Character Style Notes (persona only):\n{_macro(card_sys_note)}")
+        if example_dialogue:
+            sections.append(f"Example Dialogue:\n{_macro(example_dialogue)}")
+        compiled_prompt = "\n\n".join(sections)
+
+        record = {
+            "name": name,
+            "user_name": u_name,
+            "source_format": parsed.get("source_format", "custom"),
+            "untrusted_source": True,
+            "description": description,
+            "personality": personality,
+            "scenario": scenario,
+            "greeting": _macro(greeting),
+            "example_dialogue": example_dialogue,
+            "persona_notes": card_sys_note,
+            "lorebook": lorebook,
+            "history": history[:200],
+            "safety_policy": policy.to_dict(),
+            "compiled_prompt": compiled_prompt,
+        }
+        self.store_persona(
+            name=name,
+            content=json.dumps(record, ensure_ascii=False),
+            safety_level=policy.level,
+            description=description[:240],
+        )
+        return record
+
+
+def _extract_png_card_json(data: bytes) -> Optional[dict]:
+    """Read SillyTavern/TavernAI ccv3/chara tEXt/zTXt/iTXt chunks from raw PNG bytes."""
+    import struct
+    import zlib
+
+    if len(data) < 8 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos = 8
+    found: Dict[str, str] = {}
+    while pos + 12 <= len(data):
+        length, ctype = struct.unpack(">I4s", data[pos : pos + 8])
+        pos += 8
+        if pos + length + 4 > len(data):
+            break
+        chunk = data[pos : pos + length]
+        pos += length + 4
+        if ctype == b"tEXt" and b"\x00" in chunk:
+            k, v = chunk.split(b"\x00", 1)
+            key = k.decode("latin1", errors="ignore").lower()
+            if key in ("ccv3", "chara"):
+                found[key] = v.decode("latin1", errors="ignore")
+        elif ctype == b"zTXt" and b"\x00" in chunk:
+            k, rest = chunk.split(b"\x00", 1)
+            key = k.decode("latin1", errors="ignore").lower()
+            if key in ("ccv3", "chara") and len(rest) >= 2 and rest[0] == 0:
+                try:
+                    found[key] = zlib.decompress(rest[1:]).decode("utf-8", errors="replace")
+                except (zlib.error, ValueError) as exc:
+                    logger.debug("PNG zTXt chunk %s decompress skipped: %s", key, exc)
+        elif ctype == b"iTXt" and b"\x00" in chunk:
+            parts = chunk.split(b"\x00", 5)
+            if len(parts) >= 6:
+                key = parts[0].decode("latin1", errors="ignore").lower()
+                if key in ("ccv3", "chara"):
+                    comp_flag = parts[1][0] if parts[1] else 0
+                    payload = parts[5]
+                    try:
+                        raw_txt = zlib.decompress(payload) if comp_flag == 1 else payload
+                        found[key] = raw_txt.decode("utf-8", errors="replace")
+                    except (zlib.error, ValueError) as exc:
+                        logger.debug("PNG iTXt chunk %s decompress skipped: %s", key, exc)
+        elif ctype == b"IEND":
+            break
+    for key in ("ccv3", "chara"):
+        val = found.get(key)
+        if not val:
+            continue
+        val_s = val.strip()
+        if val_s.startswith("{"):
+            try:
+                return json.loads(val_s)
+            except (ValueError, json.JSONDecodeError) as exc:
+                logger.debug("PNG card %s direct JSON parse failed: %s", key, exc)
+        try:
+            decoded = base64.b64decode(val_s + "=" * (-len(val_s) % 4))
+            return json.loads(decoded.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            logger.debug("PNG card %s base64 JSON decode failed: %s", key, exc)
+    return None
+
+
+def parse_character_card_payload(raw: bytes | str, filename: str = "") -> Dict[str, Any]:
+    """Parse Character.AI exports, SillyTavern V1/V2/V3 JSON/PNG/.charx, or plain transcripts."""
+    import io
+    import zipfile
+
+    raw_bytes = raw.encode("utf-8") if isinstance(raw, str) else bytes(raw)
+    obj: Any = None
+    src_format = "text"
+
+    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        obj = _extract_png_card_json(raw_bytes)
+        if obj is None:
+            raise ValueError("PNG does not contain embedded chara or ccv3 metadata")
+        src_format = "png_card"
+    elif raw_bytes.startswith(b"PK\x03\x04"):
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            card_name = next((n for n in zf.namelist() if n.lower().endswith("card.json")), None)
+            if not card_name:
+                raise ValueError(".charx archive missing card.json")
+            if zf.getinfo(card_name).file_size > 8 * 1024 * 1024:
+                raise ValueError("card.json exceeds 8 MiB limit")
+            obj = json.loads(zf.read(card_name).decode("utf-8"))
+            src_format = "charx"
+    else:
+        txt = raw_bytes.decode("utf-8", errors="replace").strip()
+        if txt.startswith("{") or txt.startswith("["):
+            try:
+                obj = json.loads(txt)
+                src_format = "json"
+            except Exception:
+                obj = None
+        if obj is None:
+            # Parse Character.AI text definition or Speaker: text transcript
+            name = Path(filename).stem if filename else "Imported Companion"
+            desc_lines: List[str] = []
+            history: List[Dict[str, str]] = []
+            greeting = ""
+            for line in txt.splitlines():
+                s = line.strip()
+                if not s:
+                    continue
+                low = s.lower()
+                if low.startswith("name:"):
+                    name = s.split(":", 1)[1].strip() or name
+                elif low.startswith("greeting:"):
+                    greeting = s.split(":", 1)[1].strip()
+                elif ":" in s and len(s.split(":", 1)[0]) <= 36:
+                    spk, body = s.split(":", 1)
+                    spk_clean = spk.strip()
+                    if spk_clean.lower() in ("you", "user", "{{user}}", "me"):
+                        history.append({"role": "user", "content": body.strip()})
+                    elif spk_clean.lower() in ("{{char}}", name.lower()):
+                        history.append({"role": "assistant", "content": body.strip()})
+                    else:
+                        desc_lines.append(s)
+                else:
+                    desc_lines.append(s)
+            return {
+                "name": name,
+                "source_format": "transcript" if history else "text",
+                "untrusted_source": True,
+                "description": "\n".join(desc_lines),
+                "personality": "",
+                "scenario": "",
+                "greeting": greeting,
+                "example_dialogue": "",
+                "persona_notes": "",
+                "lorebook": [],
+                "history": history,
+            }
+
+    # Normalize JSON (SillyTavern V2/V3 vs Character.AI export)
+    data = obj.get("data") if isinstance(obj, dict) and isinstance(obj.get("data"), dict) else obj
+    if isinstance(obj, dict) and isinstance(obj.get("character"), dict):
+        data = obj["character"]
+        src_format = "character_ai"
+    elif (
+        isinstance(obj, dict)
+        and isinstance(obj.get("info"), dict)
+        and isinstance(obj["info"].get("character"), dict)
+    ):
+        data = obj["info"]["character"]
+        src_format = "character_ai"
+    elif isinstance(obj, dict) and str(obj.get("spec", "")).startswith("chara_card_v"):
+        src_format = str(obj.get("spec"))
+
+    char_dict = data if isinstance(data, dict) else {}
+    name = str(
+        char_dict.get("name")
+        or char_dict.get("participant__name")
+        or char_dict.get("title")
+        or (Path(filename).stem if filename else "Imported Companion")
+    ).strip()
+    description = str(char_dict.get("description") or char_dict.get("title") or "").strip()
+    definition = str(char_dict.get("definition") or "").strip()
+    personality = str(char_dict.get("personality") or "").strip()
+    scenario = str(char_dict.get("scenario") or "").strip()
+    greeting = str(char_dict.get("first_mes") or char_dict.get("greeting") or "").strip()
+    example_dialogue = str(char_dict.get("mes_example") or definition or "").strip()
+    persona_notes = str(
+        char_dict.get("system_prompt") or char_dict.get("post_history_instructions") or ""
+    ).strip()
+
+    lorebook: List[Dict[str, Any]] = []
+    cb = char_dict.get("character_book")
+    if isinstance(cb, dict) and isinstance(cb.get("entries"), list):
+        for entry in cb["entries"]:
+            if not isinstance(entry, dict) or not entry.get("enabled", True):
+                continue
+            keys = [str(k).strip() for k in (entry.get("keys") or []) if str(k).strip()]
+            content = str(entry.get("content") or "").strip()
+            if content:
+                lorebook.append({"keys": keys, "content": content})
+
+    # Character.AI chat history extraction (msgs / turns / messages)
+    history_out: List[Dict[str, str]] = []
+    raw_msgs = None
+    if isinstance(obj, dict):
+        for key in ("msgs", "turns", "messages", "histories"):
+            if isinstance(obj.get(key), list):
+                raw_msgs = obj[key]
+                if key in ("msgs", "turns"):
+                    src_format = "character_ai"
+                break
+    if isinstance(raw_msgs, list):
+        for item in raw_msgs:
+            if not isinstance(item, dict):
+                continue
+            if "candidates" in item and isinstance(item["candidates"], list) and item["candidates"]:
+                cand = item["candidates"][0]
+                text = str(cand.get("raw_content") or cand.get("text") or "").strip()
+                is_human = bool((item.get("author") or {}).get("is_human", False))
+            else:
+                text = str(item.get("text") or item.get("content") or "").strip()
+                is_human = bool((item.get("src") or {}).get("is_human", item.get("role") == "user"))
+            if text:
+                history_out.append({"role": "user" if is_human else "assistant", "content": text})
+
+    return {
+        "name": name,
+        "source_format": src_format,
+        "untrusted_source": True,
+        "description": description,
+        "personality": personality,
+        "scenario": scenario,
+        "greeting": greeting,
+        "example_dialogue": example_dialogue,
+        "persona_notes": persona_notes,
+        "lorebook": lorebook,
+        "history": history_out,
+    }
+
 
 # ===============================================================================
 # GLOBAL INSTANCE
