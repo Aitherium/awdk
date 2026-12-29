@@ -524,6 +524,21 @@ class MCPBridge:
                       "method": "notifications/initialized"},
             )
 
+    async def _post_mcp(self, client: httpx.AsyncClient, body: dict) -> httpx.Response:
+        """POST one JSON-RPC message; on a 404 for a request that carried a session id
+        (a restarted gateway forgot it), drop the id, re-``initialize`` once and replay
+        once. Without this a gateway restart left every call failing until the agent
+        itself restarted (measured 2026-11-19)."""
+        sent_sid = self._session_id
+        resp = await client.post(f"{self.mcp_url}/mcp", json=body)
+        if resp.status_code == 404 and sent_sid:
+            logger.info("MCPBridge: session expired (404) - re-initializing once")
+            self._session_id = None
+            client.headers.pop("Mcp-Session-Id", None)
+            await self._ensure_session(client)
+            resp = await client.post(f"{self.mcp_url}/mcp", json=body)
+        return resp
+
     async def list_tools(self, refresh: bool = False) -> list[MCPTool]:
         """List available tools from the MCP gateway.
 
@@ -537,14 +552,11 @@ class MCPBridge:
 
         async with self._client() as client:
             await self._ensure_session(client)
-            resp = await client.post(
-                f"{self.mcp_url}/mcp",
-                json={
-                    "jsonrpc": "2.0",
-                    "method": "tools/list",
-                    "id": self._next_id(),
-                },
-            )
+            resp = await self._post_mcp(client, {
+                "jsonrpc": "2.0",
+                "method": "tools/list",
+                "id": self._next_id(),
+            })
             # Handle auth errors
             if resp.status_code == 401:
                 raise MCPAuthError("Authentication required — provide an API key")
@@ -622,15 +634,12 @@ class MCPBridge:
         """Execute a JSON-RPC tool call, returning the raw response."""
         async with self._client() as client:
             await self._ensure_session(client)
-            return await client.post(
-                f"{self.mcp_url}/mcp",
-                json={
-                    "jsonrpc": "2.0",
-                    "method": "tools/call",
-                    "params": {"name": name, "arguments": arguments or {}},
-                    "id": self._next_id(),
-                },
-            )
+            return await self._post_mcp(client, {
+                "jsonrpc": "2.0",
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments or {}},
+                "id": self._next_id(),
+            })
 
     async def register_tools(self, agent) -> int:
         """Register all MCP tools into an AitherAgent's tool registry.

@@ -66,6 +66,37 @@ def _chat_template_kwargs() -> dict | None:
         logger.warning("ADK_CHAT_TEMPLATE_KWARGS is not valid JSON; ignoring")
         return None
 
+
+def _is_deepseek_api(base_url: str) -> bool:
+    """True only for DeepSeek's own hosted API (api.deepseek.com).
+
+    Scheduler pool models (``deepseek-*-pool``) reach DeepSeek weights through the
+    scheduler, which serves them differently and keeps forced tool use, so the match
+    is on the HOST, never on the model id."""
+    return "api.deepseek.com" in (base_url or "").lower()
+
+
+def _forces_tool(tool_choice: object) -> bool:
+    """``required`` or a named function: the model may not answer without a call."""
+    if isinstance(tool_choice, dict):
+        return True
+    return tool_choice in ("required", "any")
+
+
+def _apply_forced_tool_thinking(payload: dict, base_url: str) -> None:
+    """Disable DeepSeek thinking for a request that FORCES a tool call.
+
+    DeepSeek's API rejects ``tool_choice=required`` (or a named function) in thinking
+    mode with a 400 "Thinking mode does not support this tool_choice"; ADK's turn-1
+    steering sends exactly that, so every steered turn on a DeepSeek twin came back a
+    500 (26/65 AitherBench items unjudged on deepseek-flash, 2026-11-19). Measured:
+    the same request with ``thinking: {"type": "disabled"}`` is a 200, and
+    ``chat_template_kwargs`` is ignored by DeepSeek. Every other request keeps thinking.
+    """
+    if (_is_deepseek_api(base_url) and "tool_choice" in payload
+            and _forces_tool(payload["tool_choice"])):
+        payload["thinking"] = {"type": "disabled"}
+
 _MAX_RETRIES = 3
 
 
@@ -1335,6 +1366,7 @@ class OpenAIProvider(LLMProvider):
             payload["tools"] = tools
         if tool_choice is not None and tools:
             payload["tool_choice"] = tool_choice
+            _apply_forced_tool_thinking(payload, self.base_url)
         if resolved_top_p is not None:
             payload["top_p"] = resolved_top_p
         if resolved_top_k is not None:

@@ -302,6 +302,25 @@ class GatewayMCPClient:
             logger.warning("MCP initialize error: %s", exc)
             return False
 
+    async def _post_mcp(self, client: httpx.AsyncClient, body: dict) -> httpx.Response:
+        """POST one JSON-RPC message to ``/mcp``, surviving a gateway restart.
+
+        A restarted gateway forgets every session and answers 404 "Session not found"
+        to the old Mcp-Session-Id (the spec's signal to start a new session). Before
+        this, the client kept sending the dead id and every twin's tool calls failed
+        until the twin itself restarted (measured 2026-11-19). On a 404 for a request
+        that CARRIED a session id: drop the id, ``initialize`` again once, replay once.
+        """
+        sent_sid = self._session_id
+        resp = await client.post(f"{self.gateway_url}/mcp", json=body, headers=self._headers())
+        if resp.status_code == 404 and sent_sid:
+            logger.info("MCP session %s... expired (404) - re-initializing once", sent_sid[:8])
+            self._session_id = ""
+            if await self._ensure_session():
+                resp = await client.post(
+                    f"{self.gateway_url}/mcp", json=body, headers=self._headers())
+        return resp
+
     async def connect(self) -> bool:
         """Test connection to gateway.
 
@@ -348,9 +367,8 @@ class GatewayMCPClient:
                 verify=ssl_context(True),
                 timeout=self._timeout, headers=self._headers()
             ) as client:
-                resp = await client.post(
-                    f"{self.gateway_url}/mcp",
-                    json={"jsonrpc": "2.0", "method": "ping", "id": self._next_id()},
+                resp = await self._post_mcp(
+                    client, {"jsonrpc": "2.0", "method": "ping", "id": self._next_id()},
                 )
             if resp.status_code != 200:
                 return False
@@ -376,9 +394,9 @@ class GatewayMCPClient:
                 verify=ssl_context(True),
                 timeout=self._timeout, headers=self._headers()
             ) as client:
-                resp = await client.post(
-                    f"{self.gateway_url}/mcp",
-                    json={
+                resp = await self._post_mcp(
+                    client,
+                    {
                         "jsonrpc": "2.0",
                         "method": "tools/list",
                         "id": self._next_id(),
@@ -481,9 +499,9 @@ class GatewayMCPClient:
                 verify=ssl_context(True),
                 timeout=timeout, headers=self._headers()
             ) as client:
-                resp = await client.post(
-                    f"{self.gateway_url}/mcp",
-                    json={
+                resp = await self._post_mcp(
+                    client,
+                    {
                         "jsonrpc": "2.0",
                         "method": "tools/call",
                         "params": {"name": name, "arguments": arguments or {}},

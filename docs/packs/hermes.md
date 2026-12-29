@@ -45,5 +45,5 @@ tui.py
 
 ---
 
-sha256 `2a11534c001afe26709b8e88ea6e6d1a19fd88ac0865b6a71b6ca7555344c3de`  
+sha256 `c9d1ff803d74a4d6e89f7a02470829e00aa3d1b1443a1adb81d31915d8082e64`  
 Built from `v4.2.22` (adk 4.2.22). [All packs](../packs.md)
