@@ -2557,6 +2557,31 @@ def _queue_store():
     return RunStore()
 
 
+_AWRUN_GATED_KINDS_FALLBACK: dict[str, str] = {
+    "comet-deploy": "awrun:submit:comet-deploy",
+    "tunnel": "awrun:submit:tunnel",
+    "lab-run": "awrun:submit:lab-run",
+    "node-op": "awrun:submit:node-op",
+}
+
+
+def awrun_gated_kinds() -> dict[str, str]:
+    """Spend/perimeter awrun kinds requiring an awiam session, awbac permission, and awdit log.
+
+    Reads ``awrun.authz.KIND_PERMISSIONS`` lazily so newly gated kinds are picked up
+    automatically, and falls back to the fail-closed known set when awrun is absent.
+    """
+    try:
+        from awrun import authz
+
+        perms = getattr(authz, "KIND_PERMISSIONS", None)
+        if isinstance(perms, dict) and perms:
+            return {**_AWRUN_GATED_KINDS_FALLBACK, **{str(k): str(v) for k, v in perms.items()}}
+    except Exception:  # noqa: BLE001 — fail closed with built-in gated set
+        pass
+    return dict(_AWRUN_GATED_KINDS_FALLBACK)
+
+
 def queue_submit(kind: str, priority: int = 0, paths: list[str] | None = None,
                   task: str = "", agent: str = "", adk_args: list[str] | None = None,
                   workflow: str = "", ref: str = "", inputs: dict | None = None,
@@ -2565,10 +2590,11 @@ def queue_submit(kind: str, priority: int = 0, paths: list[str] | None = None,
     """Queue a new run. Higher `priority` runs first; equal priority is FIFO.
 
     Args:
-        kind: "agent" (needs task + agent), "ci" (needs workflow), or
-            "comet-deploy" (needs service_name -- trust-plane gated, see
-            module note above; requires AITHER_SESSION_BEARER to resolve to
-            an authorized session or this call is refused).
+        kind: "agent" (needs task + agent), "ci" (needs workflow), or a
+            trust-plane gated kind ("comet-deploy", "tunnel", "lab-run",
+            "node-op" -- requires AITHER_SESSION_BEARER to resolve to an
+            authorized awiam session with the matching awbac permission and
+            an awdit audit record, or this call is refused).
         paths: files this run will touch -- an agent run whose paths collide
             with another actor's live awgit lease is skipped by the
             dispatcher until the lease clears, rather than colliding.
@@ -2596,6 +2622,7 @@ def queue_submit(kind: str, priority: int = 0, paths: list[str] | None = None,
         return json.dumps({"error": "adk_args must be a list of strings"})
     store = RunStore()
     built: dict = dict(spec or {})
+    gated_kinds = awrun_gated_kinds()
     if kind == "agent":
         built["task"] = task
         built["agent"] = agent
@@ -2605,30 +2632,33 @@ def queue_submit(kind: str, priority: int = 0, paths: list[str] | None = None,
         built["workflow"] = workflow
         built["ref"] = ref or "develop"
         built["inputs"] = inputs or {}
-    elif kind == "comet-deploy":
-        if service_name:
-            built["service_name"] = service_name
-        if target:
-            built["target"] = target
-        # Same gate `awrun submit --kind comet-deploy` runs on the CLI path --
+    elif kind in gated_kinds:
+        if kind == "comet-deploy":
+            if service_name:
+                built["service_name"] = service_name
+            if target:
+                built["target"] = target
+        # Same gate `awrun submit --kind <gated>` runs on the CLI path --
         # called here too so an agent using the tool directly cannot skip it.
         from awrun import authz
+
+        permission = gated_kinds[kind]
         token = os.getenv("AITHER_SESSION_BEARER", "").strip()
         subject_id = authz.resolve_session(token)
         if not subject_id:
-            authz.audit("comet-deploy-denied", reason="no resolved session", spec=built)
-            return json.dumps({"error": "comet-deploy requires a resolved awiam session",
+            authz.audit(f"{kind}-denied", reason="no resolved session", spec=built)
+            return json.dumps({"error": f"{kind} requires a resolved awiam session",
                                "fix": "set AITHER_SESSION_BEARER to a valid session token"})
-        decision = authz.check_permission(subject_id)
+        decision = authz.check_permission(subject_id, permission)
         if not decision:
-            authz.audit("comet-deploy-denied", subject=subject_id,
+            authz.audit(f"{kind}-denied", subject=subject_id,
                         reason=decision.reason, spec=built)
-            return json.dumps({"error": f"comet-deploy refused for {subject_id!r}: "
+            return json.dumps({"error": f"{kind} refused for {subject_id!r}: "
                                         f"{decision.reason}"})
-        record = authz.audit("comet-deploy-submitted", subject=subject_id,
+        record = authz.audit(f"{kind}-submitted", subject=subject_id,
                              reason=decision.reason, spec=built)
         if record is None:
-            return json.dumps({"error": "comet-deploy refused: could not write the "
+            return json.dumps({"error": f"{kind} refused: could not write the "
                                         "audit record (spend must be auditable)"})
     try:
         item = store.submit(kind, built, priority=priority, paths=paths or [])
@@ -2901,22 +2931,37 @@ def _init_nest_tools():
 # awbrowse — portable browser client for agents
 # ─────────────────────────────────────────────────────────────────────────
 
-def _awbrowse_client():
-    """awbrowse's BrowseClient for AWBROWSE_URL, or a JSON error string to return as-is.
+def _awbrowse_client(*, require_session: bool = False):
+    """awbrowse's BrowseClient for AWBROWSE_URL (or local Obscura), or a JSON error string.
 
     awbrowse exports ``BrowseClient(base_url, token)``; there is no ``Browser`` class, and
     the tools that imported one failed on every call with ImportError disguised as
-    "awbrowse not available" even when it was installed.
+    "awbrowse not available" even when it was installed. When ``AWBROWSE_URL`` is unset
+    and a local Obscura daemon is reachable (the awnix default), ``ObscuraBackend``
+    handles stateless ``browse`` calls (read / screenshot) cleanly.
     """
     try:
         from awbrowse import BrowseClient
     except ImportError:
         return json.dumps({"error": "awbrowse not available", "fix": "pip install awdk[senses]"})
     base = os.environ.get("AWBROWSE_URL", "").strip()
-    if not base:
-        return json.dumps({"error": "no browser service configured",
-                           "fix": "set AWBROWSE_URL to an AitherBrowser-shaped service"})
-    return BrowseClient(base, os.environ.get("AWBROWSE_TOKEN") or None)
+    if base:
+        return BrowseClient(base, os.environ.get("AWBROWSE_TOKEN") or None)
+    try:
+        from awbrowse.obscura import ObscuraBackend, is_obscura_reachable
+
+        if is_obscura_reachable():
+            if not require_session:
+                return ObscuraBackend()
+            return json.dumps({
+                "error": "interactive browser sessions require AWBROWSE_URL "
+                         "(local Obscura supports stateless read/screenshot only)",
+                "fix": "set AWBROWSE_URL to an AitherBrowser-shaped service",
+            })
+    except Exception:  # noqa: BLE001 — optional obscura probe must never fail tool lookup
+        pass
+    return json.dumps({"error": "no browser service configured",
+                       "fix": "set AWBROWSE_URL to an AitherBrowser-shaped service"})
 
 
 def browse_page(url: str, action: str = "read") -> str:
@@ -2926,9 +2971,10 @@ def browse_page(url: str, action: str = "read") -> str:
         url: The page to navigate to
         action: "read" to extract content, "screenshot" to capture visual, "dom" for structure
 
-    This tool requires pip install awdk[senses] and an AitherBrowser-shaped service.
+    This tool requires pip install awdk[senses] and an AitherBrowser-shaped service
+    (or local Obscura for read/screenshot).
     """
-    client = _awbrowse_client()
+    client = _awbrowse_client(require_session=(action == "dom"))
     if isinstance(client, str):
         return client
     try:
@@ -2941,9 +2987,25 @@ def browse_page(url: str, action: str = "read") -> str:
         elif action == "dom":
             # The /browse route returns text, not markup; `dom` is the session's
             # observation of the rendered page (role tree + visible text).
+            # Never dump `screenshot_base64` into text context (megabyte token fire).
             with client.open_session(url=url) as session:
                 obs = session.observe()
-            return json.dumps({"url": url, "dom": getattr(obs, "raw", obs)})
+            if isinstance(obs, dict):
+                dom = {k: v for k, v in obs.items() if k not in ("screenshot_base64", "screenshot")}
+            elif any(hasattr(obs, attr) for attr in ("title", "elements", "text")):
+                dom = {
+                    "url": getattr(obs, "url", "") or url,
+                    "title": getattr(obs, "title", ""),
+                    "text": getattr(obs, "text", ""),
+                    "elements": getattr(obs, "elements", []),
+                }
+            else:
+                raw = getattr(obs, "raw", obs)
+                if isinstance(raw, dict):
+                    dom = {k: v for k, v in raw.items() if k not in ("screenshot_base64", "screenshot")}
+                else:
+                    dom = raw
+            return json.dumps({"url": url, "dom": dom})
         else:
             return json.dumps({"error": f"unknown action: {action}"})
     except Exception as e:  # noqa: BLE001 - returned to the agent as data
@@ -2957,14 +3019,16 @@ def browse_fill_form(url: str, fields: dict) -> str:
         url: The page containing the form
         fields: Dict of field names and values to fill
     """
-    client = _awbrowse_client()
+    client = _awbrowse_client(require_session=True)
     if isinstance(client, str):
         return client
     try:
         with client.open_session(url=url) as session:
             for field_name, value in fields.items():
                 session.fill(field_name, value)
-            session.act("submit")
+            # awbrowse.client.ACTIONS has no "submit" verb; press Enter to submit
+            # the active form safely across pages without assuming a fixed CSS selector.
+            session.act("press", value="Enter")
             obs = session.observe()
         return json.dumps({"url": url, "submitted": True, "result": getattr(obs, "text", "")})
     except Exception as e:  # noqa: BLE001 - returned to the agent as data
@@ -3019,11 +3083,21 @@ def find_search(query: str, limit: int = 5) -> str:
         token = os.environ.get("ADK_SEARCH_TOKEN") or resolve_token()[0]
         ca = os.environ.get("ADK_SEARCH_CA_BUNDLE")
         verify = ca if ca else resolve_ca_bundle()[0]
+        browser_url = None
+        try:
+            from awfind.config import resolve_browser_url
+
+            browser_url = resolve_browser_url()[0]
+        except Exception:  # noqa: BLE001 — optional browser fallback rung
+            browser_url = None
     except Exception as e:  # UnresolvedError / ConfigError name every rung tried
         return json.dumps({"error": str(e), "query": query})
 
     try:
-        answer = FindClient(url, token=token or None, verify=verify).quick(query, limit=limit)
+        client_kwargs: dict = {"token": token or None, "verify": verify}
+        if browser_url:
+            client_kwargs["browser_url"] = browser_url
+        answer = FindClient(url, **client_kwargs).quick(query, limit=limit)
         results = list(answer)[:limit]
         return json.dumps({
             "query": query,
@@ -3552,9 +3626,18 @@ async def world_engine_dream(query: str, horizon: int = 4) -> str:
     """Roll sensory state forward through the unified ``awengine`` facade."""
 
     def _run() -> str:
-        from awengine import WorldEngineFacade  # type: ignore[import-not-found]
-
-        return json.dumps(WorldEngineFacade().dream(query, horizon=horizon).to_dict())
+        try:
+            from awengine import WorldEngineFacade  # type: ignore[import-not-found]
+        except ImportError:
+            return json.dumps({
+                "ok": False,
+                "error": "awengine not available",
+                "fix": "awengine is an optional source brick; install from source checkout",
+            })
+        try:
+            return json.dumps(WorldEngineFacade().dream(query, horizon=horizon).to_dict())
+        except Exception as exc:  # noqa: BLE001 — surfaced to the agent, never raised
+            return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
     return await asyncio.to_thread(_run)
 

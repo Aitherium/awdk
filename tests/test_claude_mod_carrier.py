@@ -174,8 +174,8 @@ def test_generator_self_test_passes():
 
 
 @pytest.mark.skipif(
-    not (AWDK.parent / "awskills" / "skills").is_dir(),
-    reason="public mirror: the skill sources live in the monorepo",
+    not ((AWDK.parent / "awskills" / "skills").is_dir() and (AWDK.parent / ".claude" / "skills").is_dir()),
+    reason="public mirror: both awskills/skills and .claude/skills live in the monorepo",
 )
 def test_vendored_skills_match_the_sources():
     r = subprocess.run([sys.executable, str(GEN), "--check"], capture_output=True, text=True,

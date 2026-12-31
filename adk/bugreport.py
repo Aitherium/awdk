@@ -116,19 +116,33 @@ def redact_report(report: dict) -> dict:
         stack = "".join(frames) + "{}: {}".format(
             error.get("type", ""), error.get("message", ""))
 
+    env_to_scrub = dict(report.get("system") or {})
+    if report.get("agent_name"):
+        env_to_scrub["_agent_name"] = str(report["agent_name"])
+    if report.get("llm_backend"):
+        env_to_scrub["_llm_backend"] = str(report["llm_backend"])
+
     try:
         clean = redact_feedback(
             title=str(report.get("description", ""))[:80],
             description=str(report.get("description", "")),
-            environment=report.get("system") or {},
+            environment=env_to_scrub,
             stack_trace=stack or None,
         )
     except RedactionError as exc:
         raise ReportNotRedactableError(str(exc)) from exc
 
+    clean_env = dict(clean.get("environment") or {})
+    scrubbed_agent = clean_env.pop("_agent_name", None)
+    scrubbed_backend = clean_env.pop("_llm_backend", None)
+
     out = dict(report)
     out["description"] = clean.get("description", "")
-    out["system"] = clean.get("environment") or {}
+    out["system"] = clean_env
+    if scrubbed_agent is not None:
+        out["agent_name"] = scrubbed_agent
+    if scrubbed_backend is not None:
+        out["llm_backend"] = scrubbed_backend
     if error:
         scrubbed = clean.get("stack_trace", "")
         out["last_error"] = {
@@ -184,8 +198,8 @@ async def submit_bug_report(
     except Exception as e:
         logger.debug(f"Gateway submission failed: {e}")
 
-    # Build GitHub issue URL as fallback
-    github_url = _build_github_url(description, report)
+    # Build GitHub issue URL as fallback using the REDACTED description, never raw user input.
+    github_url = _build_github_url(report.get("description", ""), report)
 
     return {
         "submitted": submitted,
@@ -203,10 +217,11 @@ def _save_local(report: dict):
 
 def _build_github_url(description: str, report: dict) -> str:
     """Build a pre-filled GitHub issue URL."""
+    safe_desc = str(report.get("description", description)) if report.get("redacted") else description
     sys_info = report.get("system", {})
     body = (
         f"## Bug Report\n\n"
-        f"{description}\n\n"
+        f"{safe_desc}\n\n"
         f"## System\n"
         f"- OS: {sys_info.get('os', '?')} {sys_info.get('os_version', '')}\n"
         f"- Python: {sys_info.get('python_version', '?')}\n"
@@ -219,7 +234,7 @@ def _build_github_url(description: str, report: dict) -> str:
         body += f"\n## Error\n```\n{error['type']}: {error['message']}\n```\n"
 
     params = urllib.parse.urlencode({
-        "title": f"[ADK Bug] {description[:80]}",
+        "title": f"[ADK Bug] {safe_desc[:80]}",
         "body": body,
         "labels": "bug,adk",
     })

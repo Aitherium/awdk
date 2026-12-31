@@ -6,7 +6,7 @@
     },
     "awdk-local": {
       "command": "python3",
-      "args": ["-S", "-m", "adk.awdelegate", "--mcp"]
+      "args": ["-m", "adk.awdelegate", "--mcp"]
     },
     "aither-mail": {
       "command": "python3",

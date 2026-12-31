@@ -318,17 +318,18 @@ def _parse_str_field(val: Any, name: str, default: str = "") -> str:
 
 @router.post("/awrun")
 def local_awrun_submit(body: dict[str, Any]) -> dict[str, Any]:
-    from adk.builtin_tools import queue_submit
+    from adk.builtin_tools import awrun_gated_kinds, queue_submit
 
-    # kind="comet-deploy" spends real money and is trust-plane gated against
-    # the caller's OWN session bearer -- see the harness daemon's identical
-    # refusal for the full reasoning. This route authenticates the daemon's
-    # bearer, not a per-caller session, so that kind is refused here too.
+    # Spend/perimeter kinds (comet-deploy, tunnel, lab-run, node-op) are
+    # trust-plane gated against the caller's OWN session bearer -- see the
+    # harness daemon's identical refusal for the full reasoning. This route
+    # authenticates the daemon's bearer, not a per-caller session, so every
+    # gated kind is refused here too.
     kind = _parse_str_field(body.get("kind"), "kind", "agent")
-    if kind == "comet-deploy":
+    if kind in awrun_gated_kinds():
         return {
-            "error": "comet-deploy is not available through this route — "
-                     "use `awrun submit --kind comet-deploy` on the machine "
+            "error": f"{kind} is not available through this route — "
+                     f"use `awrun submit --kind {kind}` on the machine "
                      "holding the session.",
         }
     priority = _parse_int_field(

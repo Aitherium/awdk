@@ -21,18 +21,19 @@ PYPROJECT = REPO_ROOT / "pyproject.toml"
 
 
 def test_aither_console_script_not_registered() -> None:
-    """Reserve `aither`, `aithershell`, `aither-tui`, and `awsh` for awsh-tui / shell-cli.
+    """Reserve `aither`, `aithershell`, `aither-tui`, `awsh`, and `awpack` for their owning packages.
 
     See awdk/pyproject.toml [project.scripts] for the rule.
     """
     data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
     scripts = data.get("project", {}).get("scripts", {})
-    forbidden = {"aither", "aithershell", "aither-tui", "awsh"}
+    forbidden = {"aither", "aithershell", "aither-tui", "awsh", "awpack"}
     collisions = forbidden & set(scripts.keys())
     assert not collisions, (
         f"awdk MUST NOT register {sorted(collisions)} as console_scripts. "
-        f"The `aither`, `aither-tui`, and `awsh` commands belong to awsh-tui / @aitheros/shell-cli. "
-        f"Use `adk`, `adk-bug`, `adk-serve`, `awdk-shell` for SDK CLIs. "
+        f"The `aither`, `aither-tui`, and `awsh` commands belong to awsh-tui / @aitheros/shell-cli, "
+        f"and `awpack` belongs to the `awpack` package (which delegates repo verbs to adk.pack_manager_cli). "
+        f"Use `adk`, `adk-bug`, `adk-pack`, `adk-serve`, `awdk-shell` for SDK CLIs. "
         f"Found in [project.scripts]: {dict(scripts)}"
     )
 
@@ -68,7 +69,7 @@ PRODUCT_SCRIPTS = {
     "aither-fusion": "adk.fusion:main",
     "aitherd": "adk.aitherd.cli:main",
     "awdk-shell": "adk.default_stack:awsh_main",
-    "awpack": "adk.pack_manager_cli:main",
+    "adk-pack": "adk.pack_manager_cli:main",
     "awzeal": "adk.awzeal_cli:main",
 }
 OPTIONAL_PRODUCT_SCRIPTS: dict[str, str] = {}

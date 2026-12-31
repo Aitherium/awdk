@@ -142,7 +142,13 @@ class VoiceAgent:
         **kwargs: Any,
     ) -> Any:
         """Construct (and optionally connect) an ``awvoice.AwzealDuplexClient`` for this agent."""
-        from awvoice.duplex import AwzealDuplexClient
+        try:
+            from awvoice.duplex import AwzealDuplexClient
+        except ImportError as exc:
+            raise ImportError(
+                "awvoice.duplex.AwzealDuplexClient is not available in the installed awvoice "
+                "package; upgrade awvoice or use VoiceAgent.transcribe()/speak() instead."
+            ) from exc
 
         chosen_voice = voice or self._default_voice
         policy = resolve_ear_qa_policy(ear_qa if ear_qa is not None else self._ear_qa)

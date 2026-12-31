@@ -100,19 +100,32 @@ class Result:
 def _brick(name: str, argv: "list[str]", timeout: int = _BRICK_TIMEOUT_S
            ) -> "tuple[int, str, str]":
     """Run brick *name* with *argv*: (exit code, stdout, stderr). 127 = not installed."""
-    exe = shutil.which(name)
-    if exe:
-        cmd = [exe, *argv]
-    else:
-        mod = _BRICK_MODULES.get(name, "")
+    mod = _BRICK_MODULES.get(name, "")
+    cmd: "list[str] | None" = None
+    if name == "awpack" and mod:
+        # Prefer the real awpack.cli module when installed in this interpreter so a
+        # stale PATH wrapper from an older awdk install cannot hijack shelf verbs.
         try:
             import importlib.util
-            found = bool(mod) and importlib.util.find_spec(mod.split(".")[0]) is not None
+
+            if importlib.util.find_spec(mod) is not None:
+                cmd = [sys.executable, "-m", mod, *argv]
         except (ImportError, ValueError):
-            found = False
-        if not found:
-            return 127, "", f"{name} is not installed (pip install {name})"
-        cmd = [sys.executable, "-m", mod, *argv]
+            cmd = None
+    if cmd is None:
+        exe = shutil.which(name)
+        if exe:
+            cmd = [exe, *argv]
+        else:
+            try:
+                import importlib.util
+
+                found = bool(mod) and importlib.util.find_spec(mod.split(".")[0]) is not None
+            except (ImportError, ValueError):
+                found = False
+            if not found:
+                return 127, "", f"{name} is not installed (pip install {name})"
+            cmd = [sys.executable, "-m", mod, *argv]
     kw: "dict[str, Any]" = {}
     if os.name == "nt":
         kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)

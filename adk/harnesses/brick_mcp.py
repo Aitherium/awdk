@@ -135,7 +135,8 @@ def serve_empty(brick: str, why: str, stdin=None, stdout=None) -> int:
             continue  # a notification: nothing to answer
         method = msg.get("method")
         if method == "initialize":
-            ver = (msg.get("params") or {}).get("protocolVersion") or "2025-06-18"
+            params = msg.get("params")
+            ver = (params.get("protocolVersion") if isinstance(params, dict) else None) or "2025-06-18"
             result = {"protocolVersion": ver, "capabilities": {"tools": {}},
                       "serverInfo": {"name": brick, "version": "off"}, "instructions": why}
             reply = {"jsonrpc": "2.0", "id": msg["id"], "result": result}

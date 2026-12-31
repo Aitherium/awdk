@@ -207,7 +207,7 @@ def antigravity_setup_status(config_dir: str = "", plugin_name: str = "aitheros"
 
 
 def antigravity_mode_get() -> dict[str, Any]:
-    """Read Google Antigravity's active runtime (awnix|windows) and provider (gemini|local)
+    """Read Google Antigravity's active runtime (awnix|windows) and provider (gemini|fusion|local)
     plus the declared ``awsettings antigravity`` intent and any drift."""
     try:
         from awsettings import antigravity as ag_mode
@@ -230,7 +230,7 @@ def antigravity_mode_set(
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Toggle Google Antigravity runtime (``awnix``|``windows``) and/or model provider
-    (``gemini``|``local`` via awrouter) through ``awsettings antigravity``.
+    (``gemini``|``fusion``|``local`` via awrouter) through ``awsettings antigravity``.
 
     Pass only the fields you want to change; omitted fields keep their current intent.
     Returns before/after state and ``relaunch_required=True`` when Antigravity must be

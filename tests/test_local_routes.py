@@ -77,15 +77,16 @@ def test_awrun_submit_passes_task_agent(client, monkeypatch):
                         "agent": "aither", "priority": 1}
 
 
-def test_awrun_submit_refuses_comet_deploy(client):
-    """The money-spending kind must be refused on an HTTP route whose identity
+@pytest.mark.parametrize("kind", ["comet-deploy", "tunnel", "lab-run", "node-op"])
+def test_awrun_submit_refuses_comet_deploy(client, kind):
+    """Every spend/perimeter kind must be refused on an HTTP route whose identity
     is the daemon's bearer, never a per-caller session (fail closed)."""
     r = client.post("/api/local/awrun",
-                    json={"kind": "comet-deploy", "service_name": "x"})
+                    json={"kind": kind, "service_name": "x"})
     assert r.status_code == 200
     body = r.json()
     assert body["error"]
-    assert "comet-deploy" in body["error"]
+    assert kind in body["error"]
 
 
 def test_awrun_status_and_cancel(client, monkeypatch):
