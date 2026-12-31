@@ -1,7 +1,7 @@
 {
  "schema": "aither-family/1",
  "generated_by": "gen_ecosystem.py --emit (from ecosystem.yaml); do not edit",
- "count": 106,
+ "count": 107,
  "bricks": [
   {
    "id": "awdk",
@@ -490,10 +490,10 @@
   },
   {
    "id": "awpatch",
-   "status": "unpublished",
+   "status": "public",
    "kind": "tool",
    "tagline": "Cryptographically verified security-patch delivery, approval-gated rollout, atomic rollback, and .awpack supply-chain packaging.",
-   "install": "not on PyPI yet (pending publish); install from source (`pip install git+https://github.com/Aitherium/awpatch.git`, tool pack `packs/awpatch`)",
+   "install": "pip install awpatch",
    "module": "awpatch",
    "pairs_with": [
     "awdesk",
@@ -627,7 +627,7 @@
    "status": "public",
    "kind": "tool",
    "tagline": "Let an agent through your door with a scope, a spend cap, and someone accountable.",
-   "install": "pip install git+https://github.com/Aitherium/awpermit",
+   "install": "pip install awpermit",
    "module": "awpermit",
    "pairs_with": [
     "awbac",
@@ -1168,12 +1168,13 @@
   },
   {
    "id": "awxr",
-   "status": "unpublished",
+   "status": "public",
    "kind": "tool",
    "tagline": "Spatial AR glasses computer-use engine — OLED-black see-through display mode, native Wayland pointer, $1 Air-Runes, 4-bank Stratagems, head IMU, and stdio MCP.",
-   "install": null,
+   "install": "pip install awxr",
    "module": "awxr",
    "pairs_with": [
+    "awblackbox",
     "awdk",
     "awmobile",
     "awnix",
@@ -1192,6 +1193,38 @@
      "harness": "awsh",
      "kind": "command",
      "run": "awxr doctor",
+     "state": "live"
+    }
+   ]
+  },
+  {
+   "id": "awblackbox",
+   "status": "public",
+   "kind": "tool",
+   "tagline": "Zero-video perception flight recorder & deterministic shadow-replay self-tuner — bounded RAM rings, zero-regression CI gates, Ed25519 flight receipts, CLI, and stdio MCP (Apache-2.0 open core).",
+   "install": "pip install awblackbox",
+   "module": "awblackbox",
+   "pairs_with": [
+    "awdk",
+    "awpack",
+    "awscreen",
+    "awseal",
+    "awshare",
+    "awvision",
+    "awvoice",
+    "awxr"
+   ],
+   "harness_surfaces": [
+    {
+     "harness": "claude-code",
+     "kind": "mcp",
+     "run": "awblackbox mcp",
+     "state": "live"
+    },
+    {
+     "harness": "awsh",
+     "kind": "command",
+     "run": "awblackbox ci-gate",
      "state": "live"
     }
    ]
@@ -1901,10 +1934,10 @@
   },
   {
    "id": "awboot",
-   "status": "unpublished",
+   "status": "public",
    "kind": "tool",
    "tagline": "Verifiable PXE, iPXE, UEFI HTTP Boot, and in-place bootc bare-metal provisioning for x86_64 and aarch64 fleets.",
-   "install": "not on PyPI yet (pending publish); builds in-tree",
+   "install": "pip install awboot",
    "module": "awboot",
    "pairs_with": [
     "awnet",
@@ -1917,10 +1950,10 @@
   },
   {
    "id": "awdiscourse",
-   "status": "unpublished",
+   "status": "public",
    "kind": "tool",
    "tagline": "Drive any Discourse forum from an agent — read threads, draft cited replies, verify webhooks, enforce FTC safeguards, and deploy with OIDC.",
-   "install": "not on PyPI yet (pending publish); install from source (`pip install git+https://github.com/Aitherium/awdiscourse.git`)",
+   "install": "pip install git+https://github.com/Aitherium/awdiscourse.git",
    "module": "awdiscourse",
    "pairs_with": [
     "awbrain",
@@ -1966,10 +1999,10 @@
   },
   {
    "id": "awmusic",
-   "status": "unpublished",
+   "status": "public",
    "kind": "tool",
    "tagline": "Sovereign audio deck — compose tracks locally, browse your library, and publish signed shares with zero external dependencies.",
-   "install": "not on PyPI yet (pending publish); install from source (`pip install git+https://github.com/Aitherium/awmusic.git`)",
+   "install": "pip install git+https://github.com/Aitherium/awmusic.git",
    "module": "awmusic",
    "pairs_with": [
     "awdeck",
@@ -1985,7 +2018,7 @@
    "status": "public",
    "kind": "tool",
    "tagline": "Out-of-band GitHub Actions runner substrate for autonomous host watchdogs, cloud LLM triage swarms, and fail-closed remote recovery.",
-   "install": "git clone https://github.com/Aitherium/awact",
+   "install": "pip install awact",
    "module": "awact",
    "pairs_with": [
     "awdit",
@@ -2005,8 +2038,8 @@
   "status": "partial",
   "entry_point": "adk harness up",
   "what": "One name for the kit, the shell and the bricks an agent works with, taken together. It is a harness that sits above other harnesses: the shell drives Google Antigravity, Claude Code, Codex and the rest as real products, and the bricks give every one of them the same memory, jobs, leases, permits and tools.",
-  "today": "Turnkey one-line installers (`curl -fsSL https://aitherium.com/install.sh | sh` on macOS/Linux, `irm https://aitherium.com/install.ps1 | iex` on Windows, or zero-Python `uv` via `awdk/install/install.{sh,ps1}`) install `awdk`, wire the wizard, and `adk harness up` brings up the local harness daemons (`hookd`, `awsh`, `aw-hub`), checks installed bricks (`adk harness parts`), and auto-wires detected coding agents (`adk antigravity setup`, `adk claude setup`). Individual optional bricks also install standalone (`pip install awdk`, `npm i -g @aitherium/awsh`).",
-  "planned": "One umbrella installer package that installs every composed brick together under the `awharness` name. Nothing by that package name is published yet.",
+  "today": "Turnkey one-line installers (`curl -fsSL https://aitherium.com/install.sh | sh` on macOS/Linux, `irm https://aitherium.com/install.ps1 | iex` on Windows, or zero-Python `uv` via `awdk/install/install.{sh,ps1}`) install `awdk`, wire the wizard, and `adk harness up` brings up the local harness daemons (`hookd`, `awsh`, `aw-hub`), checks installed bricks (`adk harness parts`), and auto-wires detected coding agents (`adk antigravity setup`, `adk claude setup`). Individual optional bricks also install standalone (`pip install awdk`, `npm i -g @aitherium/awsh`), and the standalone `awharness` umbrella CLI repo is live (`pip install git+https://github.com/Aitherium/awharness.git`, PyPI publish pending next rate-limit window).",
+  "planned": "Publish the `awharness` umbrella package to PyPI so every composed brick installs together under one `pip install awharness` command.",
   "composes": [
    "awdk",
    "awsh",

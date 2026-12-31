@@ -40,16 +40,15 @@ __all__ = [
 ]
 
 import asyncio
-from datetime import datetime, timezone
 import hashlib
 import json
 import logging
 import os
-from pathlib import Path
 import shutil
 import subprocess
-import sys
 import threading
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 log = logging.getLogger("adk.harnesses.awdesk_sync_ops")
@@ -106,12 +105,25 @@ def receipt_path_default() -> Path:
     return _aither_dir() / "awdesk_sync_receipt.json"
 
 
+FALLBACK_SOURCE_DIRS: tuple[Path, ...] = (
+    Path("/var/lib/aither/aitheros-ui/apps/desk"),
+    Path("/var/mnt/d/aitheros-ui/apps/desk"),
+    Path("/mnt/d/aitheros-ui/apps/desk"),
+)
+
+
 def resolve_source_dir(explicit: Optional[Path] = None) -> Path:
     if explicit is not None:
         return Path(explicit)
     env_dir = (os.environ.get("AITHER_AWDESK_SOURCE_DIR") or "").strip()
     if env_dir:
         return Path(env_dir)
+    ui_repo = (os.environ.get("AITHER_UI_REPO_DIR") or "").strip()
+    if ui_repo:
+        return Path(ui_repo).expanduser() / "apps" / "desk"
+    for cand in FALLBACK_SOURCE_DIRS:
+        if cand.is_dir():
+            return cand
     return DEFAULT_SOURCE_DIR
 
 

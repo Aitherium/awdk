@@ -34,6 +34,7 @@ Constraints, same as the rest of this package:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import socket
 import ssl
@@ -52,8 +53,30 @@ MESSAGE_TYPE = "decision_card"
 #: The relay route that creates or updates a card message (idempotent by id).
 ROUTE = "/v1/decision-cards"
 
+#: Explicit non-urllib User-Agent: Cloudflare answers Python's default urllib
+#: User-Agent with HTTP 403 "error code: 1010" before reaching the relay origin.
+logger = logging.getLogger(__name__)
+RELAY_USER_AGENT = (
+    os.getenv("AITHER_RELAY_USER_AGENT", "aither-relay/1.0").strip() or "aither-relay/1.0"
+)
+
+#: Default relay origin when a machine has Aither auth configured.
+DEFAULT_RELAY_URL = "https://relay.aitherium.com/api/relay"
+
+#: Default hub decisions API (AitherVeil -> Genesis -> owner hub harness daemon).
+DEFAULT_HUB_URL = "https://app.aitherium.com/api/decisions"
+
+#: Local-to-hub card id map file inside the decisions store directory.
+MESH_LINKS_FILENAME = ".mesh-links.json"
+
 #: Seconds a post may take. Short on purpose: it runs on the raise path.
 TIMEOUT_SECONDS = float(os.getenv("AITHER_DECISIONS_ROOM_TIMEOUT", "4"))
+
+#: Seconds a spoke->hub mirror post may take.
+HUB_TIMEOUT_SECONDS = float(os.getenv("AITHER_DECISIONS_HUB_TIMEOUT", "6"))
+
+#: Alias kept for backwards compatibility with callers importing USER_AGENT.
+USER_AGENT = RELAY_USER_AGENT
 
 _OFF = ("0", "false", "no", "off")
 
@@ -65,37 +88,270 @@ def _under_pytest() -> bool:
     return bool(os.getenv("PYTEST_CURRENT_TEST")) or "pytest" in sys.modules
 
 
+def _relay_config_file() -> Path:
+    return Path.home() / ".aither" / "relay.json"
+
+
+def _auth_file() -> Path:
+    explicit = os.getenv("AITHER_AUTH_FILE", "").strip()
+    return Path(explicit).expanduser() if explicit else Path.home() / ".aither" / "auth.json"
+
+
+def _normalize_relay_base(raw: str) -> str:
+    base = (raw or "").strip().rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3].rstrip("/")
+    return base
+
+
 def relay_url() -> str:
     """The relay origin, or "" when posting is off.
 
-    ``AITHER_DECISIONS_ROOM_URL`` wins; otherwise the ``awrelay`` CLI's own
-    ``AWRELAY_URL``, so a machine that can already post to the relay needs no new
-    setting. ``AITHER_DECISIONS_ROOM=0`` turns the channel off outright.
+    ``AITHER_DECISIONS_ROOM_URL`` wins; otherwise ``AWRELAY_URL``, then
+    ``~/.aither/relay.json``, then ``DEFAULT_RELAY_URL``.
+    ``AITHER_DECISIONS_ROOM=0`` turns the channel off outright.
     """
     if os.getenv("AITHER_DECISIONS_ROOM", "").strip().lower() in _OFF:
         return ""
     explicit = os.getenv("AITHER_DECISIONS_ROOM_URL", "").strip()
     if explicit:
-        return explicit.rstrip("/")
+        return _normalize_relay_base(explicit)
     if _under_pytest():
         return ""
-    return os.getenv("AWRELAY_URL", "").strip().rstrip("/")
+    env_url = os.getenv("AWRELAY_URL", "").strip()
+    if env_url:
+        return _normalize_relay_base(env_url)
+    try:
+        cfg = json.loads(_relay_config_file().read_text(encoding="utf-8"))
+        if isinstance(cfg, dict) and str(cfg.get("url") or "").strip():
+            return _normalize_relay_base(str(cfg["url"]))
+    except (OSError, ValueError) as exc:
+        logger.debug("relay config file unreadable: %s", exc)
+    return DEFAULT_RELAY_URL
 
 
 def _bearer_file() -> Path:
     return Path.home() / ".aither" / "session-bearer"
 
 
-def relay_token() -> str:
-    """The bearer to post with: explicit env first, then the session bearer file."""
+def _auth_json_token() -> str:
+    """Read the active OIDC/platform access token from ``~/.aither/auth.json``."""
+    if _under_pytest() and not os.getenv("AITHER_AUTH_FILE", "").strip():
+        return ""
+    try:
+        raw = json.loads(_auth_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(raw, dict):
+        return ""
+    profiles = raw.get("profiles")
+    active = raw.get("active_profile")
+    prof = profiles.get(active) if isinstance(profiles, dict) and active else None
+    if isinstance(prof, dict):
+        tok = str(prof.get("access_token") or prof.get("token") or "").strip()
+        if tok:
+            return tok
+    return str(raw.get("access_token") or raw.get("token") or "").strip()
+
+
+def _candidate_tokens(explicit_token: Optional[str] = None) -> list[str]:
+    """Ordered unique bearer candidates: explicit -> env -> session-bearer -> auth.json."""
+    if explicit_token is not None:
+        return [explicit_token] if explicit_token else []
+    seen: list[str] = []
     for name in ("AITHER_DECISIONS_ROOM_TOKEN", "AWRELAY_TOKEN"):
         value = os.getenv(name, "").strip()
-        if value:
-            return value
+        if value and value not in seen:
+            seen.append(value)
+    try:
+        file_tok = _bearer_file().read_text(encoding="utf-8").strip()
+        if file_tok and file_tok not in seen:
+            seen.append(file_tok)
+    except OSError as exc:
+        logger.debug("session-bearer file unreadable: %s", exc)
+    auth_tok = _auth_json_token()
+    if auth_tok and auth_tok not in seen:
+        seen.append(auth_tok)
+    return seen
+
+
+def relay_token() -> str:
+    """The primary bearer to post with: explicit env, session-bearer, then auth.json."""
+    cands = _candidate_tokens()
+    return cands[0] if cands else ""
+
+
+def hub_url() -> str:
+    """The cross-mesh hub decisions API URL, or '' when disabled or on the hub itself.
+
+    On spoke machines (laptops, secondary workstations), cards raised locally are
+    mirrored to the hub (AitherVeil/Genesis -> owner hub daemon) so the phone app,
+    ``/decide``, ``#decisions`` relay, and hub desktop all receive and can answer them.
+    """
+    if os.getenv("AITHER_DECISIONS_HUB", "").strip().lower() in _OFF:
+        return ""
+    if os.getenv("AITHER_DECISIONS_IS_HUB", "").strip().lower() in ("1", "true", "yes", "on"):
+        return ""
+    explicit = os.getenv("AITHER_DECISIONS_HUB_URL", "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+    if _under_pytest():
+        return ""
+    # Skip mirroring on the primary Windows hub host unless explicitly opted in.
+    if os.name == "nt":
+        return ""
+    return DEFAULT_HUB_URL
+
+
+def hub_token() -> str:
+    """Bearer for the hub decisions API: explicit env first, then auth.json, then session-bearer."""
+    explicit = os.getenv("AITHER_DECISIONS_HUB_TOKEN", "").strip()
+    if explicit:
+        return explicit
+    auth_tok = _auth_json_token()
+    if auth_tok:
+        return auth_tok
     try:
         return _bearer_file().read_text(encoding="utf-8").strip()
     except OSError:
         return ""
+
+
+def _links_path(store_dir: Optional[Path] = None) -> Path:
+    base = store_dir if store_dir is not None else (Path.home() / ".aither" / "decisions")
+    return base / MESH_LINKS_FILENAME
+
+
+def load_mesh_links(store_dir: Optional[Path] = None) -> dict[str, dict[str, Any]]:
+    try:
+        raw = json.loads(_links_path(store_dir).read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+    except (OSError, ValueError) as exc:
+        logger.debug("relay config file unreadable: %s", exc)
+    return {}
+
+
+def save_mesh_links(links: dict[str, dict[str, Any]], store_dir: Optional[Path] = None) -> None:
+    p = _links_path(store_dir)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(links, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def record_mesh_link(local_id: str, hub_id: str, *, origin: str = "",
+                     direction: str = "spoke", store_dir: Optional[Path] = None) -> None:
+    if not local_id or not hub_id:
+        return
+    links = load_mesh_links(store_dir)
+    links[local_id] = {
+        "hub_id": hub_id,
+        "origin": origin or card_origin(),
+        "direction": direction,
+    }
+    try:
+        save_mesh_links(links, store_dir)
+    except OSError as exc:
+        logger.debug("session-bearer file unreadable: %s", exc)
+
+
+def mirror_to_hub(
+    card: DecisionCard,
+    *,
+    opener: Optional[Opener] = None,
+    url: Optional[str] = None,
+    token: Optional[str] = None,
+    store_dir: Optional[Path] = None,
+) -> Optional[str]:
+    """Mirror a locally raised spoke card to the mesh hub so phone + other desktops see it.
+
+    Returns ``None`` on success or an error/skip string (``off:...`` when disabled).
+    Idempotent by ``dedupe_key = mesh:<origin>:<local_id>``. Never raises.
+    """
+    base = hub_url() if url is None else url.rstrip("/")
+    if not base:
+        return "off: hub mirroring disabled"
+    dedupe = str(getattr(card, "dedupe_key", "") or "").strip()
+    if dedupe.startswith(("hub-mirror:", "mesh:")):
+        return "off: card already hub-synced"
+    if not card.is_open:
+        return "off: card is not open"
+    bearer = hub_token() if token is None else token
+    if not bearer:
+        return "off: no hub bearer (~/.aither/auth.json missing)"
+
+    origin = card_origin()
+    data = card.to_dict_safe()
+    source = data.get("source") if isinstance(data.get("source"), dict) else {}
+    facts = list(data.get("facts") or [])
+    origin_fact = f"Origin node: {origin} (local card: {card.id})"
+    if origin_fact not in facts:
+        facts.append(origin_fact)
+    options = [
+        {
+            "key": str(o.get("key") or ""),
+            "label": str(o.get("label") or o.get("key") or ""),
+            "consequence": str(o.get("consequence") or o.get("label") or ""),
+            "recommended": bool(o.get("recommended")),
+        }
+        for o in (data.get("options") or [])
+        if isinstance(o, dict) and o.get("key")
+    ]
+    kind = str(data.get("kind") or "decision")
+    recommended_key = str(card.recommended_key() or "")
+    payload_dict: dict[str, Any] = {
+        "title": str(data.get("title") or card.id),
+        "kind": kind,
+        "urgency": str(data.get("urgency") or "normal"),
+        "summary": str(data.get("summary") or ""),
+        "facts": facts[:20],
+        "options": options,
+        "default": str(data.get("default_key") or ""),
+        "raised_by": str(source.get("agent") or "mesh-spoke"),
+        "agent": str(source.get("agent") or "mesh-spoke"),
+        "session_id": str(source.get("session_id") or "") or None,
+        "cwd": str(source.get("cwd") or "") or None,
+        "via": f"mesh:{origin}",
+        "dedupe_key": f"mesh:{origin}:{card.id}",
+    }
+    if recommended_key:
+        payload_dict["recommend"] = recommended_key
+    if kind == "credential":
+        secret_name = str(data.get("secret_name") or "").strip()
+        if secret_name:
+            payload_dict["secret_name"] = secret_name
+        cred_fmt = str(data.get("credential_format") or "").strip()
+        if cred_fmt:
+            payload_dict["credential_format"] = cred_fmt
+        cred_desc = str(data.get("credential_description") or "").strip()
+        if cred_desc:
+            payload_dict["credential_description"] = cred_desc
+    endpoint = base if base.endswith("/raise") else f"{base}/raise"
+    try:
+        raw_payload = json.dumps(payload_dict).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        return f"hub payload not serialisable: {exc}"
+    req = urllib.request.Request(endpoint, data=raw_payload, method="POST")
+    req.add_header("Content-Type", "application/json")
+    req.add_header("Accept", "application/json")
+    req.add_header("User-Agent", RELAY_USER_AGENT)
+    req.add_header("Authorization", f"Bearer {bearer}")
+    try:
+        status, body = (opener or _default_opener)(req, HUB_TIMEOUT_SECONDS)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return f"hub unreachable: {exc}"
+    if status >= 400:
+        return f"hub HTTP {status}: {body[:160]}"
+    try:
+        parsed = json.loads(body) if body else {}
+        hub_card = parsed.get("decision") if isinstance(parsed.get("decision"), dict) else parsed
+        hub_id = str((hub_card or {}).get("id") or parsed.get("id") or "").strip()
+        if hub_id:
+            record_mesh_link(card.id, hub_id, origin=origin, direction="spoke", store_dir=store_dir)
+    except ValueError as exc:
+        logger.debug("hub raise response body not JSON: %s", exc)
+    return None
 
 
 def card_origin() -> str:
@@ -167,27 +423,38 @@ def post_card(card: DecisionCard, *, opener: Optional[Opener] = None,
 
     "skipped" reasons start with ``off:`` so a caller can tell "not configured"
     from "tried and failed" -- the second one is worth surfacing, the first is not.
+    Automatically sends an explicit ``User-Agent`` (avoiding Cloudflare 1010 blocks)
+    and falls back to the next bearer candidate (e.g. ``~/.aither/auth.json``) if
+    the first bearer is rejected with HTTP 401/403.
     """
-    base = relay_url() if url is None else url.rstrip("/")
+    base = relay_url() if url is None else _normalize_relay_base(url)
     if not base:
         return "off: no relay configured"
-    bearer = relay_token() if token is None else token
-    if not bearer:
+    tokens = _candidate_tokens(token)
+    if not tokens:
         return "off: no relay identity (session bearer missing)"
     try:
         payload = json.dumps({"card": card_wire(card)}).encode("utf-8")
     except (TypeError, ValueError) as exc:
         return f"card not serialisable: {exc}"
-    req = urllib.request.Request(base + ROUTE, data=payload, method="POST")
-    req.add_header("Content-Type", "application/json")
-    req.add_header("Authorization", f"Bearer {bearer}")
-    try:
-        status, body = (opener or _default_opener)(req, TIMEOUT_SECONDS)
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        return f"relay unreachable: {exc}"
-    if status >= 400:
-        return f"relay HTTP {status}: {body[:160]}"
-    return None
+    last_error: Optional[str] = None
+    for idx, bearer in enumerate(tokens):
+        req = urllib.request.Request(base + ROUTE, data=payload, method="POST")
+        req.add_header("Content-Type", "application/json")
+        req.add_header("Accept", "application/json")
+        req.add_header("User-Agent", RELAY_USER_AGENT)
+        req.add_header("Authorization", f"Bearer {bearer}")
+        try:
+            status, body = (opener or _default_opener)(req, TIMEOUT_SECONDS)
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            return f"relay unreachable: {exc}"
+        if status < 400:
+            return None
+        last_error = f"relay HTTP {status}: {body[:160]}"
+        if status in (401, 403) and idx + 1 < len(tokens):
+            continue
+        return last_error
+    return last_error
 
 
 def sync_card(card: DecisionCard, *, wait: bool = False,

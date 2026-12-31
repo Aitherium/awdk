@@ -58,7 +58,9 @@ PROVIDER_ENV_ORDER: Tuple[Tuple[str, str, str, str], ...] = (
 
 GROKBOT_HANDOFF_SKILL = """---
 name: grokbot-aitheros-handoff
-description: Two-agent workflow between GrokBot (native live X & desktop control) and AitherOS (awsh, awdk, 2,542 routed MCP tools, kanban, scheduled crons).
+description: >-
+  Two-agent workflow between GrokBot (native live X & desktop control) and
+  AitherOS (awsh, awdk, 2,775 routed MCP tools, kanban, scheduled crons).
 ---
 
 # GrokBot <-> AitherOS Handoff Protocol

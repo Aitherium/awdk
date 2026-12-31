@@ -1848,6 +1848,9 @@ def create_app(
         if not offline:
             if not local_mcp_target:
                 await _connect_gateway_mcp()
+                if not _state.get("gateway_mcp_connected") and config.aither_api_key:
+                    _state["mcp_retry_now"] = asyncio.Event()
+                    _state["mcp_supervisor_task"] = asyncio.create_task(_supervise_gateway_mcp())
             await _register_with_gateway()
             await _sync_secrets()
             await _join_aithernet()
@@ -2058,11 +2061,14 @@ def create_app(
         # the tenant rule below, but that rule is off whenever AITHER_CORS_ORIGINS is set
         # or the daemon is offline-narrowed, so the page host is named explicitly.
         "https://app.aitherium.com",
+        "https://homeos.aitherium.com",
         "https://veil.aitherium.com",
-        # GobboNet surfaces. The adapter's ALLOWED_HOSTS is the authority for this set.
+        "https://openaw.org",
+        "https://www.openaw.org",
+        "https://eusyra.com",
+        # Desktop & spatial surfaces.
         "https://desktop.aitherium.com",
         "https://spaces.aitherium.com",
-        "https://gobbonet.aitherium.com",
         # TENANT SUBDOMAINS ARE NOT LISTED HERE, deliberately, twice over.
         #
         # They are matched by the rule at the middleware instead. Naming them
@@ -7951,9 +7957,20 @@ def create_app(
         try:
             from adk.client._gateway_mcp import create_gateway_mcp_client
 
-            gateway_url = config.gateway_url or os.getenv("AITHER_GATEWAY_URL", "")
+            gateway_url = (
+                os.getenv("AITHER_MCP_GATEWAY_URL", "").strip()
+                or os.getenv("AITHER_MCP_GATEWAY", "").strip()
+            )
             if not gateway_url:
-                gateway_url = "https://mcp.aitherium.com"
+                _cfg_gw = (config.gateway_url or os.getenv("AITHER_GATEWAY_URL", "")).strip()
+                # api.aitherium.com serves REST /v1 and returns 404 HTML on /mcp;
+                # route MCP calls to the canonical MCP gateway origin.
+                if not _cfg_gw or _cfg_gw.rstrip("/") in (
+                    "https://api.aitherium.com", "http://api.aitherium.com",
+                ):
+                    gateway_url = "https://mcp.aitherium.com"
+                else:
+                    gateway_url = _cfg_gw
 
             # Create and test connection (never crashes startup)
             mcp_client = await create_gateway_mcp_client(
@@ -8016,6 +8033,59 @@ def create_app(
             gateway_attach_report(_state, connected=False,
                                   error=f"{type(exc).__name__}: {exc}")
             logger.warning("Gateway MCP init failed (continuing offline): %s", exc)
+
+    async def _supervise_gateway_mcp():
+        """Background reconnect/backoff loop when online gateway MCP starts detached
+        (e.g. gateway listed 0 tools during cold boot). Keeps /health retrying=true
+        until tools attach, then periodically checks liveness."""
+        delay = 5.0
+        while True:
+            try:
+                if (
+                    _state.get("gateway_mcp_connected")
+                    and _state.get("mcp_tools_registered", 0) > 0
+                ):
+                    await asyncio.sleep(60.0)
+                    client = _state.get("gateway_mcp_client")
+                    if client is not None and hasattr(client, "ping"):
+                        try:
+                            alive = await client.ping()
+                        except Exception:
+                            alive = False
+                        if not alive:
+                            logger.warning("Gateway MCP: ping failed — re-attaching")
+                            _state["gateway_mcp_connected"] = False
+                            _state["mcp_tools_registered"] = 0
+                            _state["mcp_tools_catalogue"] = 0
+                            delay = 5.0
+                    continue
+                ev = _state.get("mcp_retry_now")
+                if ev is not None:
+                    try:
+                        await asyncio.wait_for(ev.wait(), timeout=delay)
+                        delay = 5.0
+                    except asyncio.TimeoutError:
+                        delay = min(delay * 2, 60.0)
+                    ev.clear()
+                else:
+                    await asyncio.sleep(delay)
+                    delay = min(delay * 2, 60.0)
+                await _connect_gateway_mcp()
+                if (
+                    _state.get("gateway_mcp_connected")
+                    and _state.get("mcp_tools_registered", 0) > 0
+                ):
+                    logger.info(
+                        "Gateway MCP: attached on retry attempt #%d (%d tools registered)",
+                        _state.get("mcp_attach_attempts", 0),
+                        _state.get("mcp_tools_registered", 0),
+                    )
+                    delay = 5.0
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:  # noqa: BLE001 — supervisor never crashes
+                logger.debug("Gateway MCP supervisor tick error: %s", exc)
+                await asyncio.sleep(min(delay, 30.0))
 
     async def _register_with_gateway():
         if not config.gateway_url or not config.aither_api_key:

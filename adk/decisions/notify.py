@@ -941,6 +941,7 @@ def _webhook_post(card: DecisionCard, open_count: int) -> Optional[str]:
 
     req = urllib.request.Request(url, data=payload, method="POST")
     req.add_header("Content-Type", "application/json")
+    req.add_header("User-Agent", "aither-decisions-webhook/1.0")
     token = os.getenv("AITHER_HARNESS_TOKEN", "").strip()
     if token:
         req.add_header("Authorization", f"Bearer {token}")
@@ -1346,6 +1347,15 @@ def notify(card: DecisionCard, store: Optional[DecisionStore] = None,
     else:
         skipped.append(f"webhook ({hook_error})")
 
+    # Cross-mesh hub mirror: push cards raised on spoke hosts into the owner hub
+    # so the phone app (/decide + app-push), #decisions relay, and other desktops
+    # see and can answer them.
+    hub_error = _hub_mirror_post(card, store_dir=store_path)
+    if hub_error is None:
+        delivered.append("mesh hub")
+    elif not hub_error.startswith("off:"):
+        skipped.append(f"mesh hub ({hub_error})")
+
     # The relay: ONE structured message per card in the owner-only #decisions
     # channel, rendered with its options as buttons on every surface that reads the
     # relay (desk, browser, phone, terminal). Not coalesced -- it is a message in a
@@ -1368,6 +1378,18 @@ def notify(card: DecisionCard, store: Optional[DecisionStore] = None,
         skipped.append("discord DM (interactive dev session — kept in session/awdesk)")
 
     return NotifyResult(delivered=delivered, skipped=skipped, errors=errors)
+
+
+def _hub_mirror_post(card: DecisionCard, *, store_dir: Optional[Path] = None) -> Optional[str]:
+    """Mirror a spoke card to the mesh hub. An error string, or None. Never raises."""
+    try:
+        from adk.decisions.relay_post import mirror_to_hub
+    except ImportError as exc:
+        return f"off: hub mirror unavailable: {exc}"
+    try:
+        return mirror_to_hub(card, store_dir=store_dir)
+    except Exception as exc:  # noqa: BLE001 - a notification must never fail a raise
+        return f"{exc.__class__.__name__}: {exc}"
 
 
 def _relay_post(card: DecisionCard) -> Optional[str]:

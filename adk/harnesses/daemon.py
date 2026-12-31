@@ -234,14 +234,12 @@ DEFAULT_ORIGINS = (
     # The ONE live page host (hostname consolidation, 2026-10-04): the PWA, the Android app
     # and every signed-in desktop probe this daemon from app.aitherium.com.
     "https://app.aitherium.com",
+    "https://homeos.aitherium.com",
     "https://studio.aitherium.com",
     "https://tunnel.aitherium.com",
-    # The Aither Hub (gobbonet.aitherium.com + apex /gobbonet/): the browser
-    # page on the user's machine reaches this daemon over 127.0.0.1:8362 —
-    # the same local-first pattern as the GobboNet probe ladder. Tenant
-    # portal mirrors (per-tenant subdomains) use AITHER_HARNESS_ALLOWED_ORIGINS; the
-    # daemon cannot enumerate them.
-    "https://gobbonet.aitherium.com",
+    "https://openaw.org",
+    "https://www.openaw.org",
+    "https://eusyra.com",
     # Vite dev server for the hub frontend.
     "http://127.0.0.1:5173",
 )
@@ -1142,6 +1140,10 @@ if BaseModel is not None:
         #: spawn with the real column count from millisecond 0 instead of desktop 100x30.
         rows: Optional[int] = None
         cols: Optional[int] = None
+        #: Optional initial prompt for direct Antigravity conversation spawn
+        #: (``harness="antigravity"`` via ``agentapi new-conversation``). Excluded
+        #: from ``SessionConfig``.
+        prompt: str = ""
 
     class AgyAccountAction(BaseModel):  # type: ignore[misc]
         """``POST /antigravity/accounts`` body for ``agy-swap-rs`` account operations."""
@@ -1173,9 +1175,13 @@ if BaseModel is not None:
         submit: bool = False
 
     class SessionMessage(BaseModel):  # type: ignore[misc]
-        """``POST /sessions/{id}/message`` body: text for the session's next prompt."""
+        """``POST /sessions/{id}/message`` and ``/send`` body."""
 
-        text: str
+        text: str = ""
+        message: str = ""
+        prompt: str = ""
+        title: str = ""
+        delivery: str = "auto"
 
     class VoiceRouteRequest(BaseModel):  # type: ignore[misc]
         """``POST /voice/route`` body: one spoken or typed utterance to route across sessions."""
@@ -1804,13 +1810,15 @@ def _loopback_tls_verify(url: str, *, env: Optional[dict[str, str]] = None) -> A
     env_map = os.environ if env is None else env
     explicit_flag = (env_map.get("AITHER_TLS_VERIFY") or "").strip().lower()
     try:
-        from adk._tls import tls_verify
+        from adk._tls import ssl_context, tls_verify
 
         v = tls_verify()
     except Exception:  # noqa: BLE001
         v = True
-    if v is False or isinstance(v, str):
-        return v
+    if v is False:
+        return False
+    if isinstance(v, str):
+        return ssl_context(v)
     if explicit_flag == "strict":
         return True
     host = (urlsplit(url).hostname or "").lower()
@@ -2481,6 +2489,630 @@ def verify_dpop_proof(
         raise DPoPVerificationError("replayed DPoP jti")
 
     return DPoPProof(jkt=jkt, jti=jti, htm=htm, htu=expected_htu, iat=float(iat), alg=alg)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Antigravity two-way phone bridge (agentapi dispatch + native transcript)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_AG_USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
+_AG_META_BLOCK_RE = re.compile(r"<ADDITIONAL_METADATA>.*?</ADDITIONAL_METADATA>", re.DOTALL)
+_AG_SETTINGS_BLOCK_RE = re.compile(
+    r"<USER_SETTINGS_CHANGE>.*?</USER_SETTINGS_CHANGE>", re.DOTALL
+)
+_AG_SYS_MSG_RE = re.compile(
+    r"<SYSTEM_MESSAGE>\s*((?:(?!<SYSTEM_MESSAGE>).)*?)\s*</SYSTEM_MESSAGE>", re.DOTALL
+)
+_AG_TRANSCRIPT_MAX_BYTES = 1024 * 1024
+_AG_TRANSCRIPT_MAX_LINE_BYTES = 4 * 1024 * 1024
+_AG_TRANSCRIPT_MAX_FIELD_CHARS = 4000
+_AG_TRANSCRIPT_MAX_EVENTS = 400
+_AG_SEND_TIMEOUT_S = 30.0
+_AG_SPAWN_TIMEOUT_S = 30.0
+_AG_RECENT_TTL_S = 300.0
+
+
+def _ag_epoch(stamp: Any) -> float:
+    from datetime import datetime
+
+    if isinstance(stamp, (int, float)):
+        return float(stamp)
+    raw = str(stamp or "").strip()
+    if not raw:
+        return 0.0
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _antigravity_brain_dir() -> Path:
+    override = os.environ.get("ANTIGRAVITY_BRAIN_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    app_data = os.environ.get("ANTIGRAVITY_APP_DATA_DIR", "").strip()
+    if app_data:
+        return Path(app_data).expanduser() / "brain"
+    return Path.home() / ".gemini" / "antigravity" / "brain"
+
+
+def _antigravity_transcript_file(session_id: str, row_path: str = "") -> Optional[Path]:
+    """Resolve the best readable Antigravity JSONL transcript for *session_id*.
+
+    Prefers compact ``transcript.jsonl`` over huge ``transcript_full.jsonl`` when
+    both sit in the same ``.system_generated/logs/`` directory so bounded tail
+    reads capture far more conversation turns.
+    """
+    from adk.harnesses.session_verbs import SESSION_ID_RE
+
+    if row_path:
+        cand = Path(row_path)
+        if cand.suffix.lower() == ".jsonl":
+            if cand.name == "transcript_full.jsonl":
+                compact = cand.with_name("transcript.jsonl")
+                try:
+                    if compact.is_file() and compact.stat().st_size > 0:
+                        return compact
+                except OSError as exc:
+                    logger.debug("Compact Antigravity transcript stat skipped: %s", exc)
+            if cand.is_file():
+                return cand
+    sid = str(session_id or "").strip()
+    if not sid or sid in (".", "..") or not SESSION_ID_RE.match(sid):
+        return None
+    logs_dir = _antigravity_brain_dir() / sid / ".system_generated" / "logs"
+    for fname in ("transcript.jsonl", "transcript_full.jsonl"):
+        cand = logs_dir / fname
+        try:
+            if cand.is_file() and cand.stat().st_size > 0:
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+def _parse_antigravity_conversation_id(raw: str) -> str:
+    """Extract the conversation UUID from ``agentapi new-conversation`` JSON stdout."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    candidates: list[Any] = []
+    try:
+        candidates.append(json.loads(text))
+    except ValueError:
+        for line in reversed(text.splitlines()):
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    candidates.append(json.loads(line))
+                except ValueError:
+                    continue
+    for obj in candidates:
+        if not isinstance(obj, dict):
+            continue
+        resp = obj.get("response") if isinstance(obj.get("response"), dict) else {}
+        raw_nc = resp.get("newConversation")
+        new_conv = raw_nc if isinstance(raw_nc, dict) else {}
+        conv = obj.get("conversation") if isinstance(obj.get("conversation"), dict) else {}
+        for val in (
+            new_conv.get("conversationId"),
+            new_conv.get("conversation_id"),
+            conv.get("id"),
+            obj.get("conversationId"),
+            obj.get("conversation_id"),
+            obj.get("id"),
+        ):
+            cid = str(val or "").strip()
+            if cid:
+                return cid
+    return ""
+
+
+def _clean_antigravity_user_text(raw: str) -> str:
+    s = str(raw or "")
+    m = _AG_USER_REQ_RE.search(s)
+    if m:
+        s = m.group(1)
+    else:
+        s = _AG_META_BLOCK_RE.sub("", s)
+        s = _AG_SETTINGS_BLOCK_RE.sub("", s)
+    return s.strip()
+
+
+def _clean_antigravity_system_text(raw: str) -> str:
+    s = str(raw or "")
+    m = _AG_SYS_MSG_RE.search(s)
+    if m:
+        s = m.group(1)
+    return s.strip()
+
+
+def _parse_antigravity_tool_args(args: Any) -> dict[str, Any]:
+    if not isinstance(args, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for key, val in list(args.items())[:24]:
+        k = str(key)
+        if isinstance(val, str):
+            stripped = val.strip()
+            if len(stripped) >= 2 and (
+                (stripped[0] == '"' and stripped[-1] == '"')
+                or (stripped[0] in "[{" and stripped[-1] in "]}")
+            ):
+                try:
+                    decoded = json.loads(stripped)
+                    val = decoded
+                except ValueError as exc:
+                    logger.debug("Non-JSON tool arg %r left as raw string: %s", k, exc)
+        if isinstance(val, str) and len(val) > 1000:
+            val = val[:999] + "…"
+        out[k] = val
+    return out
+
+
+def _extract_ask_question(tool_calls: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Surface structured ``ask_question`` metadata for 1-tap option buttons on mobile."""
+    for tc in tool_calls:
+        name = str(tc.get("name") or "").lower()
+        if "question" not in name:
+            continue
+        args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+        question = str(
+            args.get("question")
+            or args.get("Question")
+            or args.get("prompt")
+            or args.get("text")
+            or args.get("title")
+            or ""
+        ).strip()
+        raw_opts = (
+            args.get("options")
+            or args.get("Options")
+            or args.get("choices")
+            or args.get("Choices")
+            or []
+        )
+        options: list[str] = []
+        if isinstance(raw_opts, list):
+            for opt in raw_opts[:12]:
+                if isinstance(opt, str) and opt.strip():
+                    options.append(opt.strip())
+                elif isinstance(opt, dict):
+                    label = str(
+                        opt.get("label") or opt.get("text") or opt.get("value") or ""
+                    ).strip()
+                    if label:
+                        options.append(label)
+        if question or options:
+            return {"question": question, "options": options}
+    return None
+
+
+def read_antigravity_transcript(
+    path: Path,
+    session_id: str,
+    *,
+    since: int = -1,
+    limit: int = 256 * 1024,
+    max_messages: int = 0,
+) -> dict[str, Any]:
+    """Read and normalize an Antigravity ``transcript.jsonl`` into messages + events.
+
+    Bounded in bytes, line length, and field length (mirroring ``transcript_tail``)
+    so arbitrarily large conversation transcripts never block the daemon.
+    """
+    from adk.harnesses.transcript_tail import TranscriptUnavailable
+
+    target = Path(path)
+    if target.suffix.lower() != ".jsonl" or not target.is_file():
+        raise TranscriptUnavailable(f"no readable transcript for session {session_id!r}")
+    limit = max(1, min(int(limit), _AG_TRANSCRIPT_MAX_BYTES))
+    try:
+        size = target.stat().st_size
+    except OSError as exc:
+        raise TranscriptUnavailable(str(exc)) from exc
+
+    tail = since is None or since < 0 or since > size
+    start = max(0, size - limit) if tail else int(since)
+    messages: list[dict[str, Any]] = []
+    events: list[dict[str, Any]] = []
+    skipped = 0
+
+    def _clip(text: str) -> str:
+        return text if len(text) <= _AG_TRANSCRIPT_MAX_FIELD_CHARS else (
+            text[: _AG_TRANSCRIPT_MAX_FIELD_CHARS - 1] + "…"
+        )
+
+    try:
+        with target.open("rb") as handle:
+            if tail and start > 0:
+                handle.seek(start - 1)
+                if handle.read(1) != b"\n":
+                    handle.readline(_AG_TRANSCRIPT_MAX_LINE_BYTES)
+            else:
+                handle.seek(start)
+            offset = handle.tell()
+            first = offset
+            while offset - first < limit and len(events) < _AG_TRANSCRIPT_MAX_EVENTS:
+                line = handle.readline(_AG_TRANSCRIPT_MAX_LINE_BYTES + 1)
+                if not line:
+                    break
+                if not line.endswith(b"\n"):
+                    if len(line) <= _AG_TRANSCRIPT_MAX_LINE_BYTES:
+                        break
+                    dropped, complete = len(line), False
+                    while True:
+                        chunk = handle.readline(_AG_TRANSCRIPT_MAX_LINE_BYTES)
+                        if not chunk:
+                            break
+                        dropped += len(chunk)
+                        if chunk.endswith(b"\n"):
+                            complete = True
+                            break
+                    if not complete:
+                        break
+                    offset += dropped
+                    skipped += 1
+                    continue
+                line_start = offset
+                offset += len(line)
+                try:
+                    entry = json.loads(line.decode("utf-8", errors="replace"))
+                except (json.JSONDecodeError, ValueError):
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+
+                rtype = str(entry.get("type") or "").upper()
+                source = str(entry.get("source") or "").upper()
+                created_at = str(entry.get("created_at") or entry.get("timestamp") or "")
+                ts = _ag_epoch(created_at)
+                step_index = entry.get("step_index")
+                seq_base = line_start
+
+                if rtype == "USER_INPUT" or source == "USER_EXPLICIT":
+                    text = _clip(_clean_antigravity_user_text(entry.get("content") or ""))
+                    if not text:
+                        continue
+                    messages.append({
+                        "role": "user",
+                        "text": text,
+                        "tool_calls": [],
+                        "ts": ts,
+                        "created_at": created_at,
+                        "step_index": step_index,
+                    })
+                    events.append({
+                        "seq": seq_base,
+                        "session_id": session_id,
+                        "ts": ts,
+                        "kind": "turn.started",
+                        "text": text,
+                        "tool": "",
+                        "tool_use_id": "",
+                        "data": {"step_index": step_index},
+                        "turn": 0,
+                    })
+                    continue
+
+                if rtype == "PLANNER_RESPONSE":
+                    text = _clip(str(entry.get("content") or entry.get("response") or "").strip())
+                    thinking = _clip(str(entry.get("thinking") or "").strip())
+                    raw_tcs = entry.get("tool_calls")
+                    tool_calls: list[dict[str, Any]] = []
+                    if isinstance(raw_tcs, list):
+                        for tc in raw_tcs:
+                            if not isinstance(tc, dict):
+                                continue
+                            tname = str(tc.get("name") or "").strip()
+                            if not tname:
+                                continue
+                            tool_calls.append({
+                                "name": tname,
+                                "args": _parse_antigravity_tool_args(tc.get("args")),
+                            })
+                    if not (text or tool_calls or thinking):
+                        continue
+                    msg: dict[str, Any] = {
+                        "role": "assistant",
+                        "text": text,
+                        "tool_calls": tool_calls,
+                        "ts": ts,
+                        "created_at": created_at,
+                        "step_index": step_index,
+                    }
+                    if thinking:
+                        msg["thinking"] = thinking
+                    model = str(entry.get("model") or "").strip()
+                    if model:
+                        msg["model"] = model
+                    ask_q = _extract_ask_question(tool_calls)
+                    if ask_q:
+                        msg["ask_question"] = ask_q
+                    messages.append(msg)
+
+                    ev_i = 0
+                    if thinking:
+                        events.append({
+                            "seq": seq_base + ev_i,
+                            "session_id": session_id,
+                            "ts": ts,
+                            "kind": "thinking.delta",
+                            "text": thinking,
+                            "tool": "",
+                            "tool_use_id": "",
+                            "data": {"step_index": step_index},
+                            "turn": 0,
+                        })
+                        ev_i += 1
+                    if text:
+                        events.append({
+                            "seq": seq_base + ev_i,
+                            "session_id": session_id,
+                            "ts": ts,
+                            "kind": "text.delta",
+                            "text": text,
+                            "tool": "",
+                            "tool_use_id": "",
+                            "data": {"step_index": step_index, "model": model},
+                            "turn": 0,
+                        })
+                        ev_i += 1
+                    for tc in tool_calls:
+                        events.append({
+                            "seq": seq_base + ev_i,
+                            "session_id": session_id,
+                            "ts": ts,
+                            "kind": "tool.call",
+                            "text": "",
+                            "tool": tc["name"],
+                            "tool_use_id": "",
+                            "data": {"input": tc["args"], "step_index": step_index},
+                            "turn": 0,
+                        })
+                        ev_i += 1
+                    continue
+
+                if rtype == "SYSTEM_MESSAGE" or source in ("SYSTEM", "SYSTEM_SDK"):
+                    text = _clip(_clean_antigravity_system_text(entry.get("content") or ""))
+                    if not text:
+                        continue
+                    messages.append({
+                        "role": "system",
+                        "text": text,
+                        "tool_calls": [],
+                        "ts": ts,
+                        "created_at": created_at,
+                        "step_index": step_index,
+                    })
+                    events.append({
+                        "seq": seq_base,
+                        "session_id": session_id,
+                        "ts": ts,
+                        "kind": "notice",
+                        "text": text,
+                        "tool": "",
+                        "tool_use_id": "",
+                        "data": {"step_index": step_index, "source": source},
+                        "turn": 0,
+                    })
+                    continue
+
+                if rtype == "GENERIC" and entry.get("error"):
+                    err_text = _clip(str(entry.get("error") or "").strip())
+                    if err_text:
+                        messages.append({
+                            "role": "system",
+                            "text": f"Tool error: {err_text}",
+                            "tool_calls": [],
+                            "ts": ts,
+                            "created_at": created_at,
+                            "step_index": step_index,
+                        })
+                        events.append({
+                            "seq": seq_base,
+                            "session_id": session_id,
+                            "ts": ts,
+                            "kind": "error",
+                            "text": err_text,
+                            "tool": "",
+                            "tool_use_id": "",
+                            "data": {"step_index": step_index},
+                            "turn": 0,
+                        })
+    except OSError as exc:
+        raise TranscriptUnavailable(f"read {target.name}: {exc}") from exc
+
+    if max_messages and max_messages > 0 and len(messages) > max_messages:
+        messages = messages[-max_messages:]
+
+    return {
+        "messages": messages,
+        "events": events,
+        "next": offset,
+        "size": size,
+        "more": offset < size,
+        "truncated": bool(tail and first > 0),
+        "skipped_lines": skipped,
+    }
+
+
+def _dispatch_antigravity_send_message(
+    session_id: str,
+    text: str,
+    *,
+    title: str = "",
+    row: Optional[dict[str, Any]] = None,
+    authority: str = "owner",
+    sender: str = "owner",
+) -> tuple[bool, dict[str, Any]]:
+    """Dispatch ``agentapi send-message <id> <text>`` asynchronously (non-blocking).
+
+    Validates binary + hub credentials synchronously so missing dependencies fall
+    back cleanly to the steering mailbox before returning an HTTP receipt.
+    """
+    import subprocess
+
+    from adk.harnesses.registry import resolve_agentapi_binary, resolve_antigravity_hub_env
+
+    binary = resolve_agentapi_binary()
+    if not binary:
+        return False, {"fallback_reason": "agentapi binary not found"}
+    hub_env = resolve_antigravity_hub_env()
+    if not (hub_env.get("ANTIGRAVITY_LS_ADDRESS") and hub_env.get("ANTIGRAVITY_CSRF_TOKEN")):
+        return False, {"fallback_reason": "antigravity language server hub not available"}
+
+    argv = [binary, "send-message"]
+    if title:
+        argv.append(f"--title={title[:96]}")
+    argv += [session_id, text]
+
+    child_env = dict(os.environ)
+    child_env.update(hub_env)
+    popen_kwargs: dict[str, Any] = {}
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.Popen(  # noqa: S603 - fixed binary + validated session_id, no shell
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=child_env,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            **popen_kwargs,
+        )
+    except OSError as exc:
+        return False, {"fallback_reason": f"agentapi spawn failed: {exc}"}
+
+    def _reap() -> None:
+        try:
+            out, err = proc.communicate(timeout=_AG_SEND_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+                proc.communicate(timeout=5)
+            except Exception as kill_err:
+                logger.debug("agentapi send-message kill cleanup failed: %s", kill_err)
+            sys.stderr.write(
+                f"[harness] agentapi send-message timed out for {session_id}\n"
+            )
+            if row is not None:
+                try:
+                    from adk.harnesses.session_verbs import deliver_message
+
+                    deliver_message(row, text, authority=authority, sender=sender)
+                except Exception as fb_err:
+                    logger.debug("Timeout steer-mailbox fallback failed: %s", fb_err)
+            return
+        if proc.returncode != 0:
+            detail = (err or out or "").strip().splitlines()
+            snippet = detail[0][:160] if detail else f"rc={proc.returncode}"
+            sys.stderr.write(
+                f"[harness] agentapi send-message failed for {session_id}: {snippet}\n"
+            )
+            if row is not None:
+                try:
+                    from adk.harnesses.session_verbs import deliver_message
+
+                    deliver_message(row, text, authority=authority, sender=sender)
+                except Exception as fb_err:
+                    logger.debug("Non-zero agentapi steer-mailbox fallback failed: %s", fb_err)
+
+    threading.Thread(
+        target=_reap, name=f"ag-send-{session_id[:8]}", daemon=True
+    ).start()
+    return True, {"pid": proc.pid}
+
+
+def _spawn_antigravity_conversation(
+    prompt: str,
+    *,
+    model: str = "",
+    title: str = "",
+    cwd: str = "",
+) -> tuple[Optional[dict[str, Any]], int, str]:
+    """Spawn a new Antigravity conversation via ``agentapi new-conversation``.
+
+    Returns ``(receipt_dict, 200, "")`` on success or ``(None, http_status, detail)``.
+    """
+    import subprocess
+
+    from adk.harnesses.registry import (
+        derive_antigravity_title,
+        resolve_agentapi_binary,
+        resolve_antigravity_hub_env,
+    )
+
+    binary = resolve_agentapi_binary()
+    if not binary:
+        return None, 503, "agentapi binary not installed on this host"
+    hub_env = resolve_antigravity_hub_env()
+    if not (hub_env.get("ANTIGRAVITY_LS_ADDRESS") and hub_env.get("ANTIGRAVITY_CSRF_TOKEN")):
+        return None, 503, "Antigravity language server hub is not running on this host"
+
+    effective_title = derive_antigravity_title(prompt, title) if (title or prompt) else ""
+    argv = [binary, "new-conversation"]
+    if model:
+        argv.append(f"--model={model.strip()}")
+    if effective_title:
+        argv.append(f"--title={effective_title}")
+    argv.append(prompt)
+
+    child_env = dict(os.environ)
+    child_env.update(hub_env)
+    run_kwargs: dict[str, Any] = {}
+    if sys.platform == "win32":
+        run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(  # noqa: S603 - fixed binary, argv list, no shell
+            argv,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=child_env,
+            cwd=cwd or None,
+            timeout=_AG_SPAWN_TIMEOUT_S,
+            check=False,
+            **run_kwargs,
+        )
+    except subprocess.TimeoutExpired:
+        return None, 504, "agentapi new-conversation timed out"
+    except OSError as exc:
+        return None, 503, f"failed to launch agentapi: {exc}"
+
+    cid = _parse_antigravity_conversation_id(proc.stdout or "")
+    if proc.returncode != 0 or not cid:
+        raw_err = (proc.stderr or proc.stdout or "").strip()
+        snippet = raw_err[:240] if raw_err else f"rc={proc.returncode}"
+        return None, 502, f"agentapi new-conversation failed: {snippet}"
+
+    tx_path = str(
+        _antigravity_brain_dir() / cid / ".system_generated" / "logs" / "transcript.jsonl"
+    )
+    receipt = {
+        "ok": True,
+        "id": cid,
+        "conversation_id": cid,
+        "harness_session_id": cid,
+        "harness": "antigravity",
+        "harness_label": "Google Antigravity",
+        "origin": "discovered",
+        "state": "busy",
+        "status": "working",
+        "title": effective_title or f"Antigravity {cid[:8]}",
+        "model": model.strip(),
+        "cwd": cwd or str(_antigravity_brain_dir() / cid / "scratch"),
+        "steerable": True,
+        "steer_capability": "direct",
+        "delivery_mode": "agentapi_new_conversation",
+        "transcript_path": tx_path,
+    }
+    return receipt, 200, ""
 
 
 def create_app(
@@ -3304,8 +3936,67 @@ def create_app(
                 "require_fairy_approval",
                 "rows",
                 "cols",
+                "prompt",
             }
         )
+        # Direct Antigravity conversation spawn when an initial prompt is provided
+        # (e.g. mobile "+ New Thread" -> ``agentapi new-conversation``). Runs after
+        # auth, link-owner, Fairy escalation gate, entitlement, and connector checks.
+        initial_prompt = (body.prompt or "").strip()
+        if harness_id == "antigravity" and initial_prompt and not body.account:
+            try:
+                cwd = validate_cwd(body.cwd)
+            except ManagerError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            receipt, status_code, err_detail = _spawn_antigravity_conversation(
+                initial_prompt,
+                model=body.model,
+                title=body.title,
+                cwd=cwd,
+            )
+            if receipt is None:
+                raise HTTPException(status_code=status_code, detail=err_detail)
+            now_ts = time.time()
+            with _recent_antigravity_lock:
+                _recent_antigravity[receipt["id"]] = (
+                    now_ts,
+                    _with_actions({
+                        "id": receipt["id"],
+                        "title": receipt["title"],
+                        "name": receipt["title"],
+                        "last_prompt": initial_prompt[:400],
+                        "bridge_session_id": "",
+                        "cwd": receipt["cwd"],
+                        "harness": "antigravity",
+                        "harness_label": "Antigravity",
+                        "origin": "discovered",
+                        "status": "working",
+                        "last_activity_at": now_ts,
+                        "last_activity_summary": initial_prompt[:80],
+                        "transcript_path": receipt["transcript_path"],
+                        "pid": 0,
+                        "steer_capability": "direct",
+                        "steerable": True,
+                        "model": receipt["model"],
+                        "branch": "",
+                        "tokens_spent": 0,
+                        "harness_session_id": receipt["id"],
+                        "allow_peer_input": False,
+                    }),
+                )
+                if len(_recent_antigravity) > 64:
+                    oldest = sorted(_recent_antigravity.items(), key=lambda kv: kv[1][0])[:16]
+                    for k, _ in oldest:
+                        _recent_antigravity.pop(k, None)
+            try:
+                from adk.harnesses.session_directory import default_directory
+
+                directory = default_directory()
+                if getattr(directory, "refreshing", False):
+                    directory._wake.set()
+            except Exception as wake_err:
+                logger.debug("SessionDirectory wake after spawn failed: %s", wake_err)
+            return receipt
         fields["harness"] = harness_id
         # WHO STARTED IT, from the authenticated principal -- CreateSession declares
         # no such field, so a caller cannot name someone else as the spawner.
@@ -3421,6 +4112,9 @@ def create_app(
 
         return [_with_actions(_unified_row(s)) for s in unified], meta
 
+    _recent_antigravity: dict[str, tuple[float, dict[str, Any]]] = {}
+    _recent_antigravity_lock = threading.Lock()
+
     def _unified_row(s: Any) -> dict[str, Any]:
         """One ``UnifiedSession`` as the wire row (contract v1)."""
         from adk.harnesses.session_directory import cached_last_prompt
@@ -3430,12 +4124,20 @@ def create_app(
         # <HH:MM>` for a discovered tab, the spawn title for a daemon session.
         # The title's first " - " segment is that same name, so it is the fallback.
         name = str(extras.get("name") or "").strip() or (s.title or "").split(" - ")[0]
+        steerable = bool(
+            getattr(s, "steerable", False)
+            or s.steer_capability in ("full", "direct")
+        )
+        last_prompt = cached_last_prompt(s.transcript_path)
+        if not last_prompt:
+            raw_lp = " ".join(str(extras.get("last_prompt") or "").split())
+            last_prompt = raw_lp if len(raw_lp) <= 400 else raw_lp[:399] + "…"
         return {
             "id": s.id,
             "title": s.title,
             "name": name,
             # The last human prompt the refresher already found (no file read).
-            "last_prompt": cached_last_prompt(s.transcript_path),
+            "last_prompt": last_prompt,
             "bridge_session_id": str(extras.get("bridge_session_id") or ""),
             "cwd": s.cwd,
             "harness": s.harness,
@@ -3447,6 +4149,8 @@ def create_app(
             "transcript_path": s.transcript_path,
             "pid": s.pid,
             "steer_capability": s.steer_capability,
+            "steerable": steerable,
+            "model": str(extras.get("model") or ""),
             # Cockpit grid columns: the branch the session works on and the
             # tokens it has spent (input + cache-creation + output).
             "branch": s.branch,
@@ -3468,7 +4172,27 @@ def create_app(
         """Attach ``actions`` -- what a client may do to this row, and why not."""
         from adk.harnesses.session_verbs import row_actions
 
-        row["actions"] = row_actions(row)
+        actions = row_actions(row)
+        if row.get("harness") == "antigravity":
+            is_live = str(row.get("status") or "") not in ("exited", "failed")
+            can_direct = bool(row.get("steerable")) and is_live
+            actions["send"] = bool(actions.get("message") or can_direct)
+            actions["steer"] = bool(actions.get("message") or can_direct)
+            if can_direct:
+                actions["message"] = True
+                why_not = actions.get("why_not")
+                if isinstance(why_not, dict):
+                    why_not.pop("message", None)
+                    if not actions.get("input"):
+                        why_not["input"] = (
+                            "Antigravity sessions use direct agentapi messaging via "
+                            "POST /sessions/{id}/message or /send"
+                        )
+                    if not actions.get("interrupt"):
+                        why_not["interrupt"] = (
+                            "Antigravity conversations cannot be interrupted via agentapi"
+                        )
+        row["actions"] = actions
         return row
 
     def _unified_row_by_id(session_id: str) -> dict[str, Any]:
@@ -3476,6 +4200,45 @@ def create_app(
         for row in _unified_rows():
             if session_id in (row.get("id"), row.get("harness_session_id")):
                 return row
+        now_ts = time.time()
+        with _recent_antigravity_lock:
+            hit = _recent_antigravity.get(session_id)
+            if hit is not None:
+                if now_ts - hit[0] <= _AG_RECENT_TTL_S:
+                    return dict(hit[1])
+                _recent_antigravity.pop(session_id, None)
+        tx_path = _antigravity_transcript_file(session_id, "")
+        if tx_path is not None:
+            from adk.harnesses.registry import resolve_agentapi_binary
+
+            has_agentapi = bool(resolve_agentapi_binary())
+            try:
+                mtime = tx_path.stat().st_mtime
+            except OSError:
+                mtime = now_ts
+            return _with_actions({
+                "id": session_id,
+                "title": f"Antigravity {session_id[:8]}",
+                "name": f"Antigravity {session_id[:8]}",
+                "last_prompt": "",
+                "bridge_session_id": "",
+                "cwd": str(_antigravity_brain_dir() / session_id / "scratch"),
+                "harness": "antigravity",
+                "harness_label": "Antigravity",
+                "origin": "discovered",
+                "status": "idle",
+                "last_activity_at": mtime,
+                "last_activity_summary": "",
+                "transcript_path": str(tx_path),
+                "pid": 0,
+                "steer_capability": "direct" if has_agentapi else "turn-boundary",
+                "steerable": has_agentapi,
+                "model": "",
+                "branch": "",
+                "tokens_spent": 0,
+                "harness_session_id": session_id,
+                "allow_peer_input": False,
+            })
         raise HTTPException(status_code=404, detail=f"no session {session_id!r} in the directory")
 
     @app.get("/sessions/startable")
@@ -3725,23 +4488,17 @@ def create_app(
             request.headers.get(LINK_ACTOR_HEADER, "") == LINK_ACTOR_OWNER
         )
 
-    @app.post("/sessions/{session_id}/message")
-    def message_session(
-        session_id: str, body: SessionMessage, request: Request,
-        principal: Principal = Depends(auth),
+    def _deliver_session_message(
+        session_id: str,
+        body: SessionMessage,
+        request: Request,
+        principal: Principal,
+        *,
+        allow_daemon_submit: bool = False,
     ) -> dict[str, Any]:
-        """Queue text for a session's NEXT prompt (tier 2: the steering mailbox).
-
-        Works for a discovered tab the daemon does not own -- nothing is typed; the
-        session's own prompt hook drains the file (at its next prompt, or its next
-        tool call while it works). Authority comes from the AUTHENTICATED caller
-        only: the owner (or the verified owner over the link) writes an owner
-        file; any other principal writes a peer file, which the drain frames as
-        carrying no authority.
-        """
         from adk.harnesses.session_verbs import MAX_MESSAGE_CHARS, deliver_message
 
-        text = (body.text or "").strip()
+        text = (body.text or body.message or body.prompt or "").strip()
         if not text:
             raise HTTPException(status_code=400, detail="refusing to send an empty message")
         if len(text) > MAX_MESSAGE_CHARS:
@@ -3749,6 +4506,29 @@ def create_app(
                 status_code=413,
                 detail=f"message is {len(text)} characters; the limit is {MAX_MESSAGE_CHARS}",
             )
+
+        if allow_daemon_submit:
+            try:
+                daemon_session = mgr.get_session(session_id)
+            except ManagerError:
+                daemon_session = None
+            if daemon_session is not None:
+                framed = _peer_input_text(daemon_session, session_id, principal, text, request)
+                if not daemon_session.submit(framed):
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"session {daemon_session.state} cannot accept input",
+                    )
+                return {
+                    "ok": True,
+                    "session_id": daemon_session.id,
+                    "authority": "owner" if _speaks_as_owner(principal, request) else "peer",
+                    "delivery_mode": "daemon_submit",
+                    "delivered_at": "immediate",
+                    "turn": daemon_session.turn,
+                    "seq": daemon_session.last_seq,
+                }
+
         row = _unified_row_by_id(session_id)
         actions = row.get("actions") or {}
         if not actions.get("message"):
@@ -3768,27 +4548,91 @@ def create_app(
                     detail=f"too many messages to this session; retry in {wait:.0f}s",
                     headers={"Retry-After": str(max(1, int(wait + 0.999)))},
                 )
+
+        fallback_reason = ""
+        delivery_pref = (body.delivery or "auto").strip().lower()
+        if (
+            row.get("harness") == "antigravity"
+            and authority == "owner"
+            and delivery_pref != "mailbox"
+        ):
+            dispatched, info = _dispatch_antigravity_send_message(
+                str(row["id"]),
+                text,
+                title=(body.title or "").strip(),
+                row=row,
+                authority=authority,
+                sender=str(principal.id),
+            )
+            if dispatched:
+                row_status = str(row.get("status") or "idle")
+                return {
+                    "ok": True,
+                    "session_id": row["id"],
+                    "authority": authority,
+                    "delivery_mode": "agentapi_send_message",
+                    "delivered_at": "immediate",
+                    "while_busy": row_status in ("working", "busy", "running"),
+                    "status": row_status,
+                }
+            fallback_reason = str(info.get("fallback_reason") or "")
+
         written = deliver_message(row, text, authority=authority, sender=principal.id)
         if written is None:
             raise HTTPException(
                 status_code=400, detail=f"{session_id!r} is not a valid mailbox name",
             )
-        return {
+        receipt: dict[str, Any] = {
             "ok": True,
             "session_id": row["id"],
             "authority": authority,
             "file": written.name,
             "delivered_at": "next-prompt",
+            "delivery_mode": "steer_mailbox",
         }
+        if fallback_reason:
+            receipt["fallback_reason"] = fallback_reason
+        return receipt
+
+    @app.post("/sessions/{session_id}/message")
+    def message_session(
+        session_id: str, body: SessionMessage, request: Request,
+        principal: Principal = Depends(auth),
+    ) -> dict[str, Any]:
+        """Deliver a message to a session.
+
+        For discovered Antigravity conversations (owner authority, ``agentapi``
+        available), dispatches directly via ``agentapi send-message`` (non-blocking)
+        so idle sessions wake immediately and running sessions receive the message
+        in-band. Falls back cleanly to ``~/.aither/steer/<id>/`` mailbox if
+        ``agentapi`` or the hub is unavailable, ``delivery="mailbox"``, or for
+        Claude Code tabs and non-owner peers.
+        """
+        return _deliver_session_message(
+            session_id, body, request, principal, allow_daemon_submit=False
+        )
+
+    @app.post("/sessions/{session_id}/send")
+    def send_session_message(
+        session_id: str, body: SessionMessage, request: Request,
+        principal: Principal = Depends(auth),
+    ) -> dict[str, Any]:
+        """Unified send endpoint: ``agentapi send-message`` for Antigravity,
+        ``submit()`` for live daemon sessions, or steering mailbox for tabs."""
+        return _deliver_session_message(
+            session_id, body, request, principal, allow_daemon_submit=True
+        )
 
     @app.get("/sessions/{session_id}/transcript")
     def session_transcript(
         session_id: str, request: Request,
         since: int = Query(default=-1, ge=-1),
         limit: int = Query(default=256 * 1024, ge=1024, le=1024 * 1024),
+        max_messages: int = Query(default=0, ge=0, le=500),
         principal: Principal = Depends(auth),
     ) -> dict[str, Any]:
-        """A bounded slice of a session's transcript, as harness events.
+        """A bounded slice of a session's transcript, as harness events (and
+        structured ``messages`` for Antigravity conversations).
 
         ``/events`` and ``/stream`` resolve through the daemon's own manager, so a
         DISCOVERED tab had no readable body. This resolves through the unified
@@ -3813,6 +4657,32 @@ def create_app(
                 detail=f"principal {principal.id!r} may not read a session transcript",
             )
         row = _unified_row_by_id(session_id)
+        if row.get("harness") == "antigravity":
+            tx_file = _antigravity_transcript_file(
+                str(row["id"]), str(row.get("transcript_path") or "")
+            )
+            if tx_file is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"session {session_id!r} has no transcript on this device",
+                )
+            try:
+                result = read_antigravity_transcript(
+                    tx_file,
+                    str(row["id"]),
+                    since=since,
+                    limit=limit,
+                    max_messages=max_messages,
+                )
+            except TranscriptUnavailable as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            return {
+                "session_id": row["id"],
+                "status": row.get("status") or "",
+                "harness": "antigravity",
+                **result,
+            }
+
         path = str(row.get("transcript_path") or "")
         if not path:
             raise HTTPException(
@@ -4512,6 +5382,13 @@ def create_app(
     # between two messages of one conversation. Lazy: the daemon must come up
     # even when adk.decisions.channels cannot import.
     _chat_bridge: dict[str, Any] = {}
+
+    @app.post("/decisions/sync", dependencies=[Depends(auth)])
+    def sync_decisions_mesh(pull_mirrors: bool = False) -> dict[str, Any]:
+        """Trigger one bidirectional spoke <-> hub Decision Card sync pass."""
+        from adk.decisions.mesh_sync import sync_once
+
+        return sync_once(pull_hub_cards=bool(pull_mirrors))
 
     @app.post("/decisions/chat-reply", dependencies=[Depends(auth)])
     async def chat_reply(body: ChatReply) -> dict[str, Any]:
@@ -6549,6 +7426,93 @@ def create_app(
             "status": persona_placer.status(devices),
         }
 
+    def _voice_os_control(utterance: str, ctx: dict[str, Any]) -> Optional[dict[str, Any]]:
+        import urllib.request as _urlreq
+
+        sup_url = (os.environ.get("AITHER_OS_CONTROL_URL") or "").strip().rstrip("/")
+        tier = str(
+            (ctx or {}).get("os_tier")
+            or (ctx or {}).get("tier")
+            or os.environ.get("AITHER_OS_TIER", "aitheros")
+        )
+        sid = str((ctx or {}).get("session_id") or "voice")
+        if sup_url:
+            try:
+                from lib.core.os_control_bridge import (
+                    parse_os_control_utterance as _parse_os_utt,
+                )
+                from lib.core.os_control_bridge import (
+                    verify_supervisor_readback as _verify_sup_rb,
+                )
+            except ImportError:
+                _parse_os_utt = None
+                _verify_sup_rb = None
+            parsed_spec = _parse_os_utt(utterance) if _parse_os_utt is not None else None
+            if _parse_os_utt is not None and parsed_spec is None:
+                return None
+            try:
+                body_b = json.dumps(
+                    {"utterance": utterance, "tier": tier, "session_id": sid}
+                ).encode("utf-8")
+                req_c = _urlreq.Request(
+                    f"{sup_url}/os/control",
+                    data=body_b,
+                    headers={"Content-Type": "application/json", "Accept": "application/json"},
+                    method="POST",
+                )
+                with _urlreq.urlopen(req_c, timeout=1.2) as r_c:
+                    ctrl_doc = json.loads(r_c.read().decode("utf-8", "replace"))
+                _state_req = _urlreq.Request(
+                    f"{sup_url}/os/state", headers={"Accept": "application/json"}
+                )
+                with _urlreq.urlopen(_state_req, timeout=1.2) as r_s:
+                    state_doc = json.loads(r_s.read().decode("utf-8", "replace"))
+                if isinstance(ctrl_doc, dict) and ctrl_doc.get("matched", True):
+                    ctrl_ok = bool(ctrl_doc.get("ok", True))
+                    if _verify_sup_rb is not None and parsed_spec is not None:
+                        rb_ok = bool(ctrl_ok and _verify_sup_rb(parsed_spec, state_doc, tier=tier))
+                    else:
+                        rb_ok = bool(ctrl_ok and isinstance(state_doc, dict))
+                    return {
+                        "schema": "aither.os_control.v1",
+                        "ok": rb_ok,
+                        "applied": rb_ok,
+                        "reason": (
+                            ""
+                            if rb_ok
+                            else (
+                                "read_back_mismatch"
+                                if ctrl_ok
+                                else str(ctrl_doc.get("reason") or "supervisor_error")
+                            )
+                        ),
+                        "verified_state": state_doc if isinstance(state_doc, dict) else {},
+                        "read_back_match": rb_ok,
+                        "receipt_id": str(ctrl_doc.get("receipt_id") or ""),
+                        "control_id": str(
+                            ctrl_doc.get("control_id")
+                            or (parsed_spec or {}).get("control_id")
+                            or ""
+                        ),
+                        "spoken_reply": (
+                            str(
+                                ctrl_doc.get("spoken_reply")
+                                or ctrl_doc.get("summary")
+                                or "Applied."
+                            )
+                            if rb_ok
+                            else "OS control did not verify on read-back."
+                        ),
+                        "transport": "supervisor_http",
+                    }
+            except Exception as exc:
+                logger.debug("Supervisor HTTP OS control fallback: %s", exc)
+        try:
+            from lib.core.os_control_bridge import dispatch_utterance as _bridge_dispatch
+            return _bridge_dispatch(utterance, tier=tier, session_id=sid)
+        except ImportError:
+            return None
+
     voice_router = _VoiceSessionRouter(
         list_sessions=_unified_rows,
         list_decisions=_voice_list_decisions,
@@ -6560,6 +7524,7 @@ def create_app(
         answer_decision_fn=_voice_answer_decision,
         persona_status_fn=_voice_persona_status,
         persona_rebalance_fn=_voice_persona_rebalance,
+        os_control_fn=_voice_os_control,
         llm_classifier=_voice_llm_classifier,
     )
 
@@ -6612,6 +7577,63 @@ def create_app(
             can_focus_local=can_focus,
             context=body.context,
         )
+
+    @app.post("/voice/os-control", dependencies=[Depends(auth)])
+    async def voice_os_control_endpoint(request: Request) -> dict[str, Any]:
+        """Direct `aither.os_control.v1` voice/text OS control apply + immediate read-back."""
+        try:
+            body = await request.json()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"invalid JSON body: {exc}") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body must be a JSON object")
+        tier = str(
+            body.get("tier")
+            or body.get("os_tier")
+            or os.environ.get("AITHER_OS_TIER", "aitheros")
+        )
+        sid = str(body.get("session_id") or "voice")
+        utterance = str(body.get("utterance") or body.get("text") or "").strip()
+        if utterance:
+            res = _voice_os_control(utterance, {"os_tier": tier, "session_id": sid})
+            if res is None:
+                return {
+                    "schema": "aither.os_control.v1",
+                    "ok": False,
+                    "matched": False,
+                    "applied": False,
+                    "read_back_match": False,
+                    "reason": "unmatched_utterance",
+                }
+            return res
+        control_id = str(body.get("control_id") or "").strip()
+        if not control_id:
+            raise HTTPException(status_code=400, detail="utterance or control_id is required")
+        try:
+            from lib.core.os_control_bridge import dispatch_os_control
+            return dispatch_os_control(
+                {
+                    "control_id": control_id,
+                    "domain": str(body.get("domain") or control_id.split(".")[0]),
+                    "action": str(body.get("action") or ""),
+                    "params": body.get("params") if isinstance(body.get("params"), dict) else {},
+                },
+                tier=tier,
+                session_id=sid,
+            )
+        except ImportError as exc:
+            raise HTTPException(
+                status_code=503, detail=f"os_control_bridge unavailable: {exc}"
+            ) from exc
+
+    @app.get("/voice/os-control/state", dependencies=[Depends(auth)])
+    def voice_os_control_state_endpoint() -> dict[str, Any]:
+        """Read current persisted OS control state."""
+        try:
+            from lib.core.os_control_bridge import get_os_control_state
+            return {"schema": "aither.os_control.v1", "state": get_os_control_state()}
+        except ImportError:
+            return {"schema": "aither.os_control.v1", "state": {}}
 
     # ── local auth: browser sign-in via device flow ──────────────────────────────
     # The daemon is a loopback service reachable ONLY from the local machine.
@@ -6924,6 +7946,7 @@ def create_app(
         "adk.harnesses.editorial_ops",
         "adk.harnesses.fleet_ops",
         "adk.harnesses.awdesk_sync_ops",
+        "adk.harnesses.film_render_ops",
         "adk.harnesses.wm_fleet_predictor",
         "adk.harnesses.cognitive_stack_ops",
     ):
@@ -7047,6 +8070,84 @@ def create_app(
     @app.get("/v1/fusion/usage", dependencies=[Depends(auth)])
     async def fusion_usage_proxy(request: Request) -> Any:
         return await _proxy_fusion("GET", "usage", request, timeout=10.0)
+
+    @app.get("/v1/fusion/microsec/status", dependencies=[Depends(auth)])
+    async def fusion_microsec_status_proxy(request: Request) -> Any:
+        resp = await _proxy_fusion("GET", "microsec/status", request, timeout=6.0)
+        if getattr(resp, "status_code", 500) < 400:
+            return resp
+        from adk.cognitive_stack import probe_cognitive_stack, probe_edge_microswarms
+        stack = probe_cognitive_stack(include_live_planes=False)
+        bricks = stack.get("bricks") or {}
+        edge = await asyncio.to_thread(probe_edge_microswarms, timeout_s=0.6)
+        return {
+            "ok": True,
+            "via": "local-fallback",
+            "microsec": bricks.get("microsec") or {},
+            "awneuron": bricks.get("awneuron") or {},
+            "edge_swarms": edge,
+        }
+
+    @app.post("/v1/fusion/microsec/triage", dependencies=[Depends(auth)])
+    async def fusion_microsec_triage_proxy(request: Request) -> Any:
+        try:
+            body = await request.json()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"invalid JSON body: {exc}") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body must be a JSON object")
+        resp = await _proxy_fusion("POST", "microsec/triage", request, body=body, timeout=10.0)
+        if getattr(resp, "status_code", 500) < 400:
+            return resp
+        payload = str(body.get("payload") or body.get("command") or "")
+        from adk.cognitive_stack import run_edge_swarm_triage, run_microsec_triage
+        if body.get("edge_offload"):
+            return await asyncio.to_thread(
+                run_edge_swarm_triage, payload, swarm=str(body.get("swarm") or "swarm10k")
+            )
+        return run_microsec_triage(payload)
+
+    @app.get("/v1/quota/summary", dependencies=[Depends(auth)])
+    async def daemon_quota_summary(request: Request) -> dict[str, Any]:
+        """Unified usage & quota summary combining local Fusion and Genesis/Router."""
+        from adk.cli import _fusion_local_usage
+
+        tid = str(request.headers.get("x-aither-tenant") or "tnt_default").strip() or "tnt_default"
+        wid = str(request.headers.get("x-aither-workspace") or "ws_default").strip() or "ws_default"
+        fusion_data: dict[str, Any] = _fusion_local_usage(tid, wid)
+        try:
+            f_resp = await _proxy_fusion("GET", "usage", request, timeout=3.0)
+            if getattr(f_resp, "status_code", 500) == 200:
+                parsed = json.loads(f_resp.body.decode("utf-8", "replace"))
+                if isinstance(parsed, dict):
+                    fusion_data = parsed
+        except Exception as exc:
+            logger.debug("Fusion usage proxy unavailable: %s", exc)
+
+        genesis_quota: dict[str, Any] = {}
+        genesis_url = (os.environ.get("AITHER_GENESIS_URL") or "").strip().rstrip("/")
+        if genesis_url:
+            try:
+                import httpx
+
+                verify = _loopback_tls_verify(genesis_url)
+                async with httpx.AsyncClient(
+                    verify=verify, timeout=2.0, trust_env=False
+                ) as client:
+                    gr = await client.get(f"{genesis_url}/v1/quota/summary")
+                    if gr.status_code == 200:
+                        gd = gr.json()
+                        if isinstance(gd, dict):
+                            genesis_quota = gd
+            except Exception as exc:
+                logger.debug("Genesis quota summary unavailable: %s", exc)
+        return {
+            "ok": True,
+            "tenant_id": tid,
+            "workspace_id": wid,
+            "fusion": fusion_data,
+            "genesis": genesis_quota,
+        }
 
     @app.post("/v1/fusion/run", dependencies=[Depends(auth)])
     async def fusion_run_proxy(request: Request) -> Any:
@@ -7363,6 +8464,12 @@ def serve(host: str = "", port: int = 0, token: str = "") -> int:
     from adk.decisions.delivery import start_delivery_sweep
 
     start_delivery_sweep()
+    # Continuously mirror spoke cards (including hook-raised cards) to the Hub
+    # and pull answers made on Fairies / phone / other desktops back into this store.
+    if not _is_offline():
+        from adk.decisions.mesh_sync import start_mesh_sync_sweep
+
+        start_mesh_sync_sweep()
     # Claude Code's http hooks fail OPEN when hookd is down (every guard silently
     # skipped), so this daemon keeps it up: one probe a minute, a start when it is deaf.
     from adk.harnesses import hookd

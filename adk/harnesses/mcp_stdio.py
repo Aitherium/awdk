@@ -2408,6 +2408,10 @@ def _awsh_fusion_usage(a: dict) -> dict:
     return _req("GET", "/v1/fusion/usage" + _fusion_query_suffix(a), timeout=20.0)
 
 
+def _awsh_quota_summary(a: dict) -> dict:
+    return _req("GET", "/v1/quota/summary", timeout=20.0)
+
+
 def _awsh_sandbox_list(_a: dict) -> dict:
     return _req("GET", "/sandboxes", timeout=20.0)
 
@@ -2533,6 +2537,13 @@ TOOLS += [
                     "workspace_id": {"type": "string"},
                 }},
      "fn": _awsh_fusion_usage},
+    {"name": "awsh_quota_summary",
+     "description": (
+         "Inspect unified AitherOS usage, Fusion spend, and tenant quota summary "
+         "via :8362 (/v1/quota/summary)."
+     ),
+     "schema": {"type": "object", "properties": {}},
+     "fn": _awsh_quota_summary},
     {"name": "awsh_sandbox_list",
      "description": "List provisioned dev workspace sandboxes via :8362 (GET /sandboxes).",
      "schema": {"type": "object", "properties": {}},

@@ -30,6 +30,8 @@ from adk.cognitive_stack import (
     fire_neuron_swarm,
     list_future_receipts,
     probe_cognitive_stack,
+    probe_edge_microswarms,
+    run_edge_swarm_triage,
     run_mcts_empirical_verify,
     run_microsec_triage,
     verify_imagined_futures,
@@ -60,6 +62,8 @@ class EngineDreamRequest(BaseModel):
 
 class MicroSecTriageRequest(BaseModel):
     payload: str
+    edge_offload: bool = False
+    swarm: str = "swarm10k"
 
 
 class VerifyFuturesRequest(BaseModel):
@@ -178,6 +182,26 @@ def mount(app: Any, auth: Callable[..., Any], require_owner: Callable[..., Any])
 
     @app.post("/ops/microsec/triage", dependencies=[Depends(auth)])
     async def microsec_triage(body: MicroSecTriageRequest) -> dict[str, Any]:
+        if body.edge_offload:
+            return await asyncio.to_thread(run_edge_swarm_triage, body.payload, swarm=body.swarm)
+        return run_microsec_triage(body.payload)
+
+    @app.get("/ops/swarms/micro", dependencies=[Depends(auth)])
+    async def micro_swarms_status() -> dict[str, Any]:
+        stack = probe_cognitive_stack(include_live_planes=False)
+        bricks = stack.get("bricks") or {}
+        edge = await asyncio.to_thread(probe_edge_microswarms, timeout_s=0.6)
+        return {
+            "ok": True,
+            "microsec": bricks.get("microsec") or {},
+            "awneuron": bricks.get("awneuron") or {},
+            "edge_swarms": edge,
+        }
+
+    @app.post("/ops/swarms/micro/triage", dependencies=[Depends(auth)])
+    async def micro_swarms_triage(body: MicroSecTriageRequest) -> dict[str, Any]:
+        if body.edge_offload:
+            return await asyncio.to_thread(run_edge_swarm_triage, body.payload, swarm=body.swarm)
         return run_microsec_triage(body.payload)
 
     @app.post("/ops/futures/verify", dependencies=[Depends(auth)])

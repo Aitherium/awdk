@@ -1142,6 +1142,7 @@ class FusionTeamConfig:
             "demiurge": "aitherzeal-metaskills-v1-lora",
             "architect": "aitherzeal-metaskills-v1-lora",
             "voice": "aitherzeal-voice-spoken-v1-lora",
+            "cuda_kernel": "aitherzeal-deepseek-rsi-cuda-v1-lora",
         }
     )
 
