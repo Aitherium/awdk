@@ -84,7 +84,7 @@ class FakeExtractor:
     def __init__(self):
         self.calls: list = []
 
-    def extract_from_session(self, messages, tools_called=None):
+    def extract_from_session(self, messages, tools_called=None, session_id=None):
         self.calls.append(list(tools_called or []))
         return Skill(name="learned", description="d", tools_used=list(tools_called or []))
 
@@ -168,7 +168,7 @@ def test_learn_after_accepts_plain_names_and_stream_dicts():
     wm = FakeWM()
     agent = _agent(_wm=wm, _wm_prev_state="s0")
     # plain names (the streaming loop's tools_made)
-    _run(agent._learn_after("find and summarise", "done", ["web_search", "read_file"]))
+    _run(agent._learn_after("find and summarise", "done", ["web_search", "read_file"], session_id="s1"))
     assert agent._skill_extractor.calls[-1] == ["web_search", "read_file"]
     assert agent._skills.saved, "a two-tool run extracts a skill"
     assert [t for t, _ in wm.records] == ["web_search", "read_file"]
@@ -177,7 +177,8 @@ def test_learn_after_accepts_plain_names_and_stream_dicts():
     wm.records.clear()
     _run(agent._learn_after("find and summarise", "done",
                             [{"name": "web_search", "ok": True},
-                             {"name": "read_file", "ok": False}]))
+                             {"name": "read_file", "ok": False}],
+                            session_id="s1"))
     assert agent._skill_extractor.calls == [], "only one working tool: no skill"
     assert all(isinstance(t, str) for t, _ in wm.records)
     assert ("read_file[failed]", False) in wm.records

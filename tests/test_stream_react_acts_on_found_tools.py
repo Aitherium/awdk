@@ -71,6 +71,8 @@ def test_web_reach_line_names_web_search_for_news():
         """web"""
         return ""
 
+    # N41: custom-tool agents disable external web_search by default unless opted in.
+    agent._allow_web_search = True
     asyncio.run(agent.stream_react("hi", on_event=lambda e: None))
     assert "call web_search directly" in seen[0][0]
 

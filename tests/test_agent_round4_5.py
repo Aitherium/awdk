@@ -76,10 +76,12 @@ async def test_n3_builtin_tools_false_offers_custom_tool_directly_without_load_t
         return str(x * 2)
 
     await agent.chat("What is double 7?", session_id="s-n3-bare")
-    assert len(llm.calls) == 1
+    assert 1 <= len(llm.calls) <= 2
     offered = llm.calls[0]["tool_names"]
     assert "double_number" in offered
     assert LOAD_TOOLS_NAME not in offered
+    if len(llm.calls) == 2:
+        assert llm.calls[1]["kwargs"].get("tool_choice") == "required"
 
     # Default system prompt stays lean (no built-in Six Pillars / awkno bloat).
     sys_msg = llm.calls[0]["messages"][0]["content"]

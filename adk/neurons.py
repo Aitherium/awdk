@@ -835,14 +835,31 @@ class AwNeuronSwarmBridge(BaseNeuron):
         self.budget_s = float(getattr(inner, "budget_s", 3.0))
 
     async def fire(self, query: str, **kwargs: Any) -> NeuronResult:
+        matches_fn = getattr(self._inner, "matches", None)
+        if callable(matches_fn) and not kwargs.get("fire_all", False) and not matches_fn(query):
+            return NeuronResult(
+                neuron=self.name,
+                content="",
+                relevance=0.0,
+                latency_ms=0.0,
+                source=str(getattr(self._inner, "brick", "")),
+                metadata={"skipped": "no_match"},
+            )
         res = await self._inner.fire(query, **kwargs)
+        meta = dict(getattr(res, "metadata", {}) or {})
+        surprise = getattr(res, "surprise", None)
+        if surprise is not None:
+            meta.setdefault("surprise", surprise)
+        brick = getattr(res, "brick", None) or getattr(self._inner, "brick", None)
+        if brick:
+            meta.setdefault("brick", str(brick))
         return NeuronResult(
             neuron=self.name,
             content=str(getattr(res, "content", "")),
             relevance=float(getattr(res, "relevance", 0.0)),
             latency_ms=float(getattr(res, "latency_ms", 0.0)),
             source=str(getattr(res, "source", "")),
-            metadata=dict(getattr(res, "metadata", {}) or {}),
+            metadata=meta,
         )
 
 

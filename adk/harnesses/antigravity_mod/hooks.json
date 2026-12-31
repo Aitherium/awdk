@@ -3,14 +3,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python3 -S -m adk.harnesses.antigravity_hooks SessionStart",
+        "command": "python3 -m adk.harnesses.antigravity_hooks SessionStart",
         "timeout": 15
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python3 -S -m adk.harnesses.antigravity_hooks PreInvocation",
+        "command": "python3 -m adk.harnesses.antigravity_hooks PreInvocation",
         "timeout": 15
       }
     ],
@@ -20,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -S -m adk.harnesses.antigravity_hooks PreToolUse",
+            "command": "python3 -m adk.harnesses.antigravity_hooks PreToolUse",
             "timeout": 10
           }
         ]
@@ -32,7 +32,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -S -m adk.harnesses.antigravity_hooks PostToolUse",
+            "command": "python3 -m adk.harnesses.antigravity_hooks PostToolUse",
             "timeout": 10
           }
         ]
@@ -41,14 +41,14 @@
     "PostInvocation": [
       {
         "type": "command",
-        "command": "python3 -S -m adk.harnesses.antigravity_hooks PostInvocation",
+        "command": "python3 -m adk.harnesses.antigravity_hooks PostInvocation",
         "timeout": 10
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": "python3 -S -m adk.harnesses.antigravity_hooks Stop",
+        "command": "python3 -m adk.harnesses.antigravity_hooks Stop",
         "timeout": 20
       }
     ]

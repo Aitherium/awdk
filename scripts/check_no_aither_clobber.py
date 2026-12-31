@@ -45,6 +45,7 @@ def find_orphans(scripts_dir: Path) -> list[Path]:
         "aither-adk",
         "aither-hearth",
         "aither-fusion",
+        "aither-router",  # registered by awrouter
         "aitherd",
     }
     orphans: list[Path] = []

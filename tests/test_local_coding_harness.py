@@ -872,7 +872,14 @@ async def test_chat_deduplicates_memory_graph_and_knowledge_graph_blocks(tmp_pat
     llm = _RecordingLLM([LLMResponse(content="done", model="m", finish_reason="stop")],
                         default=LLMResponse(content="done", model="m", finish_reason="stop"))
     memory = Memory(db_path=tmp_path / "gd.db", agent_name="gd")
-    agent = AitherAgent("gd", llm=llm, memory=memory, builtin_tools=False, system_prompt="Coder")
+    agent = AitherAgent(
+        "gd",
+        llm=llm,
+        memory=memory,
+        builtin_tools=False,
+        system_prompt="Coder",
+    )
+    agent.shared_memory = True
     agent._graph = _FakeGraph()
     agent._auto_neurons = _FakeNeurons()
     agent._safety = None

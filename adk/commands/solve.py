@@ -673,7 +673,16 @@ def _handle_resume_flow(args: Any, *, as_json: bool, say: Any) -> tuple[bool, in
     if not run_id:
         return False, 0, ""
 
-    from awflow.__main__ import inspect_run, resume_script  # type: ignore
+    try:
+        from awflow.__main__ import inspect_run, resume_script  # type: ignore
+    except ImportError as exc:
+        msg = (
+            f"awflow checkpoint resume unavailable ({exc}); "
+            "install or upgrade aitherium-awflow (`pip install -U 'awdk[flow]'`)"
+        )
+        say(f"cannot judge (resume_flow): {msg}")
+        _emit({"exit_code": 2, "stage": "resume_flow", "error": msg}, as_json)
+        return True, 2, ""
 
     journal_dir = getattr(args, "journal_dir", None)
     script = getattr(args, "flow_script", None)

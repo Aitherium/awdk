@@ -163,7 +163,8 @@ share = ["awshare>=0.1.0"]       # content-addressed publish/fetch, verified on 
 nest = ["awnest>=0.1.0"]         # is there a human there -- verdicts and bound attestations
 senses = [  # every brick the senses toolpack imports (check_brick_symbols BSY002)
     "awfind>=0.1.0", "awbrowse>=0.1.0", "awvision>=0.3.2", "awvoice>=0.3.0",
-    "awscreen>=1.0.1", "awwall>=0.1.1", "awrise>=0.4.1",
+    "awscreen>=1.0.1", "awcams>=0.1.0", "awavatar>=0.0.2", "awexpress>=0.1.0",
+    "awwall>=0.1.1", "awrise>=0.4.1",
 ]
 # The flow toolpack (adk/toolpacks/flow): flow_run/flow_list/flow_resume over awflow's
 # journaled runtime. Published as `aitherium-awflow` (PyPI `awflow` is a stranger's
@@ -200,6 +201,69 @@ cognition = [
     "awrise>=0.4.1",
     "awneuron>=0.1.0",
     "awmodel>=0.1.0",
+]
+security = [
+    "awdit>=0.1.0",
+    "awseal>=0.1.0",
+    "awiam>=0.1.0",
+    "awbac>=0.1.0",
+    "awgov>=0.1.0",
+    "awwall>=0.1.1",
+]
+reasoning = [
+    "awprism>=0.1.0",
+    "awdelphi>=0.1.0",
+    "awdecide>=0.3.0",
+    "awreason>=0.1.0",
+    "awprove>=0.1.0",
+]
+ops = [
+    "awask>=0.1.0",
+    "awfocus>=0.1.0",
+    "awkno>=0.2.0",
+    "awbrain>=0.1.0",
+    "awnode>=0.3.0",
+    "awrouter>=0.3.0",
+    "awpool>=0.1.0",
+    "awedgerunner>=0.1.0",
+    "awrtifact>=0.1.0",
+    "awtoll>=0.1.0",
+    "awnet>=0.1.0",
+    "awlert>=0.1.0",
+    "awport>=0.1.0",
+    "awspace>=1.0.0",
+    "awsprite>=0.2.0",
+]
+comms = [
+    "awdiscord>=0.1.0",
+    "awmail>=0.1.0",
+    "awcrowd>=0.1.0",
+    "awstream>=0.1.0",
+    "awsuite>=0.1.0",
+    "awdeck>=0.1.0",
+]
+web = [
+    "awfind>=0.1.0",
+    "awbrowse>=0.1.0",
+    "awresearch>=0.1.0",
+    "awgather>=0.1.0",
+    "awclassify>=0.1.0",
+    "awmine>=0.1.0",
+    "awtax>=0.1.0",
+]
+devtools = [
+    "awbench>=0.1.0",
+    "awscope>=0.1.0",
+    "awplay>=0.1.0",
+    "awrena>=0.1.0",
+    "awtoll>=0.1.0",
+    "awrepl>=0.1.0",
+]
+ml = [
+    "awembed>=0.1.0",
+    "awevolve>=0.1.0",
+    "awswarm>=0.1.0",
+    "awgym>=0.1.0",
 ]
 aw = [
     "awm>=0.1.0",
@@ -382,7 +446,9 @@ aither-hearth = "adk.home.cli:main"
 aither-fusion = "adk.fusion:main"
 # `@aitherium/awsh` / `awsh-tui` owns `awsh`; `awdk-shell` exposes awdk's default-stack shell without shadowing `awsh`.
 awdk-shell = "adk.default_stack:awsh_main"
-awpack = "adk.pack_manager_cli:main"
+# `awpack` owns the `awpack` console script (and delegates repo-manager verbs back to
+# `adk.pack_manager_cli:main`); `adk-pack` (and `adk pack`) exposes awdk's pack manager without clobbering `awpack`.
+adk-pack = "adk.pack_manager_cli:main"
 awzeal = "adk.awzeal_cli:main"
 aitherd = "adk.aitherd.cli:main"
 

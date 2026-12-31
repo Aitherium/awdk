@@ -234,6 +234,7 @@ class Kit:
             "HOME": str(self.home), "USERPROFILE": str(self.home),
             "PYTHONPATH": str(AWDK), "PYTHONIOENCODING": "utf-8",
             "AITHER_OFFLINE": "1", "AITHER_PHONEHOME": "0", "AITHER_SPIRIT_BRIDGE": "false",
+            "AITHER_RESUME_INTERRUPTED": "1",
             "DURABLE_EFFECTS": str(self.effects), "DURABLE_SLOW_S": str(slow_s),
         })
         env["AITHER_LLM_BASE_URL"] = self.base_url

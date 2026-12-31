@@ -59,6 +59,9 @@ _ISOLATION_VARS = [
     # into every later test, so an in-process AwgraphIndex spawned a real graph worker
     # (test_crystal_names_why_awgraph_is_unavailable failed only in a full run).
     "ADK_AWGRAPH_WORKER",
+    # adk.server setdefaults {"priority": "user", "source": "adk.server"} here;
+    # leaking it into later tests breaks test_microscheduler_backend.py.
+    "ADK_SCHEDULER_METADATA",
     "ADK_CRYSTAL_DB",
     "ADK_CRYSTAL_GRAPH_ROOT",
     "ADK_CRYSTAL_NO_EMBED",

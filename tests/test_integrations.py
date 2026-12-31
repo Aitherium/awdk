@@ -73,3 +73,28 @@ def test_optional_package_available_if_installed():
         # If not installed, it should be in missing
         missing_names = {p["name"] for p in caps["missing"]}
         assert "awm" in missing_names
+
+
+def test_require_capability_unmapped_missing_never_crashes_on_none_suggest(monkeypatch):
+    """Regression: require_capability previously did caps['suggest'].split('[') which
+    raised AttributeError when a missing brick was not in _EXTRAS_MAP and suggest was None."""
+    import sys
+
+    import adk.integrations as integ
+
+    # Simulate only a hard-dep brick (not in _EXTRAS_MAP) missing while all others exist.
+    monkeypatch.setattr(integ, "_check_module", lambda mod: mod != "awgit")
+    with pytest.raises(ImportError) as exc_info:
+        require_capability("awgit")
+    msg = str(exc_info.value)
+    assert "awgit not available" in msg
+    assert "pip install awgit" in msg
+
+    # When multiple optional bricks are missing, recommend ONLY the requested extra.
+    monkeypatch.setitem(sys.modules, "awm", None)
+    monkeypatch.setitem(sys.modules, "awseal", None)
+    monkeypatch.setattr(integ, "_check_module", lambda mod: mod not in ("awm", "awseal"))
+    with pytest.raises(ImportError) as exc_info2:
+        require_capability("awm")
+    assert "pip install awdk[memory]" in str(exc_info2.value)
+    assert "seal" not in str(exc_info2.value)

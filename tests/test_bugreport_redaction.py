@@ -98,3 +98,42 @@ def test_it_fails_closed_when_redaction_raises(monkeypatch):
     assert result["github_url"] is None
     assert result["local_path"] is None
     assert "redaction failed" in result["error"]
+
+
+def test_submit_bug_report_redacts_github_url_and_local_save(monkeypatch, tmp_path):
+    """Regression: submit_bug_report previously passed raw `description` to
+    _build_github_url after redact_report(), leaking secrets into the public URL."""
+    import urllib.parse
+
+    import adk.bugreport as br
+
+    local_log = tmp_path / "bug_reports.jsonl"
+    monkeypatch.setattr(br, "_REPORTS_DIR", local_log)
+
+    class _NoNetClient:
+        def __init__(self, **_kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def post(self, *_a, **_kw):
+            raise RuntimeError("offline test")
+
+    monkeypatch.setattr(br.httpx, "AsyncClient", _NoNetClient)
+
+    res = asyncio.run(submit_bug_report(
+        description=f"failed with token {FAKE_TOKEN}",
+        llm_backend=f"https://user:{FAKE_TOKEN}@llm.example.test",
+        include_logs=False,
+        dry_run=False,
+    ))
+    url = res["github_url"]
+    assert url
+    assert FAKE_TOKEN not in url
+    assert FAKE_TOKEN not in urllib.parse.unquote(url)
+    saved = local_log.read_text(encoding="utf-8")
+    assert FAKE_TOKEN not in saved

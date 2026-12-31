@@ -41,10 +41,7 @@ def _missing(brick: str, exc: Exception) -> dict[str, Any]:
     return {
         "ok": False,
         "error": f"{brick} is not available: {exc}",
-        "hint": (
-            f"Install it: pip install {brick}  (or, from a monorepo checkout, "
-            f"pip install -e AitherOS/packages/{brick})"
-        ),
+        "hint": f"Install it: pip install {brick}  (or: pip install 'awdk[senses]')",
     }
 
 
@@ -81,6 +78,18 @@ def describe_image(image_path: str) -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 
 
+def compare_images(image_a: str, image_b: str) -> dict[str, Any]:
+    """Compare two images and report what differs, via a LOCAL vision endpoint."""
+    try:
+        from awvision import compare_images as _compare
+    except Exception as exc:  # noqa: BLE001
+        return _missing("awvision", exc)
+    try:
+        return {"ok": True, "comparison": _compare(image_a, image_b)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+
+
 # ── awvoice ─────────────────────────────────────────────────────────────────
 
 def transcribe_audio(audio_path: str) -> dict[str, Any]:
@@ -95,15 +104,24 @@ def transcribe_audio(audio_path: str) -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 
 
-def speak_text(text: str, out_path: str) -> dict[str, Any]:
-    """Turn text into speech, via a LOCAL TTS endpoint (AWVOICE_TTS_URL)."""
+def speak_text(text: str, out_path: str, voice: str | None = None) -> dict[str, Any]:
+    """Turn text into speech and write the synthesized audio to ``out_path``."""
+    from pathlib import Path
+
     try:
         from awvoice import VoiceClient
     except Exception as exc:  # noqa: BLE001
         return _missing("awvoice", exc)
+    if not str(out_path or "").strip():
+        return {"ok": False, "error": "out_path is required"}
     try:
-        VoiceClient().synthesize(text, out_path)
-        return {"ok": True, "path": out_path}
+        audio = VoiceClient().synthesize(text, voice=voice)
+        if not audio:
+            return {"ok": False, "error": "awvoice returned empty audio"}
+        target = Path(out_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(audio)
+        return {"ok": True, "path": str(target), "bytes": len(audio)}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
 
@@ -231,6 +249,7 @@ def schedule_run_due() -> dict[str, Any]:
 _TOOLS = [
     (see_image, "see_image", "Ask a question about an image (local vision model)."),
     (describe_image, "describe_image", "Describe an image (local vision model)."),
+    (compare_images, "compare_images", "Compare two images and report differences (local vision model)."),
     (transcribe_audio, "transcribe_audio", "Speech to text (local STT)."),
     (speak_text, "speak_text", "Text to speech (local TTS)."),
     (see_screen, "see_screen", "Capture this machine's screen to a file."),

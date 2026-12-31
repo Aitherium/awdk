@@ -4942,17 +4942,18 @@ def create_app(
         # actual caller of this route — the payload-derived-identity trap —
         # for the one kind that spends real money. Fail closed until the
         # daemon's auth model carries per-caller identity to forward.
-        if body.kind == "comet-deploy":
+        from adk.builtin_tools import awrun_gated_kinds, queue_submit
+
+        if body.kind in awrun_gated_kinds():
             return {
-                "error": "comet-deploy is not available through the harness daemon's "
+                "error": f"{body.kind} is not available through the harness daemon's "
                          "/awrun/submit route — its trust-plane gate authorizes against "
                          "the daemon PROCESS's own AITHER_SESSION_BEARER, not the caller "
                          "of this HTTP request, and the daemon has no per-caller session "
                          "identity to forward correctly. Use `awrun submit --kind "
-                         "comet-deploy` (or the ADK tool) directly on the machine holding "
+                         f"{body.kind}` (or the ADK tool) directly on the machine holding "
                          "the session, where the caller and the process are the same.",
             }
-        from adk.builtin_tools import queue_submit
 
         return json.loads(queue_submit(
             body.kind, priority=body.priority, paths=body.paths or None,

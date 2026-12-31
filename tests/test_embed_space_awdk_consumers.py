@@ -128,14 +128,14 @@ def test_doctor_nomic_space_probes_exactly_the_old_ports(space, monkeypatch):
     space("nomic")
     seen = _probed_doctor_ports(monkeypatch)
     assert [u for u in seen if isinstance(u, str)] == [
-        f"http://localhost:{p}/v1/models" for p in (8000, 8201, 8202, 8203, 8209)]
+        f"http://127.0.0.1:{p}/v1/models" for p in (8000, 8201, 8202, 8203, 8209)]
     assert ("fail", "vLLM: no instances found on ports 8000, 8201-8203, 8209") in seen
 
 
 def test_doctor_code_embed_space_also_probes_the_code_embed_lane(space, monkeypatch):
     space("aither-code-embed")
     seen = _probed_doctor_ports(monkeypatch)
-    assert "http://localhost:8229/v1/models" in seen
+    assert "http://127.0.0.1:8229/v1/models" in seen
     assert ("fail", "vLLM: no instances found on ports 8000, 8201-8203, 8209, 8229") in seen
 
 

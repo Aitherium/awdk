@@ -322,9 +322,9 @@ def test_message_wire_contract_matches_the_web_client(harness):
     assert body["ok"] is True
     assert body["delivered_at"] == "next-prompt"
     assert {"session_id", "authority", "file"} <= set(body)
-    # Whitespace is empty (400), and a body without `text` is a schema error (422).
+    # Whitespace or empty body without text/message/prompt is rejected as empty (400).
     assert client.post(f"/sessions/{TAB_ID}/message", json={"text": " \n\t "}).status_code == 400
-    assert client.post(f"/sessions/{TAB_ID}/message", json={}).status_code == 422
+    assert client.post(f"/sessions/{TAB_ID}/message", json={}).status_code == 400
 
 
 def test_peer_message_limiter_blocks_then_recovers():

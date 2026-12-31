@@ -307,27 +307,29 @@ def test_awrun_status_malformed_id_returns_clean_error_not_500(awrun_client):
     assert "error" in r.json()
 
 
-def test_awrun_submit_comet_deploy_is_refused_at_the_route(awrun_client):
+@pytest.mark.parametrize("kind", ["comet-deploy", "tunnel", "lab-run", "node-op"])
+def test_awrun_submit_comet_deploy_is_refused_at_the_route(awrun_client, kind):
     """The route-level fail-closed check, not queue_submit's own gate: this
-    proves the daemon never reaches AITHER_SESSION_BEARER resolution for
-    comet-deploy through THIS route at all, regardless of what the daemon
+    proves the daemon never reaches AITHER_SESSION_BEARER resolution for any
+    gated kind through THIS route at all, regardless of what the daemon
     process's own environment happens to hold. See the comment on
     awrun_submit in daemon.py for why forwarding a session bearer here would
     be a caller-identity mismatch, not a caller-derived decision."""
     r = awrun_client.post(
         "/awrun/submit",
-        json={"kind": "comet-deploy", "service_name": "whatever"},
+        json={"kind": kind, "service_name": "whatever"},
         headers=auth(),
     )
     assert r.status_code == 200
     body = r.json()
     assert "error" in body
-    assert "comet-deploy" in body["error"]
+    assert kind in body["error"]
     assert "daemon" in body["error"].lower()
 
 
+@pytest.mark.parametrize("kind", ["comet-deploy", "tunnel", "lab-run", "node-op"])
 def test_awrun_submit_comet_deploy_refused_even_with_a_genuinely_valid_stray_bearer(
-    awrun_client, monkeypatch,
+    awrun_client, monkeypatch, kind,
 ):
     """The specific failure mode this route-level check exists to prevent —
     and proves it against a bearer that would ACTUALLY be honoured, not one
@@ -354,12 +356,12 @@ def test_awrun_submit_comet_deploy_refused_even_with_a_genuinely_valid_stray_bea
 
     r = awrun_client.post(
         "/awrun/submit",
-        json={"kind": "comet-deploy", "service_name": "whatever"},
+        json={"kind": kind, "service_name": "whatever"},
         headers=auth(),
     )
     body = r.json()
     assert "error" in body
-    assert "comet-deploy" in body["error"]
+    assert kind in body["error"]
     assert "daemon" in body["error"].lower()
     assert "id" not in body, "a real submit would have returned a run id — this must never"
 

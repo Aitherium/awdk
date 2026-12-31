@@ -12,12 +12,20 @@ from typing import Any
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-MCP_PATH = REPO_ROOT / "awdk/plugins/antigravity/aither-fusion-copilot/mcp_server.py"
+AWDK_ROOT = Path(__file__).resolve().parents[1]
+MCP_PATH = AWDK_ROOT / "plugins/antigravity/aither-fusion-copilot/mcp_server.py"
 SKILL_PATH = (
-    REPO_ROOT
-    / "awdk/plugins/antigravity/aither-fusion-copilot/skills/aither-fusion-copilot/SKILL.md"
+    AWDK_ROOT
+    / "plugins/antigravity/aither-fusion-copilot/skills/aither-fusion-copilot/SKILL.md"
 )
+def _has_module(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except ModuleNotFoundError:
+        return False
+
+
+_HAS_MONOREPO_FUSION = _has_module("lib.fusion_service")
 
 
 def _load_mcp_mod(name: str = "test_fusion_copilot_workforce_mcp_mod"):
@@ -186,6 +194,10 @@ def test_mcp_workforce_catalog_and_business_pilot_http_wire(monkeypatch: pytest.
         srv.server_close()
 
 
+@pytest.mark.skipif(
+    not _HAS_MONOREPO_FUSION,
+    reason="requires AitherOS monorepo lib.fusion_service",
+)
 def test_mcp_workforce_inprocess_fallback(monkeypatch: pytest.MonkeyPatch):
     mod = _load_mcp_mod("test_wf_inprocess")
     monkeypatch.setenv("AWROUTER_URL", "http://127.0.0.1:1")
