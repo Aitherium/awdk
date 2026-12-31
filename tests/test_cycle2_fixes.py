@@ -178,8 +178,9 @@ def test_n49_n50_n51_r2_r3_r4_r7_n54_serve_and_catalogue(tmp_path, monkeypatch):
     assert catalogue.DEFAULT_KV_QUANT == "fp16"
     assert serve.DEFAULT_KV_QUANT == "fp16"
 
-    # N50: pinned commit includes FP16 TC prefill, Ada-safe MoEC, V4 server fixes, MTP
-    assert serve.AWZEAL_CORE_PINNED_COMMIT == "1655819bcf2584d5f50065404f1a37825fd9639f"
+    # N50 / v1.8.0: pinned commit includes FP16 TC prefill, Ada-safe MoEC,
+    # V4 server fixes, MTP, and prebuilt Windows DLLs
+    assert serve.AWZEAL_CORE_PINNED_COMMIT == "1038a38433a2a44026702bee2964f071409becd0"
 
     # N49: default_cpu_threads respects 4-core CPU (never oversubscribes to 8)
     monkeypatch.delenv("AWZEAL_THREADS", raising=False)

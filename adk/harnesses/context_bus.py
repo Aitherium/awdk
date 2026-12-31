@@ -99,9 +99,47 @@ _DEFAULT_WINDOWS_URL = "http://127.0.0.1:47935/windows"
 _DEFAULT_AWDIVE_URL = "http://127.0.0.1:9452"
 
 
+def _scrub_secrets(text: Any) -> str:
+    """Redact credentials, tokens, and private keys before storing or emitting context."""
+    s = str(text or "")
+    if not s:
+        return ""
+    try:
+        from lib.core.context_envelope import scrub_text as _core_scrub
+
+        return _core_scrub(s)
+    except ImportError as exc:
+        logger.debug("lib.core.context_envelope unavailable, using local scrubber: %s", exc)
+    s = re.sub(
+        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?"
+        r"(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)",
+        "[REDACTED_SECRET]",
+        s,
+    )
+    s = re.sub(
+        r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
+        "[REDACTED_SECRET]",
+        s,
+    )
+    s = re.sub(
+        r"\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-proj-[A-Za-z0-9_-]{8,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{8,}|"
+        r"sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|"
+        r"(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[bpars]-[A-Za-z0-9-]{10,}|aither_sk_[A-Za-z0-9_-]{8,})\b",
+        "[REDACTED_SECRET]",
+        s,
+    )
+    s = re.sub(r"(?i)\b(Bearer)(\s+)([A-Za-z0-9._~+/=-]{12,})", r"\1\2[REDACTED_SECRET]", s)
+    s = re.sub(
+        r"(?i)\b(password|passwd|pwd|api_key|apikey|secret|secret_key|access_token|auth_token|token)\b(\s*[:=]\s*)(\"[^\"\n]{1,512}\"|'[^'\n]{1,512}'|[^\s,;\"']{1,512})",
+        r"\1\2[REDACTED_SECRET]",
+        s,
+    )
+    return s
+
+
 def _escape_untrusted(text: Any, limit: int = 0) -> str:
-    """Escape fence delimiters and control noise in untrusted browser/window text."""
-    raw = str(text or "")
+    """Escape fence delimiters, scrub secrets, and clean untrusted browser/window text."""
+    raw = _scrub_secrets(str(text or ""))
     if limit > 0 and len(raw) > limit:
         raw = raw[:limit]
     raw = raw.replace("<<<", "< < <").replace(">>>", "> > >")
@@ -381,6 +419,87 @@ class ContextBusStore:
                 for entry in reversed(self._history)
                 if (ts - float(entry.get("ts") or 0)) <= self._ttl_s
             ]
+
+    def to_context_envelope(
+        self,
+        *,
+        session_id: str = "live",
+        os_tier: str = "aitheros",
+        workspace_id: str = "ws_default",
+        desktop: Optional[dict[str, Any]] = None,
+        brief: str = "",
+        one_liner: str = "",
+        now: Optional[float] = None,
+    ) -> dict[str, Any]:
+        """Build a bounded (`<=6` steps, `<=4000` chars) `aither.context.v1` envelope."""
+        browser = self.get_browser(now=now) or {}
+        history = self.get_history(now=now)[:6]
+        steps = [
+            {
+                "step_id": f"hist-{idx + 1}",
+                "action": "visit",
+                "target": _clean_line(h.get("url") or h.get("title") or "", 120),
+                "summary": _clean_line(h.get("title") or h.get("url") or "", 240),
+                "ts": str(h.get("ts") or ""),
+            }
+            for idx, h in enumerate(history)
+        ]
+        win_title = _clean_line(
+            (desktop or {}).get("active_title") or browser.get("title") or "",
+            240,
+        )
+        win_app = _clean_line(
+            (desktop or {}).get("active_app") or browser.get("source") or "browser",
+            120,
+        )
+        summary_src = brief or one_liner or browser.get("selection") or win_title
+        summary = _scrub_secrets(summary_src)[:4000]
+        try:
+            from lib.core.context_envelope import normalize_context_envelope
+            return normalize_context_envelope(
+                {
+                    "session_id": session_id,
+                    "os_tier": os_tier,
+                    "workspace_id": workspace_id,
+                    "active_window": {
+                        "id": str((desktop or {}).get("workspace") or ""),
+                        "title": win_title,
+                        "app_id": win_app,
+                        "backend": "awdk-context-bus",
+                    },
+                    "active_verb": "context.live",
+                    "recent_steps": steps,
+                    "summary": summary,
+                    "errors": list(browser.get("console_errors") or []),
+                    "selected_text": browser.get("selection") or "",
+                },
+                session_id=session_id,
+                os_tier=os_tier,
+                workspace_id=workspace_id,
+            )
+        except ImportError:
+            import datetime
+            return {
+                "schema": "aither.context.v1",
+                "session_id": session_id,
+                "os_tier": os_tier,
+                "workspace_id": workspace_id,
+                "active_window": {
+                    "id": str((desktop or {}).get("workspace") or ""),
+                    "title": win_title,
+                    "app_id": win_app,
+                    "backend": "awdk-context-bus",
+                },
+                "active_verb": "context.live",
+                "recent_steps": steps[:6],
+                "summary": summary[:4000],
+                "token_budget": 4000,
+                "privacy_tier": "local_strict" if os_tier == "homeos" else "standard",
+                "scrubbed": True,
+                "updated_at": datetime.datetime.now(datetime.timezone.utc).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                ),
+            }
 
 
 async def _fetch_json_soft(url: str, *, timeout_s: float = 0.14) -> Optional[dict[str, Any]]:
@@ -1221,6 +1340,13 @@ def create_context_and_shell_router(
             screen = await _capture_desktop_screen_soft()
 
         brief, one_liner = _build_fenced_brief(browser, desktop, windows, mode)
+        brief = _scrub_secrets(brief)[:4000]
+        one_liner = _scrub_secrets(one_liner)[:400]
+        envelope = bus.to_context_envelope(
+            desktop=desktop,
+            brief=brief,
+            one_liner=one_liner,
+        )
         out: dict[str, Any] = {
             "ok": True,
             "ts": round(time.time(), 3),
@@ -1230,6 +1356,7 @@ def create_context_and_shell_router(
             "windows": windows,
             "one_liner": one_liner,
             "brief": brief,
+            "context_envelope": envelope,
         }
         if screen is not None:
             out["screen"] = screen
@@ -1245,6 +1372,11 @@ def create_context_and_shell_router(
         _check_context_auth(request)
         body = await _read_json_obj(request)
         snap = bus.ingest_browser(body)
+        envelope = bus.to_context_envelope(
+            session_id=str(body.get("session_id") or "live"),
+            os_tier=str(body.get("os_tier") or "aitheros"),
+            workspace_id=str(body.get("workspace_id") or "ws_default"),
+        )
         return JSONResponse(
             status_code=200,
             content={
@@ -1255,6 +1387,7 @@ def create_context_and_shell_router(
                 "has_full_dom": snap["has_full_dom"],
                 "has_screenshot": snap["has_screenshot"],
                 "capture_mode": bus.get_capture_mode(),
+                "context_envelope": envelope,
             },
             headers={"Cache-Control": "no-store"},
         )

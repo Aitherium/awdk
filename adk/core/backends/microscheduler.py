@@ -228,10 +228,10 @@ class MicroSchedulerBackend:
         if self._client is None:
             import httpx
 
-            from adk._tls import tls_verify
+            from adk._tls import ssl_context, tls_verify
 
             self._client = httpx.Client(
-                base_url=self.base_url, timeout=self.timeout, verify=tls_verify()
+                base_url=self.base_url, timeout=self.timeout, verify=ssl_context(tls_verify())
             )
         return self._client
 

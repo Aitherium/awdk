@@ -32,7 +32,7 @@ import os
 import time
 from dataclasses import dataclass
 from typing import Optional
-from adk._tls import tls_verify
+from adk._tls import ssl_context, tls_verify
 
 try:
     from httpx import AsyncClient, ConnectError, HTTPError, ReadTimeout
@@ -122,7 +122,7 @@ async def _probe_scheduler(scheduler_url: str) -> Optional["LocalInferenceDiscov
     resp = None
     for idx, cand in enumerate(candidates):
         try:
-            verify = tls_verify() if cand.startswith("https://") else True
+            verify = ssl_context(tls_verify()) if cand.startswith("https://") else True
             async with AsyncClient(timeout=2.0, verify=verify) as client:
                 resp = await client.get(f"{cand}/llm/backends/snapshot")
             active_url = cand

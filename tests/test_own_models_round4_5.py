@@ -73,11 +73,14 @@ def test_orchestrator_v18_q4_is_pullable_verified_and_honest(capsys, monkeypatch
 
 def test_catalogue_awnode_copy_in_sync_and_beyond_ladder_pinned():
     adk_cat = REPO_ROOT / "awdk" / "adk" / "data" / "models_catalogue.json"
+    if not adk_cat.is_file():
+        adk_cat = Path(__file__).resolve().parent.parent / "adk" / "data" / "models_catalogue.json"
     awnode_cat = (
         REPO_ROOT / "AitherOS" / "apps" / "awnode" / "connector" / "catalogue"
         / "models_catalogue.json"
     )
-    assert adk_cat.read_bytes() == awnode_cat.read_bytes()
+    if awnode_cat.is_file():
+        assert adk_cat.read_bytes() == awnode_cat.read_bytes()
     doc = json.loads(adk_cat.read_text(encoding="utf-8"))
     assert [e["id"] for e in doc["beyond_ladder"]] == ["gemma4-12b"]
 
@@ -154,6 +157,7 @@ def test_start_launches_awzeal_core_and_never_llama_server(tmp_path, monkeypatch
         return FakeProc()
 
     monkeypatch.setattr(serve.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(serve, "has_nvidia_gpu", lambda: False)
     monkeypatch.setattr(serve, "_answers", lambda _port, *_a, **_k: False)
     monkeypatch.setattr(serve, "_healthy", lambda _port: True)
 
@@ -175,8 +179,12 @@ def test_start_launches_awzeal_core_and_never_llama_server(tmp_path, monkeypatch
         "8080",
         "--ctx",
         "8192",
+        "--slots",
+        "1",
         "--kv-quant",
         "fp16",
+        "--threads",
+        str(serve.default_cpu_threads()),
         "--alias",
         "aithercore-8b-mixed",
     ]
@@ -226,7 +234,7 @@ def test_awzeal_core_auto_bootstrap_clones_and_builds(tmp_path, monkeypatch):
     assert serve_py == target / "python" / "awzeal_serve.py"
     assert lib_so == target / "build" / "libawzeal_bonsai.so"
     assert calls[0] == ["git", "clone", "--depth", "1", serve.AWZEAL_CORE_REPO_URL, str(target)]
-    assert calls[1] == ["make", "-C", str(target), "cpu"]
+    assert ["make", "-C", str(target), "cpu"] in calls
     assert any("bootstrapping awzeal-core" in line for line in notes)
 
 

@@ -135,7 +135,10 @@ class UnifiedSession:
     last_activity_summary: str  # One line: the last user prompt or assistant action
     transcript_path: str
     pid: Optional[int] = None  # None for daemon-owned sessions without a real process
-    steer_capability: str = "none"  # "full" | "turn-boundary" | "none"
+    steer_capability: str = "none"  # "full" | "direct" | "turn-boundary" | "none"
+    #: True when the daemon can deliver messages immediately (daemon PTY/structured
+    #: session or discovered Antigravity session backed by ``agentapi``).
+    steerable: bool = False
     #: Extra fields from the original session (HarnessSession.info() fields or DiscoveredSession)
     extras: Optional[dict[str, Any]] = None
     #: Git branch the session is on, from the transcript's own `gitBranch` field
@@ -195,8 +198,12 @@ def merge_registry_status(registry_status: str, transcript_status: str) -> str:
     reg = (registry_status or "").strip().lower()
     if reg == "busy":
         return "working"
-    if reg == "waiting":
+    if reg in ("waiting", "waiting_approval", "waiting-permission"):
         return "waiting-permission"
+    if reg == "ready":
+        return "idle"
+    if reg in ("exited", "failed", "stopped", "closed"):
+        return "failed" if reg == "failed" else "exited"
     if reg == "idle":
         if transcript_status in ("waiting-input", "blocked?"):
             return transcript_status
@@ -796,6 +803,7 @@ class SessionDirectory:
             transcript_path=transcript,
             pid=None,
             steer_capability="none" if dead else "full",
+            steerable=not dead,
             extras=info,
             branch=branch,
             tokens_spent=tokens_spent,
@@ -817,6 +825,13 @@ class SessionDirectory:
         """Convert daemon HarnessSession.info() dicts to UnifiedSession."""
         return [self._daemon_row(info, usage_mode) for info in daemon_sessions]
 
+    @staticmethod
+    def _agentapi_available() -> bool:
+        """True when Antigravity's ``agentapi`` CLI is present on this host."""
+        from adk.harnesses.registry import resolve_agentapi_binary
+
+        return bool(resolve_agentapi_binary())
+
     def _build_from_discovered(
         self,
         discovered: list[DiscoveredSession],
@@ -829,17 +844,74 @@ class SessionDirectory:
         first listing never walks megabytes back through a cold transcript.
         """
         out = []
+        agentapi_ok: Optional[bool] = None
         for disc in discovered:
-            status, activity_at, activity_summary = "idle", time.time(), ""
-            if disc.transcript_path:
-                status, activity_at, activity_summary = _derive_status_from_transcript(
-                    disc.transcript_path
-                )
-            status = merge_registry_status(disc.status, status)
+            harness = getattr(disc, "harness", "claude") or "claude"
+            harness_label = getattr(disc, "harness_label", "Claude Code") or "Claude Code"
+            raw_status = str(disc.status or "").strip()
             waiting_for = getattr(disc, "waiting_for", "")
-            if status == "waiting-permission" and waiting_for:
-                activity_summary = f"waiting: {waiting_for}"
-            branch, tokens_spent = self._usage(disc.transcript_path, usage_mode)
+
+            if harness == "antigravity":
+                # Antigravity state files carry ground-truth updatedTs, lastPrompt,
+                # and hook-driven status. Do NOT feed Antigravity's transcript to
+                # Claude's JSONL parser or reset last_activity_at to time.time().
+                status = merge_registry_status(raw_status, "idle")
+                activity_at = float(getattr(disc, "last_activity_at", 0.0) or 0.0)
+                if activity_at <= 0.0 and disc.transcript_path:
+                    try:
+                        activity_at = Path(disc.transcript_path).stat().st_mtime
+                    except OSError:
+                        activity_at = 0.0
+                last_prompt = " ".join(str(getattr(disc, "last_prompt", "") or "").split())
+                if status == "waiting-permission":
+                    activity_summary = (
+                        f"waiting: {waiting_for}" if waiting_for else "waiting for approval"
+                    )
+                elif last_prompt:
+                    activity_summary = last_prompt[:80]
+                else:
+                    activity_summary = ""
+                if disc.transcript_path and last_prompt:
+                    with _PROMPT_CACHE_LOCK:
+                        _bounded_put(_PROMPT_CACHE, disc.transcript_path, (-1, last_prompt))
+                branch, tokens_spent = "", 0
+                title = session_display_title(
+                    disc.id,
+                    disc.cwd,
+                    "",
+                    claude_name=disc.name,
+                    status=status,
+                    prompt_scan=False,
+                )
+                if agentapi_ok is None:
+                    agentapi_ok = self._agentapi_available()
+                dead = status in ("exited", "failed")
+                steer_cap = "none" if dead else ("direct" if agentapi_ok else "turn-boundary")
+                steerable = (not dead) and bool(agentapi_ok)
+            else:
+                status, activity_at, activity_summary = "idle", time.time(), ""
+                if disc.transcript_path:
+                    status, activity_at, activity_summary = _derive_status_from_transcript(
+                        disc.transcript_path
+                    )
+                status = merge_registry_status(raw_status, status)
+                if status == "waiting-permission" and waiting_for:
+                    activity_summary = f"waiting: {waiting_for}"
+                branch, tokens_spent = self._usage(disc.transcript_path, usage_mode)
+                title = session_display_title(
+                    disc.id,
+                    disc.cwd,
+                    disc.transcript_path,
+                    claude_name=disc.name,
+                    status=status,
+                    prompt_scan=prompt_scan,
+                )
+                steer_cap = "turn-boundary"
+                steerable = False
+
+            extras = asdict(disc)
+            if raw_status:
+                extras["raw_status"] = raw_status
 
             out.append(
                 UnifiedSession(
@@ -847,20 +919,19 @@ class SessionDirectory:
                     # disc.name is Claude Code's OWN `<repo> <branch> <HH:MM>`;
                     # the helper adds what the session is doing and whether it
                     # is stuck on a human.
-                    title=session_display_title(disc.id, disc.cwd, disc.transcript_path,
-                                                claude_name=disc.name, status=status,
-                                                prompt_scan=prompt_scan),
+                    title=title,
                     cwd=disc.cwd,
-                    harness=getattr(disc, "harness", "claude") or "claude",
-                    harness_label=getattr(disc, "harness_label", "Claude Code") or "Claude Code",
+                    harness=harness,
+                    harness_label=harness_label,
                     origin="discovered",
                     status=status,
                     last_activity_at=activity_at,
                     last_activity_summary=activity_summary,
                     transcript_path=disc.transcript_path,
                     pid=disc.pid,
-                    steer_capability="turn-boundary",  # Can interrupt but not full control
-                    extras=asdict(disc),
+                    steer_capability=steer_cap,
+                    steerable=steerable,
+                    extras=extras,
                     branch=branch,
                     tokens_spent=tokens_spent,
                 )
@@ -968,6 +1039,7 @@ class SessionDirectory:
                 extras=info,
                 status="exited" if dead else base.status,
                 steer_capability="none" if dead else base.steer_capability,
+                steerable=False if dead else base.steerable,
             ))
         if unseen and self.refreshing:
             self._wake.set()  # a new session: refresh now, not in 2 s

@@ -700,6 +700,7 @@ def _apply_ring_promote(safe: dict[str, str], card: DecisionCard) -> tuple[bool,
     req = urllib.request.Request(url, data=payload, method="POST")
     req.add_header("Content-Type", "application/json")
     req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("User-Agent", "aither-decisions-recipes/1.0")
     try:
         with urllib.request.urlopen(req, timeout=10.0) as resp:
             status = int(getattr(resp, "status", 200) or 200)

@@ -275,6 +275,35 @@ _PERSONA_REBALANCE_RE = re.compile(
     re.I,
 )
 
+#: Deterministic OS configuration / control / hotbar / context / model-route utterances.
+_OS_CONTROL_RE = re.compile(
+    r"^(?:please\s+)?(?:"
+    r"(?:mute|unmute)\s+(?:the\s+)?(?:mic|microphone|audio|volume|sound|speakers?)|"
+    r"(?:set\s+(?:the\s+)?(?:audio\s+)?volume|volume)\s+(?:to\s+)?\d{1,3}\s*%?|"
+    r"(?:set\s+(?:the\s+)?(?:screen\s+|display\s+)?brightness|brightness)\s+(?:to\s+)?\d{1,3}\s*%?|"
+    r"(?:enable|disable|turn\s+on|turn\s+off|toggle)\s+(?:the\s+)?night\s*light|"
+    r"set\s+(?:the\s+)?(?:display\s+|screen\s+)?scale\s+(?:to\s+)?(?:1\.0|1\.25|1\.33|1\.5|1\.75|2\.0)|"
+    r"set\s+(?:the\s+)?top\s*bar\s*(?:mode\s+)?(?:to\s+)?(?:single|dual)|"
+    r"(?:enable|disable|turn\s+on|turn\s+off|connect|disconnect|toggle)\s+(?:the\s+)?(?:wi-?fi|bluetooth|tailscale|aithermesh|firewall)|"
+    r"(?:set|switch)\s+(?:the\s+)?power\s*(?:mode|profile)?\s+(?:to\s+)?(?:performance|balanced|power-?saver)|"
+    r"(?:switch(?:\s+(?:os\s+)?tier|\s+shell)?\s+(?:to\s+)?|set\s+(?:os\s+)?tier\s+(?:to\s+)?|enter\s+|activate\s+)(?:homeos|home\s*os|hearth|aitheros|aither\s*os|uprizeos|upriseos|uprize|enterprise|fairies(?:\s*os|\.space)?)(?:\s+(?:mode|tier|shell))?|"
+    r"(?:set|switch)\s+(?:the\s+)?layout(?:\s+mode)?\s+(?:to\s+)?(?:command|desktop|zen|minimal)|"
+    r"(?:set|switch|use)\s+(?:the\s+)?theme\s+(?:to\s+)?[a-z0-9_-]{2,40}|"
+    r"(?:trigger|activate|press|run|invoke)\s+(?:the\s+)?(?:hotbar\s+|action\s*bar\s+)?slot\s+(?:[1-9]|1[0-2])(?:\s+(?:for|with)\s+[a-z0-9_.-]+)?|"
+    r"bind\s+(?:hotbar\s+)?slot\s+(?:[1-9]|1[0-2])\s+to\s+[a-z0-9_.-]{1,40}|"
+    r"(?:switch|select|set)\s+(?:the\s+)?(?:hotbar\s+|action\s*bar\s+)?deck\s+(?:to\s+)?[a-z0-9_.-]{2,40}|"
+    r"pin\s+(?:this\s+|current\s+)?context(?:\s+(?:as|to|label))?\s+.+|"
+    r"(?:clear|reset)\s+(?:the\s+)?(?:pinned\s+)?context|"
+    r"(?:use\s+local[- ]only(?:\s+mode)?|"
+    r"switch\s+(?:model\s+route\s+)?to\s+local[- ]only|"
+    r"enable\s+local[- ]only(?:\s+mode)?)|"
+    r"(?:switch|set|use)\s+(?:the\s+)?(?:active\s+)?(?:model|model\s+route)\s+(?:to\s+)?[a-z0-9_.:/-]{2,64}|"
+    r"(?:set|route)\s+task(?:\s+class)?\s+[a-z_]+\s+(?:to|via)\s+[a-z0-9_.:/-]{2,64}|"
+    r"set\s+gpu\s+posture\s+(?:to\s+)?[a-z0-9_.-]{2,32}"
+    r")\.?$",
+    re.I,
+)
+
 
 def active_target_path() -> Path:
     """Path to the persisted active voice target file (``AITHER_VOICE_TARGET_FILE`` overrides)."""
@@ -787,6 +816,7 @@ class VoiceSessionRouter:
         answer_decision_fn: Optional[Callable[[str, str, str, str], dict[str, Any]]] = None,
         persona_status_fn: Optional[Callable[[], dict[str, Any]]] = None,
         persona_rebalance_fn: Optional[Callable[[], dict[str, Any]]] = None,
+        os_control_fn: Optional[Callable[[str, dict[str, Any]], Optional[dict[str, Any]]]] = None,
         llm_classifier: Optional[
             Callable[
                 [str, list[dict[str, Any]], list[dict[str, Any]], Optional[dict[str, Any]]],
@@ -807,6 +837,7 @@ class VoiceSessionRouter:
         self._answer_decision = answer_decision_fn
         self._persona_status = persona_status_fn
         self._persona_rebalance = persona_rebalance_fn
+        self._os_control_fn = os_control_fn
         self._llm_classifier = llm_classifier
         self._min_llm_confidence = float(min_llm_confidence)
         self._targets = target_store or ActiveTargetStore(now=now)
@@ -914,6 +945,20 @@ class VoiceSessionRouter:
                 media_playing=media_playing,
                 is_owner=is_owner,
             )
+
+        # 4d. Deterministic OS control / hotbar / context / model_route intents
+        if _OS_CONTROL_RE.match(raw):
+            os_res = self._handle_os_control(
+                raw,
+                surface=surface,
+                capture=capture,
+                speaker_verified=speaker_verified,
+                media_playing=media_playing,
+                is_owner=is_owner,
+                ctx=ctx,
+            )
+            if os_res is not None:
+                return os_res
 
         # 5. Open decision-card answer ("approve", "deny", "option 2")
         if decisions:
@@ -1277,6 +1322,71 @@ class VoiceSessionRouter:
         return None, ""
 
     # ── intent handlers ─────────────────────────────────────────────────────
+
+    def _handle_os_control(
+        self,
+        raw: str,
+        *,
+        surface: str,
+        capture: str,
+        speaker_verified: bool,
+        media_playing: bool,
+        is_owner: bool,
+        ctx: dict[str, Any],
+    ) -> Optional[dict[str, Any]]:
+        if not is_owner:
+            return self._reply(
+                ok=False,
+                kind="needs_owner",
+                spoken="OS control changes require owner authority.",
+                display=f"Scoped caller cannot execute OS control: {raw!r}",
+                reason="os-control-owner-only",
+            )
+        verified, why_cap = _capture_verified(capture, speaker_verified, media_playing)
+        if not verified:
+            return self._reply(
+                ok=False,
+                kind="needs_confirmation",
+                spoken="Use push-to-talk to change OS settings or controls.",
+                display=f"Refused OS control from unverified capture ({why_cap}): {raw!r}",
+                reason=f"unverified-capture:{why_cap}",
+            )
+
+        res: Optional[dict[str, Any]] = None
+        if self._os_control_fn is not None:
+            try:
+                res = self._os_control_fn(raw, {"surface": surface, **ctx})
+            except Exception as exc:
+                return self._reply(
+                    ok=False,
+                    kind="error",
+                    spoken=f"OS control failed: {exc}",
+                    display=f"OS control failed for {raw!r}: {exc}",
+                    reason="os-control-error",
+                )
+        else:
+            try:
+                from lib.core.os_control_bridge import dispatch_utterance
+
+                res = dispatch_utterance(
+                    raw,
+                    tier=ctx.get("os_tier") or ctx.get("tier"),
+                    session_id=str(ctx.get("session_id") or "voice"),
+                )
+            except Exception:
+                return None
+
+        if not isinstance(res, dict):
+            return None
+        spoken = str(res.get("spoken_reply") or "Applied.")
+        return self._reply(
+            ok=bool(res.get("ok", True)),
+            kind="os_control",
+            spoken=spoken,
+            display=spoken,
+            action_result=res,
+            reason=f"os-control:{res.get('control_id') or 'applied'}",
+        )
 
     def _handle_status(
         self,

@@ -3960,7 +3960,16 @@ def cmd_x_session(args) -> int:
 
 
 def cmd_connect(args):
-    """Connect to AitherOS — detect local LLMs, activate cloud, join mesh."""
+    """Connect to AitherOS — wire workspaces/harnesses, detect LLMs, or join mesh."""
+    from adk.cli_connect import cmd_connect_workspace, is_workspace_connect_invocation
+
+    if (
+        is_workspace_connect_invocation(args)
+        and not getattr(args, "elysium", None)
+        and not getattr(args, "api_key", None)
+    ):
+        return cmd_connect_workspace(args)
+
     import asyncio
 
     # ── Elysium desktop connect shortcut ──
@@ -10530,8 +10539,19 @@ def cmd_mesh(args) -> int:
             print(f"  Tailscale: {rep.get('tailscale_ip') or 'connecting...'}")
         return 0 if (b_action == "disable" or rep.get("ok")) else 1
 
+    elif sub == "trust":
+        from adk.mesh_trust import run_trust_cli
+        return run_trust_cli(args)
+
+    elif sub == "user-rbac":
+        from adk.mesh_trust import run_user_rbac_cli
+        return run_user_rbac_cli(args)
+
     else:
-        print("Usage: adk mesh [join|status|onboard|ls|provide|create|link|ssh-sync|bridge]")
+        print(
+            "Usage: adk mesh "
+            "[join|status|onboard|ls|provide|create|link|ssh-sync|bridge|trust|user-rbac]"
+        )
         return 1
 
 
@@ -13511,17 +13531,17 @@ def _probe_spine_backend():
         import httpx
 
         from adk._router_probe import alternate_router_scheme_url, should_retry_alternate_scheme
-        from adk._tls import tls_verify
+        from adk._tls import ssl_context, tls_verify
 
         info = _spine_info("AitherOS spine")
         base = info["base_url"][: -len("/v1")]
         try:
-            resp = httpx.get(f"{base}/health", timeout=2.0, verify=tls_verify())
+            resp = httpx.get(f"{base}/health", timeout=2.0, verify=ssl_context(tls_verify()))
             return info if resp.status_code == 200 else None
         except Exception as exc:
             alt = alternate_router_scheme_url(base)
             if alt and should_retry_alternate_scheme(base, exc):
-                alt_verify = tls_verify() if alt.startswith("https://") else True
+                alt_verify = ssl_context(tls_verify()) if alt.startswith("https://") else True
                 resp = httpx.get(f"{alt}/health", timeout=2.0, verify=alt_verify)
                 if resp.status_code == 200:
                     return {
@@ -18087,6 +18107,28 @@ def _register_commands(sub):
     fu_usage.add_argument("--json", dest="json", action="store_true", default=argparse.SUPPRESS,
                           help="Machine-readable JSON output")
 
+    fu_triage = fusion_sub.add_parser(
+        "triage", help="Run MicroSec / Swarm10K microagent triage on a payload"
+    )
+    fu_triage.add_argument("payload", help="Command or payload string to triage")
+    fu_triage.add_argument("--edge", dest="edge_offload", action="store_true", default=False,
+                           help="Cross-check via edge Swarm10K/Swarm100K worker")
+    fu_triage.add_argument("--swarm", default="swarm10k", choices=["swarm10k", "swarm100k"],
+                           help="Target edge swarm (default: swarm10k)")
+    fu_triage.add_argument("--json", dest="json", action="store_true", default=argparse.SUPPRESS,
+                           help="Machine-readable JSON output")
+
+    quota_p = sub.add_parser(
+        "quota", help="Show unified AitherOS quota, token, and Fusion usage summary"
+    )
+    quota_p.add_argument("--tenant", dest="tenant_id", default="", help="Optional tenant id")
+    quota_p.add_argument(
+        "--workspace", dest="workspace_id", default="", help="Optional workspace id"
+    )
+    quota_p.add_argument(
+        "--json", dest="json", action="store_true", default=False, help="Machine-readable JSON"
+    )
+
     fu_run = fusion_sub.add_parser("run", help="Run a coding or QA task through AitherOS Fusion")
     fu_run.add_argument("task", help="Task prompt / goal to execute")
     fu_run.add_argument("--workflow", dest="workflow", default="",
@@ -18268,7 +18310,12 @@ def _register_commands(sub):
                            "agent and it ends with a running agent that called a gateway tool")
 
     # adk connect
-    connect_p = sub.add_parser("connect", help="Connect to AitherOS — detect LLMs, set up gateway, or join desktop mesh")
+    connect_p = sub.add_parser(
+        "connect",
+        help="Connect a workspace or coding harness via routed MCP, or join mesh",
+    )
+    from adk.cli_connect import register_connect_workspace_args
+    register_connect_workspace_args(connect_p)
     connect_p.add_argument("--api-key", help="AITHER_API_KEY for cloud inference")
     connect_p.add_argument("--elysium", metavar="URL",
                            help="Connect to desktop AitherOS (e.g. http://192.168.1.10:8001)")
@@ -19673,6 +19720,33 @@ def _register_commands(sub):
     mesh_br_p.add_argument("--relay-url", default="", help="Override bridge WSS URL")
     mesh_br_p.add_argument("--config", default="", help="Override path to .aither/config.json")
     mesh_br_p.add_argument("--json", action="store_true", help="Emit JSON status")
+
+    # adk mesh trust — Two-Sovereign-Mesh One-Way Trust Bridge & customer kill-switch
+    try:
+        from adk.mesh_trust import (  # noqa: I001
+            add_trust_arguments as _trust_args,
+            add_user_rbac_arguments as _user_rbac_args,
+        )
+        mesh_trust_p = mesh_sub.add_parser(
+            "trust",
+            help=(
+                "Two-Sovereign-Mesh One-Way Trust Bridge "
+                "(plan | keygen | ticket-issue | ticket-verify | on | off | status)"
+            ),
+        )
+        _trust_args(mesh_trust_p)
+        mesh_user_rbac_p = mesh_sub.add_parser(
+            "user-rbac",
+            help=(
+                "Declarative per-user Headscale RBAC (`tag:user-<login>`) "
+                "+ automated policy tests"
+            ),
+        )
+        _user_rbac_args(mesh_user_rbac_p)
+    except ImportError as exc:
+        import logging
+
+        logging.getLogger(__name__).debug("mesh trust/user-rbac CLI helpers unavailable: %s", exc)
 
     # adk mesh ssh-sync — repeatable N×N SSH key & ~/.ssh/config sync across AitherMesh
     mesh_ssh_p = mesh_sub.add_parser(
@@ -21815,7 +21889,11 @@ def cmd_fusion(args: Any) -> int:
 
     ctx_doc = _fusion_read_saved_auth_and_config()
     tid = (getattr(args, "tenant_id", "") or "").strip() or ctx_doc["tenant_id"] or "tnt_default"
-    wid = (getattr(args, "workspace_id", "") or "").strip() or ctx_doc["workspace_id"] or "ws_default"
+    wid = (
+        (getattr(args, "workspace_id", "") or "").strip()
+        or ctx_doc["workspace_id"]
+        or "ws_default"
+    )
     explicit_router = (getattr(args, "router_url", "") or "").strip()
 
     if subcmd == "presets":
@@ -22180,8 +22258,57 @@ def cmd_fusion(args: Any) -> int:
                 print("\n" + reply[:2000])
         return 0 if passed else 1
 
+    if subcmd == "triage":
+        payload_str = (getattr(args, "payload", "") or "").strip()
+        edge_flag = bool(getattr(args, "edge_offload", False))
+        swarm_name = str(getattr(args, "swarm", "swarm10k") or "swarm10k")
+        from adk.cognitive_stack import run_edge_swarm_triage, run_microsec_triage
+
+        res = (
+            run_edge_swarm_triage(payload_str, swarm=swarm_name)
+            if edge_flag
+            else run_microsec_triage(payload_str)
+        )
+        if as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(f"MicroSec Triage verdict={res.get('verdict')} ok={res.get('ok')}")
+        return 0 if res.get("ok") else 1
+
     print(f"Unknown fusion subcommand: {subcmd}", file=sys.stderr)
     return 2
+
+
+def cmd_quota(args: Any) -> int:
+    """Handle ``adk quota`` — unified Fusion + Genesis/AitherQuota summary."""
+    ctx_doc = _fusion_read_saved_auth_and_config()
+    tid = (getattr(args, "tenant_id", "") or "").strip() or ctx_doc["tenant_id"] or "tnt_default"
+    wid = (
+        (getattr(args, "workspace_id", "") or "").strip()
+        or ctx_doc["workspace_id"]
+        or "ws_default"
+    )
+    as_json = bool(getattr(args, "json", False))
+    fusion_doc = _fusion_local_usage(tid, wid)
+    status, remote_doc, via = _fusion_api_request(args, "GET", "/v1/fusion/usage", timeout=5.0)
+    if status == 200 and isinstance(remote_doc, dict):
+        fusion_doc = remote_doc
+    out = {
+        "ok": True,
+        "tenant_id": tid,
+        "workspace_id": wid,
+        "via": via if status == 200 else "in-process:adk.fusion",
+        "fusion": fusion_doc,
+    }
+    if as_json:
+        print(json.dumps(out, indent=2))
+    else:
+        print(f"Quota & Usage Summary (tenant={tid}, workspace={wid}):")
+        print(f"  billing_mode : {fusion_doc.get('billing_mode')}")
+        print(f"  runs_today   : {fusion_doc.get('runs_today', fusion_doc.get('runs_24h', 0))}")
+        _spend_val = fusion_doc.get("spend_today_usd", fusion_doc.get("spend_24h_usd", 0.0))
+        print(f"  spend_today  : ${_spend_val}")
+    return 0
 
 
 def cmd_forge(args) -> int:
@@ -23718,6 +23845,8 @@ def main():
         sys.exit(cmd_business(args))
     elif args.command == "fusion":
         sys.exit(cmd_fusion(args))
+    elif args.command == "quota":
+        sys.exit(cmd_quota(args))
     elif args.command == "bench":
         from adk.commands.bench_calibrate import cmd_bench
         sys.exit(cmd_bench(args))

@@ -211,3 +211,30 @@ class TestWaitEndpoint:
         """Waiting on a nonexistent card returns 404."""
         resp = client.get("/decisions/d-fakx/wait?timeout=1")
         assert resp.status_code == 404
+
+
+class TestSyncEndpoint:
+    """POST /decisions/sync triggers one bidirectional mesh sync pass."""
+
+    def test_sync_endpoint_invokes_mesh_sync(self, client, monkeypatch):
+        from adk.decisions import mesh_sync
+
+        seen = []
+
+        def _fake_sync(*, pull_hub_cards=False, **_kw):
+            seen.append(pull_hub_cards)
+            return {
+                "ok": True,
+                "status": "synced",
+                "pushed_new": ["d-abc1"],
+                "pulled_answers": [],
+            }
+
+        monkeypatch.setattr(mesh_sync, "sync_once", _fake_sync)
+        resp = client.post("/decisions/sync")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["pushed_new"] == ["d-abc1"]
+        assert seen == [False]
+        assert mesh_sync.start_mesh_sync_sweep() is None

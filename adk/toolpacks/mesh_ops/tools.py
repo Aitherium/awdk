@@ -21,7 +21,6 @@ import os
 import shlex
 import shutil
 import subprocess
-import tempfile
 from typing import Any
 
 import httpx
@@ -34,11 +33,14 @@ def _verify() -> Any:
     """Internal-CA verify for genesis; never disables TLS verification."""
     try:
         from lib.security.TLSConfig import get_internal_httpx_verify  # type: ignore
+
         return get_internal_httpx_verify()
     except Exception:
         # Fall back to the bundled CA chain path if the helper is unavailable.
-        for p in ("/app/AitherOS/Library/Data/tls/ca-chain.pem",
-                  os.path.expanduser("~/.aither/ca-chain.pem")):
+        for p in (
+            "/app/AitherOS/Library/Data/tls/ca-chain.pem",
+            os.path.expanduser("~/.aither/ca-chain.pem"),
+        ):
             if os.path.isfile(p):
                 return p
         return True
@@ -69,9 +71,11 @@ def mesh_list_nodes() -> dict:
     entitlement; falls back to the tier-gated /agent-endpoints for a customer
     session that holds a bearer.
     """
-    attempts = [(f"{_GENESIS}/v1/agent/mesh-endpoints?tenant=platform", True),
-                (f"{_GENESIS}/v1/agent/agent-endpoints", False),
-                (f"{_PORTAL}/api/genesis/v1/agent/agent-endpoints", False)]
+    attempts = [
+        (f"{_GENESIS}/v1/agent/mesh-endpoints?tenant=platform", True),
+        (f"{_GENESIS}/v1/agent/agent-endpoints", False),
+        (f"{_PORTAL}/api/genesis/v1/agent/agent-endpoints", False),
+    ]
     last = ""
     for url, internal in attempts:
         try:
@@ -82,24 +86,30 @@ def mesh_list_nodes() -> dict:
                 continue
             body = r.json()
             rows = body.get("endpoints", body.get("agents", []))
-            nodes = [{
-                "name": a.get("name", ""),
-                "invoke_url": a.get("invoke_url", ""),
-                "reach": a.get("reach", "unknown"),
-                "model": a.get("model", ""),
-                "provider_hint": a.get("provider_hint", ""),
-                "status": a.get("status", "unknown"),
-                "can_ssh": bool(a.get("can_ssh") or a.get("ssh_host")),
-            } for a in rows if a.get("name")]
+            nodes = [
+                {
+                    "name": a.get("name", ""),
+                    "invoke_url": a.get("invoke_url", ""),
+                    "reach": a.get("reach", "unknown"),
+                    "model": a.get("model", ""),
+                    "provider_hint": a.get("provider_hint", ""),
+                    "status": a.get("status", "unknown"),
+                    "can_ssh": bool(a.get("can_ssh") or a.get("ssh_host")),
+                }
+                for a in rows
+                if a.get("name")
+            ]
             return {"nodes": nodes, "count": len(nodes), "source": url}
         except Exception as e:  # noqa: BLE001
             last = str(e)
-    return {"error": "registry unreachable", "detail": last,
-            "hint": "set AITHER_GENESIS_URL / AITHER_INTERNAL_SECRET; is genesis up?"}
+    return {
+        "error": "registry unreachable",
+        "detail": last,
+        "hint": "set AITHER_GENESIS_URL / AITHER_INTERNAL_SECRET; is genesis up?",
+    }
 
 
-def mesh_run_on_node(node: str, command: str, linux: bool = True,
-                     timeout_s: int = 120) -> dict:
+def mesh_run_on_node(node: str, command: str, linux: bool = True, timeout_s: int = 120) -> dict:
     """Run a command on a mesh node over vault-backed SSH (no manual keys).
 
     Delegates to AitherOS/tools/aither_node_ssh.py, which resolves the node's SSH
@@ -109,33 +119,47 @@ def mesh_run_on_node(node: str, command: str, linux: bool = True,
     if not node or not command:
         return {"error": "node and command are required"}
     runner = None
-    for p in ("AitherOS/tools/aither_node_ssh.py",
-              "/app/AitherOS/tools/aither_node_ssh.py",
-              os.path.expanduser("~/AitherOS/tools/aither_node_ssh.py")):
+    for p in (
+        "AitherOS/tools/aither_node_ssh.py",
+        "/app/AitherOS/tools/aither_node_ssh.py",
+        os.path.expanduser("~/AitherOS/tools/aither_node_ssh.py"),
+    ):
         if os.path.isfile(p):
             runner = p
             break
     if not runner:
-        return {"error": "aither_node_ssh.py not found",
-                "hint": "run from the controller (repo root) where AitherOS/tools exists"}
+        return {
+            "error": "aither_node_ssh.py not found",
+            "hint": "run from the controller (repo root) where AitherOS/tools exists",
+        }
     args = ["python", runner, "run", node]
     if linux:
         args.append("--linux")
     args += shlex.split(command)
     try:
         out = subprocess.run(args, capture_output=True, text=True, timeout=timeout_s)
-        return {"ok": out.returncode == 0, "returncode": out.returncode,
-                "output": (out.stdout or "") + (out.stderr or "")}
+        return {
+            "ok": out.returncode == 0,
+            "returncode": out.returncode,
+            "output": (out.stdout or "") + (out.stderr or ""),
+        }
     except subprocess.TimeoutExpired:
         return {"error": "timeout", "detail": f"node command exceeded {timeout_s}s"}
     except Exception as e:  # noqa: BLE001
         return {"error": "run failed", "detail": str(e)}
 
 
-def mesh_register_endpoint(name: str, invoke_url: str, reach: str = "mesh",
-                           ssh_host: str = "", ssh_user: str = "",
-                           vault_ssh_key: str = "", model: str = "",
-                           provider_hint: str = "", tenant: str = "platform") -> dict:
+def mesh_register_endpoint(
+    name: str,
+    invoke_url: str,
+    reach: str = "mesh",
+    ssh_host: str = "",
+    ssh_user: str = "",
+    vault_ssh_key: str = "",
+    model: str = "",
+    provider_hint: str = "",
+    tenant: str = "platform",
+) -> dict:
     """Register (or update) a mesh node in the fleet endpoint registry, including
     its SSH target so the tunnel console can browser-SSH into it.
 
@@ -150,16 +174,30 @@ def mesh_register_endpoint(name: str, invoke_url: str, reach: str = "mesh",
     try:
         from lib.agent_packs.managed.agent_endpoints import ManagedAgentEndpointStore
     except Exception:
-        return {"error": "registry store unavailable",
-                "hint": "run where AitherOS/lib is importable (controller/genesis)"}
+        return {
+            "error": "registry store unavailable",
+            "hint": "run where AitherOS/lib is importable (controller/genesis)",
+        }
     try:
         st = ManagedAgentEndpointStore.for_tenant(tenant)
-        rec = st.register(tenant, name, invoke_url, reach=reach, model=model,
-                          provider_hint=provider_hint, ssh_host=ssh_host,
-                          ssh_user=ssh_user, vault_ssh_key=vault_ssh_key)
-        return {"ok": True, "name": name, "reach": rec.get("reach", reach),
-                "invoke_url": rec.get("invoke_url", invoke_url),
-                "ssh": f"{ssh_user}@{ssh_host}" if ssh_host else ""}
+        rec = st.register(
+            tenant,
+            name,
+            invoke_url,
+            reach=reach,
+            model=model,
+            provider_hint=provider_hint,
+            ssh_host=ssh_host,
+            ssh_user=ssh_user,
+            vault_ssh_key=vault_ssh_key,
+        )
+        return {
+            "ok": True,
+            "name": name,
+            "reach": rec.get("reach", reach),
+            "invoke_url": rec.get("invoke_url", invoke_url),
+            "ssh": f"{ssh_user}@{ssh_host}" if ssh_host else "",
+        }
     except ValueError as e:
         return {"error": "invalid endpoint", "detail": str(e)}
     except Exception as e:  # noqa: BLE001
@@ -201,9 +239,15 @@ def _engine_argv() -> list[str]:
     return []
 
 
-def mesh_enroll_node(node_host: str, ssh_user: str, ssh_key_path: str,
-                     controller_lan_ip: str, hostname: str = "",
-                     control_port: int = 8443, timeout_s: int = 120) -> dict:
+def mesh_enroll_node(
+    node_host: str,
+    ssh_user: str,
+    ssh_key_path: str,
+    controller_lan_ip: str,
+    hostname: str = "",
+    control_port: int = 8443,
+    timeout_s: int = 120,
+) -> dict:
     """Enroll a Linux node onto the LOCAL Headscale control plane over SSH:
     install the internal CA, add the /etc/hosts override, and `tailscale up`
     against https://headscale.aitherium.com:<port> with a fresh preauth key.
@@ -219,18 +263,42 @@ def mesh_enroll_node(node_host: str, ssh_user: str, ssh_key_path: str,
     # `docker exec` fails on every such host with FileNotFoundError.
     engine = _engine_argv()
     if not engine:
-        return {"error": "no container engine found",
-                "hint": "set AITHER_ENGINE_ARGV (JSON list, e.g. [\"podman\"]) "
-                        "or install podman/docker"}
+        return {
+            "error": "no container engine found",
+            "hint": 'set AITHER_ENGINE_ARGV (JSON list, e.g. ["podman"]) or install podman/docker',
+        }
     try:
-        pak = subprocess.run(
-            engine + ["exec", _HEADSCALE_CONTAINER, "headscale", "preauthkeys",
-                      "create", "--user", "aither-nodes", "--expiration", "1h"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=30).stdout.strip().splitlines()[-1].strip()
+        pak = (
+            subprocess.run(
+                engine
+                + [
+                    "exec",
+                    _HEADSCALE_CONTAINER,
+                    "headscale",
+                    "preauthkeys",
+                    "create",
+                    "--user",
+                    "aither-nodes",
+                    "--expiration",
+                    "1h",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            .stdout.strip()
+            .splitlines()[-1]
+            .strip()
+        )
     except Exception as e:  # noqa: BLE001
-        return {"error": "preauth key mint failed", "detail": str(e), "engine": engine,
-                "hint": f"is {_HEADSCALE_CONTAINER} running on this host?"}
+        return {
+            "error": "preauth key mint failed",
+            "detail": str(e),
+            "engine": engine,
+            "hint": f"is {_HEADSCALE_CONTAINER} running on this host?",
+        }
     if not pak or len(pak) < 20:
         return {"error": "preauth key mint returned nothing"}
     # The key never rides on an argv (ps on either host would show it): it is piped over
@@ -247,21 +315,52 @@ def mesh_enroll_node(node_host: str, ssh_user: str, ssh_key_path: str,
         "rm -f /tmp/aither-pak; "
         "tailscale ip -4 2>/dev/null | head -1"
     )
-    ssh_base = ["ssh", "-i", ssh_key_path, "-o", "BatchMode=yes",
-                "-o", "StrictHostKeyChecking=accept-new", f"{ssh_user}@{node_host}"]
+    ssh_base = [
+        "ssh",
+        "-i",
+        ssh_key_path,
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        f"{ssh_user}@{node_host}",
+    ]
     try:
         # Ship the CA cert first (best-effort; the node may already have it).
         ca = _find_ca()
         if ca:
-            subprocess.run(["scp", "-i", ssh_key_path, "-o", "BatchMode=yes",
-                            "-o", "StrictHostKeyChecking=accept-new", ca,
-                            f"{ssh_user}@{node_host}:/tmp/aither-ca.pem"],
-                           capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=30)
-        out = subprocess.run(ssh_base + [remote], input=pak + "\n", capture_output=True,
-                             text=True, encoding="utf-8", errors="replace", timeout=timeout_s)
-        return {"ok": out.returncode == 0, "output": (out.stdout or "") + (out.stderr or ""),
-                "hostname": hostname}
+            subprocess.run(
+                [
+                    "scp",
+                    "-i",
+                    ssh_key_path,
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "StrictHostKeyChecking=accept-new",
+                    ca,
+                    f"{ssh_user}@{node_host}:/tmp/aither-ca.pem",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+        out = subprocess.run(
+            ssh_base + [remote],
+            input=pak + "\n",
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_s,
+        )
+        return {
+            "ok": out.returncode == 0,
+            "output": (out.stdout or "") + (out.stderr or ""),
+            "hostname": hostname,
+        }
     except subprocess.TimeoutExpired:
         return {"error": "timeout", "detail": f"enroll exceeded {timeout_s}s"}
     except Exception as e:  # noqa: BLE001
@@ -269,16 +368,25 @@ def mesh_enroll_node(node_host: str, ssh_user: str, ssh_key_path: str,
 
 
 def _find_ca() -> str:
-    for p in ("AitherOS/Library/Data/tls/ca-chain.pem",
-              "/app/AitherOS/Library/Data/tls/ca-chain.pem"):
+    for p in (
+        "AitherOS/Library/Data/tls/ca-chain.pem",
+        "/app/AitherOS/Library/Data/tls/ca-chain.pem",
+    ):
         if os.path.isfile(p):
             return p
     return ""
 
 
-def mesh_deploy_agent(node_host: str, ssh_user: str, ssh_key_path: str,
-                      overlay_ip: str, inference_url: str, node_id: str = "",
-                      port: int = 8080, timeout_s: int = 240) -> dict:
+def mesh_deploy_agent(
+    node_host: str,
+    ssh_user: str,
+    ssh_key_path: str,
+    overlay_ip: str,
+    inference_url: str,
+    node_id: str = "",
+    port: int = 8080,
+    timeout_s: int = 240,
+) -> dict:
     """Deploy an adk agent onto a mesh node pointed at its OWN inference, over SSH.
 
     Ensures adk on the node (pip into ~/.adk-venv) then runs
@@ -297,11 +405,25 @@ def mesh_deploy_agent(node_host: str, ssh_user: str, ssh_key_path: str,
         f"~/.adk-venv/bin/adk up --yes --force --reach mesh --name {shlex.quote(node_id)} "
         f"--port {port} 2>&1 | tail -4"
     )
-    ssh_base = ["ssh", "-i", ssh_key_path, "-o", "BatchMode=yes",
-                "-o", "StrictHostKeyChecking=accept-new", f"{ssh_user}@{node_host}"]
+    ssh_base = [
+        "ssh",
+        "-i",
+        ssh_key_path,
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        f"{ssh_user}@{node_host}",
+    ]
     try:
-        out = subprocess.run(ssh_base + [remote], capture_output=True, text=True,
-                             timeout=timeout_s)
+        out = subprocess.run(
+            ssh_base + [remote],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_s,
+        )
         parsed = None
         for line in (out.stdout or "").splitlines():
             line = line.strip()
@@ -310,8 +432,12 @@ def mesh_deploy_agent(node_host: str, ssh_user: str, ssh_key_path: str,
                     parsed = json.loads(line)
                 except Exception:
                     pass
-        return {"ok": out.returncode == 0, "node": node_id,
-                "adk_up": parsed, "output": (out.stdout or "") + (out.stderr or "")}
+        return {
+            "ok": out.returncode == 0,
+            "node": node_id,
+            "adk_up": parsed,
+            "output": (out.stdout or "") + (out.stderr or ""),
+        }
     except subprocess.TimeoutExpired:
         return {"error": "timeout", "detail": f"deploy exceeded {timeout_s}s"}
     except Exception as e:  # noqa: BLE001
@@ -342,3 +468,125 @@ def mesh_ssh_sync(
         )
     except Exception as e:
         return {"ok": False, "error": "mesh_ssh_sync failed", "detail": str(e)}
+
+
+def mesh_compile_one_way_trust(
+    customer_slug: str,
+    mesh_b_cidr: str,
+    mesh_b_domain: str,
+    mesh_a_cidr: str = "100.64.0.0/16",
+    mesh_a_domain: str = "aither.mesh",
+    allowed_ports: list[str] | None = None,
+    bridge_dns_ip: str = "",
+    enabled: bool = True,
+) -> dict:
+    """Compile a deterministic Two-Sovereign-Mesh One-Way Trust bundle (nftables + split-DNS).
+
+    Enforces non-overlapping CIDRs and DNS domains, emits stateful one-way nftables
+    rules (Mesh A -> Mesh B NEW/ESTABLISHED; Mesh B -> Mesh A NEW DROP), split-horizon
+    DNS configs, and the customer kill-switch commands. Fail-soft dict return.
+    """
+    try:
+        from adk.mesh_trust import _import_trust_lib
+
+        tmt = _import_trust_lib()
+        spec = tmt.build_trust_spec(
+            customer_slug=customer_slug,
+            mesh_a_cidr=mesh_a_cidr,
+            mesh_a_domain=mesh_a_domain,
+            mesh_b_cidr=mesh_b_cidr,
+            mesh_b_domain=mesh_b_domain,
+            allowed_ports=allowed_ports or (),
+            bridge_dns_ip=bridge_dns_ip,
+        )
+        return {"ok": True, **tmt.compile_one_way_trust_bundle(spec, enabled=enabled)}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)}
+
+
+def mesh_trust_killswitch(
+    action: str,
+    customer_slug: str,
+    mesh_b_cidr: str,
+    mesh_b_domain: str,
+    mesh_a_cidr: str = "100.64.0.0/16",
+    mesh_a_domain: str = "aither.mesh",
+    state_dir: str = "/var/lib/awnix/mesh-trust",
+    ticket: dict | None = None,
+    expected_public_key: str = "",
+    actor: str = "agent",
+    reason: str = "killswitch",
+    apply_nft: bool = False,
+) -> dict:
+    """Operate the customer-controlled 1-command Two-Mesh Trust kill-switch (on|off|status).
+
+    Enabling requires a valid, time-boxed awseal-signed break-glass ticket. Every
+    state change appends an awdit hash-chained audit record + `.anchor` sidecar.
+    """
+    try:
+        from adk.mesh_trust import _import_trust_lib
+
+        tmt = _import_trust_lib()
+        spec = tmt.build_trust_spec(
+            customer_slug=customer_slug,
+            mesh_a_cidr=mesh_a_cidr,
+            mesh_a_domain=mesh_a_domain,
+            mesh_b_cidr=mesh_b_cidr,
+            mesh_b_domain=mesh_b_domain,
+        )
+        act = (action or "").strip().lower()
+        if act == "off":
+            return tmt.killswitch_off(
+                spec, state_dir=state_dir, actor=actor, reason=reason, apply_nft=apply_nft
+            )
+        if act == "on":
+            return tmt.killswitch_on(
+                spec,
+                state_dir=state_dir,
+                ticket=ticket,
+                expected_public_key=expected_public_key,
+                require_ticket=True,
+                actor=actor,
+                apply_nft=apply_nft,
+            )
+        if act == "status":
+            return {"ok": True, **tmt.killswitch_status(spec, state_dir=state_dir)}
+        return {"ok": False, "error": f"invalid killswitch action {action!r}; use on|off|status"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)}
+
+
+def mesh_apply_user_rbac(
+    login: str,
+    allowed_ips: list[str],
+    allowed_ports: list[str],
+    deny_ips: list[str] | None = None,
+    deny_ports: list[int] | None = None,
+    node_tags: dict[str, list[str]] | None = None,
+    headscale_url: str = "https://hs.aitherium.com",
+    dry_run: bool = True,
+) -> dict:
+    """Declaratively compile and apply per-user Headscale RBAC (`tag:user-<login>`) + tests.
+
+    Defaults to dry_run=True (fail-safe). Reads HEADSCALE_API_KEY from AitherSecrets
+    or environment (never passed in args or printed).
+    """
+    try:
+        from adk.mesh_trust import _import_headscale_lib
+
+        htk = _import_headscale_lib()
+        patch = htk.build_user_rbac_policy_patch(
+            login,
+            list(allowed_ips),
+            list(allowed_ports),
+            deny_ips=list(deny_ips or ()),
+            deny_ports=tuple(deny_ports if deny_ports is not None else (50052,)),
+        )
+        return htk.apply_user_rbac_policy(
+            patch,
+            node_tags=node_tags,
+            dry_run=dry_run,
+            base_url=headscale_url,
+        )
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)}

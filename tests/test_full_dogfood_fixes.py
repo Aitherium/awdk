@@ -571,9 +571,14 @@ def test_g11_superintelligence_excluded_when_runtime_missing(monkeypatch, capsys
 # ── N40: a30.sh/awsh installer prefers PyPI awsh-tui + 4.6.9 fallback ───────
 
 
+@pytest.mark.skipif(
+    not (REPO_ROOT / "cloudflare" / "a30-run" / "src" / "index.js").is_file(),
+    reason="monorepo-only check; cloudflare/a30-run is absent in standalone awdk mirror",
+)
 def test_n40_a30_sh_awsh_installer_prefers_pypi_and_bumps_fallback_to_469():
     """N40: cloudflare/a30-run/src/index.js bumps fallback to 4.6.9 and prefers PyPI."""
-    src = (REPO_ROOT / "cloudflare" / "a30-run" / "src" / "index.js").read_text(encoding="utf-8")
+    idx_js = REPO_ROOT / "cloudflare" / "a30-run" / "src" / "index.js"
+    src = idx_js.read_text(encoding="utf-8")
     assert "v4.6.9/awsh_tui-4.6.9-py3-none-any.whl" in src
     assert "v4.6.7/awsh_tui-4.6.7-py3-none-any.whl" not in src
     assert "uv tool install --upgrade awsh-tui" in src

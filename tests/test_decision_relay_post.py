@@ -143,6 +143,7 @@ def test_post_card_hits_the_route_with_the_bearer(relay_env):
     assert req.full_url == "https://relay.test/v1/decision-cards"
     assert req.get_method() == "POST"
     assert req.get_header("Authorization") == "Bearer bearer-123"
+    assert req.get_header("User-agent") == relay_post.USER_AGENT
     assert opener.payload()["card"]["id"] == "d-abcd"
 
 
@@ -232,3 +233,61 @@ def test_sync_card_posts_in_the_background(relay_env):
                                   wait=True, opener=opener)
     assert thread is not None and not thread.is_alive()
     assert opener.payload()["card"]["status"] == "answered"
+
+
+def test_mirror_to_hub_preserves_recommended_and_credential_secret_name(tmp_path):
+    opener = _Opener(status=200, body=json.dumps({"decision": {"id": "d-hub1"}}))
+    card = _card(id="d-loc1")
+    err = relay_post.mirror_to_hub(
+        card,
+        opener=opener,
+        url="https://hub.test/api/decisions",
+        token="tok-hub",
+        store_dir=tmp_path,
+    )
+    assert err is None
+    body = opener.payload(0)
+    assert body["recommend"] == "yes"
+    assert body["options"][0]["recommended"] is True
+    assert body["options"][1]["recommended"] is False
+
+    cred_opener = _Opener(status=200, body=json.dumps({"decision": {"id": "d-hub2"}}))
+    cred = _card(
+        id="d-loc2",
+        kind="credential",
+        options=[],
+        default_key="",
+        secret_name="DEMO_API_KEY",
+        credential_format="api_key",
+        credential_description="API token for demo",
+    )
+    err2 = relay_post.mirror_to_hub(
+        cred,
+        opener=cred_opener,
+        url="https://hub.test/api/decisions",
+        token="tok-hub",
+        store_dir=tmp_path,
+    )
+    assert err2 is None
+    cred_body = cred_opener.payload(0)
+    assert cred_body["kind"] == "credential"
+    assert cred_body["secret_name"] == "DEMO_API_KEY"
+    assert cred_body["credential_format"] == "api_key"
+    assert cred_body["credential_description"] == "API token for demo"
+
+
+def test_mirror_to_hub_skips_when_card_already_exists_on_hub(tmp_path):
+    opener = _Opener(status=200, body=json.dumps({"id": "d-same", "status": "open"}))
+    card = _card(id="d-same")
+    res = relay_post.mirror_to_hub(
+        card,
+        opener=opener,
+        url="https://hub.test/api/decisions",
+        token="tok-hub",
+        store_dir=tmp_path,
+        check_self_hub=True,
+    )
+    assert res == "off: card already on hub"
+    assert len(opener.requests) == 1
+    assert opener.requests[0].get_method() == "GET"
+    assert opener.requests[0].full_url == "https://hub.test/api/decisions/d-same"

@@ -365,6 +365,122 @@ def derive_antigravity_title(prompt: str, title: str = "", *, max_len: int = 96)
     return body if len(body) <= max_len else body[: max_len - 1].rstrip() + "…"
 
 
+def resolve_agentapi_binary() -> Optional[str]:
+    """Locate the Antigravity ``agentapi`` CLI binary, or None when absent."""
+    for env_key in ("AITHER_ANTIGRAVITY_AGENTAPI", "AITHER_HARNESS_ANTIGRAVITY_BIN"):
+        override = os.environ.get(env_key, "").strip()
+        if override:
+            if os.path.isfile(override):
+                return override
+            found_override = shutil.which(override)
+            if found_override:
+                return found_override
+    found = shutil.which("agentapi")
+    if found:
+        return found
+    default_bin = Path.home() / ".gemini" / "antigravity" / "bin" / "agentapi"
+    try:
+        if default_bin.is_file():
+            return str(default_bin)
+    except OSError:
+        return None
+    return None
+
+
+def _pid_is_alive(pid: int) -> bool:
+    """Return True if *pid* appears to be a live process on this host."""
+    if pid <= 0:
+        return False
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+    try:
+        import psutil
+
+        return bool(psutil.pid_exists(pid))
+    except ImportError:
+        return True
+
+
+def resolve_antigravity_hub_env(
+    base_env: Optional[dict[str, str]] = None,
+) -> dict[str, str]:
+    """Resolve ``ANTIGRAVITY_LS_ADDRESS`` + ``ANTIGRAVITY_CSRF_TOKEN`` for ``agentapi``.
+
+    The ``awsh`` harness daemon runs under systemd with no Antigravity session
+    env vars, while ``agentapi`` refuses to talk to the language server unless
+    both ``ANTIGRAVITY_LS_ADDRESS`` and ``ANTIGRAVITY_CSRF_TOKEN`` are set.
+    Respects values already present in *base_env* / ``os.environ``, and
+    otherwise reads the newest live ``hub_*.json`` descriptor under
+    ``~/.gemini/antigravity/daemon`` (overridable via
+    ``AITHER_ANTIGRAVITY_DAEMON_DIR``).
+    """
+    src = os.environ if base_env is None else base_env
+    addr = str(src.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
+    csrf = str(src.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
+    if addr and csrf:
+        return {"ANTIGRAVITY_LS_ADDRESS": addr, "ANTIGRAVITY_CSRF_TOKEN": csrf}
+
+    import json as _json
+
+    daemon_override = str(src.get("AITHER_ANTIGRAVITY_DAEMON_DIR") or "").strip()
+    if daemon_override:
+        daemon_dir = Path(daemon_override).expanduser()
+    else:
+        app_data = str(src.get("ANTIGRAVITY_APP_DATA_DIR") or "").strip()
+        daemon_dir = (
+            Path(app_data).expanduser() / "daemon"
+            if app_data
+            else Path.home() / ".gemini" / "antigravity" / "daemon"
+        )
+    if not daemon_dir.is_dir():
+        return {}
+    try:
+        candidates = sorted(
+            daemon_dir.glob("hub_*.json"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError:
+        return {}
+    for fp in candidates:
+        try:
+            data = _json.loads(fp.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        try:
+            pid = int(data.get("pid") or 0)
+            port = int(data.get("httpPort") or 0)
+        except (TypeError, ValueError):
+            continue
+        token = str(data.get("csrfToken") or "").strip()
+        if pid > 0 and port > 0 and token and _pid_is_alive(pid):
+            return {
+                "ANTIGRAVITY_LS_ADDRESS": f"localhost:{port}",
+                "ANTIGRAVITY_CSRF_TOKEN": token,
+            }
+    return {}
+
+
+def _antigravity_env(env: dict[str, str]) -> None:
+    """Populate Antigravity hub address + CSRF token when absent from *env*."""
+    if env.get("ANTIGRAVITY_LS_ADDRESS") and env.get("ANTIGRAVITY_CSRF_TOKEN"):
+        return
+    resolved = resolve_antigravity_hub_env(env)
+    for key, val in resolved.items():
+        if val and not env.get(key):
+            env[key] = val
+
+
 def _antigravity_argv(spec: HarnessSpec, launch: LaunchSpec) -> list[str]:
     """Drive Google Antigravity via ``agentapi``, ``agy``, or isolated ``agy-swap-rs``.
 
@@ -500,6 +616,7 @@ register(
         adapter="antigravity",
         supports_resume=True,
         build_argv=_antigravity_argv,
+        child_env=_antigravity_env,
         fallback_paths=[
             os.path.expanduser("~/.gemini/antigravity/bin/agentapi"),
             os.path.expanduser("~/.local/bin/agy"),

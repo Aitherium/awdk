@@ -7,6 +7,10 @@ Exposes:
   - fusion_usage
   - fusion_deliver_deal
   - fusion_deep_research
+  - fusion_clean_room
+  - fusion_rea_toolchain
+  - fusion_workforce_catalog
+  - fusion_business_pilot
 """
 from __future__ import annotations
 
@@ -898,6 +902,15 @@ def tool_fusion_run(args: dict[str, Any]) -> dict[str, Any]:
     }
     if preset:
         payload["preset"] = preset
+    for rea_key in (
+        "rea_target_path",
+        "rea_target_class",
+        "rea_max_rounds",
+        "rea_spec_filename",
+        "enable_rea_tools",
+    ):
+        if rea_key in args and args[rea_key] is not None:
+            payload[rea_key] = args[rea_key]
 
     base_url, res = _http_json_candidates(
         "POST",
@@ -1101,6 +1114,265 @@ def tool_fusion_deep_research(args: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
+def tool_fusion_clean_room(args: dict[str, Any]) -> dict[str, Any]:
+    tid = _default_tenant(args)
+    wid = _default_workspace(args)
+    action = str(args.get("action") or "init").strip().lower()
+    workspace_dir = str(args.get("workspace_dir") or os.getcwd()).strip()
+    payload: dict[str, Any] = {
+        "action": action,
+        "workspace_dir": workspace_dir,
+        "tenant_id": tid,
+        "workspace_id": wid,
+        "surface": "antigravity-fusion-copilot",
+    }
+    for k in (
+        "target_path",
+        "target_class",
+        "goal",
+        "task",
+        "max_rounds",
+        "spec_filename",
+        "obligations",
+        "notes",
+        "preset",
+        "budget_seconds",
+        "overwrite_spec",
+    ):
+        if k in args and args[k] is not None:
+            payload[k] = args[k]
+    budget_s = float(args.get("budget_seconds") or 900.0)
+    timeout = max(budget_s + 30.0, 120.0) if action == "run" else 20.0
+    base_url, res = _http_json_candidates(
+        "POST",
+        "/v1/fusion/rea/clean-room",
+        payload=payload,
+        tenant_id=tid,
+        workspace_id=wid,
+        timeout=timeout,
+    )
+    if not res.get("ok"):
+        return res
+    data = res.get("data") or {}
+    return {
+        "ok": True,
+        "http_status": res["http_status"],
+        "latency_ms": res["latency_ms"],
+        "base_url": base_url,
+        **(data if isinstance(data, dict) else {"data": data}),
+    }
+
+
+def tool_fusion_rea_toolchain(args: dict[str, Any]) -> dict[str, Any]:
+    _ = args
+    base_url, res = _http_json_candidates("GET", "/v1/fusion/rea/toolchain", timeout=15.0)
+    if not res.get("ok"):
+        return res
+    data = res.get("data") or {}
+    return {
+        "ok": True,
+        "http_status": res["http_status"],
+        "latency_ms": res["latency_ms"],
+        "base_url": base_url,
+        **(data if isinstance(data, dict) else {"data": data}),
+    }
+
+
+def _inprocess_workforce_catalog(workflow: str = "", tier: str = "") -> dict[str, Any] | None:
+    _ensure_aither_paths()
+    try:
+        from lib.fusion.copilot_workflow_registry import (
+            WorkflowNotFoundError,
+            get_workforce_workflow,
+            list_workforce_workflows,
+        )
+    except Exception:
+        return None
+    if workflow:
+        try:
+            wf = get_workforce_workflow(workflow)
+        except WorkflowNotFoundError as exc:
+            return {"ok": False, "via": "in-process", "error": str(exc)}
+        return {"ok": True, "via": "in-process", "workflow": wf}
+    try:
+        catalog = list_workforce_workflows(tier=tier or None)
+    except ValueError as exc:
+        return {"ok": False, "via": "in-process", "error": str(exc)}
+    return {"via": "in-process", **catalog}
+
+
+def tool_fusion_workforce_catalog(args: dict[str, Any]) -> dict[str, Any]:
+    workflow = str(args.get("workflow") or "").strip().lower().replace("-", "_")
+    tier = str(args.get("tier") or "").strip().lower()
+    tid = _default_tenant(args)
+    wid = _default_workspace(args)
+
+    qs_params: dict[str, str] = {}
+    if workflow:
+        qs_params["workflow"] = workflow
+    if tier:
+        qs_params["tier"] = tier
+    qs = f"?{urllib.parse.urlencode(qs_params)}" if qs_params else ""
+
+    base_url, res = _http_json_candidates(
+        "GET",
+        f"/v1/fusion/workforce{qs}",
+        tenant_id=tid,
+        workspace_id=wid,
+        timeout=10.0,
+    )
+    if not res.get("ok"):
+        if _should_fallback_inprocess(res):
+            inproc = _inprocess_workforce_catalog(workflow=workflow, tier=tier)
+            if inproc is not None:
+                return inproc
+        return res
+    data = res.get("data") or {}
+    return {
+        "ok": True,
+        "http_status": res["http_status"],
+        "latency_ms": res["latency_ms"],
+        "base_url": base_url,
+        **(data if isinstance(data, dict) else {"data": data}),
+    }
+
+
+def _inprocess_business_pilot(
+    *,
+    action: str,
+    workflow: str,
+    task: str,
+    preset: str,
+    external_write: bool,
+    decision_card_id: str,
+    tid: str,
+    wid: str,
+) -> dict[str, Any] | None:
+    _ensure_aither_paths()
+    try:
+        from lib.fusion.copilot_workflow_registry import (
+            WorkflowNotFoundError,
+            build_workforce_dispatch_plan,
+            list_workforce_workflows,
+        )
+    except Exception:
+        return None
+
+    if action == "status":
+        catalog = list_workforce_workflows()
+        lyra_res = _http_json("GET", "http://127.0.0.1:8270/health", timeout=2.0)
+        plutus_res = _http_json("GET", "http://127.0.0.1:8787/health", timeout=2.0)
+        return {
+            "ok": True,
+            "via": "in-process",
+            "tenant_id": tid,
+            "workspace_id": wid,
+            "default_preset": "sovereign",
+            "sovereign_zero_cost": True,
+            "decision_card_gate_enforced": True,
+            "agent_pack_count": catalog["agent_pack_count"],
+            "workflow_count": catalog["workflow_count"],
+            "services": {
+                "lyra": {
+                    "ok": bool(lyra_res.get("ok")),
+                    "endpoint": "http://127.0.0.1:8270/health",
+                    "http_status": lyra_res.get("http_status", 0),
+                },
+                "plutus": {
+                    "ok": bool(plutus_res.get("ok")),
+                    "endpoint": "http://127.0.0.1:8787/health",
+                    "http_status": plutus_res.get("http_status", 0),
+                },
+            },
+        }
+
+    try:
+        plan = build_workforce_dispatch_plan(
+            workflow,
+            task=task,
+            preset=preset or "sovereign",
+            tenant_id=tid,
+            workspace_id=wid,
+            external_write=external_write,
+            decision_card_id=decision_card_id,
+        )
+    except (WorkflowNotFoundError, ValueError) as exc:
+        return {"ok": False, "via": "in-process", "error": str(exc)}
+    return {"via": "in-process", **plan}
+
+
+def tool_fusion_business_pilot(args: dict[str, Any]) -> dict[str, Any]:
+    action = str(args.get("action") or "status").strip().lower()
+    if action not in ("status", "plan", "dispatch"):
+        return {"ok": False, "error": f"Unknown action {action!r}; use status | plan | dispatch"}
+
+    workflow = str(args.get("workflow") or "business_pilot").strip().lower().replace("-", "_")
+    task = str(args.get("task") or "").strip()
+    preset = str(args.get("preset") or "sovereign").strip().lower()
+    execute = bool(args.get("execute", action == "dispatch"))
+    external_write = bool(args.get("external_write", False))
+    decision_card_id = str(args.get("decision_card_id") or "").strip()
+    workspace_dir = str(args.get("workspace_dir") or os.getcwd()).strip()
+    tid = _default_tenant(args)
+    wid = _default_workspace(args)
+
+    if action == "status":
+        qs = urllib.parse.urlencode({"tenant_id": tid, "workspace_id": wid})
+        base_url, res = _http_json_candidates(
+            "GET",
+            f"/v1/fusion/workforce/status?{qs}",
+            tenant_id=tid,
+            workspace_id=wid,
+            timeout=10.0,
+        )
+    else:
+        payload: dict[str, Any] = {
+            "workflow": workflow,
+            "task": task,
+            "preset": preset,
+            "execute": execute,
+            "external_write": external_write,
+            "decision_card_id": decision_card_id,
+            "workspace_dir": workspace_dir,
+            "tenant_id": tid,
+            "workspace_id": wid,
+            "surface": "antigravity-fusion-copilot",
+        }
+        base_url, res = _http_json_candidates(
+            "POST",
+            "/v1/fusion/workforce/dispatch",
+            payload=payload,
+            tenant_id=tid,
+            workspace_id=wid,
+            timeout=180.0 if execute else 15.0,
+        )
+
+    if not res.get("ok"):
+        if _should_fallback_inprocess(res):
+            inproc = _inprocess_business_pilot(
+                action=action,
+                workflow=workflow,
+                task=task,
+                preset=preset,
+                external_write=external_write,
+                decision_card_id=decision_card_id,
+                tid=tid,
+                wid=wid,
+            )
+            if inproc is not None:
+                return inproc
+        return res
+    data = res.get("data") or {}
+    return {
+        "ok": True,
+        "action": action,
+        "http_status": res["http_status"],
+        "latency_ms": res["latency_ms"],
+        "base_url": base_url,
+        **(data if isinstance(data, dict) else {"data": data}),
+    }
+
+
 _FUSION_PRESET_ENUM = [
     "sovereign",
     "balanced",
@@ -1111,28 +1383,94 @@ _FUSION_PRESET_ENUM = [
     "hybrid-neon",
     "hybrid-deepseek-neon",
     "cloud-byok",
+    "byok-starter",
+]
+
+_WORKFORCE_WORKFLOW_ENUM = [
+    "workforce_research",
+    "workforce_campaign",
+    "workforce_pipeline",
+    "workforce_finance",
+    "business_pilot",
 ]
 
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "fusion_run",
-        "description": "Dispatch a coding or QA task to AitherOS Fusion (POST /v1/fusion/run) with Platform Neurons and MCTS checkpoints.",
+        "description": (
+            "Dispatch a coding, QA, REA clean-room, or Workforce/BusinessPilot task to "
+            "AitherOS Fusion (POST /v1/fusion/run) with Platform Neurons and MCTS checkpoints."
+        ),
         "schema": {
             "type": "object",
             "properties": {
-                "task": {"type": "string", "description": "Engineering, build, or QA task description."},
-                "workspace_dir": {"type": "string", "description": "Local workspace directory path (defaults to cwd)."},
+                "task": {
+                    "type": "string",
+                    "description": "Engineering, build, QA, or Workforce/BusinessPilot task.",
+                },
+                "workspace_dir": {
+                    "type": "string",
+                    "description": "Local workspace directory path (defaults to cwd).",
+                },
                 "preset": {
                     "type": "string",
                     "enum": _FUSION_PRESET_ENUM,
-                    "description": "Optional Fusion preset override.",
+                    "description": (
+                        "Optional Fusion preset override "
+                        "(use 'sovereign' for $0 local-only execution)."
+                    ),
                 },
-                "tenant_id": {"type": "string", "description": "Tenant ID (default: tnt_default).", "default": "tnt_default"},
-                "workspace_id": {"type": "string", "description": "Workspace ID (default: ws_default).", "default": "ws_default"},
-                "enable_neurons": {"type": "boolean", "description": "Fire Platform Neurons pre-flight (default: true).", "default": True},
-                "enable_mcts_checkpoints": {"type": "boolean", "description": "Preserve MCTS checkpoints (default: true).", "default": True},
-                "mode": {"type": "string", "description": "Execution mode, e.g. code_edit or qa (default: code_edit).", "default": "code_edit"},
-                "budget_seconds": {"type": "number", "description": "Time budget in seconds (default: 900).", "default": 900.0},
+                "tenant_id": {
+                    "type": "string",
+                    "description": "Tenant ID (default: tnt_default).",
+                    "default": "tnt_default",
+                },
+                "workspace_id": {
+                    "type": "string",
+                    "description": "Workspace ID (default: ws_default).",
+                    "default": "ws_default",
+                },
+                "enable_neurons": {
+                    "type": "boolean",
+                    "description": "Fire Platform Neurons pre-flight (default: true).",
+                    "default": True,
+                },
+                "enable_mcts_checkpoints": {
+                    "type": "boolean",
+                    "description": "Preserve MCTS checkpoints (default: true).",
+                    "default": True,
+                },
+                "mode": {
+                    "type": "string",
+                    "description": (
+                        "Execution mode: code_edit, qa, triage, clean_room, workforce_research, "
+                        "workforce_campaign, workforce_pipeline, workforce_finance, or "
+                        "business_pilot (default: code_edit)."
+                    ),
+                    "default": "code_edit",
+                },
+                "budget_seconds": {
+                    "type": "number",
+                    "description": "Time budget in seconds (default: 900).",
+                    "default": 900.0,
+                },
+                "enable_rea_tools": {
+                    "type": "boolean",
+                    "description": "Bind REA reverse-engineering tools inside Fusion specialists.",
+                },
+                "rea_target_path": {
+                    "type": "string",
+                    "description": "Authorized target artifact path for clean_room mode.",
+                },
+                "rea_target_class": {
+                    "type": "string",
+                    "enum": ["owned", "licensed", "interop"],
+                    "description": "Authorization class for REA clean_room mode.",
+                },
+                "rea_max_rounds": {
+                    "type": "integer",
+                    "description": "Max clean-room SPEC/reconstruction/eval rounds (default: 3).",
+                },
             },
             "required": ["task"],
             "additionalProperties": False,
@@ -1220,6 +1558,169 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
         "fn": tool_fusion_deep_research,
+    },
+    {
+        "name": "fusion_clean_room",
+        "description": (
+            "Drive the fail-closed REA clean-room reconstruction loop via "
+            "POST /v1/fusion/rea/clean-room (binary -> REA -> SPEC.md -> reconstruction -> "
+            "rea_ledger_close). Actions: init | status | evaluate | run."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["init", "status", "evaluate", "run"],
+                    "default": "init",
+                },
+                "workspace_dir": {
+                    "type": "string",
+                    "description": "Workspace directory for SPEC.md and reconstruction.",
+                },
+                "target_path": {
+                    "type": "string",
+                    "description": "Authorized binary/APK/JS/artifact path.",
+                },
+                "target_class": {
+                    "type": "string",
+                    "enum": ["owned", "licensed", "interop"],
+                    "default": "owned",
+                },
+                "goal": {
+                    "type": "string",
+                    "description": "Reconstruction goal / behavioral scope.",
+                },
+                "task": {
+                    "type": "string",
+                    "description": "Explicit task prompt when action='run'.",
+                },
+                "max_rounds": {"type": "integer", "default": 3},
+                "obligations": {
+                    "type": "array",
+                    "description": "Optional obligation list for init/evaluate.",
+                },
+                "notes": {"type": "string"},
+                "preset": {"type": "string", "enum": _FUSION_PRESET_ENUM},
+                "budget_seconds": {"type": "number", "default": 900.0},
+                "tenant_id": {"type": "string", "default": "tnt_default"},
+                "workspace_id": {"type": "string", "default": "ws_default"},
+            },
+            "additionalProperties": False,
+        },
+        "fn": tool_fusion_clean_room,
+    },
+    {
+        "name": "fusion_rea_toolchain",
+        "description": (
+            "Probe the 5-category / 20-repo REA environment status via "
+            "GET /v1/fusion/rea/toolchain."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+        "fn": tool_fusion_rea_toolchain,
+    },
+    {
+        "name": "fusion_workforce_catalog",
+        "description": (
+            "List the 12 workforce/v1 AgentPacks (plutus, prospero, lyra, atlas, hera, "
+            "demiurge, hydra, prometheus, athena, iris, saga, vera), 5 BusinessPilot/Workforce "
+            "Fusion workflows, $0 sovereign routing, and Free (openaw.org) vs Premium (a30.sh) "
+            "tier metadata via GET /v1/fusion/workforce."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "workflow": {
+                    "type": "string",
+                    "enum": _WORKFORCE_WORKFLOW_ENUM,
+                    "description": "Optional specific Workforce/BusinessPilot workflow ID.",
+                },
+                "tier": {
+                    "type": "string",
+                    "enum": ["free", "premium", "all"],
+                    "description": "Optional tier filter (free=openaw.org, premium=a30.sh).",
+                },
+                "tenant_id": {"type": "string", "default": "tnt_default"},
+                "workspace_id": {"type": "string", "default": "ws_default"},
+            },
+            "additionalProperties": False,
+        },
+        "fn": tool_fusion_workforce_catalog,
+    },
+    {
+        "name": "fusion_business_pilot",
+        "description": (
+            "Inspect zero-noise BusinessPilot/Workforce live status "
+            "(GET /v1/fusion/workforce/status) or plan/dispatch sovereign-first ($0) "
+            "Workforce workflows (POST /v1/fusion/workforce/dispatch) with fail-closed "
+            "Decision Card approval gates for external writes."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["status", "plan", "dispatch"],
+                    "description": (
+                        "status = live subsystem probe; plan = dry-run AitherFlow plan ($0); "
+                        "dispatch = execute workflow."
+                    ),
+                    "default": "status",
+                },
+                "workflow": {
+                    "type": "string",
+                    "enum": _WORKFORCE_WORKFLOW_ENUM,
+                    "description": (
+                        "Workforce or BusinessPilot workflow to plan or dispatch "
+                        "(default: business_pilot)."
+                    ),
+                    "default": "business_pilot",
+                },
+                "task": {
+                    "type": "string",
+                    "description": "Optional explicit task prompt for plan/dispatch.",
+                },
+                "preset": {
+                    "type": "string",
+                    "enum": _FUSION_PRESET_ENUM,
+                    "description": (
+                        "Fusion preset (defaults to 'sovereign' $0 local-only execution)."
+                    ),
+                    "default": "sovereign",
+                },
+                "execute": {
+                    "type": "boolean",
+                    "description": (
+                        "Set true to execute via FusionCenter when action='dispatch' "
+                        "(default: false for plan, true for dispatch)."
+                    ),
+                },
+                "external_write": {
+                    "type": "boolean",
+                    "description": (
+                        "Mark true if action sends external email/posts/writes; fails closed "
+                        "unless decision_card_id is supplied."
+                    ),
+                    "default": False,
+                },
+                "decision_card_id": {
+                    "type": "string",
+                    "description": "Approved Decision Card ID required when external_write=true.",
+                },
+                "workspace_dir": {
+                    "type": "string",
+                    "description": "Local workspace directory path.",
+                },
+                "tenant_id": {"type": "string", "default": "tnt_default"},
+                "workspace_id": {"type": "string", "default": "ws_default"},
+            },
+            "additionalProperties": False,
+        },
+        "fn": tool_fusion_business_pilot,
     },
 ]
 

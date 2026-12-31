@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -156,3 +156,13 @@ def test_awdesk_ensure_schedule_command() -> None:
     assert cmd[cmd.index("--report-relay") + 1] == "#decisions"
     assert cmd[cmd.index("--card-after") + 1] == "3"
     assert "POST http://127.0.0.1:8362/ops/awdesk/sync {}" in cmd
+
+
+def test_resolve_source_dir_falls_back_to_existing_candidate(tmp_path: Path, monkeypatch) -> None:
+    missing = tmp_path / "missing" / "apps" / "desk"
+    present = tmp_path / "present" / "apps" / "desk"
+    present.mkdir(parents=True)
+    monkeypatch.delenv("AITHER_AWDESK_SOURCE_DIR", raising=False)
+    monkeypatch.delenv("AITHER_UI_REPO_DIR", raising=False)
+    monkeypatch.setattr(awdesk_sync_ops, "FALLBACK_SOURCE_DIRS", (missing, present))
+    assert awdesk_sync_ops.resolve_source_dir() == present

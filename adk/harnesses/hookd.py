@@ -60,12 +60,15 @@ STATE_DIR = HOME / ".aither" / "hookd"
 ROOTS_FILE = STATE_DIR / "roots.txt"  # one extra allowed directory per line
 MODULES_FILE = STATE_DIR / "modules.txt"  # top-level packages `ep:`/`-m:` may run
 MAX_JOBS = 500  # a worker is recycled after this many jobs (module state, memory)
+DEFAULT_WORKERS = 6 if sys.platform == "win32" else 2
 #: A worker is also recycled after a job that left it holding more than this much private
 #: memory (GB; env AITHER_HOOKD_MAX_WORKER_GB, 0 disables). Measured 2026-10-31: three idle
 #: workers held 5.4 + 5.1 + 3.2 GB (the pool is ~1.3 GB at rest) - a hook imported something
 #: heavy once and the worker kept it for its next 500 jobs, while a CC5 load next to it was
 #: killed at 96% host commit. A fresh worker costs ~40 MB and ~0.3 s.
-MAX_WORKER_GB = float(os.environ.get("AITHER_HOOKD_MAX_WORKER_GB", "0.75") or 0)
+MAX_WORKER_GB = float(
+    os.environ.get("AITHER_HOOKD_MAX_WORKER_GB", "0.75" if sys.platform == "win32" else "0.30") or 0
+)
 #: Spec prefix for a hook folded from `<cmd> || true`. Dropping the suffix without keeping
 #: its promise turned a fail-soft hook into one that blocks: `awsettings --quiet push
 #: --debounce || true` folded to a hook that exits 2, silently, whenever the hub is down.
@@ -833,6 +836,31 @@ def _deny_response(reason: str) -> dict:
                                    "permissionDecisionReason": reason}}
 
 
+def _ensure_awgov_paths() -> None:
+    """Add repo-local awgov/awbac package dirs to sys.path when not pip-installed."""
+    roots: list[Path] = []
+    _here_parents = Path(__file__).resolve().parents
+    if len(_here_parents) > 3:
+        roots.append(_here_parents[3])
+    env_root = (os.environ.get("AITHER_REPO_ROOT") or "").strip()
+    if env_root:
+        roots.append(Path(env_root))
+    for default_root in (
+        Path("/var/mnt/c/AitherOS-Fresh"),
+        Path("/var/lib/aither/release-checkout"),
+    ):
+        if default_root not in roots:
+            roots.append(default_root)
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for pkg_name in ("awgov", "awbac"):
+            candidate = root / "AitherOS" / "packages" / pkg_name
+            pkg = str(candidate)
+            if candidate.is_dir() and pkg not in sys.path:
+                sys.path.insert(0, pkg)
+
+
 def _pdp_api():
     """awgov's entry points, imported on first use and cached for the process.
 
@@ -842,6 +870,7 @@ def _pdp_api():
     """
     if not _PDP["loaded"]:
         _PDP["loaded"] = True
+        _ensure_awgov_paths()
         try:
             from awgov import evaluate, hook_response
             from awgov.ask_lane import maybe_raise
@@ -997,18 +1026,24 @@ def make_handler(pool: Pool, stats: _Stats):
         def do_GET(self) -> None:
             if self.path.startswith("/health"):
                 with stats.lock:
-                    self._send(200, {"ok": True, "pid": os.getpid(),
-                                     "uptime_s": int(time.time() - stats.started),
-                                     "requests": stats.requests, "hooks": stats.hooks,
-                                     "errors": stats.errors, "workers_spawned": pool.spawned,
-                                     "pdp_requests": stats.pdp_requests,
-                                     "pdp_denies_shadow": stats.pdp_denies_shadow,
-                                     "pdp_errors": stats.pdp_errors,
-                                     "wm_checks": stats.wm_checks,
-                                     "wm_warnings": stats.wm_warnings,
-                                     "wm_cards": stats.wm_cards,
-                                     "wm_fail_open": stats.wm_fail_open,
-                                     "wm_taps": stats.wm_taps})
+                    pdp_degraded = (
+                        stats.pdp_requests > 0 and stats.pdp_errors >= stats.pdp_requests
+                    )
+                    payload = {"ok": not pdp_degraded, "pid": os.getpid(),
+                               "uptime_s": int(time.time() - stats.started),
+                               "requests": stats.requests, "hooks": stats.hooks,
+                               "errors": stats.errors, "workers_spawned": pool.spawned,
+                               "pdp_requests": stats.pdp_requests,
+                               "pdp_denies_shadow": stats.pdp_denies_shadow,
+                               "pdp_errors": stats.pdp_errors,
+                               "wm_checks": stats.wm_checks,
+                               "wm_warnings": stats.wm_warnings,
+                               "wm_cards": stats.wm_cards,
+                               "wm_fail_open": stats.wm_fail_open,
+                               "wm_taps": stats.wm_taps}
+                    if pdp_degraded:
+                        payload["degraded"] = ["pdp_100pct_error_rate"]
+                    self._send(200, payload)
             else:
                 self._send(404, {"error": "not found"})
 
@@ -1189,6 +1224,7 @@ class _ExclusiveServer(ThreadingHTTPServer):
 
     allow_reuse_address = os.name != "nt"
     daemon_threads = True
+    request_queue_size = 128
 
     def server_bind(self) -> None:
         excl = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
@@ -1346,6 +1382,7 @@ def ensure(port: int, workers: int, *, fail_closed: bool = False) -> int:
             argv.append("--fail-closed")
         flags = CREATE_NO_WINDOW | 0x00000008 | 0x00000200 if os.name == "nt" else 0
         subprocess.Popen(argv, creationflags=flags, close_fds=True,  # console-ok: flags set
+                         start_new_session=(os.name != "nt"),
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL)
         for _ in range(40):
@@ -1927,7 +1964,7 @@ def main(argv=None) -> int:
     for name in ("serve", "ensure"):
         p = sub.add_parser(name)
         p.add_argument("--port", type=int, default=PORT)
-        p.add_argument("--workers", type=int, default=6)
+        p.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
         p.add_argument("--fail-closed", dest="fail_closed", action="store_true",
                        help="run hookd with PreToolUse fail-closed enabled unless overridden by env")
     p = sub.add_parser("health")

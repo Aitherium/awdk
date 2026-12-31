@@ -249,6 +249,115 @@ def run_microsec_triage(payload: str) -> dict[str, Any]:
     }
 
 
+def probe_edge_microswarms(
+    *,
+    timeout_s: float = 0.8,
+    http_get_fn: Any = None,
+    swarm10k_url: str | None = None,
+    swarm100k_url: str | None = None,
+) -> dict[str, Any]:
+    """Probe Cloudflare edge WASM microagent swarms (Swarm10K / Swarm100K) fail-soft."""
+    s10k = (
+        swarm10k_url
+        or os.environ.get("AITHER_SWARM10K_URL")
+        or "https://swarm10k.agentvs.ai"
+    ).strip().rstrip("/")
+    s100k = (
+        swarm100k_url
+        or os.environ.get("AITHER_SWARM100K_URL")
+        or "https://swarm100k.agentvs.ai"
+    ).strip().rstrip("/")
+
+    def _get_json(url: str) -> dict[str, Any]:
+        if http_get_fn is not None:
+            return dict(http_get_fn(url) or {})
+        req = urllib.request.Request(url, headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            data = json.loads(raw or "{}")
+            return data if isinstance(data, dict) else {"ok": 200 <= resp.status < 300}
+
+    out: dict[str, Any] = {"ok": False}
+    for key, url in (
+        ("swarm10k", f"{s10k}/api/snapshot"),
+        ("swarm100k", f"{s100k}/api/swarm100k/status"),
+    ):
+        try:
+            doc = _get_json(url)
+            out[key] = {"reachable": True, "url": url, "status": doc}
+            out["ok"] = True
+        except Exception as exc:  # noqa: BLE001
+            out[key] = {"reachable": False, "url": url, "error": str(exc)}
+    return out
+
+
+def run_edge_swarm_triage(
+    payload: str,
+    *,
+    swarm: str = "swarm10k",
+    timeout_s: float = 1.2,
+    http_post_fn: Any = None,
+    swarm10k_url: str | None = None,
+    swarm100k_url: str | None = None,
+) -> dict[str, Any]:
+    """Run local zero-libc MicroSec triage and cross-check edge Swarm10K/Swarm100K fail-soft."""
+    local_res = dict(run_microsec_triage(payload))
+    use_100k = str(swarm or "").strip().lower() in ("swarm100k", "100k")
+    base = (
+        (swarm100k_url or os.environ.get("AITHER_SWARM100K_URL") or "https://swarm100k.agentvs.ai")
+        if use_100k
+        else (
+            swarm10k_url
+            or os.environ.get("AITHER_SWARM10K_URL")
+            or "https://swarm10k.agentvs.ai"
+        )
+    ).strip().rstrip("/")
+    endpoint = f"{base}/api/swarm100k/triage" if use_100k else f"{base}/api/triage"
+
+    edge_doc: dict[str, Any] | None = None
+    edge_err = ""
+    try:
+        req_body = {"payload": payload, "command": payload}
+        if http_post_fn is not None:
+            edge_doc = dict(http_post_fn(endpoint, req_body) or {})
+        else:
+            raw_bytes = json.dumps(req_body).encode("utf-8")
+            req = urllib.request.Request(
+                endpoint,
+                data=raw_bytes,
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                parsed = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+                if isinstance(parsed, dict):
+                    edge_doc = parsed
+    except Exception as exc:  # noqa: BLE001
+        edge_err = str(exc)
+
+    if edge_doc is not None:
+        edge_verdict = str(edge_doc.get("verdict") or edge_doc.get("decision") or "ALLOW").upper()
+        combined_block = local_res.get("verdict") == "BLOCK" or edge_verdict == "BLOCK"
+        return {
+            **local_res,
+            "ok": not combined_block,
+            "verdict": "BLOCK" if combined_block else "ALLOW",
+            "edge_used": True,
+            "edge_swarm": "swarm100k" if use_100k else "swarm10k",
+            "edge_url": endpoint,
+            "edge_result": edge_doc,
+        }
+
+    return {
+        **local_res,
+        "edge_used": False,
+        "edge_swarm": "swarm100k" if use_100k else "swarm10k",
+        "edge_url": endpoint,
+        "edge_error": edge_err,
+        "fallback": "local_microsec",
+    }
+
+
 def run_routine_cli(action: str = "list", extra_args: Sequence[str] = ()) -> dict[str, Any]:
     """Invoke ``awrise`` (canonical routines brick) cleanly with UTF-8 decoding."""
     exe = shutil.which("awrise")

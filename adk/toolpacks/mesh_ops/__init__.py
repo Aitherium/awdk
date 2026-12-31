@@ -27,6 +27,9 @@ _TOOL_NAMES = [
     "mesh_enroll_node",
     "mesh_deploy_agent",
     "mesh_ssh_sync",
+    "mesh_compile_one_way_trust",
+    "mesh_trust_killswitch",
+    "mesh_apply_user_rbac",
 ]
 
 
