@@ -19,6 +19,7 @@ Usage:
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
 import io
@@ -681,72 +682,330 @@ def shell_exec(command: str, timeout: int = 30) -> str:
         return json.dumps({"error": str(e)})
 
 
+_BLOCKED_DUNDER_ATTRS = frozenset({
+    "__subclasses__", "__globals__", "__builtins__", "__import__",
+    "__loader__", "__spec__", "__class__", "__bases__", "__mro__",
+    "__code__", "__closure__", "__dict__", "__getattribute__",
+    "__setattr__", "__delattr__", "__reduce__", "__reduce_ex__",
+    "__init_subclass__", "__set_name__", "__wrapped__", "__func__",
+    "__self__", "__module__", "__qualname__", "__file__", "__cached__",
+    "__path__", "__package__", "__all__", "__traceback__",
+    "tb_frame", "f_globals", "f_builtins", "f_locals", "f_back",
+    "gi_frame", "cr_frame", "ag_frame",
+})
+
+_BLOCKED_NAMES = frozenset({
+    "__builtins__", "__import__", "__loader__", "__spec__",
+    "__subclasses__", "__globals__", "__file__", "__cached__",
+    "eval", "exec", "compile", "open", "breakpoint",
+    "globals", "locals", "vars", "input", "memoryview",
+})
+
+_FORMAT_ATTR_TRAVERSAL_RE = re.compile(
+    r"\{[^}]*\.(?:__|tb_frame|f_globals|f_builtins|f_locals|f_back|gi_frame|cr_frame|ag_frame)"
+)
+
+# Allow safe pure-computation stdlib modules only (never sys, pathlib, os, subprocess)
+_ALLOWED_MODULES = frozenset({
+    "math", "json", "re", "datetime", "collections", "itertools",
+    "functools", "string", "textwrap", "statistics", "random",
+    "csv", "io", "base64", "hashlib", "urllib.parse",
+})
+
+_PYTHON_EXEC_DEFAULT_TIMEOUT = 10.0
+_PYTHON_EXEC_MAX_TIMEOUT = 30.0
+
+
+def _is_blocked_attr(name: str) -> bool:
+    return not isinstance(name, str) or name.startswith("__") or name in _BLOCKED_DUNDER_ATTRS
+
+
+def _safe_getattr(obj, name, *default):
+    if _is_blocked_attr(name):
+        raise AttributeError(f"Access to restricted attribute {name!r} is blocked in sandbox")
+    return getattr(obj, name, *default)
+
+
+def _safe_hasattr(obj, name) -> bool:
+    if _is_blocked_attr(name):
+        return False
+    return hasattr(obj, name)
+
+
+def _safe_dir(*args):
+    names = dir(*args) if args else []
+    return [n for n in names if not _is_blocked_attr(n)]
+
+
+def _safe_type(obj):
+    # Single-argument type(obj) only; disallow 3-argument dynamic class construction.
+    return type(obj)
+
+
 _SAFE_BUILTINS = {
     k: getattr(__builtins__, k) if hasattr(__builtins__, k) else __builtins__[k]
     for k in (
         "abs", "all", "any", "bool", "bytes", "callable", "chr", "dict",
-        "dir", "divmod", "enumerate", "filter", "float", "format",
-        "frozenset", "getattr", "hasattr", "hash", "hex", "id", "int",
+        "divmod", "enumerate", "filter", "float", "format",
+        "frozenset", "hash", "hex", "id", "int",
         "isinstance", "issubclass", "iter", "len", "list", "map", "max",
         "min", "next", "oct", "ord", "pow", "print", "range", "repr",
         "reversed", "round", "set", "slice", "sorted", "str", "sum",
-        "tuple", "type", "zip",
+        "tuple", "zip",
         # Exception types — code legitimately raises/catches these
         "Exception", "BaseException", "ValueError", "TypeError", "KeyError",
         "IndexError", "AttributeError", "RuntimeError", "NameError",
         "ZeroDivisionError", "ArithmeticError", "LookupError", "StopIteration",
         "AssertionError", "NotImplementedError", "OSError", "FileNotFoundError",
-        "ImportError", "OverflowError",
+        "ImportError", "OverflowError", "PermissionError",
     )
     if (hasattr(__builtins__, k) if isinstance(__builtins__, type) else k in __builtins__)
 }
-# Allow safe imports only
-_ALLOWED_MODULES = {
-    "math", "json", "re", "datetime", "collections", "itertools",
-    "functools", "string", "textwrap", "statistics", "random",
-    "pathlib", "csv", "io", "base64", "hashlib", "urllib.parse", "sys",
-}
+_SAFE_BUILTINS.update({
+    "getattr": _safe_getattr,
+    "hasattr": _safe_hasattr,
+    "dir": _safe_dir,
+    "type": _safe_type,
+})
 
 
-def _restricted_import(name, *args, **kwargs):
-    if name.split(".")[0] not in _ALLOWED_MODULES:
+def _restricted_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if level != 0:
+        raise ImportError("Relative imports are not allowed in sandbox")
+    if fromlist and any(not isinstance(item, str) or item.startswith("__") for item in fromlist):
+        raise ImportError("Dunder imports are not allowed in sandbox")
+    if name == "urllib":
+        if fromlist and all(item == "parse" for item in fromlist):
+            return __import__(name, globals, locals, fromlist, level)
         raise ImportError(
             f"Module '{name}' not allowed in sandbox. "
             f"Allowed: {', '.join(sorted(_ALLOWED_MODULES))}"
         )
-    return __import__(name, *args, **kwargs)
+    if name not in _ALLOWED_MODULES:
+        raise ImportError(
+            f"Module '{name}' not allowed in sandbox. "
+            f"Allowed: {', '.join(sorted(_ALLOWED_MODULES))}"
+        )
+    return __import__(name, globals, locals, fromlist, level)
 
 
-def python_exec(code: str) -> str:
-    """Execute Python code in a restricted sandbox and capture output.
+def _validate_python_exec_ast(code: str) -> None:
+    """Validate Python source AST before execution to block sandbox escapes."""
+    tree = ast.parse(code, filename="<sandbox>", mode="exec")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            if _is_blocked_attr(node.attr):
+                raise PermissionError(
+                    f"Access to restricted attribute {node.attr!r} is blocked in sandbox"
+                )
+        elif isinstance(node, ast.Name):
+            if node.id in _BLOCKED_NAMES:
+                raise PermissionError(
+                    f"Access to restricted identifier {node.id!r} is blocked in sandbox"
+                )
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name not in _ALLOWED_MODULES:
+                    raise ImportError(
+                        f"Module '{alias.name}' not allowed in sandbox. "
+                        f"Allowed: {', '.join(sorted(_ALLOWED_MODULES))}"
+                    )
+        elif isinstance(node, ast.ImportFrom):
+            if node.level != 0:
+                raise ImportError("Relative imports are not allowed in sandbox")
+            mod = node.module or ""
+            if mod == "urllib":
+                if not node.names or any(a.name != "parse" for a in node.names):
+                    raise ImportError(
+                        f"Module '{mod}' not allowed in sandbox. "
+                        f"Allowed: {', '.join(sorted(_ALLOWED_MODULES))}"
+                    )
+            elif mod not in _ALLOWED_MODULES:
+                raise ImportError(
+                    f"Module '{mod}' not allowed in sandbox. "
+                    f"Allowed: {', '.join(sorted(_ALLOWED_MODULES))}"
+                )
+            for alias in node.names:
+                if alias.name.startswith("__"):
+                    raise PermissionError(
+                        f"Import of restricted attribute {alias.name!r} is blocked in sandbox"
+                    )
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if _FORMAT_ATTR_TRAVERSAL_RE.search(node.value):
+                raise PermissionError(
+                    "Format string attribute traversal is blocked in sandbox"
+                )
+
+
+_PYTHON_EXEC_RUNNER = r"""
+import builtins as _b
+import contextlib as _cl
+import io as _io
+import json as _json
+import sys as _sys
+
+_ALLOWED = frozenset({
+    "math", "json", "re", "datetime", "collections", "itertools",
+    "functools", "string", "textwrap", "statistics", "random",
+    "csv", "io", "base64", "hashlib", "urllib.parse",
+})
+_BLOCKED_ATTRS = frozenset({
+    "__subclasses__", "__globals__", "__builtins__", "__import__",
+    "__loader__", "__spec__", "__class__", "__bases__", "__mro__",
+    "__code__", "__closure__", "__dict__", "__getattribute__",
+    "__setattr__", "__delattr__", "__reduce__", "__reduce_ex__",
+    "__init_subclass__", "__set_name__", "__wrapped__", "__func__",
+    "__self__", "__module__", "__qualname__", "__file__", "__cached__",
+    "__path__", "__package__", "__all__", "__traceback__",
+    "tb_frame", "f_globals", "f_builtins", "f_locals", "f_back",
+    "gi_frame", "cr_frame", "ag_frame",
+})
+
+def _is_blocked(name):
+    return not isinstance(name, str) or name.startswith("__") or name in _BLOCKED_ATTRS
+
+def _safe_getattr(obj, name, *default):
+    if _is_blocked(name):
+        raise AttributeError(f"Access to restricted attribute {name!r} is blocked in sandbox")
+    return _b.getattr(obj, name, *default)
+
+def _safe_hasattr(obj, name):
+    if _is_blocked(name):
+        return False
+    return _b.hasattr(obj, name)
+
+def _safe_dir(*args):
+    names = _b.dir(*args) if args else []
+    return [n for n in names if not _is_blocked(n)]
+
+def _safe_type(obj):
+    return _b.type(obj)
+
+def _restricted_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if level != 0:
+        raise ImportError("Relative imports are not allowed in sandbox")
+    if fromlist and any(not isinstance(i, str) or i.startswith("__") for i in fromlist):
+        raise ImportError("Dunder imports are not allowed in sandbox")
+    if name == "urllib":
+        if fromlist and all(i == "parse" for i in fromlist):
+            return _b.__import__(name, globals, locals, fromlist, level)
+        raise ImportError(f"Module '{name}' not allowed in sandbox")
+    if name not in _ALLOWED:
+        raise ImportError(f"Module '{name}' not allowed in sandbox")
+    return _b.__import__(name, globals, locals, fromlist, level)
+
+_SAFE_NAMES = (
+    "abs", "all", "any", "bool", "bytes", "callable", "chr", "dict",
+    "divmod", "enumerate", "filter", "float", "format",
+    "frozenset", "hash", "hex", "id", "int",
+    "isinstance", "issubclass", "iter", "len", "list", "map", "max",
+    "min", "next", "oct", "ord", "pow", "print", "range", "repr",
+    "reversed", "round", "set", "slice", "sorted", "str", "sum",
+    "tuple", "zip",
+    "Exception", "BaseException", "ValueError", "TypeError", "KeyError",
+    "IndexError", "AttributeError", "RuntimeError", "NameError",
+    "ZeroDivisionError", "ArithmeticError", "LookupError", "StopIteration",
+    "AssertionError", "NotImplementedError", "OSError", "FileNotFoundError",
+    "ImportError", "OverflowError", "PermissionError",
+)
+_safe_builtins = {k: _b.getattr(_b, k) for k in _SAFE_NAMES if _b.hasattr(_b, k)}
+_safe_builtins.update({
+    "getattr": _safe_getattr,
+    "hasattr": _safe_hasattr,
+    "dir": _safe_dir,
+    "type": _safe_type,
+    "__import__": _restricted_import,
+})
+
+_code = _sys.stdin.read()
+_out = _io.StringIO()
+_err = _io.StringIO()
+_ns = {"__builtins__": _safe_builtins}
+_res = None
+try:
+    with _cl.redirect_stdout(_out), _cl.redirect_stderr(_err):
+        _b.exec(_b.compile(_code, "<sandbox>", "exec"), _ns)
+        if "result" in _ns:
+            _res = _ns["result"]
+except Exception as _exc:
+    _err.write(f"\n{type(_exc).__name__}: {_exc}")
+
+_payload = {
+    "stdout": _out.getvalue()[:50_000],
+    "stderr": _err.getvalue()[:10_000],
+}
+if _res is not None:
+    try:
+        _payload["result"] = _json.loads(_json.dumps(_res, default=str))
+    except Exception:
+        _payload["result"] = str(_res)
+_sys.stdout.write(_json.dumps(_payload))
+"""
+
+
+def python_exec(code: str, timeout: float | None = None) -> str:
+    """Execute Python code in an isolated, timeout-enforced restricted sandbox.
 
     code: Python code to execute
+    timeout: Optional execution timeout in seconds (default 10s, max 30s)
     """
-    stdout_capture = io.StringIO()
-    stderr_capture = io.StringIO()
-    safe_builtins = {**_SAFE_BUILTINS, "__import__": _restricted_import}
-    namespace: dict = {"__builtins__": safe_builtins}
-    result_val = None
+    try:
+        _validate_python_exec_ast(code)
+    except Exception as e:
+        return json.dumps({
+            "stdout": "",
+            "stderr": f"{type(e).__name__}: {e}",
+        })
+
+    if timeout is None:
+        raw_t = os.getenv("AITHER_PYTHON_EXEC_TIMEOUT", "")
+        try:
+            effective_timeout = float(raw_t) if raw_t else _PYTHON_EXEC_DEFAULT_TIMEOUT
+        except ValueError:
+            effective_timeout = _PYTHON_EXEC_DEFAULT_TIMEOUT
+    else:
+        effective_timeout = float(timeout)
+    effective_timeout = max(0.1, min(effective_timeout, _PYTHON_EXEC_MAX_TIMEOUT))
+
+    sandbox_env = {"PATH": "", "PYTHONIOENCODING": "utf-8"}
+    if sys.platform == "win32":
+        for k in ("SYSTEMROOT", "WINDIR"):
+            if os.environ.get(k):
+                sandbox_env[k] = os.environ[k]
 
     try:
-        with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
-            exec(code, namespace)  # noqa: S102
-            # If there's a 'result' variable, capture it
-            if "result" in namespace:
-                result_val = namespace["result"]
+        proc = subprocess.run(
+            [sys.executable, "-I", "-c", _PYTHON_EXEC_RUNNER],
+            input=code,
+            capture_output=True,
+            text=True,
+            timeout=effective_timeout,
+            env=sandbox_env,
+        )
+    except subprocess.TimeoutExpired:
+        msg = f"Execution timed out after {effective_timeout:g}s"
+        return json.dumps({
+            "stdout": "",
+            "stderr": f"TimeoutError: {msg}",
+            "error": msg,
+        })
     except Exception as e:
-        stderr_capture.write(f"\n{type(e).__name__}: {e}")
+        return json.dumps({
+            "stdout": "",
+            "stderr": f"{type(e).__name__}: {e}",
+        })
 
-    output = {
-        "stdout": stdout_capture.getvalue()[:50_000],
-        "stderr": stderr_capture.getvalue()[:10_000],
-    }
-    if result_val is not None:
+    if proc.returncode == 0 and proc.stdout:
         try:
-            output["result"] = json.loads(json.dumps(result_val, default=str))
-        except Exception:
-            output["result"] = str(result_val)
-    return json.dumps(output)
+            # Validate JSON structure from child worker
+            json.loads(proc.stdout)
+            return proc.stdout
+        except ValueError:
+            pass
+    return json.dumps({
+        "stdout": (proc.stdout or "")[:50_000],
+        "stderr": (proc.stderr or f"Sandbox worker exited with code {proc.returncode}")[:10_000],
+    })
 
 
 # ─────────────────────────────────────────────────────────────────────────────
