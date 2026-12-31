@@ -259,6 +259,12 @@ devtools = [
     "awtoll>=0.1.0",
     "awrepl>=0.1.0",
 ]
+ml = [
+    "awembed>=0.1.0",
+    "awevolve>=0.1.0",
+    "awswarm>=0.1.0",
+    "awgym>=0.1.0",
+]
 aw = [
     "awm>=0.1.0",
     "awrecover>=0.1.0",

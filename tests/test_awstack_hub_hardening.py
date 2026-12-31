@@ -330,7 +330,7 @@ def test_pyproject_new_extras_match_family_pypi_only() -> None:
     fam = brick_family.by_id()
     data = tomllib.loads((AWDK_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     extras = data["project"]["optional-dependencies"]
-    for group in ("security", "reasoning", "ops", "comms", "web", "devtools", "senses"):
+    for group in ("security", "reasoning", "ops", "comms", "web", "devtools", "ml", "senses"):
         assert group in extras, f"missing extra [{group}]"
         for dep in extras[group]:
             pkg = dep.split(">=")[0].split("==")[0].split("<")[0].strip().lower()
@@ -340,3 +340,45 @@ def test_pyproject_new_extras_match_family_pypi_only() -> None:
             assert inst.startswith("pip install ") and "git+" not in inst, (
                 f"{pkg!r} in [{group}] is not PyPI-published: {inst!r}"
             )
+
+
+def test_awneuron_swarm_bridge_respects_matches_and_preserves_surprise_and_brick() -> None:
+    """Regression: AwNeuronSwarmBridge must honour inner.matches(query) and preserve surprise/brick."""
+    from adk.neurons import AwNeuronSwarmBridge
+
+    fired: list[str] = []
+
+    class _FakeInner:
+        name = "graph"
+        brick = "awgraph"
+        description = "code graph"
+        budget_s = 2.0
+
+        def matches(self, query: str) -> bool:
+            return "graph" in query.lower()
+
+        async def fire(self, query: str, **_kw):
+            fired.append(query)
+            return SimpleNamespace(
+                content="graph hit",
+                relevance=0.9,
+                latency_ms=12.5,
+                source="awgraph",
+                surprise=0.42,
+                brick="awgraph",
+                metadata={"k": "v"},
+            )
+
+    bridge = AwNeuronSwarmBridge(_FakeInner())
+
+    skipped = asyncio.run(bridge.fire("unrelated weather prompt"))
+    assert fired == []
+    assert skipped.content == ""
+    assert skipped.metadata.get("skipped") == "no_match"
+
+    hit = asyncio.run(bridge.fire("inspect call graph"))
+    assert fired == ["inspect call graph"]
+    assert hit.content == "graph hit"
+    assert hit.metadata["surprise"] == 0.42
+    assert hit.metadata["brick"] == "awgraph"
+    assert hit.metadata["k"] == "v"
