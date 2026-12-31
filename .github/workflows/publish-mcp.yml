@@ -46,9 +46,16 @@ jobs:
         # Rewrites both places the version lives (server + packages[0]); the
         # registry rejects a mismatch between them.
         if: inputs.version != ''
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          V='${{ inputs.version }}'
-          jq --arg v "$V" '.version = $v | .packages[0].version = $v'             server.json > server.tmp && mv server.tmp server.json
+          set -euo pipefail
+          V="${INPUT_VERSION}"
+          if ! printf '%s' "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid version input: $V"
+            exit 1
+          fi
+          jq --arg v "$V" '.version = $v | .packages[0].version = $v' server.json > server.tmp && mv server.tmp server.json
           echo "server.json pinned to $V"
           jq -r '"name=\(.name) version=\(.version) pkg=\(.packages[0].version)"' server.json
 
@@ -93,9 +100,17 @@ jobs:
           fi
 
       - name: Install mcp-publisher
+        env:
+          MCP_PUBLISHER_VERSION: "v1.8.21"
+          MCP_PUBLISHER_SHA256: "ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59"
         run: |
-          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" \
-            | tar xz mcp-publisher
+          set -euo pipefail
+          TARBALL="mcp-publisher_linux_amd64.tar.gz"
+          curl -fsSL -o "${TARBALL}" \
+            "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/${TARBALL}"
+          printf '%s  %s\n' "${MCP_PUBLISHER_SHA256}" "${TARBALL}" | sha256sum -c -
+          tar -xzf "${TARBALL}" mcp-publisher
+          rm -f "${TARBALL}"
           ./mcp-publisher --version || true
 
       - name: Authenticate (OIDC)

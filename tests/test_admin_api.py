@@ -196,10 +196,11 @@ class TestConsoleMetaAndCli:
         assert r.json()["total"] > 0
 
     def test_cli_exec_rejects_unknown_command(self):
-        c = _make_client()
-        r = c.post("/admin/cli/exec", headers=AUTH, json={"command": "rm -rf /", "args": []})
-        assert r.status_code == 400
-        assert "unknown command" in r.json()["error"]
+        with patch.dict(os.environ, {"AITHER_ENABLE_ADMIN_CLI_EXEC": "1"}, clear=False):
+            c = _make_client()
+            r = c.post("/admin/cli/exec", headers=AUTH, json={"command": "rm -rf /", "args": []})
+            assert r.status_code == 400
+            assert "unknown command" in r.json()["error"]
 
     def test_cli_disabled_returns_403(self):
         with patch.dict(os.environ, {"AITHER_ADMIN_CLI": "0"}, clear=False):
