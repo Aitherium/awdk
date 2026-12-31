@@ -329,15 +329,56 @@ def test_voice_agent_duplex_client_reports_actionable_import_error(monkeypatch) 
         va.duplex_client()
 
 
+def _load_pyproject_optional_deps(path: Path) -> dict[str, list[str]]:
+    text = path.read_text(encoding="utf-8")
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        try:
+            import tomli as tomllib  # type: ignore[no-redef]
+        except ModuleNotFoundError:
+            tomllib = None  # type: ignore[assignment]
+    if tomllib is not None:
+        return tomllib.loads(text)["project"]["optional-dependencies"]
+    # Minimal stdlib fallback for bare Python 3.10 without tomli
+    import ast
+    import re
+
+    m = re.search(r"(?ms)^\[project\.optional-dependencies\]\s*\n(.*?)(?=^\[|\Z)", text)
+    assert m is not None, "missing [project.optional-dependencies] section"
+    extras: dict[str, list[str]] = {}
+    cur_key: str | None = None
+    buf: list[str] = []
+    for raw in m.group(1).splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if cur_key is None:
+            km = re.match(r'^([a-zA-Z0-9_-]+)\s*=\s*(.*)$', line)
+            if not km:
+                continue
+            cur_key = km.group(1)
+            rhs = km.group(2).strip()
+            buf = [rhs]
+            if rhs.endswith("]"):
+                extras[cur_key] = ast.literal_eval(" ".join(buf))
+                cur_key = None
+                buf = []
+        else:
+            buf.append(line)
+            if line.endswith("]"):
+                extras[cur_key] = ast.literal_eval(" ".join(buf))
+                cur_key = None
+                buf = []
+    return extras
+
+
 def test_pyproject_new_extras_match_family_pypi_only() -> None:
     """Every brick in the grouped awdk extras must be PyPI-published in family.json."""
-    import tomllib
-
     from adk import brick_family
 
     fam = brick_family.by_id()
-    data = tomllib.loads((AWDK_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    extras = data["project"]["optional-dependencies"]
+    extras = _load_pyproject_optional_deps(AWDK_ROOT / "pyproject.toml")
     for group in ("security", "reasoning", "ops", "comms", "web", "devtools", "ml", "senses"):
         assert group in extras, f"missing extra [{group}]"
         for dep in extras[group]:
