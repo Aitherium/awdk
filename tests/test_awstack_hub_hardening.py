@@ -329,15 +329,55 @@ def test_voice_agent_duplex_client_reports_actionable_import_error(monkeypatch) 
         va.duplex_client()
 
 
+def _load_optional_deps_toml(path: Path) -> dict[str, list[str]]:
+    """Parse [project.optional-dependencies] across Python 3.10+ (tomllib, tomli, or stdlib fallback)."""
+    raw = path.read_text(encoding="utf-8")
+    try:
+        import tomllib  # type: ignore[import-not-found]
+        return dict(tomllib.loads(raw)["project"]["optional-dependencies"])
+    except ModuleNotFoundError:
+        try:
+            import tomli  # type: ignore[import-not-found]
+            return dict(tomli.loads(raw)["project"]["optional-dependencies"])
+        except ModuleNotFoundError:
+            import ast
+            import re
+
+            section = re.search(
+                r"(?ms)^\[project\.optional-dependencies\]\s*\n(.*?)(?:^\[|\Z)",
+                raw,
+            )
+            assert section is not None, "missing [project.optional-dependencies] in pyproject.toml"
+            out: dict[str, list[str]] = {}
+            cur_key: str | None = None
+            buf: list[str] = []
+            for line in section.group(1).splitlines():
+                stripped = line.split("#", 1)[0].strip()
+                if not stripped:
+                    continue
+                if cur_key is None:
+                    m = re.match(r'^([A-Za-z0-9_-]+)\s*=\s*(.+)$', stripped)
+                    if not m:
+                        continue
+                    cur_key, rhs = m.group(1), m.group(2).strip()
+                    buf = [rhs]
+                    if rhs.endswith("]"):
+                        out[cur_key] = list(ast.literal_eval(" ".join(buf)))
+                        cur_key, buf = None, []
+                else:
+                    buf.append(stripped)
+                    if stripped.endswith("]"):
+                        out[cur_key] = list(ast.literal_eval(" ".join(buf)))
+                        cur_key, buf = None, []
+            return out
+
+
 def test_pyproject_new_extras_match_family_pypi_only() -> None:
     """Every brick in the grouped awdk extras must be PyPI-published in family.json."""
-    import tomllib
-
     from adk import brick_family
 
     fam = brick_family.by_id()
-    data = tomllib.loads((AWDK_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    extras = data["project"]["optional-dependencies"]
+    extras = _load_optional_deps_toml(AWDK_ROOT / "pyproject.toml")
     for group in ("security", "reasoning", "ops", "comms", "web", "devtools", "ml", "senses"):
         assert group in extras, f"missing extra [{group}]"
         for dep in extras[group]:
