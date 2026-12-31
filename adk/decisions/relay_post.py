@@ -256,6 +256,46 @@ def record_mesh_link(local_id: str, hub_id: str, *, origin: str = "",
         logger.debug("session-bearer file unreadable: %s", exc)
 
 
+def _hub_already_holds_card(
+    base: str,
+    card_id: str,
+    bearer: str,
+    opener: Optional[Opener] = None,
+) -> bool:
+    """Return True when the hub already holds this exact local card id.
+
+    On the hub host itself ``https://app.aitherium.com/api/decisions`` routes back
+    to the same local store. Skipping ``POST /raise`` prevents creating a second
+    self-mirror card (which ``RC006`` duplicate reconciliation would withdraw along
+    with the original).
+    """
+    cid = str(card_id or "").strip()
+    if not cid:
+        return False
+    import urllib.parse as _urlparse
+
+    root = base[:-6] if base.endswith("/raise") else base
+    probe_url = f"{root.rstrip('/')}/{_urlparse.quote(cid, safe='')}"
+    req = urllib.request.Request(probe_url, method="GET")
+    req.add_header("Accept", "application/json")
+    req.add_header("User-Agent", RELAY_USER_AGENT)
+    req.add_header("Authorization", f"Bearer {bearer}")
+    try:
+        status, body = (opener or _default_opener)(req, min(HUB_TIMEOUT_SECONDS, 4.0))
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+    if status != 200 or not body:
+        return False
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    hub_card = parsed.get("decision") if isinstance(parsed.get("decision"), dict) else parsed
+    return str((hub_card or {}).get("id") or "").strip() == cid
+
+
 def mirror_to_hub(
     card: DecisionCard,
     *,
@@ -263,6 +303,7 @@ def mirror_to_hub(
     url: Optional[str] = None,
     token: Optional[str] = None,
     store_dir: Optional[Path] = None,
+    check_self_hub: Optional[bool] = None,
 ) -> Optional[str]:
     """Mirror a locally raised spoke card to the mesh hub so phone + other desktops see it.
 
@@ -280,6 +321,9 @@ def mirror_to_hub(
     bearer = hub_token() if token is None else token
     if not bearer:
         return "off: no hub bearer (~/.aither/auth.json missing)"
+    should_check_self = (opener is None) if check_self_hub is None else bool(check_self_hub)
+    if should_check_self and _hub_already_holds_card(base, card.id, bearer, opener=opener):
+        return "off: card already on hub"
 
     origin = card_origin()
     data = card.to_dict_safe()

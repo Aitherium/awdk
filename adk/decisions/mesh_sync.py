@@ -155,30 +155,12 @@ def sync_once(
     closed_mirrors: list[str] = []
     errors: list[str] = []
 
-    # 1. Push any unmirrored local open spoke cards UP to the hub
+    # 1. Fetch hub open cards + recent history FIRST so hub hosts never self-mirror
     try:
         local_open = st.list(status=STATUS_OPEN)
     except OSError as exc:
         return {"ok": False, "status": "error", "error": str(exc)}
 
-    for card in local_open:
-        dedupe = str(getattr(card, "dedupe_key", "") or "").strip()
-        if dedupe.startswith(HUB_MIRROR_PREFIX):
-            continue
-        if card.id in links and links[card.id].get("hub_id"):
-            continue
-        err = relay_post.mirror_to_hub(
-            card, opener=opener, url=base, token=bearer, store_dir=store_dir
-        )
-        if err is None:
-            pushed_new.append(card.id)
-        elif not err.startswith("off:"):
-            errors.append(f"push:{card.id}:{err}")
-
-    # Reload links after pushes
-    links = relay_post.load_mesh_links(store_dir)
-
-    # 2. Fetch hub open cards + recent history
     try:
         st_open, data_open = _http_json(
             "GET", f"{base}?status=open&order=queue&limit=100",
@@ -202,6 +184,26 @@ def sync_once(
     hub_by_id: dict[str, dict[str, Any]] = {
         str(c["id"]): c for c in hub_open_list if c.get("id")
     }
+
+    # 2. Push any unmirrored local open spoke cards UP to the hub (skip cards already on hub)
+    for card in local_open:
+        dedupe = str(getattr(card, "dedupe_key", "") or "").strip()
+        if dedupe.startswith((HUB_MIRROR_PREFIX, "mesh:")):
+            continue
+        if card.id in hub_by_id:
+            continue
+        if card.id in links and links[card.id].get("hub_id"):
+            continue
+        err = relay_post.mirror_to_hub(
+            card, opener=opener, url=base, token=bearer, store_dir=store_dir, check_self_hub=False
+        )
+        if err is None:
+            pushed_new.append(card.id)
+        elif not err.startswith("off:"):
+            errors.append(f"push:{card.id}:{err}")
+
+    # Reload links after pushes
+    links = relay_post.load_mesh_links(store_dir)
 
     # Also fetch recent closed/all cards so answers made on phone/hub settle local cards
     try:
@@ -302,11 +304,15 @@ def sync_once(
                     else:
                         errors.append(f"push_answer:{hub_id}:HTTP {st_ans}")
                 elif local_card.status == "cancelled":
+                    note_txt = str(local_card.answer_note or "")
+                    # Never cancel the surviving hub mirror when local RC006 withdrew the duplicate
+                    if "reconciled [RC006]" in note_txt and hub_id in note_txt:
+                        continue
                     st_can, _ = _http_json(
                         "POST",
                         f"{base}/{urllib.parse.quote(hub_id, safe='')}/cancel",
                         token=bearer,
-                        body={"note": local_card.answer_note or f"cancelled on {origin}"},
+                        body={"note": note_txt or f"cancelled on {origin}"},
                         opener=opener,
                     )
                     if st_can < 400:

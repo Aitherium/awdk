@@ -274,3 +274,20 @@ def test_mirror_to_hub_preserves_recommended_and_credential_secret_name(tmp_path
     assert cred_body["secret_name"] == "DEMO_API_KEY"
     assert cred_body["credential_format"] == "api_key"
     assert cred_body["credential_description"] == "API token for demo"
+
+
+def test_mirror_to_hub_skips_when_card_already_exists_on_hub(tmp_path):
+    opener = _Opener(status=200, body=json.dumps({"id": "d-same", "status": "open"}))
+    card = _card(id="d-same")
+    res = relay_post.mirror_to_hub(
+        card,
+        opener=opener,
+        url="https://hub.test/api/decisions",
+        token="tok-hub",
+        store_dir=tmp_path,
+        check_self_hub=True,
+    )
+    assert res == "off: card already on hub"
+    assert len(opener.requests) == 1
+    assert opener.requests[0].get_method() == "GET"
+    assert opener.requests[0].full_url == "https://hub.test/api/decisions/d-same"

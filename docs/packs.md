@@ -30,7 +30,7 @@ Built from `v4.2.22` (adk 4.2.22).
 |---|---|---|---|---|
 | **[Aither System Orchestrator](packs/aither.md)** | `4.2.22` | [aither-4.2.22.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.22/aither-4.2.22.tar.gz) | 10.0 KB | Aither — System Overseer & Orchestrator Brain Pack |
 | **[Analyst Studio](packs/analyst.md)** | `4.2.22` | [analyst-4.2.22.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.22/analyst-4.2.22.tar.gz) | 5.3 KB | Analyst — Data & Structured-ML Agent Brain Pack |
-| **[BeadSpace](packs/bead-space.md)** | `4.2.22` | [bead-space-4.2.22.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.22/bead-space-4.2.22.tar.gz) | 1.5 KB | BeadSpace — an aither-adk agent pack for bead-space |
+| **[BeadSpace](packs/bead-space.md)** | `4.2.22` | [bead-space-4.2.22.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.22/bead-space-4.2.22.tar.gz) | 1.6 KB | BeadSpace — an aither-adk agent pack for bead-space |
 | **[Claude Code Studio](packs/claude-code.md)** | `4.2.22` | [claude-code-4.2.22.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.22/claude-code-4.2.22.tar.gz) | 5.0 KB | Claude Code — Software Development Agent Brain Pack |
 | **[DGG Research](packs/dgg_research.md)** | `4.2.22` | [dgg_research-4.2.22.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.22/dgg_research-4.2.22.tar.gz) | 7.2 KB | DGG Research — brain pack |
 | **[GobboPack](packs/gobbonet.md)** | `4.2.22` | [gobbonet-4.2.22.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.22/gobbonet-4.2.22.tar.gz) | 66.2 KB | GobboNet Companion — an agent harness for a local-first chat client |
@@ -42,22 +42,22 @@ Built from `v4.2.22` (adk 4.2.22).
 ## Contents
 
 - **aither** `4.2.22` — skills  
-  `sha256:4460c3e97a7264bf…`
+  `sha256:cfd7f0160951e2b6…`
 - **analyst** `4.2.22` — agent config, skills  
-  `sha256:8ff66c04aa9fd134…`
+  `sha256:606e2eeb67629cf5…`
 - **bead-space** `4.2.22` — brain pack only  
-  `sha256:596b77b63bb615f1…`
+  `sha256:1a13c60667224683…`
 - **claude-code** `4.2.22` — agent config, skills  
-  `sha256:96aabfcd88d2465c…`
+  `sha256:809fb04c617a7fd3…`
 - **dgg_research** `4.2.22` — agent config, skills  
-  `sha256:2e305ee0db5fe9ad…`
+  `sha256:1b76767a91105cd9…`
 - **gobbonet** `4.2.22` — agent config, Python  
-  `sha256:78f00d4d6c48c9d1…`
+  `sha256:744f154c1a340b66…`
 - **hermes** `4.2.22` — agent config, skills, Python  
-  `sha256:f2222042b0d86313…`
+  `sha256:224810c4678e0a0a…`
 - **iris** `4.2.22` — skills  
-  `sha256:e22228e67df14e55…`
+  `sha256:0d36e5c0c0f0f21a…`
 - **openclaw** `4.2.22` — agent config, skills  
-  `sha256:915aec7dfe06a53e…`
+  `sha256:7847f59760e3bb7b…`
 - **persona** `4.2.22` — brain pack only  
-  `sha256:dc04e1688bbba9eb…`
+  `sha256:1b5f213fb584fb13…`
