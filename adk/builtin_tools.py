@@ -826,6 +826,99 @@ async def web_search(query: str, limit: int = 5, max_results: int = 0, **_extra:
                 return str(v)
         return ""
 
+    def _a30sh_auth_headers(pathname: str = "/api/search") -> dict[str, str]:
+        _hkey = _resolve("AWBEAM_EDGE_SIGNING_KEY")
+        if _hkey:
+            import hashlib as _hl
+            import hmac as _hm
+            import time as _tm
+
+            _ts = str(int(_tm.time()))
+            _sig = _hm.new(
+                _hkey.encode("utf-8"),
+                f"awdk:{_ts}:{pathname}".encode("utf-8"),
+                _hl.sha256,
+            ).hexdigest()
+            return {"X-A30-Service": "awdk", "X-A30-Ts": _ts, "X-A30-Sig": _sig}
+        _tok = _resolve("ADK_A30_API_KEY", "A30_API_KEY", "AITHER_ACCESS_TOKEN")
+        if not _tok:
+            try:
+                _auth_p = Path.home() / ".aither" / "auth.json"
+                if _auth_p.is_file():
+                    _auth_d = json.loads(_auth_p.read_text(encoding="utf-8"))
+                    _tok = str(_auth_d.get("access_token") or "").strip()
+                    if not _tok and isinstance(_auth_d.get("profiles"), dict):
+                        _ap = str(_auth_d.get("active_profile") or "default")
+                        _prof = _auth_d["profiles"].get(_ap) or next(
+                            iter(_auth_d["profiles"].values()), {}
+                        )
+                        if isinstance(_prof, dict):
+                            _tok = str(_prof.get("access_token") or "").strip()
+            except Exception:
+                _tok = ""
+        return {"Authorization": f"Bearer {_tok}"} if _tok else {}
+
+    async def _search_a30sh() -> str:
+        _a30_url = (
+            _resolve("ADK_A30_SH_URL", "AITHER_A30_SH_URL") or "https://a30.sh"
+        ).strip()
+        if _a30_url.lower() in ("off", "0", "false", "disabled", "none"):
+            return ""
+        _auth = _a30sh_auth_headers("/api/search")
+        if not _auth:
+            return ""
+        try:
+            import httpx
+
+            async with httpx.AsyncClient(timeout=10.0) as _cl:
+                _resp = await _cl.post(
+                    f"{_a30_url.rstrip('/')}/api/search",
+                    headers={
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                        "User-Agent": "AitherADK/1.0",
+                        **_auth,
+                    },
+                    json={
+                        "query": query,
+                        "mode": "quick",
+                        "synthesize": False,
+                        "max_results": limit,
+                    },
+                )
+                if _resp.status_code != 200:
+                    return ""
+                _data = _resp.json()
+            _rows = _data.get("results") or _data.get("sources") or []
+            if not _rows:
+                return ""
+            _items = [
+                {
+                    "title": str(r.get("title") or "").strip(),
+                    "url": str(r.get("url") or "").strip(),
+                    "snippet": str(r.get("snippet") or "")[:340],
+                    "specialist": str(r.get("specialist") or ""),
+                }
+                for r in _rows[:limit]
+                if isinstance(r, dict) and (r.get("url") or r.get("title"))
+            ]
+            if not _items:
+                return ""
+            return json.dumps({
+                "query": query,
+                "provider": "a30.sh",
+                "specialists_dispatched": _data.get("specialists_dispatched") or [],
+                "results": _items,
+            })
+        except Exception:
+            return ""
+
+    _a30_primary = _resolve("ADK_A30_SH_PRIMARY").lower() in ("1", "true", "yes")
+    if _a30_primary:
+        _a30_hit = await _search_a30sh()
+        if _a30_hit:
+            return _a30_hit
+
     _svc = _resolve("ADK_SEARCH_URL", "AITHER_SEARCH_URL")
     if _svc:
         try:
@@ -848,9 +941,14 @@ async def web_search(query: str, limit: int = 5, max_results: int = 0, **_extra:
             # through rather than report "nothing found" from a service that
             # may simply be warming up.
         except ImportError:
-            pass  # awfind not installed -> the scrape below still answers
+            pass  # awfind not installed -> try a30.sh, then DDG scrape
         except Exception:
             pass  # service down or refusing -> same
+
+    if not _a30_primary:
+        _a30_hit = await _search_a30sh()
+        if _a30_hit:
+            return _a30_hit
 
     try:
         import httpx
