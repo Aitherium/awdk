@@ -2,13 +2,29 @@
 
 from __future__ import annotations
 
+import importlib.util
+
+import pytest
 from fastapi.testclient import TestClient
 
 from adk import cognitive_stack
 from adk.harnesses import daemon
 from adk.harnesses.voice_router import ActiveTargetStore, VoiceSessionRouter
 
+def _has_module(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except ModuleNotFoundError:
+        return False
 
+
+_HAS_OS_CONTROL_BRIDGE = _has_module("lib.core.os_control_bridge")
+
+
+@pytest.mark.skipif(
+    not _HAS_OS_CONTROL_BRIDGE,
+    reason="requires AitherOS monorepo lib.core.os_control_bridge",
+)
 def test_voice_router_os_control_intents(tmp_path, monkeypatch):
     monkeypatch.setenv("AITHER_OS_STATE_FILE", str(tmp_path / "os-state.json"))
     monkeypatch.setenv("AITHER_OS_CONTROL_DISABLED", "1")
@@ -67,6 +83,10 @@ def test_edge_microswarms_probe_and_fail_soft():
     assert fallback_res["fallback"] == "local_microsec"
 
 
+@pytest.mark.skipif(
+    not _HAS_OS_CONTROL_BRIDGE,
+    reason="requires AitherOS monorepo lib.core.os_control_bridge",
+)
 def test_daemon_voice_os_control_quota_and_microswarm_routes(tmp_path, monkeypatch):
     monkeypatch.setenv("AITHER_OS_STATE_FILE", str(tmp_path / "os-state.json"))
     monkeypatch.setenv("AITHER_OS_CONTROL_DISABLED", "1")

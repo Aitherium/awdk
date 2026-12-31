@@ -159,11 +159,15 @@ class TestNodeStatusRoute:
         assert resp.status_code == 403
         assert "node-abc" not in resp.text
 
-    def test_refused_for_a_peer_that_is_not_loopback(self, tmp_path):
+    def test_refused_for_a_peer_that_is_not_loopback(self, tmp_path, monkeypatch):
         _write_record(tmp_path)
         resp = _get(client=("203.0.113.9", 5555))
-        assert resp.status_code == 403
+        assert resp.status_code == 401
         assert "node-abc" not in resp.text
+        monkeypatch.setenv("AITHER_ALLOW_UNAUTHENTICATED_REMOTE", "1")
+        resp_route = _get(client=("203.0.113.9", 5555))
+        assert resp_route.status_code == 403
+        assert "node-abc" not in resp_route.text
 
     def test_the_kill_switch_removes_it(self, tmp_path, monkeypatch):
         _write_record(tmp_path)

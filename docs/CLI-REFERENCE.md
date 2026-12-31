@@ -18,7 +18,7 @@ describe a command that does not exist, and cannot omit one that does.
 Run `adk <command> --help` for the authoritative, always-current detail.
 
 
-**175 commands.**
+**176 commands.**
 
 | command | what it does |
 |---|---|
@@ -61,7 +61,7 @@ Run `adk <command> --help` for the authoritative, always-current detail.
 | [`adk claude-model`](#adk-claude-model) | Switch Claude Code between DeepSeek, Kimi, local AitherOS models, and Anthropic |
 | [`adk component`](#adk-component) |  |
 | [`adk components`](#adk-components) |  |
-| [`adk connect`](#adk-connect) | Connect to AitherOS — detect LLMs, set up gateway, or join desktop mesh |
+| [`adk connect`](#adk-connect) | Connect a workspace or coding harness via routed MCP, or join mesh |
 | [`adk connectors`](#adk-connectors) | Your connected accounts (GitHub, Google, Microsoft): list, connect, grant |
 | [`adk contribute`](#adk-contribute) | Volunteer redacted logs/skills/tools/packs (opt-in), or teach ARC |
 | [`adk copilot`](#adk-copilot) | OpenCopilot default runtime & multi-agent task-engineering workflow plugins |
@@ -150,6 +150,7 @@ Run `adk <command> --help` for the authoritative, always-current detail.
 | [`adk publish-preflight`](#adk-publish-preflight) | Check a package can actually be published: an interpreter that meets requires-python, and a wheel that installs AND imports |
 | [`adk quickstart`](#adk-quickstart) | Sign in, enrol this device (--local: local GPU setup, --cloud: BYOK provider keys) |
 | [`adk quickstart-local`](#adk-quickstart-local) | Local inference quickstart (no cloud required) |
+| [`adk quota`](#adk-quota) | Show unified AitherOS quota, token, and Fusion usage summary |
 | [`adk rc`](#adk-rc) | Remote control: enrol this machine and hold the link so its sessions are reachable from your phone (supports status, off, --name) |
 | [`adk register`](#adk-register) | Create a new Aitherium account |
 | [`adk relay`](#adk-relay) | Connect this agent to AitherRelay chat (join + serve DMs) |
@@ -656,10 +657,29 @@ Switch Claude Code between DeepSeek, Kimi, local AitherOS models, and Anthropic
 
 ## `adk connect`
 
-Connect to AitherOS — detect LLMs, set up gateway, or join desktop mesh
+Connect a workspace or coding harness via routed MCP, or join mesh
 
 | option | type | required | default | description |
 |---|---|---|---|---|
+| `<workspace>` | str |  |  | Workspace slug (e.g. openaw, w/my-team) to connect via scoped routed MCP |
+| `--stack` | str |  | `false` | Wire the full local Aither Stack (awdk + awsh + awnode + awdaemons) |
+| `--awdk` | str |  | `false` | Wire awdk (Aither Dev Kit :8099) to this workspace |
+| `--awsh` | str |  | `false` | Wire awsh (Aither Shell :8362) to this workspace |
+| `--awnode` | str |  | `false` | Wire awnode (AitherMesh / router :8150 / awzeal :8126) to this workspace |
+| `--awdaemons` | str |  | `false` | Wire sovereign fleet daemons (awdesk, gateway, worldmodel, microsec) |
+| `--antigravity` | str |  | `false` | Wire Google Antigravity (~/.gemini/antigravity/mcp_config.json) |
+| `--claude` | str |  | `false` | Wire Claude Code (~/.claude.json) |
+| `--codex` | str |  | `false` | Wire OpenAI Codex (~/.codex/config.toml) |
+| `--cursor` | str |  | `false` | Wire Cursor (~/.cursor/mcp.json) |
+| `--windsurf` | str |  | `false` | Wire Windsurf (~/.codeium/windsurf/mcp_config.json) |
+| `--hermes` | str |  | `false` | Wire Hermes Agent (~/.hermes/config.yaml) |
+| `--all` | str |  | `false` | Wire all detected coding harnesses |
+| `--local-mcp` | str |  |  | Ingest a local mcp.json file into ~/.aither/connected_mcps.json (0600, awrun+awwall confined) |
+| `--gateway-url` | str |  |  | Override MCP gateway origin (default: https://mcp.aitherium.com) |
+| `--dry-run` | str |  | `false` | Preview config changes without writing |
+| `--verify` | str |  | `false` | Run live aither_status gateway verification |
+| `--json` | str |  | `false` | Print machine-readable JSON result |
+| `--home` | str |  |  | Override home directory for config discovery |
 | `--api-key` | str |  |  | AITHER_API_KEY for cloud inference |
 | `--elysium` | str |  |  | Connect to desktop AitherOS (e.g. http://192.168.1.10:8001) |
 | `--token` | str |  |  | Node token for desktop mesh authentication |
@@ -1053,6 +1073,7 @@ AitherOS Fusion — local-first multi-tier presets, policy, configure, usage & t
 - `adk fusion policy` — Inspect or update active Fusion routing/spend policy
 - `adk fusion configure` — Configure Copilot Fusion tiers, local/cloud providers, presets, and BYOK keys
 - `adk fusion usage` — Show Fusion token/spend usage and daily budget
+- `adk fusion triage` — Run MicroSec / Swarm10K microagent triage on a payload
 - `adk fusion run` — Run a coding or QA task through AitherOS Fusion
 
 | option | type | required | default | description |
@@ -1568,6 +1589,8 @@ AitherMesh overlay operations (onboard, list peers)
 - `adk mesh link` — Link your mesh with another (both owners consent -> shared inference pool)
 - `adk mesh pxe` — Portable bare-metal PXE / iPXE / UEFI HTTP Boot server & Obsidian UI over Ethernet
 - `adk mesh bridge` — Zero-secret off-LAN AitherMesh Headscale & fleet bridge via bridge.a30.services
+- `adk mesh trust` — Two-Sovereign-Mesh One-Way Trust Bridge (plan \| keygen \| ticket-issue \| ticket-verify \| on \| off \| status)
+- `adk mesh user-rbac` — Declarative per-user Headscale RBAC (`tag:user-<login>`) + automated policy tests
 - `adk mesh ssh-sync` — Repeatable N×N SSH key trust & ~/.ssh/config sync across all endpoints in your mesh
 
 ## `adk mobile`
@@ -1851,6 +1874,16 @@ Local inference quickstart (no cloud required)
 | `--port` | int |  | `8209` | Port for local inference endpoint (default: 8209) |
 | `--dry-run` | str |  | `false` | Show what would happen without making changes |
 | `--api-key` | str |  |  | AITHER_API_KEY |
+
+## `adk quota`
+
+Show unified AitherOS quota, token, and Fusion usage summary
+
+| option | type | required | default | description |
+|---|---|---|---|---|
+| `--tenant` | str |  |  | Optional tenant id |
+| `--workspace` | str |  |  | Optional workspace id |
+| `--json` | str |  | `false` | Machine-readable JSON |
 
 ## `adk rc`
 

@@ -275,6 +275,8 @@ def test_claude_mod_mcp_wires_core_bricks_through_tolerant_wrapper() -> None:
 
 
 def test_addons_brick_prefers_awpack_module_when_importable(monkeypatch) -> None:
+    import importlib.util
+
     from adk import addons
 
     seen_cmd: list[str] = []
@@ -283,6 +285,12 @@ def test_addons_brick_prefers_awpack_module_when_importable(monkeypatch) -> None
         seen_cmd.extend(cmd)
         return SimpleNamespace(returncode=0, stdout='{"ok": true, "packs": []}\n', stderr="")
 
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a, **kw: object() if name == "awpack.cli" else real_find_spec(name, *a, **kw),
+    )
     monkeypatch.setattr(addons.subprocess, "run", _fake_run)
     monkeypatch.setattr(addons.shutil, "which", lambda _n: "/fake/clobbered/awpack")
     rc, _out, _err = addons._brick("awpack", ["list", "--json"])

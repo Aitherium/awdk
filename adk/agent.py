@@ -2456,6 +2456,7 @@ class AitherAgent:
                 rebuilt.append(Message(
                     role="assistant",
                     content="",
+                    reasoning=(want.get("reasoning") or m.reasoning or None),
                     tool_calls=[
                         {
                             "id": f"hist_{idx}_{j}_{c['id']}",

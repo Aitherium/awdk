@@ -183,7 +183,7 @@ class TestRecommendSetup:
         assert len(rec.warnings) > 0
 
     def test_recommend_cpu_only_16gb(self):
-        """Recommend local 3B for CPU-only with 16GB RAM."""
+        """Recommend native ternary Bonsai 2 4B for CPU-only with 16GB RAM."""
         system = SystemInfo(
             ram_gb=16.0,
             cpu_cores=8,
@@ -191,19 +191,30 @@ class TestRecommendSetup:
         )
         rec = recommend_setup(system)
 
-        assert rec.backend == "local-3b"
-        assert "qwen" in rec.local_model.lower()
+        assert rec.backend == "bonsai-local"
+        assert rec.local_model == "bonsai2-4b"
         assert len(rec.warnings) > 0
 
     def test_recommend_cpu_only_low_memory(self):
-        """Cloud-only for CPU-only with <16GB RAM."""
-        system = SystemInfo(
+        """Bonsai 2 2B at 4GB RAM and cloud-only below 4GB RAM."""
+        system_4g = SystemInfo(
             ram_gb=4.0,
             cpu_cores=2,
             gpu_vendor="none",
         )
-        rec = recommend_setup(system)
+        rec_4g = recommend_setup(system_4g)
 
-        assert rec.backend == "cloud"
-        assert rec.local_model is None
-        assert len(rec.warnings) > 0
+        assert rec_4g.backend == "bonsai-local"
+        assert rec_4g.local_model == "bonsai2-2b"
+        assert len(rec_4g.warnings) > 0
+
+        system_2g = SystemInfo(
+            ram_gb=2.0,
+            cpu_cores=2,
+            gpu_vendor="none",
+        )
+        rec_2g = recommend_setup(system_2g)
+
+        assert rec_2g.backend == "cloud"
+        assert rec_2g.local_model is None
+        assert len(rec_2g.warnings) > 0

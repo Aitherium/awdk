@@ -253,6 +253,7 @@ class TestBackendSetClearsStaleLocalConfig:
                 probed.append(url)
                 return _FakeResp()
 
+        monkeypatch.setenv("AITHER_API_KEY", "test-gateway-key")
         with patch("httpx.AsyncClient", _FakeClient):
             rc = cmd_backend(argparse.Namespace(backend_command="status"))
         assert rc == 0
@@ -404,7 +405,7 @@ class TestAitherBits4Bv3OmniCatalog:
         assert m["size_mb"] == 1433
         assert m["sha256"] == self.EXPECTED_SHA256
         assert self.EXPECTED_URL in m["urls"]
-        assert m["licence"]["name"] == "Apache-2.0"
+        assert m["licence"]["name"] == "ORRL-1.0"
         assert m["licence"]["redistribution_ok"] is True
         assert catalogue.licence_verdict(m).allowed is True
         # Commit 13674aee91 empirical capability truth: chat-only on CPU;
@@ -477,6 +478,8 @@ class TestAitherBits4Bv3OmniCatalog:
         assert "CUDA omni: vision, audio" in info_out
 
         # 2. `adk models recommend` on 4 GB CPU picks tool-capable bonsai2-4b and tags omni honestly
+        # (when awzeal runtime is available so aitherbits-4b-v3-omni is offered as a candidate)
+        monkeypatch.setattr(catalogue, "awzeal_runtime_available", lambda: True)
         assert models_cli.main(["recommend"]) == 0
         rec_4g = capsys.readouterr().out
         assert "Recommended: bonsai2-4b" in rec_4g
@@ -498,14 +501,14 @@ class TestAitherBits4Bv3OmniCatalog:
         assert fit_4g_doc["cpu_tool_guidance"]["recommended_supports_tools"] is False
         assert fit_4g_doc["cpu_tool_guidance"]["local_tool_calling_model"] == "bonsai2-4b"
 
-        # 4. `adk models recommend` on 8+ GB CPU picks aithercore-8b-mixed (verified CPU tools)
+        # 4. `adk models recommend` on 16 GB CPU (with awzeal runtime) picks bonsai2.5-27b (verified CPU tools)
         monkeypatch.setattr(
             "adk.models.cli._hardware",
             lambda _a: probe.Hardware("ram", 16384, "mock-cpu", 16384),
         )
         assert models_cli.main(["recommend", "--json"]) == 0
         rec_16g_doc = json.loads(capsys.readouterr().out)
-        assert rec_16g_doc["recommended"] == "aithercore-8b-mixed"
+        assert rec_16g_doc["recommended"] == "bonsai2.5-27b"
         assert rec_16g_doc["cpu_tool_guidance"]["recommended_supports_tools"] is True
 
         # 5. Provider onboarding guides keep aitherbits-4b-v3-omni labeling honest

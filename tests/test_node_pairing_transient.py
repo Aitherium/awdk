@@ -103,4 +103,4 @@ def test_cmd_pair_exits_75_when_identity_is_unreachable(monkeypatch, capsys, _of
 
 def test_cmd_pair_still_exits_1_on_an_expired_code(monkeypatch, capsys, _offline):
     rc, out = _cmd(monkeypatch, capsys, _Resp(400, '{"detail":"Invalid or expired pairing code"}'))
-    assert rc == 1 and "codes live 5 minutes" in out
+    assert rc == 1 and "codes expire quickly" in out
