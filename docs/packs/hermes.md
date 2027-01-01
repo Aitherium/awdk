@@ -1,12 +1,12 @@
 # Hermes Architecture Studio
 
-`hermes` · version `4.2.24` · 6.2 KB
+`hermes` · version `4.2.25` · 6.2 KB
 
-**[Download hermes-4.2.24.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.24/hermes-4.2.24.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.24/hermes-4.2.24.sha256)
+**[Download hermes-4.2.25.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.25/hermes-4.2.25.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.25/hermes-4.2.25.sha256)
 
 ```bash
-curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.24/hermes-4.2.24.tar.gz
-tar xzf hermes-4.2.24.tar.gz
+curl -LO https://github.com/Aitherium/awdk/releases/download/v4.2.25/hermes-4.2.25.tar.gz
+tar xzf hermes-4.2.25.tar.gz
 python hermes/install.py
 ```
 
@@ -45,5 +45,5 @@ tui.py
 
 ---
 
-sha256 `a7a704c3759e7874de27bec9afcd687a694dda8c5ddbca24c925709bb18c31a2`  
-Built from `v4.2.24` (adk 4.2.24). [All packs](../packs.md)
+sha256 `b3ad34bba32a826ac8b7cf2780e6fbf623e9b542cb56fc7802e621ae00a7b8fc`  
+Built from `v4.2.25` (adk 4.2.25). [All packs](../packs.md)

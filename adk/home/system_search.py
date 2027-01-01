@@ -9,6 +9,7 @@ pairing URIs for Aither Android + Hearth plugin packs.
 from __future__ import annotations
 
 import asyncio
+from datetime import date, timedelta
 import json
 import logging
 import os
@@ -152,7 +153,9 @@ async def unified_home_search(
     # 1. Local Hearth planner (to-dos + upcoming calendar)
     if planner is not None:
         try:
-            for item in planner.todo_list():
+            todo_getter = getattr(planner, "todos", None) or getattr(planner, "todo_list", None)
+            todo_items = todo_getter() if callable(todo_getter) else []
+            for item in todo_items or []:
                 raw_txt = (
                     item.get("text", "")
                     if isinstance(item, dict)
@@ -168,7 +171,17 @@ async def unified_home_search(
         except Exception as exc:
             _log.debug("Hearth todo search skipped: %s", exc)
         try:
-            for ev in planner.agenda("this week"):
+            today = date.today()
+            try:
+                agenda_raw = planner.agenda(today, today + timedelta(days=7), refresh=False)
+            except TypeError:
+                agenda_raw = planner.agenda("this week")
+            events = (
+                agenda_raw[0]
+                if isinstance(agenda_raw, tuple) and len(agenda_raw) >= 1
+                else agenda_raw
+            )
+            for ev in events or []:
                 raw_title = (
                     ev.get("title", "")
                     if isinstance(ev, dict)

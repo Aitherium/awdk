@@ -480,6 +480,19 @@ def test_aither_stack_offline_daemon_resilience_and_cli_flags(tmp_path: Path):
     assert len(probed["daemons"]) == 6
     assert all(d["healthy"] is False for d in probed["daemons"])
 
+    # Connecting stack while daemons are offline must NEVER mislabel them "connected"
+    bound_offline = connect_aither_stack(
+        slug="openaw",
+        home_dir=tmp_path,
+        http_probe=all_offline,
+        which_fn=lambda _: None,
+    )
+    assert bound_offline["ok"] is True
+    for comp in bound_offline["stack"]["components"]:
+        assert comp["status"] == "bound_offline", (
+            f"{comp['id']} must not claim connected while offline"
+        )
+
     # CLI flags trigger workspace connect cleanly
     parser = argparse.ArgumentParser()
     register_connect_workspace_args(parser)

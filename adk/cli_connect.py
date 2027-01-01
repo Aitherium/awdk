@@ -392,8 +392,10 @@ def _bound_components_for_workspace(doc: Dict[str, Any], clean_slug: str) -> Dic
 
 
 def _component_status(connected: bool, healthy: bool, detected: bool) -> str:
-    if connected:
+    if connected and healthy:
         return "connected"
+    if connected:
+        return "bound_offline"
     if healthy:
         return "live"
     if detected:

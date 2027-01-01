@@ -70,3 +70,37 @@ async def test_unified_home_search_merges_system_mesh_and_a30sh():
     assert len(res["web_results"]) == 1
     kinds = {h["kind"] for h in res["system_hits"]}
     assert "mesh_peer" in kinds
+
+
+@pytest.mark.asyncio
+async def test_unified_home_search_finds_real_planner_todos_and_events(tmp_path: Path):
+    from datetime import datetime, timedelta
+
+    from adk.home.planner import Planner
+
+    planner = Planner(tmp_path)
+    planner.add_todo("Buy milk", due="tomorrow")
+    tomorrow = (datetime.now() + timedelta(days=1)).replace(
+        hour=9, minute=0, second=0, microsecond=0
+    )
+    planner.add_event(tomorrow, "Dentist appointment", minutes=60)
+
+    fake_mesh = {
+        "installed": False,
+        "connected": False,
+        "self_ip": "",
+        "hostname": "",
+        "login_server": "https://hs.aitherium.com",
+        "peers": [],
+        "join_command": "",
+    }
+    with patch.object(hs, "headscale_status", return_value=fake_mesh):
+        todo_res = await hs.unified_home_search("Buy milk", planner=planner, include_web=False)
+        cal_res = await hs.unified_home_search("Dentist", planner=planner, include_web=False)
+
+    assert any(
+        h["kind"] == "hearth_todo" and "Buy milk" in h["title"] for h in todo_res["system_hits"]
+    )
+    assert any(
+        h["kind"] == "hearth_event" and "Dentist" in h["title"] for h in cal_res["system_hits"]
+    )
