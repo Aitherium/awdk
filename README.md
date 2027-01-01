@@ -104,7 +104,7 @@ $s = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
 >
 > **Planned, not built:** Unify all composed bricks and optional extras behind one cross-platform installer profile and version lockfile under `awharness`.
 >
-> The other 14 composed bricks: `awsh` `awskills` `awm` `awgraph` `awrun` `awrise` `awgit` `awpermit` `awrelay` `awnode` `awneuron` `awrepl` `awrecurse` `awpatch`. All 107 bricks, in layers: https://aitherium.github.io/#map
+> The other 14 composed bricks: `awsh` `awskills` `awm` `awgraph` `awrun` `awrise` `awgit` `awpermit` `awrelay` `awnode` `awneuron` `awrepl` `awrecurse` `awpatch`. All 111 bricks, in layers: https://aitherium.github.io/#map
 <!-- aither-harness:end -->
 
 A bare agent loop is a model, a prompt and a `while` over tool calls. This is what

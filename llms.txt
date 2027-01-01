@@ -103,7 +103,7 @@ agents = await ely.discover_agents(capability="code")
 >
 > **Planned, not built:** Unify all composed bricks and optional extras behind one cross-platform installer profile and version lockfile under `awharness`.
 >
-> The other 14 composed bricks: `awsh` `awskills` `awm` `awgraph` `awrun` `awrise` `awgit` `awpermit` `awrelay` `awnode` `awneuron` `awrepl` `awrecurse` `awpatch`. All 107 bricks, in layers: https://aitherium.github.io/#map
+> The other 14 composed bricks: `awsh` `awskills` `awm` `awgraph` `awrun` `awrise` `awgit` `awpermit` `awrelay` `awnode` `awneuron` `awrepl` `awrecurse` `awpatch`. All 111 bricks, in layers: https://aitherium.github.io/#map
 <!-- aither-harness:end -->
 
 What the harness adds to a bare agent loop, with the command that shows it:

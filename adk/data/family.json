@@ -1,7 +1,7 @@
 {
  "schema": "aither-family/1",
  "generated_by": "gen_ecosystem.py --emit (from ecosystem.yaml); do not edit",
- "count": 107,
+ "count": 111,
  "bricks": [
   {
    "id": "awdk",
@@ -1728,16 +1728,19 @@
   },
   {
    "id": "awlog",
-   "status": "planned",
+   "status": "unpublished",
    "kind": "tool",
-   "tagline": "Ask your logs what is actually failing, instead of grepping them.",
-   "install": "ships with the AitherOS install; run `awlog --help`",
+   "tagline": "Structured multi-source log collector, deterministic error clustering, deploy regression oracle, and cross-source triage CLI.",
+   "install": "not on PyPI yet (pending publish); builds in-tree",
    "module": null,
    "pairs_with": [
-    "awgit",
-    "awgraph",
-    "awm",
-    "awrelay"
+    "awdk",
+    "awdrift",
+    "awlert",
+    "awpatch",
+    "awrecover",
+    "awstorage",
+    "awsvc"
    ],
    "harness_surfaces": []
   },
@@ -2028,6 +2031,80 @@
     "awpatch",
     "awrecover",
     "awrise"
+   ],
+   "harness_surfaces": []
+  },
+  {
+   "id": "awsvc",
+   "status": "unpublished",
+   "kind": "tool",
+   "tagline": "Cross-platform Service, Container, Socket, Cgroup & GPU-VRAM Control Plane for autonomous sysadmin agents.",
+   "install": "not on PyPI yet (pending publish); builds in-tree",
+   "module": null,
+   "pairs_with": [
+    "awcert",
+    "awdit",
+    "awdk",
+    "awdrift",
+    "awlog",
+    "awnetdiag",
+    "awpatch",
+    "awrecover",
+    "awstorage"
+   ],
+   "harness_surfaces": []
+  },
+  {
+   "id": "awnetdiag",
+   "status": "unpublished",
+   "kind": "tool",
+   "tagline": "Diagnose split-horizon DNS, TLS trust stores, Cloudflare 403/52x errors, redirect loops, and mesh reachability with zero runtime dependencies.",
+   "install": "not on PyPI yet (pending publish); builds in-tree",
+   "module": null,
+   "pairs_with": [
+    "awcert",
+    "awdk",
+    "awdrift",
+    "awlog",
+    "awport",
+    "awsvc",
+    "awtunnel",
+    "awwall"
+   ],
+   "harness_surfaces": []
+  },
+  {
+   "id": "awcert",
+   "status": "unpublished",
+   "kind": "tool",
+   "tagline": "Issue SAN-constrained internal-CA certificates, audit expiry and key posture, rotate cert/key pairs atomically, and sync unified CA bundles.",
+   "install": "not on PyPI yet (pending publish); builds in-tree",
+   "module": null,
+   "pairs_with": [
+    "awdit",
+    "awdk",
+    "awdrift",
+    "awnetdiag",
+    "awpatch",
+    "awseal",
+    "awsvc"
+   ],
+   "harness_surfaces": []
+  },
+  {
+   "id": "awdrift",
+   "status": "unpublished",
+   "kind": "tool",
+   "tagline": "Declarative host posture snapshots, golden baseline config drift detection, and actionable convergence planning.",
+   "install": "not on PyPI yet (pending publish); builds in-tree",
+   "module": null,
+   "pairs_with": [
+    "awboot",
+    "awcert",
+    "awdit",
+    "awpatch",
+    "awseal",
+    "awsvc"
    ],
    "harness_surfaces": []
   }
