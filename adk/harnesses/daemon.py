@@ -7951,6 +7951,7 @@ def create_app(
         "adk.harnesses.film_render_ops",
         "adk.harnesses.wm_fleet_predictor",
         "adk.harnesses.cognitive_stack_ops",
+        "adk.harnesses.sre_ops",
     ):
         try:
             _ops_mod = __import__(_mod_name, fromlist=["mount"])

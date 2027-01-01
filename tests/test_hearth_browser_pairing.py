@@ -156,6 +156,8 @@ def test_code_shape_and_normalization():
 
 def test_a_code_is_single_use():
     p = br.BrowserPairing(br.DEFAULT_ORIGINS)
+    assert "https://home.aitherium.com" in br.DEFAULT_ORIGINS
+    assert p.origin_allowed("https://home.aitherium.com")
     code, _ = p.new_code()
     token, why = p.pair(code, PAGE)
     assert token and why == ""

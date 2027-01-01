@@ -52,14 +52,26 @@ def _ensure_aitheros_on_path() -> None:
 
 def _import_trust_lib():
     _ensure_aitheros_on_path()
-    from lib.mesh import two_mesh_trust as tmt  # type: ignore
+    try:
+        from lib.mesh import two_mesh_trust as tmt  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError(
+            "adk mesh trust requires the AitherOS monorepo (lib.mesh.two_mesh_trust) "
+            "on PYTHONPATH"
+        ) from exc
 
     return tmt
 
 
 def _import_headscale_lib():
     _ensure_aitheros_on_path()
-    from lib.compute import headscale_tenant_keys as htk  # type: ignore
+    try:
+        from lib.compute import headscale_tenant_keys as htk  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError(
+            "adk mesh user-rbac requires the AitherOS monorepo "
+            "(lib.compute.headscale_tenant_keys) on PYTHONPATH"
+        ) from exc
 
     return htk
 

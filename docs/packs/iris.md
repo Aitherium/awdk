@@ -42,5 +42,5 @@ skills/image-generation.md
 
 ---
 
-sha256 `b229a4e6a22b0efbeae8b22f296fe605b005b32b5f0ace253463ae7233683050`  
+sha256 `a89752e8917c0b66871e846092f6b7f222a656b40487f921b2f0660bf74e38b5`  
 Built from `v4.2.25` (adk 4.2.25). [All packs](../packs.md)

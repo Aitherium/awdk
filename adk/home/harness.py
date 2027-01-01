@@ -101,7 +101,7 @@ def connect_harness(cfg: HomeConfig, root: Optional[Path] = None) -> Dict[str, A
         # env var, which both frameworks expand at load time.
         key_ref = "${" + (cfg.model.api_key_env or "AITHER_API_KEY") + "}"
         text = render_connect(kind, gateway_url=_model_endpoint(cfg),
-                              mcp_url=cfg.harness.mcp_url or "http://127.0.0.1:8182/mcp",
+                              mcp_url=cfg.harness.mcp_url or "https://127.0.0.1:8182/mcp",
                               api_key=key_ref)
         if cfg.model.model:
             text = text.replace("model: aitheros-default", f"model: {cfg.model.model}")

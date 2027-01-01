@@ -474,7 +474,7 @@ class ModelFamilyProfile:
 _BUILTIN_MODEL_FAMILY_PROFILES: tuple[ModelFamilyProfile, ...] = (
     ModelFamilyProfile(
         family="aitherzeal",
-        patterns=("aitherzeal-35b", "aither-zeal-35b", "aitherzeal", "qwen4"),
+        patterns=("aitherzeal-35b", "zeal-35b", "aitherzeal", "qwen4"),
         temperature=0.2,
         top_p=0.95,
         top_k=20,

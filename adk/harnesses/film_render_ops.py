@@ -3,7 +3,7 @@
 Exposes DarkMatter Engine construction-film compilation, RTX 5090 rendering,
 Chatterbox VO/HUD compositing, and Pass 4 Agentic Watch QA strictly as an
 authenticated platform service on ``adk.harnesses.daemon`` (``:8362``) so
-customer devices (e.g. ``garg-jason``) NEVER hold DarkMatter Engine source code.
+remote customer devices NEVER hold DarkMatter Engine source code.
 
 Routes mounted onto ``adk.harnesses.daemon``:
 * ``GET  /ops/film/health``  (authenticated)
@@ -16,7 +16,7 @@ import json
 import os
 import socket
 from pathlib import Path
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, List
 
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -48,14 +48,18 @@ def _load_film_tools():
     global _TOOLS_MOD
     if _TOOLS_MOD is not None:
         return _TOOLS_MOD
-    candidates = [
-        Path(os.environ.get("AITHER_FILM_TOOLS_PY", "")),
-        Path(__file__).resolve().parents[3] / "packs" / "garg.construction-film" / "tools.py",
-        Path("/var/mnt/c/AitherOS-Fresh/packs/garg.construction-film/tools.py"),
-    ]
-    tools_py = next((p for p in candidates if str(p) and p.is_file()), None)
+    candidates: List[Path] = []
+    env_path = os.environ.get("AITHER_FILM_TOOLS_PY", "").strip()
+    if env_path:
+        candidates.append(Path(env_path))
+    packs_dir = Path(__file__).resolve().parents[3] / "packs"
+    if packs_dir.is_dir():
+        candidates.extend(sorted(packs_dir.glob("*.construction-film/tools.py")))
+    tools_py = next((p for p in candidates if p.is_file()), None)
     if tools_py is None:
-        raise RuntimeError("garg.construction-film/tools.py not found on fleet host")
+        raise RuntimeError(
+            "construction-film tools.py not found on fleet host (set AITHER_FILM_TOOLS_PY)"
+        )
     spec = importlib.util.spec_from_file_location("aither_platform_film_tools", tools_py)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)

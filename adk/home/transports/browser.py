@@ -1,7 +1,8 @@
 """Browser pairing for the ``local`` Hearth channel: a web page talks to YOUR serve.
 
-A page on an allowlisted origin (by default ``https://hearth.aitherium.com``,
-``https://aitherium.com`` and ``https://academy.aitherium.com``) can chat with the
+A page on an allowlisted origin (by default ``https://home.aitherium.com``,
+``https://hearth.aitherium.com``, ``https://aitherium.com`` and
+``https://academy.aitherium.com``) can chat with the
 ``adk home serve`` running on this machine, so the brain answering is your own
 model (Bonsai on your CPU or GPU),
 not ours. The page never sees ``<home>/local.token``. Instead:
@@ -59,8 +60,12 @@ __all__ = [
 ]
 
 #: The pages allowed to pair with a home serve unless ``$HEARTH_BROWSER_ORIGINS`` says otherwise.
-DEFAULT_ORIGINS: Tuple[str, ...] = ("https://hearth.aitherium.com", "https://aitherium.com",
-                                    "https://academy.aitherium.com")
+DEFAULT_ORIGINS: Tuple[str, ...] = (
+    "https://home.aitherium.com",
+    "https://hearth.aitherium.com",
+    "https://aitherium.com",
+    "https://academy.aitherium.com",
+)
 ORIGINS_ENV = "HEARTH_BROWSER_ORIGINS"
 #: Seconds a pairing code stays valid.
 CODE_TTL_S = 300.0
