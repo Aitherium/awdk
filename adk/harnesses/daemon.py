@@ -239,6 +239,7 @@ DEFAULT_ORIGINS = (
     "https://tunnel.aitherium.com",
     "https://openaw.org",
     "https://www.openaw.org",
+    "https://openaw-preview.aitherium.com",
     "https://eusyra.com",
     # Vite dev server for the hub frontend.
     "http://127.0.0.1:5173",
