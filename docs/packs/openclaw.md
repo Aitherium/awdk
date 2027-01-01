@@ -1,6 +1,6 @@
 # OpenClaw Research Studio
 
-`openclaw` · version `4.2.25` · 5.1 KB
+`openclaw` · version `4.2.25` · 5.2 KB
 
 **[Download openclaw-4.2.25.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.25/openclaw-4.2.25.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.25/openclaw-4.2.25.sha256)
 
@@ -40,5 +40,5 @@ skills/web-research.md
 
 ---
 
-sha256 `9d3f2bac0881184a47358efe1fe233d61ab2ead4e7269151daa6b1157a56dd77`  
+sha256 `7d3c5989a13d237fed427f7b795727b2c08c37ef8dcc8f99ac3a2eb904a4942d`  
 Built from `v4.2.25` (adk 4.2.25). [All packs](../packs.md)

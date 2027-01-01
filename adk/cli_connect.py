@@ -30,6 +30,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 _LOG = logging.getLogger(__name__)
 
 DEFAULT_GATEWAY_URL = "https://mcp.aitherium.com"
+DEFAULT_OPENAW_URL = "https://www.openaw.org"
 DEFAULT_OIDC_ISSUER = "https://idp.aitherium.com/identity"
 DEFAULT_WORKSPACE = "openaw"
 INSTALL_COMMAND = (
@@ -38,6 +39,20 @@ INSTALL_COMMAND = (
 MCP_PROTOCOL_VERSION = "2025-06-18"
 META_TOOLS = ("aither_find_tools", "aither_call", "aither_status")
 HARNESS_ORDER = ("antigravity", "claude", "codex", "cursor", "windsurf", "hermes")
+HARNESS_DISPLAY_NAMES: Dict[str, str] = {
+    "antigravity": "Antigravity",
+    "claude": "Claude Code",
+    "codex": "Codex",
+    "cursor": "Cursor",
+    "windsurf": "Windsurf",
+    "hermes": "Hermes",
+}
+_WORKSPACE_URL_SLUG_RE = re.compile(r"/w/([a-z0-9][a-z0-9_-]{0,62})/mcp\b", re.IGNORECASE)
+_OPENAW_MCP_QUERY_RE = re.compile(
+    r"/mcp\?(?:[^#]*&)?workspace=([a-z0-9][a-z0-9_-]{0,62})(?:&|$)",
+    re.IGNORECASE,
+)
+VALID_SURFACES = ("both", "openaw", "platform")
 AITHER_STACK_ORDER = ("awdk", "awsh", "awnode", "awdaemons")
 
 AITHER_DAEMON_SPECS: Tuple[Dict[str, Any], ...] = (
@@ -762,16 +777,65 @@ def _routed_http_entry(mcp_url: str, gateway_base: str) -> Dict[str, Any]:
     }
 
 
-def _upsert_codex_toml_http(text: str, section: str, mcp_url: str, gateway_base: str) -> str:
-    block = (
-        f"[mcp_servers.{section}]\n"
-        f"url = {json.dumps(mcp_url)}\n"
-        f'transport = "streamable-http"\n'
-        f"routed = true\n"
-        f"max_schema_cap = 8\n"
-        f'auth_mode = "oauth2.1_rfc8707"\n'
-        f"oauth_resource = {json.dumps(gateway_base)}\n"
-    )
+def normalize_surface(surface: Optional[str] = None) -> str:
+    """Validate --surface value ('both', 'openaw', or 'platform')."""
+    val = (surface or "both").strip().lower()
+    if val not in VALID_SURFACES:
+        allowed = ", ".join(VALID_SURFACES)
+        raise ValueError(f"Unsupported surface '{surface}'. Expected one of: {allowed}")
+    return val
+
+
+def openaw_mcp_url(slug: str, openaw_url: Optional[str] = None) -> str:
+    """Return the workspace-scoped openAW Workspace MCP endpoint URL."""
+    base = normalize_openaw_url(openaw_url)
+    clean_slug = normalize_workspace_slug(slug)
+    return f"{base}/mcp?workspace={clean_slug}"
+
+
+def openaw_server_key_for_workspace(slug: str) -> str:
+    """Return the canonical MCP server key for the openAW Workspace MCP lane."""
+    clean_slug = normalize_workspace_slug(slug)
+    return "openaw" if clean_slug == "openaw" else f"openaw-{clean_slug}"
+
+
+def _openaw_http_entry(url: str, openaw_base: str) -> Dict[str, Any]:
+    """Build Streamable-HTTP MCP server entry for openAW Workspace MCP (zero raw tokens)."""
+    return {
+        "type": "http",
+        "transport": "streamable-http",
+        "url": url,
+        "surface": "openaw",
+        "auth": {
+            "mode": "oauth2.1_or_pat",
+            "resource": openaw_base,
+            "issuer": DEFAULT_OIDC_ISSUER,
+        },
+    }
+
+
+def _upsert_codex_toml_http(
+    text: str,
+    section: str,
+    mcp_url: str,
+    gateway_base: str,
+    *,
+    routed: bool = True,
+    auth_mode: str = "oauth2.1_rfc8707",
+) -> str:
+    lines = [
+        f"[mcp_servers.{section}]",
+        f"url = {json.dumps(mcp_url)}",
+        'transport = "streamable-http"',
+    ]
+    if routed:
+        lines.append("routed = true")
+        lines.append("max_schema_cap = 8")
+    else:
+        lines.append('surface = "openaw"')
+    lines.append(f"auth_mode = {json.dumps(auth_mode)}")
+    lines.append(f"oauth_resource = {json.dumps(gateway_base)}")
+    block = "\n".join(lines) + "\n"
     pattern = re.compile(
         rf"(?ms)^\[mcp_servers\.{re.escape(section)}\]\r?\n.*?(?=^\[|\Z)"
     )
@@ -782,7 +846,15 @@ def _upsert_codex_toml_http(text: str, section: str, mcp_url: str, gateway_base:
     return (base + "\n\n" + block) if base else block
 
 
-def _upsert_hermes_yaml_http(text: str, server_key: str, mcp_url: str, gateway_base: str) -> str:
+def _upsert_hermes_yaml_http(
+    text: str,
+    server_key: str,
+    mcp_url: str,
+    gateway_base: str,
+    *,
+    entry: Optional[Dict[str, Any]] = None,
+) -> str:
+    payload = entry if entry is not None else _routed_http_entry(mcp_url, gateway_base)
     try:
         import yaml  # type: ignore
 
@@ -793,25 +865,36 @@ def _upsert_hermes_yaml_http(text: str, server_key: str, mcp_url: str, gateway_b
         if not isinstance(servers, dict):
             servers = {}
             doc["mcp_servers"] = servers
-        servers[server_key] = _routed_http_entry(mcp_url, gateway_base)
+        servers[server_key] = payload
         return yaml.safe_dump(doc, sort_keys=False)
     except Exception as exc:
         _LOG.debug("Falling back to stdlib YAML serializer for %s: %s", server_key, exc)
         # Pure-stdlib YAML fallback when PyYAML is unavailable
-        block = (
-            f"  {server_key}:\n"
-            f"    type: http\n"
-            f"    transport: streamable-http\n"
-            f"    url: {json.dumps(mcp_url)}\n"
-            f"    routed: true\n"
-            f"    max_schema_cap: 8\n"
-            f"    meta_tools:\n"
-            f"      - aither_find_tools\n"
-            f"      - aither_call\n"
-            f"      - aither_status\n"
-            f"    auth_mode: oauth2.1_rfc8707\n"
-            f"    oauth_resource: {json.dumps(gateway_base)}\n"
-        )
+        if payload.get("surface") == "openaw":
+            block = (
+                f"  {server_key}:\n"
+                f"    type: http\n"
+                f"    transport: streamable-http\n"
+                f"    url: {json.dumps(mcp_url)}\n"
+                f"    surface: openaw\n"
+                f"    auth_mode: oauth2.1_or_pat\n"
+                f"    oauth_resource: {json.dumps(gateway_base)}\n"
+            )
+        else:
+            block = (
+                f"  {server_key}:\n"
+                f"    type: http\n"
+                f"    transport: streamable-http\n"
+                f"    url: {json.dumps(mcp_url)}\n"
+                f"    routed: true\n"
+                f"    max_schema_cap: 8\n"
+                f"    meta_tools:\n"
+                f"      - aither_find_tools\n"
+                f"      - aither_call\n"
+                f"      - aither_status\n"
+                f"    auth_mode: oauth2.1_rfc8707\n"
+                f"    oauth_resource: {json.dumps(gateway_base)}\n"
+            )
         if not text.strip():
             return "mcp_servers:\n" + block
         if re.search(r"(?m)^mcp_servers:\s*$", text):
@@ -903,22 +986,37 @@ def wire_harness(
     *,
     slug: str,
     gateway_url: str = DEFAULT_GATEWAY_URL,
+    openaw_url: Optional[str] = None,
+    surface: str = "both",
     home_dir: Optional[Path] = None,
     dry_run: bool = False,
 ) -> Dict[str, Any]:
-    """Write or preview scoped routed Streamable-HTTP MCP config for one harness."""
+    """Write or preview scoped Streamable-HTTP MCP config (Dual-MCP: openAW + Platform)."""
     detected = detect_harnesses(home_dir)
     if harness_id not in detected:
         expected = ", ".join(HARNESS_ORDER)
         raise ValueError(f"Unsupported harness '{harness_id}'. Expected one of: {expected}")
 
+    norm_surface = normalize_surface(surface)
     info = detected[harness_id]
     cfg_path: Path = info["config_path"]
     fmt = info["format"]
     base_gw = normalize_gateway_url(gateway_url)
+    base_openaw = normalize_openaw_url(openaw_url)
     mcp_url = scoped_mcp_url(slug, base_gw)
+    oaw_url = openaw_mcp_url(slug, base_openaw)
     srv_key = server_key_for_workspace(slug)
-    entry = _routed_http_entry(mcp_url, base_gw)
+    oaw_key = openaw_server_key_for_workspace(slug)
+    platform_entry = _routed_http_entry(mcp_url, base_gw)
+    openaw_entry = _openaw_http_entry(oaw_url, base_openaw)
+
+    include_platform = norm_surface in ("both", "platform")
+    include_openaw = norm_surface in ("both", "openaw")
+    wired_servers: Dict[str, str] = {}
+    if include_openaw:
+        wired_servers[oaw_key] = oaw_url
+    if include_platform:
+        wired_servers[srv_key] = mcp_url
 
     if fmt == "json":
         doc: Dict[str, Any] = {}
@@ -932,14 +1030,42 @@ def wire_harness(
         if not isinstance(servers, dict):
             servers = {}
             doc["mcpServers"] = servers
-        servers[srv_key] = entry
+        if include_openaw:
+            servers[oaw_key] = openaw_entry
+        if include_platform:
+            servers[srv_key] = platform_entry
         rendered = json.dumps(doc, indent=2) + "\n"
     elif fmt == "toml":
-        raw = cfg_path.read_text(encoding="utf-8-sig") if cfg_path.is_file() else ""
-        rendered = _upsert_codex_toml_http(raw, srv_key, mcp_url, base_gw)
+        rendered = cfg_path.read_text(encoding="utf-8-sig") if cfg_path.is_file() else ""
+        if include_openaw:
+            rendered = _upsert_codex_toml_http(
+                rendered,
+                oaw_key,
+                oaw_url,
+                base_openaw,
+                routed=False,
+                auth_mode="oauth2.1_or_pat",
+            )
+        if include_platform:
+            rendered = _upsert_codex_toml_http(rendered, srv_key, mcp_url, base_gw)
     else:
-        raw = cfg_path.read_text(encoding="utf-8-sig") if cfg_path.is_file() else ""
-        rendered = _upsert_hermes_yaml_http(raw, srv_key, mcp_url, base_gw)
+        rendered = cfg_path.read_text(encoding="utf-8-sig") if cfg_path.is_file() else ""
+        if include_openaw:
+            rendered = _upsert_hermes_yaml_http(
+                rendered,
+                oaw_key,
+                oaw_url,
+                base_openaw,
+                entry=openaw_entry,
+            )
+        if include_platform:
+            rendered = _upsert_hermes_yaml_http(
+                rendered,
+                srv_key,
+                mcp_url,
+                base_gw,
+                entry=platform_entry,
+            )
 
     backup_path: Optional[Path] = None
     if not dry_run:
@@ -949,13 +1075,18 @@ def wire_harness(
         "harness": harness_id,
         "name": info["name"],
         "installed": bool(info["installed"]),
-        "server_key": srv_key,
+        "surface": norm_surface,
+        "server_key": srv_key if include_platform else oaw_key,
+        "openaw_server_key": oaw_key if include_openaw else None,
         "config_path": str(cfg_path),
         "backup_path": str(backup_path) if backup_path else None,
-        "mcp_url": mcp_url,
-        "routed": True,
-        "meta_tools": list(META_TOOLS),
-        "auth_mode": "oauth2.1_rfc8707",
+        "mcp_url": mcp_url if include_platform else oaw_url,
+        "openaw_mcp_url": oaw_url if include_openaw else None,
+        "platform_mcp_url": mcp_url if include_platform else None,
+        "wired_servers": wired_servers,
+        "routed": include_platform,
+        "meta_tools": list(META_TOOLS) if include_platform else [],
+        "auth_mode": "oauth2.1_rfc8707" if include_platform else "oauth2.1_or_pat",
         "written": not dry_run,
         "status": "would_update" if dry_run else "updated",
         "preview": rendered,
@@ -1235,11 +1366,321 @@ def verify_gateway_status(
     }
 
 
+def normalize_openaw_url(raw: Optional[str] = None) -> str:
+    """Validate and normalize the openAW origin URL (default https://www.openaw.org)."""
+    candidate = (raw or os.environ.get("OPENAW_ORIGIN") or DEFAULT_OPENAW_URL).strip()
+    if not candidate:
+        return DEFAULT_OPENAW_URL
+    parsed = urllib.parse.urlparse(candidate)
+    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+        raise ValueError(f"Invalid openAW URL '{candidate}'.")
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "http" and host not in ("127.0.0.1", "localhost", "::1"):
+        raise ValueError("Non-loopback openAW URL must use https://")
+    return f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+
+
+def live_agents_url_for(slug: str, openaw_url: Optional[str] = None) -> str:
+    """Return the live openAW workspace Agents URL for ``slug``."""
+    base = normalize_openaw_url(openaw_url)
+    return f"{base}/#p={normalize_workspace_slug(slug)}&tab=agents"
+
+
+def _load_local_auth_bearer_token(home_dir: Optional[Path] = None) -> Optional[str]:
+    """Read the signed-in Bearer token from ``~/.aither/auth.json`` (never logged)."""
+    home = Path(home_dir) if home_dir is not None else Path.home()
+    auth_path = home / ".aither" / "auth.json"
+    if not auth_path.is_file():
+        return None
+    try:
+        data = json.loads(auth_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    active = data.get("active_profile")
+    profiles = data.get("profiles")
+    if isinstance(profiles, dict) and isinstance(active, str) and active in profiles:
+        prof = profiles.get(active)
+        if isinstance(prof, dict):
+            tok = prof.get("access_token") or prof.get("token")
+            if isinstance(tok, str) and tok.strip():
+                return tok.strip()
+    for key in ("access_token", "token"):
+        tok = data.get(key)
+        if isinstance(tok, str) and tok.strip():
+            return tok.strip()
+    return None
+
+
+def report_openaw_connection(
+    *,
+    slug: str,
+    harness: str,
+    mcp_url: str,
+    display_name: Optional[str] = None,
+    host_name: Optional[str] = None,
+    transport: str = "mcp-routed",
+    openaw_url: Optional[str] = None,
+    home_dir: Optional[Path] = None,
+    timeout: float = 5.0,
+    http_request: Optional[Callable[..., Tuple[int, Dict[str, str], str]]] = None,
+) -> Dict[str, Any]:
+    """Best-effort authenticated heartbeat to ``POST /api/workspaces/<slug>/connections``.
+
+    Strictly non-fatal when signed out or offline, and never returns or logs the token.
+    """
+    norm_slug = normalize_workspace_slug(slug)
+    openaw_base = normalize_openaw_url(openaw_url)
+    token = _load_local_auth_bearer_token(home_dir)
+    if not token:
+        return {
+            "ok": False,
+            "status": "unauthenticated",
+            "harness": harness,
+            "http_status": 0,
+        }
+
+    host = (host_name or socket.gethostname() or "local").strip()[:120]
+    label = HARNESS_DISPLAY_NAMES.get(harness, harness)
+    payload_dict = {
+        "harness": harness,
+        "display_name": (display_name or f"{label} ({host})")[:120],
+        "host_name": host,
+        "mcp_url": mcp_url,
+        "transport": transport,
+        "status": "connected",
+    }
+    endpoint = f"{openaw_base}/api/workspaces/{urllib.parse.quote(norm_slug, safe='')}/connections"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "awdk-connect/1.0",
+    }
+    body_bytes = json.dumps(payload_dict).encode("utf-8")
+
+    def _default_req(
+        method: str,
+        url: str,
+        req_headers: Dict[str, str],
+        body: Optional[bytes] = None,
+    ) -> Tuple[int, Dict[str, str], str]:
+        req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                hdrs = {k.lower(): v for k, v in resp.headers.items()}
+                return int(resp.status), hdrs, resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            hdrs = {k.lower(): v for k, v in exc.headers.items()} if exc.headers else {}
+            text = exc.read().decode("utf-8", errors="replace") if hasattr(exc, "read") else ""
+            return int(exc.code), hdrs, text
+        except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+            return 0, {}, str(exc)
+
+    do_req = http_request or _default_req
+    try:
+        status_code, _, resp_body = do_req("POST", endpoint, headers, body_bytes)
+    except Exception as exc:  # noqa: BLE001 -- heartbeat is strictly best-effort
+        _LOG.debug(
+            "openAW connection heartbeat failed for %s/%s: %s",
+            norm_slug,
+            harness,
+            type(exc).__name__,
+        )
+        return {
+            "ok": False,
+            "status": "unreachable",
+            "harness": harness,
+            "http_status": 0,
+        }
+
+    ok = 200 <= int(status_code) < 300
+    conn_id: Optional[str] = None
+    if ok and resp_body.strip():
+        try:
+            parsed = json.loads(resp_body)
+            if isinstance(parsed, dict):
+                cobj = parsed.get("connection")
+                if isinstance(cobj, dict) and isinstance(cobj.get("id"), str):
+                    conn_id = cobj["id"]
+        except ValueError as exc:
+            _LOG.debug("openAW connection heartbeat returned non-JSON body: %s", exc)
+    return {
+        "ok": ok,
+        "status": "registered" if ok else ("unreachable" if status_code == 0 else "rejected"),
+        "harness": harness,
+        "http_status": int(status_code),
+        "connection_id": conn_id,
+    }
+
+
+def _extract_workspace_slug_and_surface(
+    url: str,
+    server_key: str = "",
+) -> Tuple[Optional[str], str]:
+    m_oaw = _OPENAW_MCP_QUERY_RE.search(url or "")
+    if m_oaw:
+        return m_oaw.group(1).lower(), "openaw"
+    m_plat = _WORKSPACE_URL_SLUG_RE.search(url or "")
+    if m_plat:
+        return m_plat.group(1).lower(), "platform"
+    key_low = str(server_key or "").lower()
+    if key_low == "openaw" or key_low.startswith("openaw-"):
+        return ("openaw" if key_low == "openaw" else key_low.removeprefix("openaw-")), "openaw"
+    if key_low.startswith("aitherium-w-"):
+        return key_low.removeprefix("aitherium-w-"), "platform"
+    if key_low == "aitheros" or key_low.startswith("aitheros-"):
+        slug = "openaw" if key_low == "aitheros" else key_low.removeprefix("aitheros-")
+        return slug, "platform"
+    return None, "platform"
+
+
+def _read_configured_harness_entries(harness_id: str, info: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Inspect a local harness config file and extract Aither/openAW workspace MCP URLs."""
+    cfg_path: Path = info["config_path"]
+    if not cfg_path.is_file():
+        return []
+    try:
+        raw = cfg_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+
+    fmt = info.get("format", "json")
+    found: List[Dict[str, Any]] = []
+
+    def _append_if_match(srv_key: str, mcp_url: str) -> None:
+        slug, surf = _extract_workspace_slug_and_surface(mcp_url, srv_key)
+        if slug:
+            found.append(
+                {
+                    "harness": harness_id,
+                    "harness_name": info.get("name", harness_id),
+                    "surface": surf,
+                    "config_path": str(cfg_path),
+                    "server_key": str(srv_key),
+                    "workspace": slug,
+                    "mcp_url": mcp_url,
+                }
+            )
+
+    if fmt == "json":
+        try:
+            doc = json.loads(raw)
+        except ValueError:
+            return []
+        if not isinstance(doc, dict):
+            return []
+        for container_key in ("mcpServers", "servers"):
+            servers = doc.get(container_key)
+            if not isinstance(servers, dict):
+                continue
+            for srv_key, srv_val in servers.items():
+                if not isinstance(srv_val, dict):
+                    continue
+                mcp_url = str(srv_val.get("serverUrl") or srv_val.get("url") or "").strip()
+                if mcp_url:
+                    _append_if_match(str(srv_key), mcp_url)
+    elif fmt == "toml":
+        cur_key: Optional[str] = None
+        for line in raw.splitlines():
+            sec = re.match(r"^\s*\[mcp_servers\.(?:\"([^\"]+)\"|([A-Za-z0-9._-]+))\]\s*$", line)
+            if sec:
+                cur_key = sec.group(1) or sec.group(2)
+                continue
+            if re.match(r"^\s*\[", line):
+                cur_key = None
+                continue
+            if cur_key:
+                um = re.match(r'^\s*url\s*=\s*"([^"]+)"', line)
+                if um:
+                    _append_if_match(cur_key, um.group(1).strip())
+    elif fmt == "yaml":
+        cur_key = None
+        for line in raw.splitlines():
+            km = re.match(r"^  ([A-Za-z0-9._-]+):\s*$", line)
+            if km:
+                cur_key = km.group(1)
+                continue
+            if line and not line.startswith(" "):
+                cur_key = None
+                continue
+            if cur_key:
+                um = re.match(r'^\s+url:\s*"?([^\s"]+)"?\s*$', line)
+                if um:
+                    _append_if_match(cur_key, um.group(1).strip())
+    return found
+
+
+def inspect_local_connect_status(
+    *,
+    home_dir: Optional[Path] = None,
+    openaw_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """List every locally configured harness + connected workspace MCP URL (zero secrets)."""
+    home = Path(home_dir) if home_dir is not None else Path.home()
+    openaw_base = normalize_openaw_url(openaw_url)
+    detected = detect_harnesses(home)
+    connections: List[Dict[str, Any]] = []
+    harnesses_out: List[Dict[str, Any]] = []
+
+    for h_id in HARNESS_ORDER:
+        info = detected[h_id]
+        entries = _read_configured_harness_entries(h_id, info)
+        for entry in entries:
+            ws = entry["workspace"]
+            entry["live_agents_url"] = f"{openaw_base}/#p={ws}&tab=agents"
+            connections.append(entry)
+        harnesses_out.append(
+            {
+                "harness": h_id,
+                "name": info["name"],
+                "installed": bool(info["installed"]),
+                "config_path": str(info["config_path"]),
+                "configured_count": len(entries),
+                "workspaces": sorted({e["workspace"] for e in entries}),
+            }
+        )
+
+    ws_records: List[Dict[str, Any]] = []
+    ws_dir = home / ".aither" / "workspaces"
+    if ws_dir.is_dir():
+        for wf in sorted(ws_dir.glob("*.json")):
+            try:
+                doc = json.loads(wf.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            ws_slug = str(doc.get("workspace") or wf.stem)
+            mcp_url = str(doc.get("mcp_url") or "")
+            ws_records.append(
+                {
+                    "workspace": ws_slug,
+                    "mcp_url": mcp_url,
+                    "components": list(doc.get("components") or []),
+                    "config_path": str(wf),
+                    "live_agents_url": f"{openaw_base}/#p={ws_slug}&tab=agents",
+                }
+            )
+
+    return {
+        "ok": True,
+        "mode": "status",
+        "openaw_url": openaw_base,
+        "signed_in": bool(_load_local_auth_bearer_token(home)),
+        "harnesses": harnesses_out,
+        "connections": connections,
+        "workspaces": ws_records,
+    }
+
+
 def is_workspace_connect_invocation(args: Any) -> bool:
     """Return True when ``adk connect`` was invoked with workspace/stack/harness flags."""
     if getattr(args, "workspace", None):
         return True
     flag_names = (
+        "list",
         "stack",
         "awdk",
         "awsh",
@@ -1267,7 +1708,13 @@ def register_connect_workspace_args(connect_parser: Any) -> None:
         "workspace",
         nargs="?",
         default=None,
-        help="Workspace slug (e.g. openaw, w/my-team) to connect via scoped routed MCP",
+        help="Workspace slug (e.g. openaw, w/my-team), or 'status' to list connected harnesses",
+    )
+    connect_parser.add_argument(
+        "--list",
+        dest="list",
+        action="store_true",
+        help="List every locally configured harness and connected workspace MCP URL",
     )
     connect_parser.add_argument(
         "--stack",
@@ -1346,6 +1793,16 @@ def register_connect_workspace_args(connect_parser: Any) -> None:
         help=f"Override MCP gateway origin (default: {DEFAULT_GATEWAY_URL})",
     )
     connect_parser.add_argument(
+        "--surface",
+        dest="surface",
+        choices=VALID_SURFACES,
+        default="both",
+        help=(
+            "MCP surfaces to wire: both (default — openAW Workspace MCP + "
+            "AitherOS Platform MCP), openaw, or platform"
+        ),
+    )
+    connect_parser.add_argument(
         "--dry-run",
         dest="dry_run",
         action="store_true",
@@ -1377,17 +1834,24 @@ def run_connect_workspace(
     stack_components: Optional[Iterable[str]] = None,
     local_mcp: Optional[str] = None,
     gateway_url: Optional[str] = None,
+    openaw_url: Optional[str] = None,
+    surface: str = "both",
     home_dir: Optional[Path] = None,
     dry_run: bool = False,
     verify: bool = False,
+    report_heartbeat: bool = True,
     http_request: Optional[Callable[..., Tuple[int, Dict[str, str], str]]] = None,
     http_probe: Optional[Callable[[str, float], Tuple[int, str]]] = None,
     which_fn: Optional[Callable[[str], Optional[str]]] = None,
 ) -> Dict[str, Any]:
     """Programmatic entry point for ``adk connect <workspace>``."""
     slug = normalize_workspace_slug(workspace)
+    norm_surface = normalize_surface(surface)
     gw = normalize_gateway_url(gateway_url or DEFAULT_GATEWAY_URL)
+    openaw_base = normalize_openaw_url(openaw_url)
     mcp_url = scoped_mcp_url(slug, gw)
+    oaw_mcp = openaw_mcp_url(slug, openaw_base)
+    live_url = live_agents_url_for(slug, openaw_base)
     detected = detect_harnesses(home_dir)
 
     explicit_stack = [c for c in (stack_components or []) if c in AITHER_STACK_ORDER]
@@ -1410,6 +1874,8 @@ def run_connect_workspace(
                 h,
                 slug=slug,
                 gateway_url=gw,
+                openaw_url=openaw_base,
+                surface=norm_surface,
                 home_dir=home_dir,
                 dry_run=dry_run,
             )
@@ -1445,6 +1911,22 @@ def run_connect_workspace(
             http_request=http_request,
         )
 
+    openaw_heartbeats: List[Dict[str, Any]] = []
+    if not dry_run and report_heartbeat and wired:
+        hb_mcp_url = oaw_mcp if norm_surface == "openaw" else mcp_url
+        for item in wired:
+            if item.get("status") in ("written", "updated", "unchanged"):
+                openaw_heartbeats.append(
+                    report_openaw_connection(
+                        slug=slug,
+                        harness=str(item["harness"]),
+                        mcp_url=hb_mcp_url,
+                        openaw_url=openaw_base,
+                        home_dir=home_dir,
+                        http_request=http_request,
+                    )
+                )
+
     ok = True
     if verification is not None and not verification.get("ok"):
         ok = False
@@ -1452,9 +1934,13 @@ def run_connect_workspace(
     return {
         "ok": ok,
         "workspace": slug,
+        "surface": norm_surface,
         "mcp_url": mcp_url,
+        "platform_mcp_url": mcp_url,
+        "openaw_mcp_url": oaw_mcp,
         "gateway_url": gw,
-        "routed": True,
+        "live_agents_url": live_url,
+        "routed": norm_surface in ("both", "platform"),
         "meta_tools": list(META_TOOLS),
         "max_schema_cap": 8,
         "auth_mode": "oauth2.1_rfc8707",
@@ -1465,6 +1951,7 @@ def run_connect_workspace(
             for k, v in detected.items()
         },
         "wired": wired,
+        "openaw_connections": openaw_heartbeats,
         "aither_stack": stack_result,
         "local_mcp": local_ingest,
         "verify": verification,
@@ -1473,9 +1960,44 @@ def run_connect_workspace(
 
 def cmd_connect_workspace(args: Any) -> int:
     """CLI handler invoked from ``adk.cli.cmd_connect``."""
+    home_override = Path(args.home).expanduser() if getattr(args, "home", None) else None
+    raw_ws = str(getattr(args, "workspace", None) or "").strip()
+    if bool(getattr(args, "list", False)) or raw_ws.lower() == "status":
+        status = inspect_local_connect_status(home_dir=home_override)
+        if getattr(args, "json", False):
+            print(json.dumps(status, indent=2))
+            return 0
+        auth_label = (
+            "signed in (~/.aither/auth.json)"
+            if status["signed_in"]
+            else "signed out (run adk login to sync live status)"
+        )
+        print(f"openAW Auth: {auth_label}")
+        if status["connections"]:
+            print("Connected Harnesses:")
+            for conn in status["connections"]:
+                surf = str(conn.get("surface") or "platform")
+                ws_name = conn["workspace"]
+                print(f"  {conn['harness']:12s} [{surf:8s}] w/{ws_name:20s} -> {conn['mcp_url']}")
+                print(
+                    f"               Live Agents: {conn['live_agents_url']}"
+                    f" ({conn['config_path']})"
+                )
+        else:
+            print(
+                "Connected Harnesses: none configured yet "
+                "(run: adk connect w/<slug> --antigravity)"
+            )
+        if status["workspaces"]:
+            print("Aither Stack Workspaces:")
+            for ws in status["workspaces"]:
+                comps = ", ".join(ws["components"]) or "stack"
+                print(f"  w/{ws['workspace']:20s} [{comps}] -> {ws['mcp_url']}")
+                print(f"               Live Agents: {ws['live_agents_url']}")
+        return 0
+
     selected = [h for h in HARNESS_ORDER if bool(getattr(args, h, False))]
     selected_stack = [c for c in AITHER_STACK_ORDER if bool(getattr(args, c, False))]
-    home_override = Path(args.home).expanduser() if getattr(args, "home", None) else None
     try:
         res = run_connect_workspace(
             workspace=getattr(args, "workspace", None),
@@ -1485,6 +2007,7 @@ def cmd_connect_workspace(args: Any) -> int:
             stack_components=selected_stack,
             local_mcp=getattr(args, "local_mcp", None),
             gateway_url=getattr(args, "gateway_url", None),
+            surface=getattr(args, "surface", "both") or "both",
             home_dir=home_override,
             dry_run=bool(getattr(args, "dry_run", False)),
             verify=bool(getattr(args, "verify", False)),
@@ -1501,8 +2024,15 @@ def cmd_connect_workspace(args: Any) -> int:
         return 0 if res.get("ok") else 1
 
     print(f"Workspace:   w/{res['workspace']}")
-    print(f"MCP URL:     {res['mcp_url']} (--routed, 3 meta-tools, OAuth 2.1 / RFC 8707)")
+    if res["surface"] in ("both", "openaw"):
+        print(
+            f"openAW MCP:  {res['openaw_mcp_url']} "
+            "(Workspace Docs, Tasks, Channels, A2A · oaw_pat / adk login)"
+        )
+    if res["surface"] in ("both", "platform"):
+        print(f"MCP URL:     {res['mcp_url']} (--routed, 3 meta-tools, OAuth 2.1 / RFC 8707)")
     print(f"Device Pair: {res['device_pair_url']}")
+    print(f"Live Agents: {res['live_agents_url']}")
     if res["aither_stack"]:
         st = res["aither_stack"]
         comps = ", ".join(st["selected_components"])
@@ -1521,6 +2051,21 @@ def cmd_connect_workspace(args: Any) -> int:
             print(
                 f"  [{item['status']:12s}] {item['harness']:12s} -> {item['config_path']}"
             )
+        hb_list = res.get("openaw_connections") or []
+        if hb_list:
+            synced = [h["harness"] for h in hb_list if h.get("ok")]
+            if synced:
+                print(f"Live Sync:   registered {', '.join(synced)} on {res['live_agents_url']}")
+            elif all(h.get("status") == "unauthenticated" for h in hb_list):
+                print(
+                    "Live Sync:   skipped (not signed in; "
+                    "run 'adk login' to register live in openAW)"
+                )
+            else:
+                print(
+                    "Live Sync:   offline (local MCP config saved; "
+                    "openAW will auto-register on first MCP call)"
+                )
     elif not res["aither_stack"]:
         print(
             "Harnesses:   none detected (pass --stack / --claude / --cursor / "

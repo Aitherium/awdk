@@ -509,3 +509,150 @@ def test_aither_stack_offline_daemon_resilience_and_cli_flags(tmp_path: Path):
     assert str(detected["antigravity"]["config_path"]).endswith(
         ".gemini/antigravity/mcp_config.json"
     )
+
+
+def test_openaw_connection_heartbeat_and_status_list(tmp_path: Path, capsys):
+    from adk.cli_connect import (
+        cmd_connect_workspace,
+        inspect_local_connect_status,
+        run_connect_workspace,
+    )
+
+    # Seed signed-in ~/.aither/auth.json (opaque Bearer token)
+    secret_tok = "oaw_test_opaque_bearer_token_999888777"
+    aither_dir = tmp_path / ".aither"
+    aither_dir.mkdir(parents=True, exist_ok=True)
+    (aither_dir / "auth.json").write_text(
+        json.dumps(
+            {
+                "active_profile": "default",
+                "profiles": {"default": {"access_token": secret_tok, "endpoint": "https://api.aitherium.com"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    calls = []
+
+    def fake_http(method: str, url: str, headers: dict, body: bytes | None = None):
+        calls.append((method, url, headers, json.loads(body.decode("utf-8")) if body else None))
+        payload = json.dumps({"ok": True, "connection": {"id": "wca_test_1"}})
+        return 201, {"content-type": "application/json"}, payload
+
+    # 1. Dry-run must NOT fire heartbeat
+    dry = run_connect_workspace(
+        workspace="w/aitherium-wesyn",
+        harnesses=["antigravity"],
+        home_dir=tmp_path,
+        dry_run=True,
+        http_request=fake_http,
+    )
+    assert dry["ok"] is True
+    assert dry["live_agents_url"] == "https://www.openaw.org/#p=aitherium-wesyn&tab=agents"
+    assert dry["openaw_connections"] == []
+    assert calls == []
+
+    # 2. Real connect writes mcp_config.json AND fires authenticated
+    #    POST /api/workspaces/:slug/connections
+    res = run_connect_workspace(
+        workspace="w/aitherium-wesyn",
+        harnesses=["antigravity", "codex"],
+        home_dir=tmp_path,
+        dry_run=False,
+        http_request=fake_http,
+    )
+    assert res["ok"] is True
+    assert len(calls) == 2
+    assert calls[0][0] == "POST"
+    assert calls[0][1] == "https://www.openaw.org/api/workspaces/aitherium-wesyn/connections"
+    assert calls[0][2]["Authorization"] == f"Bearer {secret_tok}"
+    assert calls[0][3]["harness"] == "antigravity"
+    assert calls[0][3]["mcp_url"] == "https://mcp.aitherium.com/w/aitherium-wesyn/mcp"
+    assert calls[0][3]["transport"] == "mcp-routed"
+    assert calls[0][3]["status"] == "connected"
+    assert calls[0][3]["host_name"]
+    assert calls[0][3]["display_name"].startswith("Antigravity (")
+    # Zero token leakage in result dict
+    assert secret_tok not in json.dumps(res)
+    assert all(h["ok"] and h["status"] == "registered" for h in res["openaw_connections"])
+
+    # 3. Offline / HTTP 503 heartbeat is strictly non-fatal
+    def offline_http(method: str, url: str, headers: dict, body: bytes | None = None):
+        return 503, {}, "unavailable"
+
+    res_off = run_connect_workspace(
+        workspace="w/aitherium-wesyn",
+        harnesses=["antigravity"],
+        home_dir=tmp_path,
+        dry_run=False,
+        http_request=offline_http,
+    )
+    assert res_off["ok"] is True
+    assert res_off["openaw_connections"][0]["ok"] is False
+    assert res_off["openaw_connections"][0]["status"] == "rejected"
+
+    # 4. inspect_local_connect_status & CLI 'adk connect status' / '--list'
+    #    show BOTH Dual-MCP surfaces
+    st = inspect_local_connect_status(home_dir=tmp_path)
+    assert st["ok"] is True
+    assert st["signed_in"] is True
+    harnesses_found = {c["harness"] for c in st["connections"]}
+    surfaces_found = {c["surface"] for c in st["connections"]}
+    assert {"antigravity", "codex"}.issubset(harnesses_found)
+    assert surfaces_found == {"openaw", "platform"}
+    urls_found = {c["mcp_url"] for c in st["connections"]}
+    assert "https://www.openaw.org/mcp?workspace=aitherium-wesyn" in urls_found
+    assert "https://mcp.aitherium.com/w/aitherium-wesyn/mcp" in urls_found
+    expected_live_url = "https://www.openaw.org/#p=aitherium-wesyn&tab=agents"
+    assert all(c["live_agents_url"] == expected_live_url for c in st["connections"])
+
+    # Verify --surface openaw and --surface platform single-lane wiring
+    oaw_only = run_connect_workspace(
+        workspace="w/solo-oaw",
+        harnesses=["antigravity"],
+        surface="openaw",
+        home_dir=tmp_path,
+        dry_run=True,
+        http_request=fake_http,
+    )
+    assert oaw_only["surface"] == "openaw"
+    assert oaw_only["wired"][0]["wired_servers"] == {
+        "openaw-solo-oaw": "https://www.openaw.org/mcp?workspace=solo-oaw"
+    }
+    plat_only = run_connect_workspace(
+        workspace="w/solo-plat",
+        harnesses=["antigravity"],
+        surface="platform",
+        home_dir=tmp_path,
+        dry_run=True,
+        http_request=fake_http,
+    )
+    assert plat_only["surface"] == "platform"
+    assert plat_only["wired"][0]["wired_servers"] == {
+        "aitherium-w-solo-plat": "https://mcp.aitherium.com/w/solo-plat/mcp"
+    }
+
+    parser = argparse.ArgumentParser()
+    register_connect_workspace_args(parser)
+    for argv in (["status", "--home", str(tmp_path)], ["--list", "--home", str(tmp_path)]):
+        parsed = parser.parse_args(argv)
+        assert is_workspace_connect_invocation(parsed) is True
+        rc = cmd_connect_workspace(parsed)
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert "w/aitherium-wesyn" in out
+        assert "https://www.openaw.org/mcp?workspace=aitherium-wesyn" in out
+        assert "https://mcp.aitherium.com/w/aitherium-wesyn/mcp" in out
+        assert "https://www.openaw.org/#p=aitherium-wesyn&tab=agents" in out
+        assert secret_tok not in out
+
+    # 5. Normal CLI output prints BOTH Dual-MCP URLs and Live Agents URL
+    parsed_dry = parser.parse_args(
+        ["w/aitherium-wesyn", "--antigravity", "--dry-run", "--home", str(tmp_path)]
+    )
+    assert cmd_connect_workspace(parsed_dry) == 0
+    out_dry = capsys.readouterr().out
+    assert "openAW MCP:  https://www.openaw.org/mcp?workspace=aitherium-wesyn" in out_dry
+    assert "MCP URL:     https://mcp.aitherium.com/w/aitherium-wesyn/mcp" in out_dry
+    assert "Live Agents: https://www.openaw.org/#p=aitherium-wesyn&tab=agents" in out_dry
+
