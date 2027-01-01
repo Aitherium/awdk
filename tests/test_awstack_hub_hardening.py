@@ -45,13 +45,13 @@ def test_queue_submit_gates_all_awrun_spend_perimeter_kinds(monkeypatch) -> None
         assert f"{kind}-denied" in audited
 
     # Now test with resolved session but denied permission -> must pass per-kind permission!
-    Decision = pytest.importorskip("awbac").Decision
+    decision_cls = pytest.importorskip("awbac").Decision
     monkeypatch.setenv("AITHER_SESSION_BEARER", "valid-tok")
     monkeypatch.setattr(authz, "resolve_session", lambda tok: "alice")
 
     def _deny(subject_id: str, permission: str = ""):
         checked_perms.append((subject_id, permission))
-        return Decision(allowed=False, reason="not authorized", via="")
+        return decision_cls(allowed=False, reason="not authorized", via="")
 
     monkeypatch.setattr(authz, "check_permission", _deny)
 
@@ -66,9 +66,11 @@ def test_queue_submit_gates_all_awrun_spend_perimeter_kinds(monkeypatch) -> None
 
 
 def test_browse_fill_form_uses_valid_awbrowse_press_action_not_submit(monkeypatch) -> None:
-    """Regression: awbrowse.client.ACTIONS has no 'submit'; browse_fill_form must use press Enter."""
+    """Regression: awbrowse.client.ACTIONS has no 'submit';
+    browse_fill_form must use press Enter."""
     awbrowse = pytest.importorskip("awbrowse")
     from awbrowse import client as awbrowse_client
+
     from adk import builtin_tools as bt
 
     assert "submit" not in awbrowse_client.ACTIONS
@@ -113,9 +115,11 @@ def test_browse_fill_form_uses_valid_awbrowse_press_action_not_submit(monkeypatc
 
 
 def test_browse_page_dom_strips_screenshot_base64_and_obscura_fallback(monkeypatch) -> None:
-    """dom observation must not dump screenshot_base64; stateless read uses Obscura when reachable."""
+    """dom observation must not dump screenshot_base64;
+    stateless read uses Obscura when reachable."""
     awbrowse = pytest.importorskip("awbrowse")
     import awbrowse.obscura as obscura
+
     from adk import builtin_tools as bt
 
     huge_b64 = "A" * 50000
@@ -175,6 +179,7 @@ def test_find_search_forwards_optional_browser_url(monkeypatch) -> None:
     """find_search forwards awfind.config.resolve_browser_url() to FindClient."""
     awfind = pytest.importorskip("awfind")
     import awfind.config as awfind_cfg
+
     from adk import builtin_tools as bt
 
     seen: dict = {}
@@ -206,7 +211,8 @@ def test_world_engine_dream_degrades_softly_when_awengine_missing(monkeypatch) -
 
 
 def test_senses_speak_text_writes_bytes_and_compare_images_works(monkeypatch, tmp_path) -> None:
-    """Regression: speak_text previously passed out_path as voice arg and discarded returned bytes."""
+    """Regression: speak_text previously passed out_path as voice arg
+    and discarded returned bytes."""
     awvoice = pytest.importorskip("awvoice")
     awvision = pytest.importorskip("awvision")
     from adk.toolpacks import senses
@@ -249,13 +255,14 @@ def test_brick_mcp_serve_empty_handles_non_dict_params() -> None:
 
     bad_req = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": "not-a-dict"}
     out = io.StringIO()
-    assert brick_mcp.serve_empty("awm", "disabled", io.StringIO(json.dumps(bad_req) + "\n"), out) == 0
+    rc = brick_mcp.serve_empty("awm", "disabled", io.StringIO(json.dumps(bad_req) + "\n"), out)
+    assert rc == 0
     reply = json.loads(out.getvalue().strip())
     assert reply["id"] == 1
     assert reply["result"]["protocolVersion"] == "2025-06-18"
 
 
-def test_bundled_antigravity_manifests_do_not_combine_dash_S_with_dash_m() -> None:
+def test_bundled_antigravity_manifests_do_not_combine_dash_s_with_dash_m() -> None:
     """-S disables site-packages, breaking `-m adk...` outside the awdk source checkout."""
     mod_dir = AWDK_ROOT / "adk" / "harnesses" / "antigravity_mod"
     mcp_doc = json.loads((mod_dir / "mcp_config.json").read_text(encoding="utf-8"))
@@ -271,7 +278,8 @@ def test_bundled_antigravity_manifests_do_not_combine_dash_S_with_dash_m() -> No
 def test_claude_mod_mcp_wires_core_bricks_through_tolerant_wrapper() -> None:
     mcp_path = AWDK_ROOT / "adk" / "harnesses" / "claude_mod" / ".mcp.json"
     servers = json.loads(mcp_path.read_text(encoding="utf-8"))["mcpServers"]
-    assert {"awm", "awgit", "awrelay", "awfind", "awgraph", "awdecide", "awprism", "awfocus"} <= set(servers)
+    expected = {"awm", "awgit", "awrelay", "awfind", "awgraph", "awdecide", "awprism", "awfocus"}
+    assert expected <= set(servers)
 
 
 def test_addons_brick_prefers_awpack_module_when_importable(monkeypatch) -> None:
@@ -318,9 +326,11 @@ def test_voice_agent_duplex_client_reports_actionable_import_error(monkeypatch) 
     # Live construction succeeds when awvoice.duplex is installed
     try:
         import awvoice.duplex  # noqa: F401
+
+        has_duplex = True
     except ImportError:
-        pass
-    else:
+        has_duplex = False
+    if has_duplex:
         cli = va.duplex_client(connect=False)
         assert cli is not None
 
@@ -392,7 +402,8 @@ def test_pyproject_new_extras_match_family_pypi_only() -> None:
 
 
 def test_awneuron_swarm_bridge_respects_matches_and_preserves_surprise_and_brick() -> None:
-    """Regression: AwNeuronSwarmBridge must honour inner.matches(query) and preserve surprise/brick."""
+    """Regression: AwNeuronSwarmBridge must honour inner.matches(query)
+    and preserve surprise/brick."""
     from adk.neurons import AwNeuronSwarmBridge
 
     fired: list[str] = []

@@ -168,7 +168,11 @@ def test_learn_after_accepts_plain_names_and_stream_dicts():
     wm = FakeWM()
     agent = _agent(_wm=wm, _wm_prev_state="s0")
     # plain names (the streaming loop's tools_made)
-    _run(agent._learn_after("find and summarise", "done", ["web_search", "read_file"], session_id="s1"))
+    _run(
+        agent._learn_after(
+            "find and summarise", "done", ["web_search", "read_file"], session_id="s1"
+        )
+    )
     assert agent._skill_extractor.calls[-1] == ["web_search", "read_file"]
     assert agent._skills.saved, "a two-tool run extracts a skill"
     assert [t for t, _ in wm.records] == ["web_search", "read_file"]

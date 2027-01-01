@@ -36,7 +36,7 @@ Use the `aither-fusion-copilot` MCP server to dispatch local-first multi-tier Fu
 
 ## Presets
 
-- `sovereign` — 100% local RTX 5090 + DGX Spark ($0.00/task, `allow_cloud_egress=false`, `max_task_usd=0.0`): Lyra (`aitherzeal-35b-orchestrator` + `metaskills` LoRA), Demiurge (`aitherzeal-35b-engineer-mixed` + `metaskills` LoRA), Ignis (`aitherzeal-35b-engineer-mixed` + `ignis` LoRA, `think=ON`), and Atlas/Closer (`aitherapex-284b` native `awzeal-d`, auto-promoting to `aitherapex-552b` when live, graceful fallback to `aitherzeal-35b-engineer-mixed`/`aitherzeal-35b`).
+- `sovereign` — 100% local RTX 5090 + DGX Spark ($0.00/task, `allow_cloud_egress=false`, `max_task_usd=0.0`): Lyra (`aitherzeal-35b` / `aitherzeal-35b-v3` + `metaskills` LoRA), Demiurge (`aitherzeal-35b-engineer-mixed` + `metaskills` LoRA), Ignis (`aitherzeal-35b-engineer-mixed` + `ignis` LoRA, `think=ON`), and Atlas/Closer (`aither-awzeal-pool` / `bonsai2.5-27b` on Spark `:8131`, graceful fallback to `aitherzeal-35b-engineer-mixed`/`aitherzeal-35b`).
 - `balanced` — Local Tier-0 ($0) + DeepSeek Flash builder/Ignis + surgical Gemini 4 Neon closer only on Ignis failure.
 - `max` — Local Tier-0 + DeepSeek Flash + cross-family Ignis red-team + high-budget frontier closer.
 

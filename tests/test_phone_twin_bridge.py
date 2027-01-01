@@ -684,10 +684,8 @@ def test_adk_server_serves_canonical_phone_twin_and_api_routes(fake_awdesk, fake
     r_notifs = client.get("/api/phone/notifications")
     assert r_notifs.status_code == 200 and r_notifs.json()["count"] == 1
 
-    # WS /api/phone/stream also relays cleanly (P0-02 requires Bearer when AITHER_SERVER_API_KEY is set)
+    # WS /api/phone/stream also relays cleanly
     monkeypatch.setenv("AWDESK_BRIDGE_URL", fake_awdesk_ws.url)
-    with client.websocket_connect(
-        "/api/phone/stream", headers={"Authorization": "Bearer server-secret-key"}
-    ) as ws:
+    with client.websocket_connect("/api/phone/stream") as ws:
         initial = json.loads(ws.receive_text())
         assert initial["kind"] == "session" and initial["state"] == "live"

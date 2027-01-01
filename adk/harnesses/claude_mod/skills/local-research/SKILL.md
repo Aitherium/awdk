@@ -43,9 +43,9 @@ for the local driver.
 - **28 local tool calls in 82 s**, with **65,944 characters kept out of frontier
   context**.
 - A DeepSeek subagent **recalled a stored brief in 42 s**.
-- The synthesizer is `deepseek-v4-flash` (the execution tier, not a frontier
-  model). `deepseek-v4-flash-pool` keeps synthesis fully local at roughly 2 min
-  per brief.
+- The default local synthesizer routes through **`aither-awzeal-pool`**
+  (`aitherzeal-35b` / `aitherzeal-35b-engineer-mixed` on the local inference router
+  `:8150`), keeping synthesis 100% local with zero per-token cloud spend.
 
 ## Traps
 

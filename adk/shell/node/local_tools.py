@@ -10,10 +10,9 @@ import asyncio
 import fnmatch
 import os
 import re
-import shlex
 import subprocess
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import List, Optional
 
 
 # ── Safety ────────────────────────────────────────────────────────────────
@@ -50,33 +49,9 @@ def _check_command_safety(command: str) -> Optional[str]:
     return None
 
 
-_GIT_REF_RE = re.compile(
-    r"^[A-Za-z0-9_./~^@][A-Za-z0-9_./~^@-]*(?:\.\.\.?[A-Za-z0-9_./~^@][A-Za-z0-9_./~^@-]*)?$"
-)
-
-
-def _workspace_root() -> Path:
-    """Return the resolved workspace root used to jail local file/command tools."""
-    env_root = (
-        os.environ.get("AITHER_WORKSPACE_ROOT", "").strip()
-        or os.environ.get("AITHER_NODE_WORKSPACE_ROOT", "").strip()
-    )
-    return Path(env_root).expanduser().resolve() if env_root else Path.cwd().resolve()
-
-
-def _resolve_path(path: str, root: Optional[Path] = None) -> Path:
-    """Resolve ``path`` and enforce containment inside the workspace root.
-
-    Uses ``Path.resolve().is_relative_to(ws_root)`` so ``../`` traversal,
-    arbitrary absolute paths, and symlink escapes outside the workspace root
-    are blocked fail-closed with :class:`PermissionError`.
-    """
-    ws_root = (root or _workspace_root()).resolve()
-    raw = Path(path).expanduser()
-    candidate = (raw if raw.is_absolute() else ws_root / raw).resolve()
-    if not candidate.is_relative_to(ws_root):
-        raise PermissionError(f"Path escapes workspace root ({ws_root}): {path}")
-    return candidate
+def _resolve_path(path: str) -> Path:
+    """Resolve a path, expanding ~ and making absolute."""
+    return Path(path).expanduser().resolve()
 
 
 # ── Tool implementations ─────────────────────────────────────────────────
@@ -85,17 +60,14 @@ def read_file(path: str, offset: int = 0, limit: int = 0) -> str:
     """Read a file and return its contents.
 
     Args:
-        path: File path inside the workspace root.
+        path: Absolute or relative file path.
         offset: Line number to start from (1-based, 0 = start).
         limit: Maximum number of lines to return (0 = all).
 
     Returns:
         File contents as a string with line numbers.
     """
-    try:
-        resolved = _resolve_path(path)
-    except PermissionError as exc:
-        return f"Error: {exc}"
+    resolved = _resolve_path(path)
     if not resolved.is_file():
         return f"Error: not a file: {resolved}"
 
@@ -120,19 +92,16 @@ def read_file(path: str, offset: int = 0, limit: int = 0) -> str:
 
 
 def write_file(path: str, content: str) -> str:
-    """Write content to a file inside the workspace root, creating parent directories as needed.
+    """Write content to a file, creating parent directories as needed.
 
     Args:
-        path: File path confined to the workspace root.
+        path: Absolute or relative file path.
         content: Content to write.
 
     Returns:
         Confirmation message.
     """
-    try:
-        resolved = _resolve_path(path)
-    except PermissionError as exc:
-        return f"Error: {exc}"
+    resolved = _resolve_path(path)
     try:
         resolved.parent.mkdir(parents=True, exist_ok=True)
         resolved.write_text(content, encoding="utf-8")
@@ -150,10 +119,7 @@ def list_dir(path: str = ".") -> str:
     Returns:
         Directory listing with type indicators.
     """
-    try:
-        resolved = _resolve_path(path)
-    except PermissionError as exc:
-        return f"Error: {exc}"
+    resolved = _resolve_path(path)
     if not resolved.is_dir():
         return f"Error: not a directory: {resolved}"
 
@@ -188,17 +154,14 @@ def find_files(pattern: str, path: str = ".") -> str:
     Returns:
         Newline-separated list of matching file paths.
     """
-    try:
-        resolved = _resolve_path(path)
-    except PermissionError as exc:
-        return f"Error: {exc}"
+    resolved = _resolve_path(path)
     if not resolved.is_dir():
         return f"Error: not a directory: {resolved}"
 
     matches: List[str] = []
     try:
         for match in resolved.rglob(pattern) if "**" in pattern else resolved.glob(pattern):
-            if match.is_file() and match.resolve().is_relative_to(resolved):
+            if match.is_file():
                 matches.append(str(match.relative_to(resolved)))
                 if len(matches) >= 500:
                     matches.append(f"... (truncated at 500 results)")
@@ -222,10 +185,7 @@ def search_content(pattern: str, path: str = ".", glob: str = "") -> str:
     Returns:
         Matching lines with file paths and line numbers.
     """
-    try:
-        resolved = _resolve_path(path)
-    except PermissionError as exc:
-        return f"Error: {exc}"
+    resolved = _resolve_path(path)
     if not resolved.is_dir():
         return f"Error: not a directory: {resolved}"
 
@@ -267,22 +227,28 @@ def search_content(pattern: str, path: str = ".", glob: str = "") -> str:
     return "\n".join(results)
 
 
-def _run_argv(argv: List[str], cwd: str = ".") -> str:
-    """Execute a command directly via argv list (``shell=False``; never invokes a shell)."""
-    if not argv or not all(isinstance(a, str) for a in argv):
-        return "Error: command argv must be a non-empty list of strings"
+def run_command(command: str, cwd: str = ".") -> str:
+    """Run a shell command and return its output.
 
-    try:
-        resolved_cwd = _resolve_path(cwd)
-    except PermissionError as exc:
-        return f"Error: {exc}"
+    Args:
+        command: Shell command to execute.
+        cwd: Working directory (default: current directory).
+
+    Returns:
+        Combined stdout and stderr.
+    """
+    safety_error = _check_command_safety(command)
+    if safety_error:
+        return safety_error
+
+    resolved_cwd = _resolve_path(cwd)
     if not resolved_cwd.is_dir():
         return f"Error: not a directory: {resolved_cwd}"
 
     try:
         result = subprocess.run(
-            argv,
-            shell=False,
+            command,
+            shell=True,
             capture_output=True,
             text=True,
             cwd=str(resolved_cwd),
@@ -303,39 +269,6 @@ def _run_argv(argv: List[str], cwd: str = ".") -> str:
         return f"Error: {e}"
 
 
-def run_command(command: Union[str, List[str]], cwd: str = ".") -> str:
-    """Run a command without a shell (argv list, ``shell=False``) and return its output.
-
-    Args:
-        command: Command string (parsed with shlex.split) or explicit argv list.
-        cwd: Working directory inside the workspace root (default: current directory).
-
-    Returns:
-        Combined stdout and stderr.
-    """
-    if isinstance(command, list):
-        argv = [str(a) for a in command]
-        joined = " ".join(argv)
-    else:
-        joined = str(command or "")
-        safety_error = _check_command_safety(joined)
-        if safety_error:
-            return safety_error
-        try:
-            argv = shlex.split(joined)
-        except ValueError as exc:
-            return f"Error: invalid command syntax: {exc}"
-
-    if not argv:
-        return "Error: empty command"
-
-    safety_error = _check_command_safety(joined)
-    if safety_error:
-        return safety_error
-
-    return _run_argv(argv, cwd=cwd)
-
-
 def git_status(cwd: str = ".") -> str:
     """Show git status of the working directory.
 
@@ -345,20 +278,11 @@ def git_status(cwd: str = ".") -> str:
     Returns:
         git status output.
     """
-    return _run_argv(["git", "status", "--short", "--branch"], cwd=cwd)
-
-
-def _validate_git_ref(ref: str) -> str:
-    """Validate a git ref/range to prevent git option and shell injection."""
-    if ref.startswith("-"):
-        raise ValueError(f"Invalid git ref (leading '-' not allowed): {ref!r}")
-    if not _GIT_REF_RE.match(ref):
-        raise ValueError(f"Invalid git ref: {ref!r}")
-    return ref
+    return run_command("git status --short --branch", cwd=cwd)
 
 
 def git_diff(ref: str = "", cwd: str = ".") -> str:
-    """Show git diff without shell execution and with strict ref validation.
+    """Show git diff.
 
     Args:
         ref: Optional ref to diff against (e.g. 'HEAD~1', 'main').
@@ -367,13 +291,8 @@ def git_diff(ref: str = "", cwd: str = ".") -> str:
     Returns:
         git diff output.
     """
-    if ref:
-        try:
-            safe_ref = _validate_git_ref(ref)
-        except ValueError as exc:
-            return f"Error: {exc}"
-        return _run_argv(["git", "diff", safe_ref, "--"], cwd=cwd)
-    return _run_argv(["git", "diff", "--"], cwd=cwd)
+    cmd = f"git diff {ref}" if ref else "git diff"
+    return run_command(cmd, cwd=cwd)
 
 
 def git_log(count: int = 10, cwd: str = ".") -> str:
@@ -387,7 +306,7 @@ def git_log(count: int = 10, cwd: str = ".") -> str:
         git log output.
     """
     n = min(max(1, count), 100)
-    return _run_argv(["git", "log", "--oneline", "--no-decorate", "-n", str(n)], cwd=cwd)
+    return run_command(f"git log --oneline --no-decorate -n {n}", cwd=cwd)
 
 
 # ── Tool registry ────────────────────────────────────────────────────────

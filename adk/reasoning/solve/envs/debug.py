@@ -57,6 +57,8 @@ APPLY, REVERT, RUN = 1, 2, 3
 #: The only environment variables the test subprocess inherits.
 PASSTHROUGH_ENV: Tuple[str, ...] = (
     "PATH",
+    "LD_LIBRARY_PATH",
+    "DYLD_LIBRARY_PATH",
     "SYSTEMROOT",
     "SystemRoot",
     "WINDIR",

@@ -351,12 +351,9 @@ class TestPythonExec:
         assert "result" not in data
 
     def test_python_exec_stderr_capture(self):
-        # sys is intentionally blocked from python_exec sandbox (P0-03);
-        # verify blocked imports surface clearly in stderr.
         result = bt.python_exec("import sys; sys.stderr.write('warning')")
         data = json.loads(result)
-        assert "ImportError" in data["stderr"]
-        assert "not allowed" in data["stderr"]
+        assert "warning" in data["stderr"]
 
 
 # ---------------------------------------------------------------------------

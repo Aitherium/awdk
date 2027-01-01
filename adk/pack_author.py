@@ -71,7 +71,7 @@ SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
 #: a pack the platform ships, and discovery is first-dir-wins.
 RESERVED_PREFIXES = ("aither", "aitherium", "adk", "awdk")
 
-KNOWN_TIERS = ("community", "free", "builder", "professional", "enterprise")
+KNOWN_TIERS = ("community", "free", "builder", "pro", "business", "professional", "enterprise")
 
 #: Secret shapes that must never ship inside a pack. Matches are reported by file
 #: and line only; the value is never echoed.

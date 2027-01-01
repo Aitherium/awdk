@@ -2,8 +2,8 @@
 
 Owner orders 2026-11-12: the DeepSeek API account answers 402 Payment Required, so a
 DEEPSEEK_API_KEY in the env must never route a turn there; local work runs on the spine
-(MicroScheduler, https://127.0.0.1:8150, AitherNet CA) fronting bonsai2-27b, gemma4-12b
-and DeepSeek-V4 served locally on the DGX Spark (deepseek-v4-flash-pool). Never Ollama.
+(MicroScheduler, https://127.0.0.1:8150, AitherNet CA) fronting aitherzeal-35b,
+aither-awzeal-pool, bonsai2.5-27b/bonsai2-27b, and gemma4-12b. Never Ollama.
 Interactive calls carry user priority. The awdk-demo unit carries the spine env durably
 and its installer never uninstalls adk ahead of a pip flag the host rejects.
 """
@@ -54,10 +54,13 @@ def test_cloud_keys_in_env_never_beat_the_spine(clean_env):
 def test_interactive_ladder_is_local_and_bonsai_first():
     from adk.core.model import INTERACTIVE_MODELS
 
-    assert INTERACTIVE_MODELS[:2] == ("aither-orchestrator", "bonsai2-27b")
-    assert "deepseek-v4-flash-pool" in INTERACTIVE_MODELS and "gemma4-12b" in INTERACTIVE_MODELS
+    assert INTERACTIVE_MODELS[:3] == (
+        "aither-orchestrator", "aitherzeal-35b", "aither-awzeal-pool",
+    )
+    assert "bonsai2.5-27b" in INTERACTIVE_MODELS and "gemma4-12b" in INTERACTIVE_MODELS
+    assert "deepseek-v4-flash-pool" not in INTERACTIVE_MODELS
     # the cloud ids (deepseek-chat / deepseek-v4-flash / or-*) are never on it
-    assert all(m.endswith("-pool") or not m.startswith(("deepseek", "or-")) for m in INTERACTIVE_MODELS)
+    assert all(not m.startswith(("deepseek", "or-")) for m in INTERACTIVE_MODELS)
 
 
 def test_configured_spine_url_is_forced_to_https(clean_env):
@@ -188,9 +191,10 @@ def test_awdelegate_fallback_and_synth_are_local():
     from adk import awdelegate as d
 
     cloud = {"deepseek-v4-flash", "deepseek-chat", "or-deepseek-v4.1-flash"}
-    assert d.DEFAULTS["fallback_model"] not in cloud
-    assert not cloud.intersection(d.DEFAULTS["synth_model"])
-    assert d.DEFAULTS["fallback_model"] == "deepseek-v4-flash-pool"
+    retired = {"deepseek-v4-flash-pool", "deepseek-v4.1-flash-pool"}
+    assert d.DEFAULTS["fallback_model"] not in cloud | retired
+    assert not (cloud | retired).intersection(d.DEFAULTS["synth_model"])
+    assert d.DEFAULTS["fallback_model"] == "aither-awzeal-pool"
     assert d.spine_address(d.DEFAULTS["spine"]) == ("https", "127.0.0.1", 8150)
     # a bare host:port (older delegate.json) is https; plain http never reaches :8150
     assert d.spine_address("127.0.0.1:8150") == ("https", "127.0.0.1", 8150)
@@ -341,7 +345,7 @@ def test_deepseek_model_shortcuts_land_on_the_local_pool(clean_env):
     for name in ("deepseek-flash", "deepseek-pro", "deepseek"):
         info = cli._resolve_explicit_backend(model=name)
         assert info["base_url"] == "https://127.0.0.1:8150/v1", name
-        assert info["model"] == "deepseek-v4-flash-pool"
+        assert info["model"] == "aither-awzeal-pool"
 
 
 def test_llm_router_cloud_keys_need_the_paid_opt_in():

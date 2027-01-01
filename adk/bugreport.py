@@ -217,7 +217,9 @@ def _save_local(report: dict):
 
 def _build_github_url(description: str, report: dict) -> str:
     """Build a pre-filled GitHub issue URL."""
-    safe_desc = str(report.get("description", description)) if report.get("redacted") else description
+    safe_desc = (
+        str(report.get("description", description)) if report.get("redacted") else description
+    )
     sys_info = report.get("system", {})
     body = (
         f"## Bug Report\n\n"

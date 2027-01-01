@@ -90,10 +90,10 @@ DEFAULTS: Dict[str, Any] = {
     # read as https. :8151 is the Claude Bridge, not the scheduler (measured 10-30).
     "spine": "https://127.0.0.1:8150",
     "model": "aither-orchestrator",
-    # Availability, not a downgrade, and still LOCAL: DeepSeek-V4 served on the DGX
-    # Spark pool takes over only after the local driver fails twice in a row, and the
-    # brief says so. Never the paid DeepSeek API (owner 2026-11-12: it answers 402).
-    "fallback_model": "deepseek-v4-flash-pool",
+    # Availability, not a downgrade, and still LOCAL: the live load-balanced local pool
+    # takes over only after the local driver fails twice in a row, and the brief says so.
+    # Never the paid DeepSeek API (owner 2026-11-12: it answers 402).
+    "fallback_model": "aither-awzeal-pool",
     # Scheduler hints on every call: a delegate answers a person's question, so it is
     # user priority; local_only stops the spine hopping to a paid cloud route.
     "scheduler_metadata": {"priority": "user", "source": "awdelegate", "local_only": True},
@@ -110,14 +110,13 @@ DEFAULTS: Dict[str, Any] = {
     # The local driver gathers; a stronger model WRITES the brief from the gathered
     # evidence only. Measured 2026-10-26: aither-orchestrator alone ran 31 tool calls
     # in 44.7s, but its brief contradicted itself and invented reason strings.
-    # "deepseek-v4-flash-pool" is DeepSeek-V4 on the DGX Spark pool, fully local at
-    # ~2 min per brief (p95 153 s measured 2026-11-11, hence the 240 s timeout);
+    # "aither-awzeal-pool" routes across the live local AitherZeal-35B fleet (5090 + Spark);
     # aitherzeal-35b on the 5090 is the second link; "none" ships the driver's own draft.
     # No paid cloud link: the DeepSeek API and OpenRouter routes were removed 2026-11-12.
-    "synth_model": ["deepseek-v4-flash-pool", "aitherzeal-35b"],
+    "synth_model": ["aither-awzeal-pool", "aitherzeal-35b"],
     "synth_chars": 120000,
     "synth_timeout_s": 240,
-    "daemon_port": 9001,
+    "daemon_port": 8099,
     "step_timeout_s": 60,
     # Local first on a short leash: the 5090 is shared, and one tiny call measured
     # 0.19 s and the next 30.9 s (2026-10-26, GPU at 80% from other lanes). A local
@@ -1499,8 +1498,16 @@ def ask_aither(args: Dict[str, Any]) -> str:
     if args.get("model"):
         payload["model"] = str(args["model"])
     t0 = time.time()
+    _dport = int(cfg.get("daemon_port") or 8099)
     try:
-        status, data = fleet_call(int(cfg.get("daemon_port") or 9001), "/chat", payload,
+        from adk.daemon_endpoint import resolve_daemon_url as _resolve_daemon_url
+        _u = _resolve_daemon_url()
+        if ":" in _u.rsplit("/", 1)[-1]:
+            _dport = int(_u.rsplit(":", 1)[-1])
+    except Exception as exc:
+        _log("daemon_endpoint lookup fell back to :%d (%s)" % (_dport, exc))
+    try:
+        status, data = fleet_call(_dport, "/chat", payload,
                                   float(_clamp(args.get("timeout_s"), 10, 1800, 600)),
                                   headers={"X-Aither-Local-Token": token}, tls=False)
     except (OSError, http.client.HTTPException) as exc:
@@ -1547,7 +1554,8 @@ MCP_TOOLS = [
          "max_steps": {"type": "integer", "default": 50, "maximum": 80},
          "budget_s": {"type": "integer", "default": 300, "maximum": 1800},
          "fresh": {"type": "boolean", "default": False, "description": "Ignore a stored brief and re-investigate."},
-         "model": {"type": "string", "description": "Local driver override, e.g. deepseek-v4-flash-pool."}},
+         "model": {"type": "string",
+                   "description": "Local driver override, e.g. aither-awzeal-pool."}},
          "required": ["question"]}},
     {"name": "recall",
      "description": ("Search crystallized briefs and Aither memory before investigating anything again. Instant; "
@@ -1560,8 +1568,9 @@ MCP_TOOLS = [
     {"name": "deep_research",
      "description": ("Run the fleet's DeepResearchPipeline (AitherSearch) on a question about the OUTSIDE world: "
                      "papers, libraries, vendors, standards, current events. Multi-source web research with "
-                     "citations, synthesized by the fleet's own models (deep and exhaustive use the local "
-                     "DeepSeek pool), crystallized for reuse. For this codebase use research instead."),
+                     "citations, synthesized by the fleet's own models (deep and exhaustive use "
+                     "the local aither-awzeal-pool), crystallized for reuse. "
+                     "For this codebase use research instead."),
      "inputSchema": {"type": "object", "properties": {
          "question": {"type": "string"},
          "depth": {"type": "string", "enum": ["quick", "standard", "deep", "exhaustive"], "default": "standard"},
@@ -1578,7 +1587,8 @@ MCP_TOOLS = [
          "message": {"type": "string", "description": "The task, with paths, constraints and the expected output."},
          "agent": {"type": "string", "default": "aither",
                    "description": "Agent persona on the daemon, e.g. aither, atlas, lyra, demi."},
-         "model": {"type": "string", "description": "Spine model override, e.g. deepseek-v4-flash-pool."},
+         "model": {"type": "string",
+                   "description": "Spine model override, e.g. aither-awzeal-pool."},
          "session_id": {"type": "string", "description": "Reuse to continue a conversation with that agent."},
          "timeout_s": {"type": "integer", "default": 600, "maximum": 1800}}, "required": ["message"]}},
 ]

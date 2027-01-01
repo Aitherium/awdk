@@ -46,10 +46,10 @@ awdk up --dry-run --json           # Machine-readable readiness report for CI an
 
 ### Self-Host Hermes Agent 1.0 on Your Own Hardware ([hermes.a30.run](https://hermes.a30.run/))
 
-Run Nous Research's Hermes Agent 1.0 on your own hardware with our open-weight ternary models (**AitherZeal-35B-v2** for GPUs/`--laptop-8gb`, **AitherBits-4B-v2** at `2.39 GiB` Apache-2.0 for laptops/CPUs/WebGPU) or your own Ollama/vLLM/llama.cpp server, link your machines over your own Headscale WireGuard mesh (`awtunnel`), tap 101 MIT `awskills`, and move agents bidirectionally — zero Aitherium account required (only pass `--mode cloud` if you want managed hosting):
+Run Nous Research's Hermes Agent 1.0 on your own hardware with our open-weight ternary models (**AitherZeal-35B** for GPUs/`--laptop-8gb`, **AitherBits-4B-v2** at `2.39 GiB` Apache-2.0 for laptops/CPUs/WebGPU) or your own Ollama/vLLM/llama.cpp server, link your machines over your own Headscale WireGuard mesh (`awtunnel`), tap 101 MIT `awskills`, and move agents bidirectionally — zero Aitherium account required (only pass `--mode cloud` if you want managed hosting):
 
 ```bash
-curl -fsSL a30.sh/awzeal | sh                 # Optional: self-host AitherZeal-35B-v2 or AitherBits-4B-v2 locally
+curl -fsSL https://a30.sh/awzeal -o install-awzeal.sh && sh install-awzeal.sh  # Optional: inspect & self-host AitherZeal-35B or AitherBits-4B-v2 locally
 adk integrate hermes                          # Point Hermes 1.0 at your local model server + loopback routed MCP bridge (3 meta-tools)
 hermes skills tap add Aitherium/awskills      # Install 101 MIT-licensed skills directly in Hermes
 awtunnel mesh init && awtunnel mesh invite    # Stand up your own private Headscale/WireGuard home mesh (pip install awtunnel)
@@ -202,7 +202,7 @@ If you only remember one thing: **`agent.chat()` is the agent.** Everything else
 | Operate a self-hosted node long-term | [docs/SELF_HOSTING_RUNBOOK.md](docs/SELF_HOSTING_RUNBOOK.md) |
 | Run inference across several machines | [Grid inference across multiple machines](#grid-inference-across-multiple-machines) — `adk deploy grid --help` |
 | Wire up a specific LLM provider | [docs/providers/](docs/providers/) — DeepSeek, Kimi, OpenAI-compatible, local AitherOS |
-| Give my agent a persistent identity/persona | [docs/PERSONA.md](docs/PERSONA.md) · `adk soul import|export` |
+| Give my agent a persistent identity/persona | [docs/AGENT_DEV_GUIDE.md](docs/AGENT_DEV_GUIDE.md) · `adk soul import|export` |
 | Understand the world-model layer | [docs/WORLD_MODEL.md](docs/WORLD_MODEL.md) |
 | Connect agents across machines (relay) | [docs/AITHERRELAY_GUIDE.md](docs/AITHERRELAY_GUIDE.md) |
 | Run a private, local-only companion | [PRIVATE_COMPANION.md](PRIVATE_COMPANION.md) |
@@ -974,7 +974,7 @@ adk packs                  # list bundled packs
 adk install pack:hermes    # install one → usable as an agent in your fleet
 ```
 
-**2. Bring your own** — give any agent a `system_prompt` in `fleet.yaml` (no install needed), or drop a persona YAML in `~/.aither/agents/`. To give an agent a durable identity across machines, see [docs/PERSONA.md](docs/PERSONA.md) and `adk soul export`.
+**2. Bring your own** — give any agent a `system_prompt` in `fleet.yaml` (no install needed), or drop a persona YAML in `~/.aither/agents/`. To give an agent a durable identity across machines, see [docs/AGENT_DEV_GUIDE.md](docs/AGENT_DEV_GUIDE.md) and `adk soul export`.
 
 **3. Author & publish** a pack for others — the complete guide is **[docs/AGENT_DEV_GUIDE.md](docs/AGENT_DEV_GUIDE.md)**.
 

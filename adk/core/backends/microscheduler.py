@@ -63,13 +63,13 @@ URL_VAR = "AITHER_MICROSCHEDULER_URL"
 MODEL_VAR = "ADK_SOLVE_MODEL"
 
 #: ``"auto"`` takes the first of these the scheduler lists. Strongest first; all
-#: are locally served (no per-token spend). Measured list on the reference fleet:
-#: the 284B DeepSeek-V4 flash pool, then Bonsai-2 27B, then Gemma-4 12B.
+#: are locally served (no per-token spend). Live verified fleet: AitherZeal-35B
+#: (5090 / Spark / pool), Bonsai 2.5 27B on Spark, then legacy/fallback lanes.
 PREFERRED_MODELS: tuple = (
     "aitherzeal-35b",
-    "deepseek-v4-flash-pool",
-    "pool-284b",
-    "v4-flash-pool",
+    "aitherzeal-35b-v3",
+    "aither-awzeal-pool",
+    "aitherzeal-35b-engineer-mixed",
     "bonsai2.5-27b",
     "bonsai2-27b",
     "gemma4-reasoning",

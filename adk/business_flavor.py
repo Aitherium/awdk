@@ -9,13 +9,14 @@ for non-technical business owners moving off Claude / Anthropic:
    and `salescompel`
 3. **Aither Local Model Family** — hardware-adaptive selection across `AitherCore-3B`,
    `AitherBits-4B-v3`, `AitherCore-8B`, `AitherCore-14B-Spine-v2.1` +
-   `aithercore/business-ops` LoRA, `AitherZeal-35B`, and `AitherApex-284B` / `552B`
+   `aithercore/business-ops` LoRA, `AitherZeal-35B`, and `aither-awzeal-pool`
+   (`AitherZeal-35B-Engineer-Mixed` + `Bonsai 2.5 27B`)
 4. **Aitherium `.WORKFORCE` Managed Agent Twins** — department-mapped agent twins
    deployable on the owner's platform of choice (Desktop PC/Mac/Linux, Office Box
    `awnix`, Own Cloud/VPS Docker/Podman, or Aitherium Managed Sovereign Twin on
    `aith.cloud` with AitherComet sync + 1-click export)
 5. **Workspaces in `openaw.org` + `aitherium`** — seamless deep links and twin sync
-   descriptors between `openaw.org/one`, `openaw.org/business`,
+   descriptors between `openaw.org/one`, `aitherium.com/business/`,
    `app.aitherium.com/workspace/one`, and `AitherDesk`
 
 Zero external dependencies beyond stdlib (optional `yaml` if present). State persists
@@ -147,15 +148,15 @@ AITHER_LOCAL_MODEL_LADDER: Tuple[LocalModelSpec, ...] = (
         ),
     ),
     LocalModelSpec(
-        id="aitherapex-284b",
-        display_name="AitherApex 284B / 552B (Team Cluster / Managed Cloud)",
+        id="aither-awzeal-pool",
+        display_name="AitherZeal 35B Engineer-Mixed + Bonsai 2.5 27B (DGX Spark / Rack)",
         min_ram_gb=128,
         min_vram_gb=96,
-        size_gib=121.0,
-        runtime="awzeal-3fs",
-        tokens_per_sec_hint="24–68 tok/s batch=1",
+        size_gib=24.0,
+        runtime="awzeal-core",
+        tokens_per_sec_hint="40–120 tok/s batch=1",
         plain_summary=(
-            "Frontier-class open-weight sovereign model for DGX Spark, office rack, or aith.cloud."
+            "Multi-node sovereign pool for DGX Spark, office rack, or aith.cloud."
         ),
     ),
 )
@@ -483,7 +484,7 @@ def build_workspace_links(
         "workspace_slug": slug,
         "business_name": business_name or "My Business",
         "openaw_org": {
-            "business_hub": "https://www.openaw.org/business",
+            "business_hub": "https://aitherium.com/business/",
             "aitherone_workspace": f"https://www.openaw.org/one?project={slug}",
             "start_track_smb": "https://www.openaw.org/start#smb",
             "search": "https://www.openaw.org/",
@@ -997,7 +998,7 @@ def add_business_parser(subparsers: Any) -> Any:
     p_models = bsub.add_parser(
         "models",
         help=(
-            "Detect hardware and recommend the right AitherCore / AitherZeal / AitherApex local "
+            "Detect hardware and recommend the right AitherCore / AitherZeal / Bonsai 2.5 local "
             "model"
         ),
     )

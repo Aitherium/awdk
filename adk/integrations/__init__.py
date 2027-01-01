@@ -16,6 +16,7 @@ Usage:
 from __future__ import annotations
 
 import importlib.util
+import logging
 import sys
 from typing import Any
 
@@ -229,8 +230,10 @@ def _install_hint_for(capability: str) -> str:
         install_line = str(entry.get("install") or "").strip()
         if install_line:
             return install_line
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger(__name__).debug(
+            "brick_family lookup failed for %s: %s", capability, exc
+        )
     return f"pip install {capability}"
 
 

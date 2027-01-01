@@ -21,7 +21,8 @@ PYPROJECT = REPO_ROOT / "pyproject.toml"
 
 
 def test_aither_console_script_not_registered() -> None:
-    """Reserve `aither`, `aithershell`, `aither-tui`, `awsh`, and `awpack` for their owning packages.
+    """Reserve `aither`, `aithershell`, `aither-tui`, `awsh`, and `awpack` for their
+    owning packages.
 
     See awdk/pyproject.toml [project.scripts] for the rule.
     """
@@ -31,9 +32,10 @@ def test_aither_console_script_not_registered() -> None:
     collisions = forbidden & set(scripts.keys())
     assert not collisions, (
         f"awdk MUST NOT register {sorted(collisions)} as console_scripts. "
-        f"The `aither`, `aither-tui`, and `awsh` commands belong to awsh-tui / @aitheros/shell-cli, "
-        f"and `awpack` belongs to the `awpack` package (which delegates repo verbs to adk.pack_manager_cli). "
-        f"Use `adk`, `adk-bug`, `adk-pack`, `adk-serve`, `awdk-shell` for SDK CLIs. "
+        "The `aither`, `aither-tui`, and `awsh` commands belong to awsh-tui / "
+        "@aitheros/shell-cli, and `awpack` belongs to the `awpack` package "
+        "(which delegates repo verbs to adk.pack_manager_cli). "
+        "Use `adk`, `adk-bug`, `adk-pack`, `adk-serve`, `awdk-shell` for SDK CLIs. "
         f"Found in [project.scripts]: {dict(scripts)}"
     )
 

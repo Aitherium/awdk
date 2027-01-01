@@ -61,6 +61,9 @@ def test_validate_catches_each_defect(tmp_path):
 
     mf.write_text(text.replace("tier: community", "tier: gold"), "utf-8")
     assert "PKA009" in _codes(pa.validate(pack))
+    for valid_tier in ("pro", "business"):
+        mf.write_text(text.replace("tier: community", f"tier: {valid_tier}"), "utf-8")
+        assert "PKA009" not in _codes(pa.validate(pack))
 
     mf.write_text(text, "utf-8")
     (pack / "__init__.py").write_text("x = 1\n", "utf-8")

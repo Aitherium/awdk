@@ -19,7 +19,7 @@ across three interoperable backends:
    protocol adapter over `AitherRelay` forwarding only the caller's own Bearer
    token (zero privileged internal credentials) with per-user event queues and
    Occupy Hydra linkifiers (`INC-*`, `GID-*`, `KB-*`, `OPP-*`, `HR-*`, `DOC-*`).
-2. **`openaw.org` Workspaces** (`cloudflare/openaw-app/src/workspace-whisperwell.js`) —
+2. **`openaw.org` Workspaces** (hosted & self-hosted `Aitherium/openaw`) —
    Zulip `/api/projects/:slug/whisperwell/api/v1/*` backed by D1 Space channels,
    messages, and reactions, plus optional SSRF-guarded `live_proxy` to a
    self-hosted Whisperwell/Zulip server.

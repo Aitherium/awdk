@@ -69,6 +69,7 @@ If you'd rather do it by hand, or the installer didn't detect your agent:
 | **Claude Code** (project) | `.claude/skills/<name>/SKILL.md` | folder |
 | **Claude Code** (slash command) | `.claude/commands/<name>.md` | flat |
 | **Claude Code** (all projects) | `~/.claude/skills/<name>/SKILL.md` | folder |
+| **AitherShell (`awsh`) / `awdk`** | `${AITHER_HOME:-~/.aither}/skills/<name>/SKILL.md` | folder |
 | **OpenClaw** | `~/.openclaw/workspace/skills/<name>/SKILL.md` | folder |
 | **Hermes** | `~/.hermes/skills/<name>/SKILL.md` | folder |
 | **Tau** (user) | `~/.tau/skills/<name>/SKILL.md` | folder |

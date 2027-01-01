@@ -156,12 +156,12 @@ export OPENAI_BASE_URL=https://127.0.0.1:8150/v1
 export OPENAI_API_KEY=<a key minted for this client>   # never a shared/internal secret
 ```
 
-### External Gateway (gateway.aitherium.com) — public API
+### Control Plane Gateway (api.aitherium.com) — public API
 
 ```bash
-# For remote agents:
-export OPENAI_BASE_URL=https://gateway.aitherium.com/v1
-export OPENAI_API_KEY=<acta-gateway-key>
+# For remote agents (OpenAI-compatible control-plane gateway):
+export OPENAI_BASE_URL=https://api.aitherium.com/v1
+export OPENAI_API_KEY=<aither-api-key>
 ```
 
 ### AitherClaudeBridge (port 8151) — Anthropic Messages API
@@ -182,18 +182,18 @@ export ANTHROPIC_BASE_URL=http://127.0.0.1:8151
 
 ---
 
-## AitherShell as your terminal
+## AitherShell (`awsh`) as your terminal
 
-AitherShell (`/terminal` route) provides a tab-based coding interface with:
+AitherShell (`awsh`) provides a terminal cockpit and coding interface with:
 - Per-tab model selection (DeepSeek/local/auto)
 - 1272 MCP tools
 - Transparent failover (LLMRouter handles switching)
 - No restart needed to change models
 
 ```bash
-# Start AitherShell from its own checkout
-npm run dev
-# Open http://localhost:<port>/terminal
+# Install the canonical CLI (npm or PyPI `awsh-tui` — never unscoped PyPI `awsh`):
+npm i -g @aitherium/awsh      # or: pip install awsh-tui
+awsh --version
 ```
 
 ---

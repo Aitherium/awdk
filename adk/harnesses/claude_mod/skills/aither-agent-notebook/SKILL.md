@@ -91,10 +91,14 @@ a clear `"Genesis unavailable after N attempts"` rather than a raw gateway error
 
 ## Config & auth
 
-Point the tools at your Genesis with `AITHER_GENESIS_URL` (default `http://localhost:8001`).
-LLM/embeddings route through the governed gateway; the tools trust the internal CA — set
-`AITHER_TLS_VERIFY=false` only if you deliberately need to skip verification (never the
-default).
+Point the tools at your Genesis with `AITHER_GENESIS_URL` (or `AITHER_API_URL`) for an
+in-network direct base; otherwise they default to the control plane's Genesis bridge
+(`${AITHER_PORTAL_URL:-https://api.aitherium.com}/api/bridge/genesis`) because Genesis
+publishes no public host port. Never point `AITHER_GENESIS_URL` at an MCP-only endpoint
+(`mcp.aitherium.com` or `127.0.0.1:8182`) — `adk.control_plane` rejects MCP hosts so
+Genesis routes do not silently 404. LLM/embeddings route through the governed gateway;
+the tools trust the internal CA — set `AITHER_TLS_VERIFY=false` only if you deliberately
+need to skip verification (never the default).
 
 **Auth is automatic.** Creating and running (`plan` / `run`) is fail-closed **RBAC-gated**
 (requires `can_execute`), so the tools carry your session — they read the `adk login` bearer

@@ -658,7 +658,7 @@ _CODE_BLOCK = re.compile(r"```(?:python|py|\w*)?\s*\n(.*?)```", re.S)
 
 
 def _wsl(cmd: str, timeout: int = 60) -> tuple[int, str]:
-    """Run a command inside the fleet's Debian WSL2 distro as root.
+    """Run a command inside the fleet's awnix WSL2 distro as root.
 
     Fail-soft: never raises. Returns (returncode, combined_output). This is the
     ONLY way this box reaches podman/systemctl for the fleet — see

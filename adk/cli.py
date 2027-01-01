@@ -9868,6 +9868,15 @@ def cmd_mesh(args) -> int:
 
     sub = getattr(args, "mesh_command", None)
 
+    if sub == "init":
+        from adk.mesh_trusts import run_mesh_init_cli
+        return run_mesh_init_cli(args)
+    if sub == "planes":
+        from adk.mesh_trusts import run_mesh_planes_cli
+        return run_mesh_planes_cli(args)
+    if sub == "trusts":
+        from adk.mesh_trusts import run_mesh_trusts_cli
+        return run_mesh_trusts_cli(args)
     if sub == "join":
         return _mesh_join_signed_in(args)
     if sub == "status":
@@ -10550,7 +10559,8 @@ def cmd_mesh(args) -> int:
     else:
         print(
             "Usage: adk mesh "
-            "[join|status|onboard|ls|provide|create|link|ssh-sync|bridge|trust|user-rbac]"
+            "[init|join|status|onboard|ls|provide|create|link|"
+            "planes|trusts|ssh-sync|bridge|trust|user-rbac]"
         )
         return 1
 
@@ -13431,15 +13441,12 @@ def _resolve_explicit_backend(provider: str = None, model: str = None) -> dict:
 
     # Shortcut names
     shortcuts = {
-        # 2026-09-10: vendor ids are `deepseek-flash` (V4.1 Flash) + `deepseek-v4-pro`;
-        # `deepseek-v4-flash` is a temporary alias and `deepseek-v4-pro` is routed to
-        # V4.1 Flash from 2026-09-14 (vendor changelog) — both shortcuts land on it.
-        # 2026-11-12 (owner): the DeepSeek API answers 402; DeepSeek-V4 runs LOCALLY on
-        # the DGX pool behind the spine. The model shortcuts land there; only
-        # `--provider deepseek` reaches the paid API.
-        "deepseek-flash": ("aither", "deepseek-v4-flash-pool"),
-        "deepseek-pro": ("aither", "deepseek-v4-flash-pool"),
-        "deepseek": ("aither", "deepseek-v4-flash-pool"),
+        # 2026-11-12 (owner): the DeepSeek API answers 402; shortcuts route to the live
+        # local fleet pool behind the spine (deepseek-v4-flash-pool retired 2026-12-29);
+        # only `--provider deepseek` reaches the paid API.
+        "deepseek-flash": ("aither", "aither-awzeal-pool"),
+        "deepseek-pro": ("aither", "aither-awzeal-pool"),
+        "deepseek": ("aither", "aither-awzeal-pool"),
         "openrouter": ("openrouter", "deepseek/deepseek-v4-flash"),
         "local": ("local", ""),
         "llamacpp": ("local", ""),
@@ -19343,6 +19350,27 @@ def _register_commands(sub):
     # adk mesh — AitherMesh overlay and A2A operations
     mesh_p = sub.add_parser("mesh", help="AitherMesh overlay operations (onboard, list peers)")
     mesh_sub = mesh_p.add_subparsers(dest="mesh_command")
+    # adk mesh init / planes / trusts — Headscale bootstrap & openAW control planes/trusts
+    from adk import mesh_trusts as _mesh_trusts
+
+    mesh_init_p = mesh_sub.add_parser(
+        "init",
+        help="Create a self-hosted Headscale mesh control plane (delegates to awtunnel mesh init)",
+    )
+    _mesh_trusts.add_mesh_init_arguments(mesh_init_p)
+    mesh_planes_p = mesh_sub.add_parser(
+        "planes",
+        help="Manage Sovereign Mesh control planes on openAW (list | create | delete)",
+    )
+    _mesh_trusts.add_mesh_planes_arguments(mesh_planes_p)
+    mesh_trusts_p = mesh_sub.add_parser(
+        "trusts",
+        help=(
+            "Manage One-Way Sovereign Mesh trusts & kill-switch on openAW "
+            "(list | create | bundle | killswitch | delete)"
+        ),
+    )
+    _mesh_trusts.add_mesh_trusts_arguments(mesh_trusts_p)
     # adk mesh join -- the signed-in self-service join (what the installers run)
     mesh_join_p = mesh_sub.add_parser(
         "join", help="Join this signed-in device to your mesh (Headscale/Tailscale, NAT-friendly)")
@@ -21684,8 +21712,8 @@ def _fusion_local_preset_catalog() -> list[dict[str, Any]]:
             "label": "Local + DeepSeek Flash (Cheap Frontier Default)",
             "description": (
                 "Recommended cheap-frontier default (~$0.08/task): locally hosted "
-                "fast/builder (AitherZeal-35B / AitherBits-4B) + DeepSeek V4 Flash "
-                "(local AitherApex-284B / deepseek-v4-flash-ptq1 or DeepSeek API)."
+                "fast/builder (AitherZeal-35B / AitherBits-4B / Bonsai 2.5 27B) + "
+                "DeepSeek Flash via DeepSeek API."
             ),
             "est_cost_per_task_usd": 0.08,
             "tier0_fast_model": "aitherzeal-35b",

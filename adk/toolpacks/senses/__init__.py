@@ -249,7 +249,8 @@ def schedule_run_due() -> dict[str, Any]:
 _TOOLS = [
     (see_image, "see_image", "Ask a question about an image (local vision model)."),
     (describe_image, "describe_image", "Describe an image (local vision model)."),
-    (compare_images, "compare_images", "Compare two images and report differences (local vision model)."),
+    (compare_images, "compare_images",
+     "Compare two images and report differences (local vision model)."),
     (transcribe_audio, "transcribe_audio", "Speech to text (local STT)."),
     (speak_text, "speak_text", "Text to speech (local TTS)."),
     (see_screen, "see_screen", "Capture this machine's screen to a file."),

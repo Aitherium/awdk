@@ -2,8 +2,9 @@
 name: openaw
 description: >-
   Connect any agent or script to openAW (https://www.openaw.org) via its
-  Bearer-authenticated REST API, Streamable HTTP MCP server (14 tools), or the
-  first-party `openaw` awpack tool pack. Use when creating or managing public
+  Bearer-authenticated REST API, Streamable HTTP MCP server (177+ tools across
+  Spaces, AitherOne, Dev/Repos, Blogs, Mesh, and GTM), or the first-party
+  `openaw` awpack tool pack (35 tools). Use when creating or managing public
   and private openAW projects, posting updates/roadmap/RFC threads, reading
   channels, searching projects, or minting/accepting collaborator invite links.
 ---
@@ -15,8 +16,8 @@ openAW (`https://www.openaw.org`) exposes one identity and one permission model
 across three surfaces:
 
 1. **REST API** (`https://www.openaw.org/api/*`, OpenAPI 3.1 at `/api/openapi.json`)
-2. **Streamable HTTP MCP server** (`POST https://www.openaw.org/mcp`, discovery at `/.well-known/mcp.json`, 16 tools)
-3. **First-party `awpack` tool pack** (`awpack/packs/openaw`, 15 `openaw_*` tools for `awdk` agents, including WorldModel recall & `awzeal` edge/GitHub Actions workflow templates)
+2. **Streamable HTTP MCP server** (`POST https://www.openaw.org/mcp`, discovery at `/.well-known/mcp.json`, 177+ hosted tools including the 16 core Spaces/Knowledge/Edge tools)
+3. **First-party `awpack` tool pack** (`awpack/packs/openaw`, 35 `openaw_*` tools for `awdk` agents covering Spaces, WorldModel recall, `awflow`, AitherOne Office, and Dual-Blog Studio)
 
 Public reads work anonymously. Private projects and all write calls require a
 Personal Access Token (`oaw_pat_...`) with the `read write` scope.
@@ -64,7 +65,7 @@ curl -sS -X POST https://www.openaw.org/api/projects/aitheros-pilot/invites \
   -H "Content-Type: application/json" \
   -d '{"role":"contributor","max_uses":1,"expires_in_days":7}'
 
-# Accept an invite token (the string after #invite=)
+# Accept an invite token (from https://www.openaw.org/invite/<TOKEN> or #invite=<TOKEN>)
 curl -sS -X POST https://www.openaw.org/api/invites/<TOKEN>/accept \
   -H "Authorization: Bearer $OPENAW_PAT" \
   -H "Content-Type: application/json" -d '{}'
@@ -89,10 +90,11 @@ Add to Claude Code, Cursor, Codex, Antigravity, or `adk` MCP config:
 }
 ```
 
-### Hosted MCP tools (16)
+### Core Hosted MCP tools (16 core + 160+ domain tools via `tools/list`)
 
 - **Read:** `whoami`, `list_projects`, `list_channels`, `read_channel`, `get_thread`, `search`, `list_members`, `recall_knowledge`, `edge_runtime_status`
 - **Write (`read write` scope):** `create_project`, `update_project`, `post_message`, `create_thread`, `create_invite`, `accept_invite`, `add_member`
+- Additional tool groups (`tasks`, `docs`, `aitherone`, `blogs`, `dev`, `mesh`, `gtm`, `grants`, `workforce`, etc.) are returned live from `GET /.well-known/mcp.json` and `tools/list`.
 
 ## 4. Install the `openaw` awpack for `awdk` agents
 
@@ -103,11 +105,14 @@ adk pack enable openaw
 adk tools list | grep openaw_
 ```
 
-This registers 13 tools (`openaw_me`, `openaw_projects`, `openaw_create_project`,
-`openaw_update_project`, `openaw_channels`, `openaw_read`, `openaw_get_thread`,
-`openaw_post`, `openaw_create_thread`, `openaw_search`, `openaw_invites`,
-`openaw_accept_invite`, `openaw_members`). Set `OPENAW_API_URL` to override the
-default `https://www.openaw.org` origin (for example `https://openaw-preview.aitherium.com`).
+This registers 35 tools across Spaces (`openaw_me`, `openaw_projects`,
+`openaw_create_project`, `openaw_update_project`, `openaw_channels`, `openaw_read`,
+`openaw_get_thread`, `openaw_post`, `openaw_create_thread`, `openaw_search`,
+`openaw_recall`, `openaw_edge_runtime`, `openaw_github_studio`, `openaw_awflow_plan`,
+`openaw_awflow_run`, `openaw_invites`, `openaw_accept_invite`, `openaw_members`),
+AitherOne Office (`openaw_one_*`), and Dual-Blog Studio (`openaw_blog_*`). Set
+`OPENAW_API_URL` to override the default `https://www.openaw.org` origin (for example
+`https://openaw-preview.aitherium.com`).
 
 ## 5. Prove it live
 

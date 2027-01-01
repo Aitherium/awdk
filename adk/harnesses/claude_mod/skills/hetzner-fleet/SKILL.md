@@ -72,7 +72,7 @@ Provider dispatch
 ```
 
 The provider returns an `InstanceInfo` object that AitherComet uses to:
-- Record the deployment state to `AitherOS/Library/Data/comet/deployments.json`
+- Record the deployment state to your deployment data directory (e.g. `~/.aither/comet/deployments.json`)
 - Create tunnels or direct SSH access depending on your deployment strategy
 - Attach the node to the mesh and register it with AitherDirectory
 
@@ -325,7 +325,7 @@ This is intentional.
 
 If this guard fails, you get `BudgetBlockedError: GPU rental blocked by quota`. Causes:
 
-1. **Quota exhausted:** you''ve already provisioned instances totaling your budget; destroy
+1. **Quota exhausted:** you've already provisioned instances totaling your budget; destroy
    one or increase your cap in the request.
 2. **Unpriced offer:** a server type has no price data — the gate refuses it outright
    ($0/hr is impossible and looks like data corruption).
@@ -366,15 +366,15 @@ If you need persistent state across deployments, use Object Storage (see below).
 Once the server is running, you have direct SSH access:
 
 ```bash
-ssh -i ~/.ssh/hetzner-provisioning root@161.156.70.45
+ssh -i ~/.ssh/hetzner-provisioning root@203.0.113.10
 # (or whatever hostname was returned in the deployment metrics)
 
 # The node auto-registers with AitherDirectory and becomes discoverable:
-curl -X GET http://127.0.0.1:8001/directory/nodes \
-  | jq ''.[] | select(.hostname == "161.156.70.45")''
+curl -fsS "${AITHER_GENESIS_URL:-https://api.aitherium.com/api/genesis}/directory/nodes" \
+  | jq '.[] | select(.hostname == "203.0.113.10")'
 ```
 
-From inside the node, you can run workloads and they''ll have full mesh connectivity.
+From inside the node, you can run workloads and they'll have full mesh connectivity.
 
 ## Optional: cold-tier object storage on Hetzner S3
 
@@ -408,16 +408,16 @@ services:
   storage:
     environment:
       COLD_S3_ENABLED: "1"
-      S3_ENDPOINT: $''MINIO_ENDPOINT''
-      S3_ACCESS_KEY: $''MINIO_ACCESS_KEY''
-      S3_SECRET_KEY: $''MINIO_SECRET_KEY''
-      S3_BUCKET: $''MINIO_BUCKET''
+      S3_ENDPOINT: ${MINIO_ENDPOINT}
+      S3_ACCESS_KEY: ${MINIO_ACCESS_KEY}
+      S3_SECRET_KEY: ${MINIO_SECRET_KEY}
+      S3_BUCKET: ${MINIO_BUCKET}
 ```
 
-Then restart your storage service. Objects archived to S3 are encrypted at rest on Hetzner''s side.
+Then restart your storage service. Objects archived to S3 are encrypted at rest on Hetzner's side.
 
 ⚠️ **Object Storage caveat:** Hetzner has a standing advisory (open since 2026-01-15):
-"High traffic of Object Storage may lead to timeouts." If you''re backing large model
+"High traffic of Object Storage may lead to timeouts." If you're backing large model
 checkpoints or datasets, run a pre-flight test:
 
 ```bash

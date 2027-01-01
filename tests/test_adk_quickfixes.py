@@ -501,7 +501,8 @@ class TestAitherBits4Bv3OmniCatalog:
         assert fit_4g_doc["cpu_tool_guidance"]["recommended_supports_tools"] is False
         assert fit_4g_doc["cpu_tool_guidance"]["local_tool_calling_model"] == "bonsai2-4b"
 
-        # 4. `adk models recommend` on 16 GB CPU (with awzeal runtime) picks bonsai2.5-27b (verified CPU tools)
+        # 4. `adk models recommend` on 16 GB CPU (with awzeal runtime) picks
+        # bonsai2.5-27b (verified CPU tools)
         monkeypatch.setattr(
             "adk.models.cli._hardware",
             lambda _a: probe.Hardware("ram", 16384, "mock-cpu", 16384),

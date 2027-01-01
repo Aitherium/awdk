@@ -79,15 +79,15 @@ export ANTHROPIC_API_KEY=<bridge-token>
 
 Works with: **Claude Code**, **Claude Desktop**
 
-### External Gateway (gateway.aitherium.com) — public API
+### Control Plane Gateway (api.aitherium.com) — public API
 
 ```bash
-# Remote access (through Cloudflare tunnel):
-export OPENAI_BASE_URL=https://gateway.aitherium.com/v1
-export OPENAI_API_KEY=<your-acta-gateway-key>
+# Remote access (OpenAI-compatible public control-plane gateway):
+export OPENAI_BASE_URL=https://api.aitherium.com/v1
+export OPENAI_API_KEY=<your-aither-api-key>
 ```
 
-Works with: any agent, anywhere, with ACTA billing.
+Works with: any agent, anywhere, with ACTA billing. (Do not point `AITHER_GENESIS_URL` or OpenAI `/v1` calls at MCP-only hosts such as `https://mcp.aitherium.com` or `http://127.0.0.1:8182` — those serve `/mcp` only.)
 
 ---
 

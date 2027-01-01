@@ -2307,7 +2307,7 @@ def register_parsers(sub: Any) -> None:
         help="Build throughput-weighted sharded AitherBench plan across eligible mesh GPUs",
     )
     fs_p.add_argument("--nodes-json", required=True, help="JSON file of mesh GPU nodes")
-    fs_p.add_argument("--model", required=True, help="Served model ID (e.g. aitherzeal-35b-v2.2)")
+    fs_p.add_argument("--model", required=True, help="Served model ID (e.g. aitherzeal-35b-v3)")
     fs_p.add_argument("--min-vram-gb", type=float, default=9.5, help="Min VRAM per shard node")
     fs_p.add_argument("--output-dir", default="/tmp/fairies_aitherbench", help="Shard output dir")
     _add_fairies_common_flags(fs_p, allow_offline=True)

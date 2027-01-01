@@ -339,6 +339,16 @@ def _build(p: argparse.ArgumentParser) -> None:
                     help="Hex Ed25519 public key to trust when verifying another "
                     "device's report")
 
+    sr = hs.add_parser("search", help="Unified HomeOS system + a30.sh 12-specialist web search")
+    sr.add_argument("query", nargs="+", help="Search query")
+    sr.add_argument("--limit", type=int, default=6, help="Maximum results")
+    sr.add_argument("--local-only", action="store_true", help="Skip live web search")
+    sr.add_argument("--json", action="store_true", dest="as_json", help="JSON output")
+
+    ms = hs.add_parser("mesh", help="Headscale/Tailscale secure mesh status & Android pair URI")
+    ms.add_argument("--token", default="", help="Optional mesh bearer token for pairing URI")
+    ms.add_argument("--json", action="store_true", dest="as_json", help="JSON output")
+
     j = hs.add_parser("join", help="Join a game: observe, act, chat, learn")
     _game_args(j)
     j.add_argument("--say", default="", help="Say this in the room")
@@ -665,9 +675,9 @@ def cmd_chat(args: argparse.Namespace) -> int:
     cfg = _cfg()
     native = bool(getattr(args, "native", False))
     agent = harness.build_native_agent(cfg) if native else build_chat_agent(cfg)
-    from adk.games.learning import _run_coro
-
     import httpx
+
+    from adk.games.learning import _run_coro
 
     from .planner_cli import chat_with_approvals
 
@@ -1691,6 +1701,66 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return EXIT_FAIL if res["failing"] else EXIT_OK
 
 
+def cmd_search(args: argparse.Namespace) -> int:
+    """Unified HomeOS system + a30.sh web search."""
+    import asyncio
+
+    from . import planner as pl
+    from .system_search import unified_home_search
+
+    q = " ".join(args.query).strip()
+    try:
+        plan = pl.Planner()
+    except Exception:
+        plan = None
+    res = asyncio.run(
+        unified_home_search(
+            q,
+            planner=plan,
+            include_web=not bool(getattr(args, "local_only", False)),
+            limit=int(getattr(args, "limit", 6) or 6),
+        )
+    )
+    if getattr(args, "as_json", False):
+        print(json.dumps(res, indent=2))
+        return EXIT_OK
+    print(f"HomeOS Search ({res.get('provider', 'a30.sh')}): {q}")
+    if res.get("system_hits"):
+        print("\nSystem & Mesh:")
+        for hit in res["system_hits"]:
+            print(f"  - [{hit.get('kind')}] {hit.get('title')}")
+    if res.get("web_results"):
+        print("\nWeb (a30.sh):")
+        for i, item in enumerate(res["web_results"], 1):
+            print(f"  [{i}] {item.get('title', '')} — {item.get('url', '')}")
+    if not res.get("system_hits") and not res.get("web_results"):
+        print("  No hits found.")
+    return EXIT_OK
+
+
+def cmd_mesh(args: argparse.Namespace) -> int:
+    """Show Headscale/Tailscale secure mesh state and Android pairing link."""
+    from .system_search import build_android_pair_uri, headscale_status
+
+    st = headscale_status()
+    pair_uri = build_android_pair_uri(
+        st.get("self_ip", ""),
+        getattr(args, "token", ""),
+        login_server=st.get("login_server", ""),
+    )
+    payload = {**st, "android_pair_uri": pair_uri}
+    if getattr(args, "as_json", False):
+        print(json.dumps(payload, indent=2))
+        return EXIT_OK
+    state_txt = f"CONNECTED ({st['self_ip']})" if st.get("connected") else "standby"
+    print(f"AitherMesh (Headscale/Tailscale): {state_txt}")
+    print(f"Control server: {st.get('login_server')}")
+    print(f"Join command:   {st.get('join_command')}")
+    if pair_uri:
+        print(f"Android pair:   {pair_uri}")
+    return EXIT_OK
+
+
 COMMANDS: Dict[str, Callable[[argparse.Namespace], int]] = {
     "init": cmd_init, "persona": cmd_persona, "model": cmd_model, "voice": cmd_voice,
     "harness": cmd_harness, "status": cmd_status, "license": cmd_license,
@@ -1699,6 +1769,7 @@ COMMANDS: Dict[str, Callable[[argparse.Namespace], int]] = {
     "serve": cmd_serve, "channels": cmd_channels, "receipts": cmd_receipts, "trust": cmd_trust,
     "devices": cmd_devices, "updates": cmd_updates, "doctor": cmd_doctor,
     "say": cmd_say, "events": cmd_events, "report": cmd_report,
+    "search": cmd_search, "mesh": cmd_mesh,
     "connect-browser": cmd_connect_browser,
     "calendar": lambda a: _planner("cmd_calendar", a),
     "todo": lambda a: _planner("cmd_todo", a),

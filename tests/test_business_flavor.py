@@ -46,9 +46,9 @@ def test_local_model_ladder_picks_aithercore_by_hardware():
     ws = select_local_model_posture(ram_gb=64, vram_gb=32, gpu_name="RTX 5090")
     assert ws["model"]["id"] == "aitherzeal-35b"
 
-    # 128 GB unified / rack -> AitherApex 284B
+    # 128 GB unified / rack -> AitherZeal Engineer-Mixed + Bonsai 2.5 27B pool
     rack = select_local_model_posture(ram_gb=128, vram_gb=120, gpu_name="DGX Spark")
-    assert rack["model"]["id"] == "aitherapex-284b"
+    assert rack["model"]["id"] == "aither-awzeal-pool"
 
 
 def test_configure_and_status_persist_atomically(tmp_path: Path):

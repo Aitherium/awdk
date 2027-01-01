@@ -42,8 +42,14 @@ def test_explicit_host_overrides_offline():
     assert daemon._default_bind_host({"AITHER_HARNESS_BIND_HOST": "10.0.0.5"}) == "10.0.0.5"
     assert daemon._default_bind_host({"AITHER_HARNESS_HOST": "192.168.1.9"}) == "192.168.1.9"
     # When AITHER_OFFLINE=1, loopback is strictly enforced even if a LAN host is set.
-    assert daemon._default_bind_host({"AITHER_OFFLINE": "1", "AITHER_HARNESS_BIND_HOST": "10.0.0.5"}) == "127.0.0.1"
-    assert daemon._default_bind_host({"AITHER_OFFLINE": "1", "AITHER_HARNESS_HOST": "192.168.1.9"}) == "127.0.0.1"
+    assert (
+        daemon._default_bind_host({"AITHER_OFFLINE": "1", "AITHER_HARNESS_BIND_HOST": "10.0.0.5"})
+        == "127.0.0.1"
+    )
+    assert (
+        daemon._default_bind_host({"AITHER_OFFLINE": "1", "AITHER_HARNESS_HOST": "192.168.1.9"})
+        == "127.0.0.1"
+    )
 
 
 def test_is_offline_reads_the_same_truthy_set():

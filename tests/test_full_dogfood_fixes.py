@@ -379,10 +379,9 @@ def test_n42_admin_cli_exec_requires_token_on_localhost_without_offline(tmp_path
     r_unauth = client.post("/admin/cli/exec", json={"command": "status", "args": []})
     assert r_unauth.status_code == 401
 
-    # Valid X-Aither-Local-Token passes auth; CLI exec is opt-in (P0-05)
+    # Valid X-Aither-Local-Token passes auth (unknown command -> 400 proves auth succeeded)
     tok = local_auth.read_token(tok_file)
     assert tok
-    monkeypatch.setenv("AITHER_ENABLE_ADMIN_CLI_EXEC", "1")
     r_auth = client.post(
         "/admin/cli/exec",
         headers={"X-Aither-Local-Token": tok},

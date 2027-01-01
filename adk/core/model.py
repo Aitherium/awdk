@@ -88,12 +88,14 @@ SPINE_URL_ENVS = ("AITHER_MICROSCHEDULER_URL", "AITHER_LOCAL_LLM_URL", "AITHER_C
 #: spine hangs or closes the socket and reads as "down".
 SPINE_HOST_URL = "https://127.0.0.1:8150"
 #: What an interactive ``auto`` turn asks the spine for, first one it serves wins:
-#: the orchestrator alias (Bonsai 2 27B on the 5090), Bonsai itself, the DeepSeek-V4
-#: pool served LOCALLY on the DGX Spark, then Gemma 4 12B (vision). All local.
+#: the orchestrator alias, local AitherZeal-35B / load-balanced pool, Bonsai 2.5/2 27B
+#: on the Spark/5090, then Gemma 4 12B. All local.
 INTERACTIVE_MODELS = (
     "aither-orchestrator",
+    "aitherzeal-35b",
+    "aither-awzeal-pool",
+    "bonsai2.5-27b",
     "bonsai2-27b",
-    "deepseek-v4-flash-pool",
     "gemma4-12b",
 )
 #: Paid cloud APIs are never auto-picked. ``ADK_ALLOW_PAID_CLOUD=1`` lets OpenAI /

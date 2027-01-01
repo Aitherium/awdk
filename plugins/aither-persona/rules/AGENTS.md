@@ -43,7 +43,7 @@ Keep frontier context lean by routing heavy lifting to local fleet models first:
 - **Exploration & recall (`aither-local`)**:
   - Call `recall` before re-investigating prior sessions or known architecture.
   - Call `research` / `deep_research` (backed by the local router / DeepSeek / vLLM / Bonsai stack) before doing more than ~5 manual file reads or web searches yourself.
-  - Pass `model` to `ask_aither` (e.g. `aither-orchestrator`, `deepseek-v4-flash-pool`, or active local models) when targeting a specific local spine.
+  - Pass `model` to `ask_aither` (e.g. `aitherzeal-35b`, `aither-awzeal-pool`, `aitherzeal-35b-engineer-mixed`, or active local models) when targeting a specific local spine.
 - **Harness backend selection (`awsh_backends` → `awsh_spawn`)**: Always query `awsh_backends` first before passing `model_profile` to `awsh_spawn` / `awsh_resume` — never guess a profile name.
 - **Honest platform boundary**: Antigravity's outer conversation loop runs on the model selected in Antigravity's Model Picker, while all delegated research, recall, `ask_aither` runs, and `awsh` harness sessions execute directly on your local models and fleet. Never fake local execution — if a local backend or daemon is offline, say which endpoint failed and how to bring it up.
 
