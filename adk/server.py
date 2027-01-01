@@ -1937,6 +1937,26 @@ def create_app(
             if os.environ.get("AITHER_WORKFLOW_MIRROR", "1") != "0":
                 _state["workflow_mirror_task"] = asyncio.create_task(_workflow_mirror_loop())
 
+            # ── openAW pull-based outbound A2A task bridge (auto-starts only when enabled) ──
+            if os.environ.get("AITHER_OPENAW_A2A_BRIDGE", "1") != "0":
+                try:
+                    from adk.openaw_a2a_bridge import (
+                        has_enabled_bridges as _has_openaw_bridges,
+                    )
+                    from adk.openaw_a2a_bridge import (
+                        run_daemon_bridge_loop as _run_openaw_bridge_loop,
+                    )
+
+                    if _has_openaw_bridges():
+                        _bridge_port = int(getattr(config, "server_port", 9001) or 9001)
+                        _state["openaw_a2a_bridge_task"] = asyncio.create_task(
+                            _run_openaw_bridge_loop(
+                                daemon_url=f"http://127.0.0.1:{_bridge_port}"
+                            )
+                        )
+                except Exception as exc:  # noqa: BLE001 — non-fatal if offline/misconfigured
+                    logger.debug("openAW A2A bridge auto-start skipped: %s", exc)
+
         # Turns a killed process left open are run to a terminal outcome
         # (adk.turn_journal). In the background: startup never waits on a model.
         _state["turn_resume_task"] = asyncio.create_task(_resume_interrupted_turns())
@@ -1961,7 +1981,12 @@ def create_app(
         for _sid, _turn_fut in list(_TURN_TASKS.items()):
             if _turn_fut and not _turn_fut.done():
                 _turn_fut.cancel()
-        for _task_key in ("heartbeat_task", "workflow_mirror_task", "harness_supervisor_task"):
+        for _task_key in (
+            "heartbeat_task",
+            "workflow_mirror_task",
+            "openaw_a2a_bridge_task",
+            "harness_supervisor_task",
+        ):
             _bg_task = _state.get(_task_key)
             if _bg_task and not _bg_task.done():
                 _bg_task.cancel()

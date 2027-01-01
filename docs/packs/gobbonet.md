@@ -1,6 +1,6 @@
 # GobboPack
 
-`gobbonet` · version `4.2.25` · 66.3 KB
+`gobbonet` · version `4.2.25` · 66.2 KB
 
 **[Download gobbonet-4.2.25.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.25/gobbonet-4.2.25.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.25/gobbonet-4.2.25.sha256)
 
@@ -368,5 +368,5 @@ Then `pip install aither-adk aither-pack-myapp` and the pack is discovered autom
 
 ---
 
-sha256 `ce5aec309c119c49368405bc2cb35986bbaee4726f0f6e140641fb9455f5447e`  
+sha256 `f3f676cdc7ed8c1c91f6019f1678b19973072a9ffeb84d434f22732dd16d5da4`  
 Built from `v4.2.25` (adk 4.2.25). [All packs](../packs.md)

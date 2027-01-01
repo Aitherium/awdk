@@ -502,7 +502,70 @@ async def join_mesh(
 
 
 def cmd_join(args: Any) -> int:
-    """CLI handler for `adk join`."""
+    """CLI handler for `adk join` (openAW invite URL OR community node onboarding)."""
+    raw_target = getattr(args, "target", None)
+    target = raw_target.strip() if isinstance(raw_target, str) else ""
+    if target:
+        from adk.mesh_trusts import (
+            MeshAPIError,
+            MeshAuthError,
+            MeshValidationError,
+            RedirectBlockedError,
+        )
+        from adk.openaw_a2a_bridge import join_openaw_invite
+
+        as_json = bool(getattr(args, "json", False))
+        try:
+            join_openaw_invite(
+                target,
+                no_wireguard=bool(getattr(args, "no_wireguard", False)),
+                no_agent_register=bool(getattr(args, "no_agent_register", False)),
+                non_interactive=bool(getattr(args, "non_interactive", False)),
+                agent_name=str(getattr(args, "agent_name", "") or ""),
+                plane_slug=str(getattr(args, "plane_slug", "") or ""),
+                as_json=as_json,
+                dry_run=bool(getattr(args, "dry_run", False)),
+            )
+            return 0
+        except MeshValidationError as exc:
+            if as_json:
+                err_doc = {"ok": False, "error": "validation_error", "message": str(exc)}
+                print(json.dumps(err_doc, indent=2))
+            else:
+                print(f"    [x] {exc}", file=sys.stderr)
+            return 2
+        except (MeshAuthError, RedirectBlockedError) as exc:
+            code = "redirect_blocked" if isinstance(exc, RedirectBlockedError) else "auth_required"
+            if as_json:
+                print(json.dumps({"ok": False, "error": code, "message": str(exc)}, indent=2))
+            else:
+                print(f"    [x] {exc}", file=sys.stderr)
+            return 1
+        except MeshAPIError as exc:
+            if as_json:
+                api_err = {
+                    "ok": False,
+                    "error": exc.code,
+                    "status": exc.status,
+                    "message": exc.message,
+                }
+                print(json.dumps(api_err, indent=2))
+            else:
+                msg = f"    [x] openAW error ({exc.status}/{exc.code}): {exc.message}"
+                print(msg, file=sys.stderr)
+            return 1
+        except KeyboardInterrupt:
+            print("\n    Interrupted by user")
+            return 130
+        except Exception as exc:  # noqa: BLE001
+            if as_json:
+                fail_doc = {"ok": False, "error": "join_failed", "message": str(exc)}
+                print(json.dumps(fail_doc, indent=2))
+            else:
+                print(f"    [x] Unexpected error: {exc}", file=sys.stderr)
+            logger.exception("cmd_join (openAW invite) failed")
+            return 1
+
     github = not getattr(args, "no_github", False)
     cloud_provider = getattr(args, "cloud_provider", None)
     model = getattr(args, "model", None)

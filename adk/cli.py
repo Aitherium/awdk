@@ -17099,7 +17099,7 @@ _CLI_HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "bonsai-local",
     )),
     ("Agents, Packs & Tools", (
-        "agent", "agents", "bot", "invoke", "aeon", "create-app", "pack", "packs",
+        "agent", "agents", "a2a", "bot", "invoke", "aeon", "create-app", "pack", "packs",
         "skills", "tools", "mcp", "acp", "addon", "component", "components",
         "install", "publish", "publish-preflight", "bricks", "connectors",
         "forge", "soul", "doc", "notebook", "briefs", "contribute",
@@ -19312,12 +19312,52 @@ def _register_commands(sub):
                 help="Approving tenant authority (default platform)",
             )
 
-    # adk join — one-command community node onboarding (GitHub → hardware →
-    # serve → mesh → earn)
+    # adk join — openAW invite URL onboarding OR community node onboarding
     join_p = sub.add_parser(
         "join",
-        help="One-command community node onboarding (GitHub auth + hardware "
-             "detection + serve + mesh join + earnings)"
+        help="Join an openAW mesh/trust invite URL or onboard a community compute node"
+    )
+    join_p.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        metavar="URL",
+        help=(
+            "Optional openAW mesh share (/mesh/join/msh_...) "
+            "or trust invite (/mesh/trust/mtr_...) URL"
+        ),
+    )
+    join_p.add_argument(
+        "--no-wireguard",
+        action="store_true",
+        help=(
+            "With openAW invite URL: skip running awtunnel mesh join "
+            "even if a preauth key is returned"
+        ),
+    )
+    join_p.add_argument(
+        "--no-agent-register", action="store_true",
+        help="With openAW invite URL: skip registering this node's A2A Agent Card"
+    )
+    join_p.add_argument(
+        "--non-interactive",
+        action="store_true",
+        help=(
+            "With openAW invite URL: fail cleanly instead of invoking "
+            "`adk login` when unauthenticated"
+        ),
+    )
+    join_p.add_argument(
+        "--agent-name", default="",
+        help="With openAW invite URL: override local A2A agent name"
+    )
+    join_p.add_argument(
+        "--plane-slug", default="",
+        help="With openAW trust invite URL: optional peer plane slug"
+    )
+    join_p.add_argument(
+        "--json", action="store_true",
+        help="With openAW invite URL: emit machine-readable JSON output"
     )
     join_p.add_argument(
         "--no-github", action="store_true",
@@ -19346,6 +19386,14 @@ def _register_commands(sub):
              "sync your settings, MCP bearer, Company Room (rerun is a no-op)"
     )
     join_p.add_argument("--label", default="", help="With --workspace: this device's name")
+
+    # adk a2a — A2A federation & pull-based outbound openAW task bridge
+    a2a_p = sub.add_parser(
+        "a2a",
+        help="A2A agent federation & NAT-safe openAW pull task bridge (bridge)",
+    )
+    from adk.openaw_a2a_bridge import add_a2a_cli_arguments as _add_a2a_args
+    _add_a2a_args(a2a_p)
 
     # adk mesh — AitherMesh overlay and A2A operations
     mesh_p = sub.add_parser("mesh", help="AitherMesh overlay operations (onboard, list peers)")
@@ -23592,6 +23640,9 @@ def main():
             sys.exit(run_workspace_join(args.workspace, label=args.label or ""))
         from adk.commands.join import cmd_join
         sys.exit(cmd_join(args))
+    elif args.command == "a2a":
+        from adk.openaw_a2a_bridge import run_a2a_cli
+        sys.exit(run_a2a_cli(args))
     elif args.command == "approvals":
         from adk.commands.approvals import cmd_approvals
         sys.exit(cmd_approvals(args))
