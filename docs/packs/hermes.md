@@ -1,6 +1,6 @@
 # Hermes Architecture Studio
 
-`hermes` · version `4.2.24` · 6.3 KB
+`hermes` · version `4.2.24` · 6.2 KB
 
 **[Download hermes-4.2.24.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.24/hermes-4.2.24.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.24/hermes-4.2.24.sha256)
 
@@ -45,5 +45,5 @@ tui.py
 
 ---
 
-sha256 `0b28fb44d785738fcc11c98ceeb1b0cd3d90706f7ff01414e3be48977c4684f2`  
+sha256 `a7a704c3759e7874de27bec9afcd687a694dda8c5ddbca24c925709bb18c31a2`  
 Built from `v4.2.24` (adk 4.2.24). [All packs](../packs.md)

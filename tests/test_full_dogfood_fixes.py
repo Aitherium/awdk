@@ -355,6 +355,7 @@ def test_n42_admin_cli_exec_requires_token_on_localhost_without_offline(tmp_path
     tok_file = tmp_path / "daemon-token"
     monkeypatch.setenv("AITHER_LOCAL_TOKEN_FILE", str(tok_file))
     monkeypatch.setenv("AITHER_LOCAL_AUTH", "off")
+    monkeypatch.setenv("AITHER_ENABLE_ADMIN_CLI_EXEC", "1")
     monkeypatch.delenv("AITHER_OFFLINE", raising=False)
     monkeypatch.delenv("AITHER_SERVER_API_KEY", raising=False)
     monkeypatch.setenv("AITHER_SETTINGS_SYNC", "false")
