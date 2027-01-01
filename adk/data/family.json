@@ -1953,7 +1953,7 @@
    "status": "public",
    "kind": "tool",
    "tagline": "Drive any Discourse forum from an agent — read threads, draft cited replies, verify webhooks, enforce FTC safeguards, and deploy with OIDC.",
-   "install": "pip install git+https://github.com/Aitherium/awdiscourse.git",
+   "install": "pip install awdiscourse",
    "module": "awdiscourse",
    "pairs_with": [
     "awbrain",
@@ -2002,7 +2002,7 @@
    "status": "public",
    "kind": "tool",
    "tagline": "Sovereign audio deck — compose tracks locally, browse your library, and publish signed shares with zero external dependencies.",
-   "install": "pip install git+https://github.com/Aitherium/awmusic.git",
+   "install": "pip install awmusic",
    "module": "awmusic",
    "pairs_with": [
     "awdeck",
@@ -2038,8 +2038,8 @@
   "status": "partial",
   "entry_point": "adk harness up",
   "what": "One name for the kit, the shell and the bricks an agent works with, taken together. It is a harness that sits above other harnesses: the shell drives Google Antigravity, Claude Code, Codex and the rest as real products, and the bricks give every one of them the same memory, jobs, leases, permits and tools.",
-  "today": "Turnkey one-line installers (`curl -fsSL https://aitherium.com/install.sh | sh` on macOS/Linux, `irm https://aitherium.com/install.ps1 | iex` on Windows, or zero-Python `uv` via `awdk/install/install.{sh,ps1}`) install `awdk`, wire the wizard, and `adk harness up` brings up the local harness daemons (`hookd`, `awsh`, `aw-hub`), checks installed bricks (`adk harness parts`), and auto-wires detected coding agents (`adk antigravity setup`, `adk claude setup`). Individual optional bricks also install standalone (`pip install awdk`, `npm i -g @aitherium/awsh`), and the standalone `awharness` umbrella CLI repo is live (`pip install git+https://github.com/Aitherium/awharness.git`, PyPI publish pending next rate-limit window).",
-  "planned": "Publish the `awharness` umbrella package to PyPI so every composed brick installs together under one `pip install awharness` command.",
+  "today": "Turnkey one-line installers (`curl -fsSL https://aitherium.com/install.sh | sh` on macOS/Linux, `irm https://aitherium.com/install.ps1 | iex` on Windows, or zero-Python `uv` via `awdk/install/install.{sh,ps1}`) install `awdk`, wire the wizard, and `adk harness up` brings up the local harness daemons (`hookd`, `awsh`, `aw-hub`), checks installed bricks (`adk harness parts`), and auto-wires detected coding agents (`adk antigravity setup`, `adk claude setup`). Individual optional bricks also install standalone (`pip install awdk`, `npm i -g @aitherium/awsh`), and the standalone `awharness` umbrella CLI ships on PyPI (`pip install awharness`).",
+  "planned": "Unify all composed bricks and optional extras behind one cross-platform installer profile and version lockfile under `awharness`.",
   "composes": [
    "awdk",
    "awsh",

@@ -33,31 +33,31 @@ Built from `v4.2.25` (adk 4.2.25).
 | **[BeadSpace](packs/bead-space.md)** | `4.2.25` | [bead-space-4.2.25.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.25/bead-space-4.2.25.tar.gz) | 1.5 KB | BeadSpace — an aither-adk agent pack for bead-space |
 | **[Claude Code Studio](packs/claude-code.md)** | `4.2.25` | [claude-code-4.2.25.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.25/claude-code-4.2.25.tar.gz) | 5.0 KB | Claude Code — Software Development Agent Brain Pack |
 | **[DGG Research](packs/dgg_research.md)** | `4.2.25` | [dgg_research-4.2.25.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.25/dgg_research-4.2.25.tar.gz) | 7.2 KB | DGG Research — brain pack |
-| **[GobboPack](packs/gobbonet.md)** | `4.2.25` | [gobbonet-4.2.25.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.25/gobbonet-4.2.25.tar.gz) | 66.2 KB | GobboNet Companion — an agent harness for a local-first chat client |
+| **[GobboPack](packs/gobbonet.md)** | `4.2.25` | [gobbonet-4.2.25.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.25/gobbonet-4.2.25.tar.gz) | 66.3 KB | GobboNet Companion — an agent harness for a local-first chat client |
 | **[Hermes Architecture Studio](packs/hermes.md)** | `4.2.25` | [hermes-4.2.25.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.25/hermes-4.2.25.tar.gz) | 6.2 KB | Hermes — Architecture & Reasoning Agent Brain Pack |
 | **[Iris Visual Artisan](packs/iris.md)** | `4.2.25` | [iris-4.2.25.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.25/iris-4.2.25.tar.gz) | 8.2 KB | Iris — Visual Artisan Brain Pack |
-| **[OpenClaw Research Studio](packs/openclaw.md)** | `4.2.25` | [openclaw-4.2.25.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.25/openclaw-4.2.25.tar.gz) | 5.2 KB | OpenClaw — Web Research Agent Brain Pack |
+| **[OpenClaw Research Studio](packs/openclaw.md)** | `4.2.25` | [openclaw-4.2.25.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.25/openclaw-4.2.25.tar.gz) | 5.1 KB | OpenClaw — Web Research Agent Brain Pack |
 | **[Persona](packs/persona.md)** | `4.2.25` | [persona-4.2.25.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.25/persona-4.2.25.tar.gz) | 1.5 KB | Persona — an aither-adk agent pack for persona |
 
 ## Contents
 
 - **aither** `4.2.25` — skills  
-  `sha256:af75cb6abe3a3561…`
+  `sha256:35fe563da31f258d…`
 - **analyst** `4.2.25` — agent config, skills  
-  `sha256:75927d884f90b061…`
+  `sha256:c4eb7cd9ae5ec04a…`
 - **bead-space** `4.2.25` — brain pack only  
-  `sha256:d3b6bbafa93cd815…`
+  `sha256:62d6a9e7b615b4c1…`
 - **claude-code** `4.2.25` — agent config, skills  
-  `sha256:80cbb3b897e2d7b4…`
+  `sha256:98ac2ae468d4c787…`
 - **dgg_research** `4.2.25` — agent config, skills  
-  `sha256:30f1424ddcd5d717…`
+  `sha256:8c2bf6c1199c150f…`
 - **gobbonet** `4.2.25` — agent config, Python  
-  `sha256:b9cdc071e710dca0…`
+  `sha256:ce5aec309c119c49…`
 - **hermes** `4.2.25` — agent config, skills, Python  
-  `sha256:e0d9b14f6dc20f71…`
+  `sha256:642309c0bb748be4…`
 - **iris** `4.2.25` — skills  
-  `sha256:fc4ac924027d91f2…`
+  `sha256:e172b2a389dc1762…`
 - **openclaw** `4.2.25` — agent config, skills  
-  `sha256:59fe334473ab5924…`
+  `sha256:499842564bc88867…`
 - **persona** `4.2.25` — brain pack only  
-  `sha256:27f220de75214e1b…`
+  `sha256:3c8638d494cd5079…`
