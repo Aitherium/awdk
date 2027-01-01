@@ -834,3 +834,53 @@ async def test_tailnet_forwarder_bind_guard_bare_lf_rejection_and_header_strippi
         await fwd.stop()
         uds_srv.close()
         await uds_srv.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_agent_backend_proxy_uses_extended_chat_timeout(tmp_path, monkeypatch):
+    """Multi-tool agent /chat turns must not fail at the 15s default loopback proxy timeout."""
+    import adk.aitherd.user as user_mod
+
+    seen_timeouts: List[Tuple[str, float]] = []
+
+    def _fake_proxy(*, method, base_url, sub_path, query, headers, body, timeout=15.0):
+        seen_timeouts.append((sub_path, float(timeout)))
+        return user_mod.HttpResponse.json(200, {"ok": True, "path": sub_path, "timeout": timeout})
+
+    monkeypatch.setattr(user_mod, "_proxy_loopback_http", _fake_proxy)
+
+    sock_path = tmp_path / "rt" / "aither" / "user.sock"
+    creds = DomainCredentials.from_home(home=tmp_path / "home")
+    daemon = UserSessionDaemon(
+        socket_path=sock_path,
+        creds=creds,
+        runtime_dir=tmp_path / "rt",
+        env={
+            "AWNIX_AGENT_BACKEND": "http://127.0.0.1:10011",
+            "AITHERD_AGENT_CHAT_TIMEOUT_S": "135",
+        },
+    )
+    await daemon.start()
+    try:
+        tok = creds.daemon_token()
+        st_chat, _, body_chat = await _raw_http_uds(
+            sock_path,
+            "POST",
+            "/chat",
+            headers={"X-Aither-Local-Token": tok},
+            body=b'{"message":"check awdive"}',
+        )
+        assert st_chat == 200
+        assert json.loads(body_chat)["timeout"] == 135.0
+
+        st_status, _, body_status = await _raw_http_uds(
+            sock_path,
+            "GET",
+            "/agent/health",
+            headers={"X-Aither-Local-Token": tok},
+        )
+        assert st_status == 200
+        assert json.loads(body_status)["timeout"] == 30.0
+        assert seen_timeouts == [("/chat", 135.0), ("/health", 30.0)]
+    finally:
+        await daemon.stop()

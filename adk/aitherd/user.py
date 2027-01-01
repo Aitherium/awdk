@@ -1596,6 +1596,17 @@ class UserSessionDaemon:
                 body=req.body,
             )
         if self._agent_backend is not None:
+            raw_chat_to = (self._env.get("AITHERD_AGENT_CHAT_TIMEOUT_S") or "120").strip()
+            try:
+                chat_to = max(15.0, float(raw_chat_to))
+            except ValueError:
+                chat_to = 120.0
+            req_timeout = (
+                chat_to
+                if target_path in ("/chat", "/v1/chat/completions")
+                or target_path.startswith("/chat/")
+                else 30.0
+            )
             return await asyncio.to_thread(
                 _proxy_loopback_http,
                 method=req.method,
@@ -1604,6 +1615,7 @@ class UserSessionDaemon:
                 query=req.query,
                 headers=req.headers,
                 body=req.body,
+                timeout=req_timeout,
             )
 
         if target_path in ("/health", "/status", "/") and req.method == "GET":
