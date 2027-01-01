@@ -30,10 +30,10 @@ Built from `v4.2.24` (adk 4.2.24).
 |---|---|---|---|---|
 | **[Aither System Orchestrator](packs/aither.md)** | `4.2.24` | [aither-4.2.24.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.24/aither-4.2.24.tar.gz) | 10.0 KB | Aither — System Overseer & Orchestrator Brain Pack |
 | **[Analyst Studio](packs/analyst.md)** | `4.2.24` | [analyst-4.2.24.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.24/analyst-4.2.24.tar.gz) | 5.3 KB | Analyst — Data & Structured-ML Agent Brain Pack |
-| **[BeadSpace](packs/bead-space.md)** | `4.2.24` | [bead-space-4.2.24.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.24/bead-space-4.2.24.tar.gz) | 1.6 KB | BeadSpace — an aither-adk agent pack for bead-space |
+| **[BeadSpace](packs/bead-space.md)** | `4.2.24` | [bead-space-4.2.24.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.24/bead-space-4.2.24.tar.gz) | 1.5 KB | BeadSpace — an aither-adk agent pack for bead-space |
 | **[Claude Code Studio](packs/claude-code.md)** | `4.2.24` | [claude-code-4.2.24.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.24/claude-code-4.2.24.tar.gz) | 5.0 KB | Claude Code — Software Development Agent Brain Pack |
 | **[DGG Research](packs/dgg_research.md)** | `4.2.24` | [dgg_research-4.2.24.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.24/dgg_research-4.2.24.tar.gz) | 7.2 KB | DGG Research — brain pack |
-| **[GobboPack](packs/gobbonet.md)** | `4.2.24` | [gobbonet-4.2.24.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.24/gobbonet-4.2.24.tar.gz) | 66.2 KB | GobboNet Companion — an agent harness for a local-first chat client |
+| **[GobboPack](packs/gobbonet.md)** | `4.2.24` | [gobbonet-4.2.24.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.24/gobbonet-4.2.24.tar.gz) | 66.3 KB | GobboNet Companion — an agent harness for a local-first chat client |
 | **[Hermes Architecture Studio](packs/hermes.md)** | `4.2.24` | [hermes-4.2.24.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.24/hermes-4.2.24.tar.gz) | 6.3 KB | Hermes — Architecture & Reasoning Agent Brain Pack |
 | **[Iris Visual Artisan](packs/iris.md)** | `4.2.24` | [iris-4.2.24.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.24/iris-4.2.24.tar.gz) | 8.2 KB | Iris — Visual Artisan Brain Pack |
 | **[OpenClaw Research Studio](packs/openclaw.md)** | `4.2.24` | [openclaw-4.2.24.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.24/openclaw-4.2.24.tar.gz) | 5.2 KB | OpenClaw — Web Research Agent Brain Pack |
@@ -42,22 +42,22 @@ Built from `v4.2.24` (adk 4.2.24).
 ## Contents
 
 - **aither** `4.2.24` — skills  
-  `sha256:b54d261033a15657…`
+  `sha256:8a88a8a0ce9e6685…`
 - **analyst** `4.2.24` — agent config, skills  
-  `sha256:7aa16245b0f0be18…`
+  `sha256:a44ba74f91e80f0e…`
 - **bead-space** `4.2.24` — brain pack only  
-  `sha256:90cb9d76822fa287…`
+  `sha256:cfddc8f0811c5b9d…`
 - **claude-code** `4.2.24` — agent config, skills  
-  `sha256:971b2622a1c5edda…`
+  `sha256:9cdadf7e6c90c1fd…`
 - **dgg_research** `4.2.24` — agent config, skills  
-  `sha256:91cd7c6ea8ed34a7…`
+  `sha256:80c99e8e3ab4b29f…`
 - **gobbonet** `4.2.24` — agent config, Python  
-  `sha256:6b251905c3deff19…`
+  `sha256:8ebfdbb1b1ea0ae7…`
 - **hermes** `4.2.24` — agent config, skills, Python  
-  `sha256:dd238d66a7b50cb0…`
+  `sha256:0b28fb44d785738f…`
 - **iris** `4.2.24` — skills  
-  `sha256:5ef206970cf2f13b…`
+  `sha256:16658f701a8ceb3a…`
 - **openclaw** `4.2.24` — agent config, skills  
-  `sha256:1d4d0a0f99c5c7a2…`
+  `sha256:68c3cade1b4327ea…`
 - **persona** `4.2.24` — brain pack only  
-  `sha256:2c61b75816d7eaf5…`
+  `sha256:410e2ffe630afebd…`

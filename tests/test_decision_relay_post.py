@@ -291,3 +291,11 @@ def test_mirror_to_hub_skips_when_card_already_exists_on_hub(tmp_path):
     assert len(opener.requests) == 1
     assert opener.requests[0].get_method() == "GET"
     assert opener.requests[0].full_url == "https://hub.test/api/decisions/d-same"
+
+
+def test_approval_kind_normalizes_for_relay_wire_compatibility(relay_env):
+    opener = _Opener()
+    card = _card(id="d-appr", kind="approval", urgency="high")
+    err = relay_post.post_card(card, opener=opener)
+    assert err is None
+    assert opener.payload()["card"]["kind"] == "decision"

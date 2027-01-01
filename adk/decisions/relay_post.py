@@ -409,6 +409,18 @@ def card_origin() -> str:
     return "".join(ch for ch in raw if ch.isalnum() or ch in "_.:-")[:96]
 
 
+_RELAY_KINDS = frozenset({"decision", "blocked", "info", "credential"})
+
+
+def _relay_kind(raw_kind: Any) -> str:
+    """Normalize card kinds onto the core relay wire vocabulary so approval/custom
+    kinds never fail with HTTP 400 on either older or newer AitherRelay deployments."""
+    k = str(raw_kind or "decision").strip().lower()
+    if k in _RELAY_KINDS:
+        return k
+    return "decision"
+
+
 def card_wire(card: DecisionCard) -> dict[str, Any]:
     """The card in the relay's wire shape, built from the SAFE serialisation."""
     data = card.to_dict_safe()
@@ -428,7 +440,7 @@ def card_wire(card: DecisionCard) -> dict[str, Any]:
         "title": data.get("title", ""),
         "summary": data.get("summary", ""),
         "facts": list(data.get("facts") or [])[:8],
-        "kind": data.get("kind", "decision"),
+        "kind": _relay_kind(data.get("kind", "decision")),
         "urgency": data.get("urgency", "normal"),
         "options": options,
         "recommended": card.recommended_key(),
