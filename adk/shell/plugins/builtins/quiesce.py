@@ -6,7 +6,7 @@ Stop (and later resume) every GPU-reserving LLM/model container on THIS host
 while leaving the rest of the fleet running. The lighter sibling of /gaming:
 /gaming stops the whole stack; /quiesce frees the GPU only.
 
-The actual work is done by .DEPLOYMENT/scripts/llm-quiesce.ps1, which discovers
+The actual work is done by llm-quiesce.ps1, which discovers
 GPU containers from docker ground truth (DeviceRequests), stops them with plain
 `docker stop` (holds against the watchdog; EXITED is never auto-revived), and
 records exactly what it stopped so resume restarts only that set.

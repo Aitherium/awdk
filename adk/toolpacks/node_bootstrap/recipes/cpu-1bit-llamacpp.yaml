@@ -56,7 +56,7 @@ deployment:
   # is never called, so nothing here reaches a real node.
   #
   # The delegate DOES exist — it lives fleet-side (not in this public pack) at
-  # .DEPLOYMENT/scripts/optiplex-node/deploy-bonsai-node.sh, and it is what
+  # deploy-bonsai-node.sh, and it is what
   # actually provisions the node: it builds the PrismML fork on the node, fetches
   # the GGUF, and installs the node's llama.cpp systemd unit. That unit's
   # ExecStart — NOT these serve_args — is the live configuration. Keep the two in
@@ -69,7 +69,7 @@ deployment:
   # target=docker-compose with a real `image:` would make this block live.
   target: delegate-playbook
   compose_template: ""
-  delegate: deploy-bonsai-node.sh   # fleet-side: .DEPLOYMENT/scripts/optiplex-node/
+  delegate: deploy-bonsai-node.sh   # fleet-side optiplex-node script
   port: 8090
 
 backend_config:

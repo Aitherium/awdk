@@ -14465,7 +14465,7 @@ def _load_pack_catalog(genesis_url: str) -> list[dict]:
     """Load pack catalog: Genesis API first, bundled offline catalog as fallback.
 
     The bundled catalog at ``adk/data/packs_catalog.json`` is auto-generated
-    from ``AitherOS/config/packs_catalog.yaml`` by the ADK sync workflow.
+    from the platform packs catalog by the ADK sync workflow.
     This ensures ``adk pack list`` and ``adk pack search`` always work,
     even without internet or a running Genesis.
     """
@@ -19059,7 +19059,13 @@ def _register_commands(sub):
                               help="Use the local mesh ACTA/portal-gateway "
                                    "(https://127.0.0.1:8206)")
     relay_prov_p.add_argument("--acta-url", help="ACTA/portal-gateway base URL (serves /v1/auth/keys)")
-    relay_prov_p.add_argument("--roster", help="Path to the relay fleet_trust.json (default: ./AitherOS/config/relay/fleet_trust.json or $AITHER_RELAY_FLEET_TRUST_FILE)")
+    relay_prov_p.add_argument(
+        "--roster",
+        help=(
+            "Path to the relay fleet_trust.json "
+            "(default: repo relay fleet_trust.json or $AITHER_RELAY_FLEET_TRUST_FILE)"
+        ),
+    )
     relay_prov_p.add_argument("--user-id", help="Assert your owner user_id (skips ACTA lookup)")
     relay_prov_p.add_argument("--agent-key", help="Pre-minted agent-scoped ACTA key (skip minting)")
     relay_prov_p.add_argument("--token", help="Owner bearer credential (default: your saved login / $AITHER_API_KEY)")

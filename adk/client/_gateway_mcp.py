@@ -75,7 +75,7 @@ def _resolve_gateway_token() -> str:
     that DID work (200) was sitting unread in ~/.aither/session-bearer the whole time.
 
     So the device-flow bearer file outranks the static key here. A static gateway key is
-    break-glass (CLAUDE.md, secrets-access.md) and goes last, not first.
+    break-glass per secrets-access policy and goes last, not first.
     """
     return (
         os.getenv("AITHER_MCP_KEY", "").strip()
@@ -250,7 +250,7 @@ class GatewayMCPClient:
                             return await self._ensure_session()
                     logger.warning(
                         "MCP initialize failed (401): %s -- the gateway rejected this "
-                        "credential. Re-mint with: python AitherOS/dev/tools/mint_session_bearer.py",
+                        "credential. Re-mint with the mint_session_bearer.py dev tool.",
                         resp.text[:160],
                     )
                     self._last_init_error = {

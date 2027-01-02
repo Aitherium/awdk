@@ -5,7 +5,7 @@ EACH node runs its own role and the coordinator meets the backends over the
 mesh overlay. The llama.cpp rpc-server is UNAUTHENTICATED — every bind goes
 through kimi_coordinator.assert_rpc_bind (overlay/private only) and the
 default-deny headscale ACL is the reachability boundary (see
-.DEPLOYMENT/headscale/POLICY_ROLLOUT.md).
+the headscale policy rollout doc).
 
 Roles:
   plan         — show the split plan for a node spec (no execution).

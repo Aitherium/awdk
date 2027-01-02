@@ -197,7 +197,7 @@ class ScoringConfig:
 
 def _default_config_path() -> Optional[str]:
     here = os.path.dirname(os.path.abspath(__file__))
-    # lib/memory/unified -> AitherOS/config/memory_unified.yaml
+    # unified memory config (memory_unified.yaml)
     root = os.path.abspath(os.path.join(here, "..", "..", ".."))
     candidate = os.path.join(root, "config", "memory_unified.yaml")
     return candidate

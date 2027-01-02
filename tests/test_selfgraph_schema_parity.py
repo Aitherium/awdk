@@ -1,6 +1,6 @@
 """Differential test between ADK and platform provenance schemas.
 
-The ADK's selfgraph.schema is a mirror of AitherOS/lib/graph/provenance/schema.py.
+The ADK's selfgraph.schema is a mirror of provenance/schema.py.
 A mirror without a differential test is just a fork nobody has noticed yet. This
 suite asserts that enum members, hashing algorithms, and SCHEMA_VERSION stay in
 byte-level lockstep.

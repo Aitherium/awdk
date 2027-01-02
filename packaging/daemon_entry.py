@@ -22,7 +22,7 @@ pandas/numpy/cv2/PIL/boto3/grpc appears in ``sys.modules``. So a freeze rooted
 here carries the servers without the data-science distribution behind them.
 
 🚨 THE ARGV CONTRACT IS NOT DECORATIVE. ``surfaceCommand()`` in
-``.DEPLOYMENT/standalone/aitheros/src/surfaces.ts`` spawns this binary as:
+``surfaces.ts`` spawns this binary as:
 
     <bin> harness serve --host 127.0.0.1 --port <N>     (awsh)
     <bin> up                                            (adk)
@@ -120,7 +120,7 @@ def build_parser(extra: Callable[[Any], None] | None = None) -> argparse.Argumen
     ap = argparse.ArgumentParser(
         # `awdaemons`, matching what build_executable.py actually names this
         # freeze (its `--narrow` output name) and the aw-family rule it cites
-        # (.claude/rules/aw-family.md) — every name in the family reads as
+        # (aw-family naming rule) — every name in the family reads as
         # "Aither World <thing>". This said `aither` while the binary on disk
         # was `awdaemons`, so `awdaemons --help` announced a different program
         # than the one you ran. Usage text is the only identity a frozen binary

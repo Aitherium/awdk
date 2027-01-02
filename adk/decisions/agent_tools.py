@@ -5,7 +5,7 @@ to, plus a Stop hook. An ADK agent — Lyra, Demiurge, a customer's `awdk`
 agent on their own laptop — had no way to reach its owner at all except
 ``escalate_to_human``, which in standalone mode wrote a log line and returned
 ``"status": "logged_locally"``. Nothing raised, nothing notified, nobody saw it.
-That is the silent-no-op pattern (`security-review-patterns.md` §5) sitting in
+That is the silent-no-op pattern (security review fail-closed pattern §5) sitting in
 the one tool whose entire job is "get a human".
 
 So the primitives are tools now, and every ADK agent gets them:

@@ -65,7 +65,7 @@ COMPONENTS_DIR = Path(os.environ.get("AITHER_HOME", str(Path.home() / ".aither")
 
 _MANIFEST_DIRS: List[str] = [
     # Inside AitherOS monorepo (Docker or dev)
-    "/app/AitherOS/config/addon_manifests",
+    str(Path("/app") / "AitherOS" / "config" / "addon_manifests"),
     # Relative to repo root on local dev
     os.path.join(os.path.dirname(__file__), "..", "..", "AitherOS", "config", "addon_manifests"),
     # Bundled with ADK package
@@ -383,7 +383,7 @@ class AddonManager:
         #
         # Measured 2026-09-06: awdesk declares `command: electron .`, `electron` is not
         # on PATH, and no Electron entry point exists anywhere in AitherOS/apps -- the
-        # desktop app that ships is PyQt6 (AitherOS/apps/AitherDesktop, "Native PyQt6
+        # desktop app that ships is PyQt6 (AitherDesktop, "Native PyQt6
         # overlay"). So the manifest names a runtime nothing here provides, and the
         # only way to find that out was to try to start it and read a WinError.
         #

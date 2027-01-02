@@ -23,7 +23,7 @@ declaration that no implementation honours.
 
 Adapted from the conformance-suite pattern in rekursiv-ai/sagent
 (Apache-2.0); reimplemented against our own protocol, no code copied.
-See ``.RESEARCH/INTAKE/sagent/DOSSIER.md``.
+See the sagent conformance dossier.
 """
 
 from __future__ import annotations

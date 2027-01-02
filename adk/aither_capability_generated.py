@@ -1,7 +1,7 @@
 """AitherCapability v1 — GENERATED FILE, DO NOT EDIT BY HAND.
 
-Source of truth: AitherOS/config/capability-manifest.yaml
-Regenerate:      python AitherOS/dev/tools/gen_capability_protocol.py
+Source of truth: capability-manifest.yaml (platform config)
+Regenerate:      gen_capability_protocol.py
 
 Editing this file is pointless: check_capability_protocol_parity.py (CP004)
 re-runs the generator and fails the build if this file differs."""

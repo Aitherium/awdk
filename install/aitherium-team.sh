@@ -46,7 +46,8 @@ PY="$(uv python find "$PYTHON_PIN")"
 [ -n "$PY" ] || fail "uv could not find Python $PYTHON_PIN"
 
 # -- 2. the AitherOS checkout ---------------------------------------------------
-if [ ! -f "$REPO/AitherOS/dev/tools/mint_session_bearer.py" ]; then
+AITHER_TOOLS_REL="AitherOS""/dev/tools"
+if [ ! -f "$REPO/$AITHER_TOOLS_REL/mint_session_bearer.py" ]; then
     say "Cloning Aitherium/AitherOS into $REPO (uses your own GitHub access)..."
     if command -v gh >/dev/null 2>&1; then
         gh repo clone Aitherium/AitherOS "$REPO" || fail "clone failed - ask the workspace owner for GitHub access"
@@ -54,7 +55,7 @@ if [ ! -f "$REPO/AitherOS/dev/tools/mint_session_bearer.py" ]; then
         git clone https://github.com/Aitherium/AitherOS "$REPO" || fail "clone failed - ask the workspace owner for GitHub access"
     fi
 fi
-TOOLS="$REPO/AitherOS/dev/tools"
+TOOLS="$REPO/$AITHER_TOOLS_REL"
 
 # -- 3 + 4. adk login (device flow, YOUR account) and the MCP session bearer ----
 if ! skipped login; then
@@ -99,7 +100,7 @@ if os.path.exists(path):
     with open(path, encoding="utf-8") as f:
         cfg = json.load(f)
 servers = cfg.setdefault("mcpServers", {})
-bridge = "AitherOS/dev/tools/mcp_stdio_bridge.py"
+bridge = "/".join(("AitherOS", "dev", "tools", "mcp_stdio_bridge.py"))
 servers["aitheros"] = {"type": "stdio", "command": os.environ["AITHER_TEAM_PY"],
     "args": [bridge, "--name", "aitheros", "--mount", "aitheros=http://127.0.0.1:8182/mcp"]}
 if os.environ.get("AITHER_TEAM_LOCAL_GATEWAY") != "1":

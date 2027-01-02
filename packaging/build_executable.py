@@ -76,7 +76,7 @@ def build(onedir: bool = False, narrow: bool = False, entry: str = "",
         # surfaces.ts looked for `bin/aither` -- so the launcher could not find
         # the narrow build without a human renaming it, and `--help` announced a
         # different program than the one you ran. The registered brick is
-        # `awdaemons` (AitherOS/config/addon_manifests/awdaemons.yaml,
+        # `awdaemons` (awdaemons.yaml addon manifest,
         # ecosystem.yaml), so that is the name everything else moves to.
         default_name = "awdaemons"
     else:

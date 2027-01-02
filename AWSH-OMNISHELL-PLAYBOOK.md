@@ -126,7 +126,7 @@ Only `sandbox` remains, and only because Docker Desktop is not installed.
 ## 4. Use it
 
 From the Living OS desktop, open **AitherShell**
-(`AitherOS/apps/AitherVeil/src/components/os/apps/aithershell.tsx`). It `GET`s
+(the AitherVeil AitherShell component). It `GET`s
 `/harnesses` and renders whatever the daemon reports — the harness list is data,
 so a newly installed CLI appears with no front-end change. The daemon already
 allows `https://aitherium.com` in `cors_origins`.

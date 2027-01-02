@@ -1,7 +1,7 @@
 """AitherEvent v1 vocabulary — GENERATED FILE, DO NOT EDIT BY HAND.
 
-Source of truth: AitherOS/lib/core/AitherEventSpine.py
-Regenerate:      python AitherOS/dev/tools/gen_event_protocol_ts.py
+Source of truth: AitherEventSpine.py (platform core)
+Regenerate:      gen_event_protocol_ts.py
 
 awdk ships to PyPI and cannot import the AitherOS monorepo, so the pillar
 vocabulary is mirrored here instead. check_event_protocol_parity.py (AE004) re-runs

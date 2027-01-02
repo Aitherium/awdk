@@ -6,7 +6,7 @@ this daemon. The desktop CLI talks to it over loopback; the browser talks to it
 through AitherTunnel. A session started in one is visible and attachable in the
 other, because there is exactly one manager behind this API.
 
-Security posture (fail-closed, per .claude/rules/security-review-patterns.md)
+Security posture (fail-closed security review policy)
 ----------------------------------------------------------------------------
 This daemon spawns coding agents with filesystem access. It is therefore
 treated as a privileged surface:

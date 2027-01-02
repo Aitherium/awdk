@@ -104,7 +104,7 @@ if os.path.exists(path):
     with open(path, encoding="utf-8") as f:
         cfg = json.load(f)
 servers = cfg.setdefault("mcpServers", {})
-bridge = "AitherOS/dev/tools/mcp_stdio_bridge.py"
+bridge = "/".join(("AitherOS", "dev", "tools", "mcp_stdio_bridge.py"))
 servers["aitheros"] = {"type": "stdio", "command": os.environ["AITHER_TEAM_PY"],
     "args": [bridge, "--name", "aitheros", "--mount", "aitheros=http://127.0.0.1:8182/mcp"]}
 if os.environ.get("AITHER_TEAM_LOCAL_GATEWAY") != "1":

@@ -1,13 +1,13 @@
 """Which WSL distro hosts the AitherOS podman fleet (awdk's copy of the rule).
 
 awdk ships to strangers and must not import the AitherOS tree, so this is a
-stdlib-only twin of ``AitherOS/lib/core/fleet_distro.py``; the monorepo test
-``AitherOS/dev/tests/test_fleet_distro_resolvers.py`` runs both against the same
+stdlib-only twin of the platform ``fleet_distro.py``; the platform test
+``test_fleet_distro_resolvers.py`` runs both against the same
 fixtures so they cannot drift. Order:
 
 1. env ``AITHER_FLEET_DISTRO``, then ``AITHER_WSL_DISTRO``, ``FLEET_DISTRO``,
    ``AWDESK_FLEET_DISTRO`` (first non-empty wins);
-2. ``fleet_distro:`` of node ``awnix`` in ``AitherOS/config/nodes.yaml``
+2. ``fleet_distro:`` of node ``awnix`` in ``nodes.yaml``
    (env ``AITHER_NODES_YAML``; else the monorepo this file sits in; else
    ``$AITHEROS_ROOT``). A pip-installed copy with neither falls through to 3,
    which is the right answer for it -- no checkout path is baked in;

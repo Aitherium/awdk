@@ -255,7 +255,7 @@ _CEILING_SERVERS: tuple[str, ...] = ("aitheros",)
 _CEILING_TOOLS: tuple[str, ...] = (
     # -- secrets & credentials -------------------------------------------------
     # Reading one leaks it into a transcript this process does not control; writing
-    # or deleting one can lock the fleet out of itself. secret-safety.md forbids the
+    # or deleting one can lock the fleet out of itself. platform secret-safety policy forbids the
     # VALUES reaching a transcript at all, which a spawned run cannot promise.
     "get_secret", "set_secret", "delete_secret", "list_secrets",
     "workspace_secrets_*", "lockbox_*",

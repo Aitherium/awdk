@@ -1,6 +1,6 @@
 """``adk fleet-host`` -- argv building, repo discovery, the heartbeat summary.
 
-The engine (AitherOS/dev/tools/fleet_host.py) is never run: this is the shell.
+The engine (fleet_host.py) is never run: this is the shell.
 """
 
 from __future__ import annotations

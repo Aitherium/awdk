@@ -4,7 +4,7 @@ Owner, 2026-09-23: decision cards kept popping up over full-screen games. The
 contract: ``quiet = doNotDisturb OR (quietWhenFullscreen AND busy)``, and a held
 card is HELD, never dropped. The window scenarios (withdrawn-then-shown, no
 re-lift, unpin) run against the generated package in
-``AitherOS/packages/awask/tests/test_quiet.py``; this file pins the non-Tk gates
+``awask/tests/test_quiet.py``; this file pins the non-Tk gates
 where the code is written, so an edit here cannot pass on the twin alone.
 
 No test depends on the real screen: ``AITHER_QUIET`` or a stubbed probe decides.

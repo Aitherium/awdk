@@ -3055,7 +3055,7 @@ tools); paid tiers unlock the *scale* capabilities via api.aitherium.com.
 
 ### Breaking
 - Package consolidated — `aither_adk` namespace replaced by `adk` + `adk.platform`
-- 93 duplicate files removed from `AitherOS/packages/aither_adk/`
+- 93 duplicate files removed from the legacy internal `aither_adk` package
 
 ### Added
 - Standalone core primitives (`adk.core`: Agent, Tool, Memory, ModelBackend, Capability, Trace)

@@ -711,7 +711,7 @@ def sync_routed_mcp_all_harnesses(
             servers = doc.setdefault("mcpServers", {})
             if isinstance(servers, dict):
                 prev = servers.get("aitheros") if isinstance(servers.get("aitheros"), dict) else {}
-                rel_bridge = "AitherOS/dev/tools/mcp_stdio_bridge.py"
+                rel_bridge = "/".join(("AitherOS", "dev", "tools", "mcp_stdio_bridge.py"))
                 entry = {
                     "type": "stdio",
                     "command": prev.get("command") or "python",

@@ -1,7 +1,7 @@
 """AitherADK core primitives.
 
 First-principles agent framework. Zero hard dependencies on AitherOS.
-See ``AitherOS/packages/aither_adk/SPEC.md`` for the full contract.
+See the ADK core specification for the full contract.
 """
 
 from adk.core.agent import (

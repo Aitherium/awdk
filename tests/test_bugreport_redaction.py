@@ -9,7 +9,7 @@ and an exception message here routinely names a token-bearing URL or a home path
 Every test below drives the real awreport redactor, not a mock: the point is
 whether a token SURVIVES the call, and a mock that returns "[REDACTED]" would
 pass while the shipped path leaked. The literal below is a fake of the shape
-`.claude/rules/secret-safety.md` lists; it is not a credential.
+the secret-safety rule lists; it is not a credential.
 """
 
 from __future__ import annotations  # noqa: I001 - the isolated ruff run orders this differently

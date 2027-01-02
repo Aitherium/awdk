@@ -27,7 +27,7 @@ Three properties are load-bearing and each one is a rule, not a nicety:
    reached anyone.
 
 See ``.claude/skills/decision-card/SKILL.md`` for when an agent should raise one,
-and ``.PRODUCTS/.AITHERSHELL/COCKPIT-DESIGN.md`` for how the cockpit consumes them.
+and the AitherShell cockpit design doc for how the cockpit consumes them.
 """
 
 from __future__ import annotations

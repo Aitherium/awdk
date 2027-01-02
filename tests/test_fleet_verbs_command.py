@@ -1,4 +1,4 @@
-"""adk's fleet verbs are argv builders over AitherOS/dev/tools/fleet_verbs.py -- nothing more.
+"""adk's fleet verbs are argv builders over fleet_verbs.py -- nothing more.
 
 `adk gpu status|sleep|wake`, `adk fleet sleep|wake|critical` and the shell's /gpu (/gaming)
 and /fleet all land on the same tool with the owner's verb words."""
@@ -13,7 +13,7 @@ import pytest
 from adk.commands import fleet_verbs as fv
 from adk.shell.plugins.builtins import gaming
 
-TOOL = Path("/repo/AitherOS/dev/tools/fleet_verbs.py")
+TOOL = Path("/repo") / "AitherOS" / "dev" / "tools" / "fleet_verbs.py"
 
 
 @pytest.mark.parametrize("noun,verb,kw,tail", [

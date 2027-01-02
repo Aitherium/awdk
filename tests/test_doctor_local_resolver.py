@@ -1,6 +1,6 @@
 """`adk doctor` finds the lane doctor from a SNAPSHOT install.
 
-refresh_agent_tools.py archives only awdk/, so ``parents[2]/AitherOS/dev/tools``
+refresh_agent_tools.py archives only awdk/, so the sibling dev/tools dir
 does not exist beside a snapshot and the Claude-lane check went silently dead
 (measured 2026-09-30, D-36). The resolver must find the tool through
 AITHER_REPO_ROOT or the snapshot marker's ``repo_root``, and say so when it

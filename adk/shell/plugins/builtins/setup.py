@@ -111,7 +111,7 @@ async def _run(cmd: List[str], cwd: Optional[str] = None, timeout: int = 120) ->
     return proc.returncode, stdout.decode(errors="replace"), stderr.decode(errors="replace")
 
 
-# Canonical Aitherium cloud endpoints — see AitherOS/config/tunnel-routes.yaml.
+# Canonical Aitherium cloud endpoints — see tunnel-routes.yaml.
 # A laptop with no local inference points here: mcp.aitherium.com serves BOTH
 # OpenAI-compatible inference (/v1/*) and the MCP protocol (/mcp).
 CLOUD_API_URL = "https://mcp.aitherium.com"
@@ -682,7 +682,7 @@ class SetupPlugin(SlashCommand):
 
         compose_file = repo / ".DEPLOYMENT" / "compose" / "docker-compose.aitheros.yml"
         if not compose_file.exists():
-            return "❌ .DEPLOYMENT/compose/docker-compose.aitheros.yml not found"
+            return "❌ docker-compose.aitheros.yml not found"
 
         # Start vLLM service
         model = "Qwen/Qwen3-8B"

@@ -42,7 +42,7 @@ _MAX_FOCUS_SKILLS = 6
 _NAME_RE = re.compile(r"^[A-Za-z][A-Za-z .'-]{0,63}$")
 #: Report keys never passed to the model: correctness is server-only.
 _HIDDEN_KEY = re.compile(r"answer|^correct|^expected$|^solution", re.IGNORECASE)
-#: A parent's words -> the skill-graph id (AitherOS/config/tutor/skill_graph.yaml). A
+#: A parent's words -> the skill-graph id (tutor skill_graph.yaml). A
 #: test asserts every target still exists in the graph when the monorepo is present.
 SKILL_ALIASES: Dict[str, str] = {
     "rhymes": "read.pa.rhyme", "rhyming": "read.pa.rhyme",

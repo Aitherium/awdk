@@ -143,7 +143,7 @@ class StorefrontPlugin(SlashCommand):
             "From your workspace directory:\n"
             "  docker compose up -d\n\n"
             "Or via AitherOS:\n"
-            "  .DEPLOYMENT/scripts/compose.sh aitheros -f docker-compose.yml up -d"
+            "  compose.sh aitheros -f docker-compose.yml up -d"
         )
 
     async def _products(self, args: List[str]) -> str:

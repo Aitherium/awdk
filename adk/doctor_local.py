@@ -35,7 +35,7 @@ _COMMAND = re.compile(r"^(python3?|adk|awgit|podman|wsl|pip)\s")
 
 
 def _repo_root_candidates() -> "list[tuple[str, Path]]":
-    """Where the repo holding AitherOS/dev/tools may be, in precedence order.
+    """Where the repo holding platform dev tools may be, in precedence order.
 
     parents[2] alone was right only for an in-repo install. A snapshot install
     (refresh_agent_tools.py archives JUST awdk/) has no AitherOS/ beside it, so

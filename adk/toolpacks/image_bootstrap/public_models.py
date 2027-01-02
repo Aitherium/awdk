@@ -43,7 +43,7 @@ _HF = "https://huggingface.co"
 _CIVITAI = "https://civitai.com/api/download/models"
 
 #: Shipped beside this module. The fleet keeps the authority at
-#: `AitherOS/config/comfyui-model-profiles.yaml`; this is a copy that travels with
+#: `comfyui-model-profiles.yaml`; this is a copy that travels with
 #: the wheel, kept in step by `check_model_profile_parity.py`. A copy is required,
 #: not preferred: a stranger's install has no AitherOS checkout to read.
 PROFILE_FILE = Path(__file__).with_name("comfyui-model-profiles.yaml")

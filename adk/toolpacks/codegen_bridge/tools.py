@@ -47,7 +47,7 @@ logger = logging.getLogger("codegen_bridge_pack")
 # ── memoization via awm (real, local, no server dependency) ──────────────
 # Every codegen_generate call costs a real 60-200s GPU swap-load on shared
 # hardware -- an identical repeated prompt paying that twice is pure waste.
-# awm (AitherOS/packages/awm, "a portable, scoped agent memory") is a plain
+# awm ("a portable, scoped agent memory") is a plain
 # SQLite-backed local library with no server to reach, unlike awreason (which
 # needs a remote reasoning-shaped service -- none is running in this fleet,
 # checked live 2026-08-24, so that integration is NOT built here; faking a
@@ -662,7 +662,7 @@ def _wsl(cmd: str, timeout: int = 60) -> tuple[int, str]:
 
     Fail-soft: never raises. Returns (returncode, combined_output). This is the
     ONLY way this box reaches podman/systemctl for the fleet — see
-    `.claude/rules/aitheros-dispatch.md` and CLAUDE.md's podman ground truth.
+    the AitherOS dispatch policy and podman fleet ground truth.
     """
     try:
         p = subprocess.run(

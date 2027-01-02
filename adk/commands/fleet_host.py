@@ -1,6 +1,6 @@
 """``adk fleet-host`` -- status and actions for the awnix fleet host (WSL2).
 
-A thin shell over the AitherOS repo's ``AitherOS/dev/tools/fleet_host.py``: the
+A thin shell over the AitherOS repo's ``fleet_host.py``: the
 engine every surface shares (awdesk's Fleet window, awnode's MCP tools, the
 AitherZero ``setup-awnix-fleet-host`` playbook), so this CLI cannot disagree with
 them. awdk never imports AitherOS code (the wheel boundary); it runs the tool as

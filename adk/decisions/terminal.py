@@ -7,7 +7,7 @@ carry is "do this next", and the last mile of that ask was manual.
 
 Three capabilities, in descending order of how reliably they work. Each reports
 what it actually did, because a control that silently does nothing is worse than
-no control — that is `.claude/rules/security-review-patterns.md` §5, and this
+no control — that is fail-closed security review policy §5, and this
 module is where it would hide.
 
 1. **focus** — switch to the session's TAB and bring its window forward.

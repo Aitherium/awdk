@@ -1,7 +1,7 @@
 """Portable "memory you can put on trial" governance layer.
 
 A dependency-free port of the AitherOS governed-memory layer
-(``AitherOS/lib/memory/governance/``), so the graph-RAG service-pack carries its
+(platform memory governance), so the graph-RAG service-pack carries its
 own audit + conflict + reversible-forget machinery and stays shippable outside
 the monorepo. The AitherOS lib remains the reference design and an optional
 heavier backend.

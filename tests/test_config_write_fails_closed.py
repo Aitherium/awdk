@@ -12,7 +12,7 @@ gateway_url, safety_level, stream, rich_output, show_thinking, show_metadata and
 session_id. The caller succeeded, nothing logged, and the loss surfaced only
 because an unrelated gate read one of the dropped keys an hour later.
 
-Same shape as the fail-open gate in security-review-patterns.md #1, applied to a
+Same shape as the fail-open gate pattern #1, applied to a
 file rather than an authz decision: every error path has to reach the REFUSAL,
 because the alternative is silent data loss on a file that holds a credential.
 """

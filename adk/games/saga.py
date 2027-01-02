@@ -1,6 +1,6 @@
 """SagaRoomClient -- an Agent Home agent playing in a Saga story room.
 
-Speaks Saga's play API exactly as ``.PRODUCTS/.SAGA/saga_engine/play_routes.py``
+Speaks Saga's play API matching ``saga_engine/play_routes.py``
 serves it (prefix ``/api/local/saga``):
 
     GET  /status                  engine check ({"engine": "saga", ...})

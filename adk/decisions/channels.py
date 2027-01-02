@@ -13,7 +13,7 @@ and it is also the entire security model:
     a card answer STEERS A CODING AGENT WITH FILESYSTEM ACCESS
 
 so the question "who may answer" is an authorization decision, and it is
-fail-closed at every path per `.claude/rules/security-review-patterns.md`:
+fail-closed at every path per fail-closed security review policy:
 
 * no config for a platform          -> deny
 * no ``owner_user_id`` recorded     -> deny (an unbound bot answers nobody)
@@ -83,7 +83,7 @@ class ChannelConfig:
     ``token_env`` holds the NAME of an environment variable, never a token. A bot
     token in a config file is a credential on disk that syncs, backs up and ends up
     in a support bundle; the same rule the rest of this platform follows
-    (`.claude/rules/secret-safety.md`).
+    (per secret-safety policy).
     """
 
     platform: str

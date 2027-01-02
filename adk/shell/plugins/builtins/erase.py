@@ -2,7 +2,7 @@
 AitherErase Plugin for AitherShell
 ==================================
 
-Personal-data removal from the shell (.PRODUCTS/.ERASE layer 6). A thin window
+Personal-data removal from the shell (Erase layer 6). A thin window
 onto the Genesis router ``/api/v1/aither-erase/*`` -- the same surface the portal
 panel uses -- called with YOUR bearer, so the owner and tenant are derived from
 your account on the server and never from anything this client sends.

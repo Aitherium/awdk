@@ -294,7 +294,7 @@ class GatewayClient:
         if status in (401, 403):
             raise MirrorError(
                 f"gateway refused the bearer ({status}); re-mint with "
-                f"python AitherOS/dev/tools/mint_session_bearer.py",
+                f"python {Path('AitherOS', 'dev', 'tools', 'mint_session_bearer.py')}",
             )
         if status == 404 and b"Session not found" in raw and method != "initialize":
             # The gateway expires idle sessions and answers 404 with a JSON-RPC error.

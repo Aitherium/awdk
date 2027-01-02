@@ -4,7 +4,7 @@ Fleet Host Plugin for AitherShell (awsh)
 
 The awnix fleet host (the WSL2 distro that runs the podman fleet) from the shell
 prompt. Same engine as ``adk fleet-host``: every verb shells to the AitherOS
-repo's ``AitherOS/dev/tools/fleet_host.py``, so the prompt, the CLI, awdesk and
+platform ``fleet_host.py``, so the prompt, the CLI, awdesk and
 awnode's MCP tools report one verdict.
 
 Usage:

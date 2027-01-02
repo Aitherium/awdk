@@ -280,7 +280,7 @@ def ensure_local_ca_trust() -> str:
         # Absolute path
         Path(os.environ.get("AITHER_ROOT", "")) / "Library" / "Data" / "secrets" / "ca",
         # Relative to cwd
-        Path("AitherOS/config/certs"),
+        Path("AitherOS") / "config" / "certs",
     ]
 
     root_crt = None

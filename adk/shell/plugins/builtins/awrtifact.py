@@ -191,7 +191,7 @@ class AwrtifactPlugin(SlashCommand):
 
         if not shutil.which("awrtifact"):
             return ("The `awrtifact` CLI is not installed here. "
-                    "pip install -e AitherOS/packages/awrtifact[spec]")
+                    "pip install awrtifact[spec]")
         # asyncio, never subprocess.run: this is an async shell plugin and a
         # blocking child parks the whole shell loop.
         import asyncio

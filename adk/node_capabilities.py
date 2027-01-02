@@ -3,7 +3,7 @@
 A node can lend more than a GPU: it can host MCP tools, run a relay, run agent loops,
 execute tools, hold files, run batch jobs, compute embeddings, serve a small LLM, or
 hold KV pages for a remote engine. :data:`KINDS` is that vocabulary; it mirrors the
-platform's node-capability vocabulary (``AitherOS/config/node_capabilities.yaml``),
+platform's node-capability vocabulary (``node_capabilities.yaml``),
 and a checker keeps the two identical.
 
 Two separate questions, answered separately:

@@ -3,7 +3,7 @@
 # ============================================================================
 #
 # Consumed by:
-#   AitherOS/lib/compute/comfyui_models.py
+#   comfyui_models.py
 #     load_profile(name)  -> list[dict]   (resolved catalog entries for a profile)
 #     to_downloads(name)  -> list[{url,dest}]  (the AITHER_MODEL_DOWNLOADS array)
 #

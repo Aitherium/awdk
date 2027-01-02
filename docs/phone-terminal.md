@@ -54,7 +54,7 @@ answers (or when the server sets `AITHER_TUTOR_LLM=off`); a model only rephrases
 | `adk learn --help`, `adk login --help`, `adk bonsai setup --help` import no torch/CUDA/numpy | verified (`tests/test_learn_cli.py`) |
 | `adk learn play` speaks the `/me/*` contract | verified against a scripted server (`tests/test_learn_cli.py`) |
 | The llama.cpp asset picker chooses `ubuntu-arm64` on an arm64 CPU | verified (unit test on the live release names) |
-| Tutor hints with no LLM, a missing gateway or a hung gateway | verified (`AitherOS/dev/tests/test_tutor_safety.py`) |
+| Tutor hints with no LLM, a missing gateway or a hung gateway | verified (`test_tutor_safety.py`) |
 | Install, `adk login`, `adk learn play` on a real Pixel | **not run on hardware** |
 | The `ubuntu-arm64` llama.cpp build runs on the Pixel VM's glibc; Bonsai Q1_0 speed on a phone CPU | **not run on hardware** |
 | Termux | **not tested** (no prebuilt wheels for Android; use the Linux terminal) |

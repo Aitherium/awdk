@@ -1,6 +1,6 @@
 """The owner's fleet verbs from ``adk``: gpu, fleet, and the inference toggle.
 
-A thin shell over the AitherOS repo's ``AitherOS/dev/tools/fleet_verbs.py`` -- the ONE
+A thin shell over the AitherOS repo's ``fleet_verbs.py`` -- the ONE
 implementation awdesk's Fleet window, the ``aither`` CLI, awnode's MCP tools and AitherZero
 run too -- so the verbs cannot come to mean different things per surface. awdk never
 imports AitherOS code (the wheel boundary); it runs the tool as a subprocess from the

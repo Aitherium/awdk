@@ -389,36 +389,6 @@ async def _cmd_history(config: AitherConfig, count: int) -> None:
     print(await execute_command(config, "history", [str(count)] if count else []))
 
 
-def _init_shell():
-    """Initialize AitherShell config and show setup instructions."""
-    from adk.shell.config import CONFIG_DIR, CONFIG_FILE, PLUGINS_DIR
-
-    save_default_config()
-
-    print(f"""
-AitherShell initialized!
-
-Config:   {CONFIG_FILE}
-Plugins:  {PLUGINS_DIR}
-
-LLM backends (edit {CONFIG_FILE} to change):
-  genesis   AitherOS orchestrator (default — full pipeline)
-  llamacpp  Direct llama.cpp / llama-server (standalone, no AitherOS needed)
-  vllm      Direct vLLM (standalone)
-  openai    Any OpenAI-compatible API
-  auto      Try genesis, fall back to local LLM
-
-Quick start:
-  aither                          # Interactive shell
-  aither "hello"                  # Single query
-  aither --print "question"       # Script mode
-  aither --json "question"        # JSON output
-  echo "prompt" | aither --print  # Pipe input
-
-Config: edit {CONFIG_FILE}
-""")
-
-
 # ---------------------------------------------------------------------------
 # Device flow helper (RFC 8628) — used by `aither login --browser`
 # ---------------------------------------------------------------------------
@@ -1386,7 +1356,7 @@ def _build_base_image(image_tag: str, repo_root: str) -> bool:
 
 
 def _find_repo_root() -> str:
-    """Find the AitherOS repo root (canonical marker: .DEPLOYMENT/compose/docker-compose.aitheros.yml)."""
+    """Find the AitherOS repo root via its compose manifest marker."""
     # Canonical marker first, then the legacy repo-root path as a fallback.
     markers = [
         os.path.join(".DEPLOYMENT", "compose", "docker-compose.aitheros.yml"),
@@ -1743,7 +1713,7 @@ def inference_clear():
 
 
 # ─── inference recipe ──────────────────────────────────────────────────────
-# Bridges to AitherOS/config/model_recipes.yaml. These commands are local-only:
+# Bridges to model_recipes.yaml. These commands are local-only:
 # they don't talk to Genesis. They drive the on-host bootstrap_models.py script
 # and persist the selected recipe name to ~/.aither/recipe so other tools can
 # read it.
@@ -1756,7 +1726,7 @@ def _resolve_recipes_path():
     from pathlib import Path
     if _RECIPES_PATH_ENV in os.environ:
         return Path(os.environ[_RECIPES_PATH_ENV])
-    # Walk up from CWD looking for AitherOS/config/model_recipes.yaml
+    # Walk up from CWD looking for model_recipes.yaml
     here = Path.cwd().resolve()
     for parent in [here, *here.parents]:
         cand = parent / "AitherOS" / "config" / "model_recipes.yaml"
@@ -2916,7 +2886,7 @@ def up(profile, recipe, skip_pull, skip_docker, skip_integrate, dry_run):
                 compose_root = parent
                 break
         if not compose_file:
-            click.echo(".DEPLOYMENT/compose/docker-compose.aitheros.yml not found anywhere up the tree.", err=True)
+            click.echo("docker-compose.aitheros.yml not found anywhere up the tree.", err=True)
             sys.exit(2)
         plan.append(("docker-up", [compose, "compose", "-f", str(compose_file),
                                      "--project-directory", str(compose_root),
@@ -3517,7 +3487,7 @@ def _aitherpkg_verify_signature(zf, manifest):
 def _resolve_install_dirs(scope):
     """Decide where to drop identity YAMLs and souls.
 
-    * ``scope=workspace`` -> ``AitherOS/config/{identities,souls}`` if writable
+    * ``scope=workspace`` -> workspace config ``{identities,souls}`` if writable
     * ``scope=user``      -> ``~/.aither/{identities,souls}``
     """
     from pathlib import Path as _Path
@@ -3558,7 +3528,7 @@ def _shell_step(label, argv):
 @cli.command("install")
 @click.argument("package_path", type=click.Path(exists=True, dir_okay=False, readable=True))
 @click.option("--scope", type=click.Choice(["workspace", "user"]), default="workspace",
-              help="Install destination: workspace (AitherOS/config/) or user (~/.aither/).")
+              help="Install destination: workspace config or user (~/.aither/).")
 @click.option("--require-signed", is_flag=True,
               help="Refuse to install unsigned or bad-signature packages.")
 @click.option("--skip-digests", is_flag=True,
@@ -3571,8 +3541,8 @@ def _shell_step(label, argv):
               help="License key to bind to the install (writes license.slot).")
 @click.option("--yes", is_flag=True, help="Don't prompt for confirmation.")
 @click.option("--dry-run", is_flag=True, help="Verify + plan only, don't write anything.")
-def install(package_path, scope, require_signed, skip_digests, skip_keygen,
-            skip_portal, license_key, yes, dry_run):
+def install_package(package_path, scope, require_signed, skip_digests, skip_keygen,
+                    skip_portal, license_key, yes, dry_run):
     """Install a downloaded ``.aitherpkg`` (agent / bundle / tool-pack).
 
     \b

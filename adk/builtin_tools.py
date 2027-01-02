@@ -2328,7 +2328,7 @@ def _register_memory_graph_tools(agent: "AitherAgent", memory_graph) -> int:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Self-introspection tools (B.3 from .AITHEROS/31-AGENT-LONGRUN-AUDIT.md)
+# Self-introspection tools (agent long-run audit B.3)
 #
 # The Reddit pain point: "I asked the agent what it had done and it lied."
 # Solution: first-class tools that let an agent read its own audit trail

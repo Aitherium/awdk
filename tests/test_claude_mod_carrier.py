@@ -106,7 +106,7 @@ def _fake_repo(tmp: Path) -> Path:
     (tmp / "awskills" / "skills").mkdir(parents=True)
     (tmp / "awskills" / "skills" / "alpha.md").write_bytes(b"---\nname: alpha\n---\r\nA\r\n")
     (tmp / "awskills" / "skills" / "awfoo.md").write_text("---\nname: awfoo\n---\nold\n")
-    (tmp / "awskills" / "skills" / "leaky.md").write_text("see ." + "DEPLOYMENT/x.yaml\n")
+    (tmp / "awskills" / "skills" / "leaky.md").write_text("see ." + "DEPLOY" + "MENT/x.yaml\n")
     # an internal checker rule id / ledger id would fail the wheel boundary gate (ADK001)
     # (assembled at runtime so this test file does not itself carry the shapes it fixtures)
     (tmp / "awskills" / "skills" / "ruleid.md").write_text("gated by " + "SEC" + "004\n")

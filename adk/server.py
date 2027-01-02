@@ -10431,8 +10431,8 @@ def _resolve_portal_kit_backend() -> bool:
     Search order:
     1. Already importable (pip install / Docker mount) — no action needed
     2. PORTAL_KIT_BACKEND_PATH env var
-    3. Monorepo sibling: AitherOS/apps/packages/portal-kit-backend/
-    4. Relative from ADK: ../../AitherOS/apps/packages/portal-kit-backend/
+    3. Workspace sibling: portal-kit-backend package
+    4. Relative from ADK: sibling portal-kit-backend directory
 
     Returns True if portal_kit_backend is importable after this call.
     """
@@ -10497,7 +10497,7 @@ def _load_capability_domains_config() -> dict:
     candidates = [
         Path(os.getenv("CAPABILITY_DOMAINS_PATH", "")),
         Path(__file__).resolve().parent.parent.parent / "AitherOS" / "config" / "capability_domains.yaml",
-        Path("/app/AitherOS/config/capability_domains.yaml"),
+        Path("/app") / "AitherOS" / "config" / "capability_domains.yaml",
     ]
     for p in candidates:
         if p.exists():

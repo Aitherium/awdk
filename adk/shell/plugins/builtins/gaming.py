@@ -4,7 +4,7 @@ GPU / Fleet verbs for AitherShell (awsh)
 
 The owner's verb set (2026-09-27: "all the app surfaces ... need to be updated to work
 with awnix, like GPU sleep and fleet sleep"), from the shell prompt. Every verb shells to
-the AitherOS repo's ``AitherOS/dev/tools/fleet_verbs.py`` -- the same implementation as
+platform ``fleet_verbs.py`` -- the same implementation as
 awdesk's Fleet window, ``adk gpu|fleet``, the ``aither`` CLI, awnode's MCP tools and
 AitherZero.
 

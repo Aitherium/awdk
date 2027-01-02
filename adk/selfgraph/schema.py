@@ -1,7 +1,7 @@
 """Typed provenance schema — the ADK mirror of the platform's graph plane.
 
 This is a deliberate, dependency-free mirror of
-``AitherOS/lib/graph/provenance/schema.py``. The ADK ships to PyPI and runs on
+platform provenance ``schema.py``. The ADK ships to PyPI and runs on
 machines that have never seen the platform, so it cannot import from ``lib.*``;
 but a run recorded offline on a customer's laptop must produce **byte-identical
 node and edge identifiers** to one recorded inside the fleet, or the same finding

@@ -14,12 +14,12 @@ WHY THE TOOL MODULES ARE COPIES AND NOT IMPORTS. `aw-family.md` says settle
 imports — and already resolve `AITHER_MEDIAFORGE_URL` themselves. They are
 already standalone HTTP clients against the engine, so carrying them here keeps
 this pack installable by a stranger. Importing them from
-`AitherOS/apps/awnode/tools/mcp/` instead would be a `ModuleNotFoundError` on
+awnode's MCP tools directory directly would be a `ModuleNotFoundError` on
 every machine that is not this monorepo — gate 1i's UNSHIPPED IMPORT class, which
 ships a BROKEN package rather than a disclosure.
 
     They are copies, so they can drift. The originals live at
-    AitherOS/apps/awnode/tools/mcp/mcp_{character,color}_forge.py. If those
+    awnode's `mcp_{character,color}_forge.py`. If those
     start changing, this needs a parity check of the kind
     check_awgit_mirror.py performs — a comment is not a gate, and this repo has
     already watched two copies of one file drift while a comment inside them

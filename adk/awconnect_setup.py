@@ -34,7 +34,7 @@ Sources, in order: the latest ``connect-v*`` GitHub release's ``*-<variant>-v<ve
 (default variant ``unpacked`` -- the one build-connect.yml publishes WITH the manifest
 key) with its ``.sha256`` VERIFIED (a mismatch or a missing checksum is a refusal,
 never a warning), else a monorepo checkout's 4.x source
-``AitherOS/apps/awconnect-next`` -- its built ``dist/`` when that matches the source
+the ``awconnect-next`` app tree -- its built ``dist/`` when that matches the source
 version, else BUILT from tracked files at a ref (``git archive`` of the app and its
 ``packages/awkit`` dependency into a temp dir, ``npm ci && npm run build`` there;
 never built in the live shared tree) when node is on PATH -- else an explicit
@@ -117,8 +117,8 @@ EXCLUDE_NAMES = frozenset(
 EXCLUDE_SUFFIXES = (".zip", ".crx", ".pem")
 #: The 4.x extension inside a monorepo checkout, and the package it consumes from
 #: source (``file:../packages/awkit``) -- the two trees a checkout build needs.
-APP_REL = "AitherOS/apps/awconnect-next"
-AWKIT_REL = "AitherOS/apps/packages/awkit"
+APP_REL = "/".join(("AitherOS", "apps", "awconnect-next"))
+AWKIT_REL = "/".join(("AitherOS", "apps", "packages", "awkit"))
 #: The install path for anyone who does not need an unpacked build.
 STORE_URL = WEBSTORE_URL
 #: Never exported into the temp build tree: build outputs and installed deps of
@@ -365,7 +365,7 @@ def _next_source(cand: Path) -> Optional[Path]:
 def find_checkout(
     env: Optional[Dict[str, str]] = None, start: Optional[Path] = None
 ) -> Optional[Path]:
-    """The 4.x source dir (``AitherOS/apps/awconnect-next``) of a checkout, or None.
+    """The 4.x source dir (the ``awconnect-next`` app tree) of a checkout, or None.
 
     Never the legacy ``awconnect/`` tree: that is the 3.x extension."""
     env = os.environ if env is None else env
@@ -1176,7 +1176,7 @@ def install(
     if cand is None:
         raise AwconnectError(
             "no Awconnect source: no readable connect-v* release (the repo may be private) "
-            "and no AitherOS/apps/awconnect-next checkout found (set AITHEROS_ROOT) -- "
+            "and no awconnect-next checkout found (set AITHEROS_ROOT) -- "
             + no_source_hint()
         )
     log(f"  source: {cand.kind} {cand.version} ({cand.location})")

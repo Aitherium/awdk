@@ -27,7 +27,7 @@ description: >-
 
 # WHY A SECOND LLAMA.CPP RECIPE EXISTS
 # cpu-1bit-llamacpp.yaml is fleet infrastructure: OptiPlex-specific, CPU-only, pinned to
-# Q1_0, and it provisions through .DEPLOYMENT/scripts/optiplex-node/deploy-bonsai-node.sh —
+# Q1_0, and it provisions through deploy-bonsai-node.sh —
 # a script that is NOT in this public pack. A person who wants to run Bonsai on their own
 # machine cannot use it.
 #
@@ -116,7 +116,7 @@ inference_config:
 #   Windows          https://aitherium.com/install-bonsai.cmd   (double-click)
 #   macOS / Linux    https://aitherium.com/install-bonsai.sh
 #
-# Source: AitherOS/apps/AitherVeil/public/install-bonsai.{ps1,cmd,sh}
+# Source: install-bonsai.{ps1,cmd,sh}
 # The `setup.steps` below remain the MANUAL equivalent, kept for operators provisioning a
 # node by hand and for anyone who wants to read what the installer does before running it.
 oneclick:

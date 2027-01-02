@@ -2,7 +2,7 @@
 
 The guard itself is covered by test_airgap_egress_guard.py. These tests pin the
 CONTRACT the appliance relies on: the shipped profile
-(.DEPLOYMENT/standalone/bootc/awdk/air_gap.yaml, selected by AITHER_AIR_GAP_CONFIG)
+(the bootc awdk air_gap.yaml profile, selected by AITHER_AIR_GAP_CONFIG)
 turns strict mode on; strict refuses a TEST-NET dial and a hostname that does not
 resolve to loopback, allows a loopback listener, audits every refusal, and the
 ``--probe`` CLI the ``awnix awdk health`` verb runs exits 0 only when sealed.

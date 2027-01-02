@@ -1,7 +1,7 @@
 """Model tiers, per-tier configuration, and the reasoning router.
 
 Three tiers map to AitherOS's standard effort budget (see
-``AitherOS/config/agent_kernel.yaml``)::
+``agent_kernel.yaml``)::
 
     Effort 1-2   →  ModelTier.FAST           small local model (~1-3B)
     Effort 3-6   →  ModelTier.ORCHESTRATOR   mid local model  (~7-14B) — default
@@ -234,7 +234,7 @@ def save_config(config: ReasoningConfig, path: Path | None = None) -> Path:
 def classify_effort(effort: int | float) -> ModelTier:
     """Map an effort score (1-10) to the right tier.
 
-    Mirrors ``AitherOS/lib/core/EffortScaler`` so an agent dispatched at
+    Mirrors platform ``EffortScaler`` so an agent dispatched at
     effort 8 ends up at the same tier whether it ran inside Genesis or
     inside an ``aither_adk`` binary on a laptop.
     """

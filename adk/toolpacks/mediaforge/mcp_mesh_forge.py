@@ -4,7 +4,7 @@ MCP Mesh Forge — image/text → textured 3D geometry over media-forge (:8200).
 WHY THIS IS THIN, AND WHY THAT IS THE POINT. The engines have been running for
 months with nothing agent-callable in front of them, and the obvious-looking fix —
 a new service that orchestrates ComfyUI-3D — is one this platform already built and
-already deleted. From `.DEPLOYMENT/compose/docker-compose.aitheros.yml`:
+already deleted. From `docker-compose.aitheros.yml`:
 
     # ── MeshGen (REMOVED) ───────────────────────────────────────────
     # MeshGen was a pointless proxy that called ComfyUI-3D.
