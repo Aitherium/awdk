@@ -2190,6 +2190,71 @@ def _run_platform_first_guard(claude_payload: dict[str, Any]) -> Optional[dict[s
     return None
 
 
+_DEPLOY_NPX_PKG_RE = re.compile(
+    r"\b(?:npx|pnpx|bunx)\b(?:\s+(?:--yes|-y|-q|--quiet|--no-install))*"
+    r"(?:\s+(?:-p|--package)(?:=|\s+)\S+)+"
+    r"(?:\s+(?:--yes|-y|-q|--quiet|--no-install))*\s+wrangler(?:@\S+)?\b",
+    re.IGNORECASE,
+)
+_DEPLOY_VER_WRANGLER_RE = re.compile(r"\bwrangler@[A-Za-z0-9._-]+\b", re.IGNORECASE)
+_DEPLOY_WRANGLER_VERSIONS_RE = re.compile(r"\bwrangler\s+versions\s+deploy\b", re.IGNORECASE)
+_DEPLOY_WRANGLER_PREFLAG_RE = re.compile(
+    r"\bwrangler\s+((?:(?:--env|-e|--config|-c|--cwd)\s+\S+\s+)+)(deploy|publish)\b",
+    re.IGNORECASE,
+)
+
+
+def _normalize_deploy_cmd_for_guard(command: str) -> str:
+    """Canonicalize versioned/wrapper wrangler invocations so D6/OA-004 cannot be bypassed."""
+    norm = _DEPLOY_NPX_PKG_RE.sub("wrangler", command)
+    norm = _DEPLOY_VER_WRANGLER_RE.sub("wrangler", norm)
+    norm = _DEPLOY_WRANGLER_VERSIONS_RE.sub("wrangler deploy", norm)
+    norm = _DEPLOY_WRANGLER_PREFLAG_RE.sub(r"wrangler \2 \1", norm)
+    return norm
+
+
+def _run_merged_deploy_guard(claude_payload: dict[str, Any], cwd: str) -> Optional[dict[str, Any]]:
+    """Run D6 Merged-Only + OA-004 Monotonic Production Deploy Guard for Bash commands.
+
+    Executes regardless of ``--repo`` mode so Antigravity sessions running from
+    scratch directories or sibling checkouts cannot bypass D6/OA-004.
+    """
+    candidates: list[Path] = []
+    repo_hooks = _find_repo_hooks_dir(cwd)
+    if repo_hooks is not None:
+        candidates.append(repo_hooks / "pre-bash-merged-deploy-guard.py")
+    candidates.append(Path.home() / ".claude" / "hooks" / "pre-bash-merged-deploy-guard.py")
+    for fallback_root in ("/var/mnt/c/AitherOS-Fresh", "/mnt/c/AitherOS-Fresh"):
+        candidates.append(
+            Path(fallback_root) / ".claude" / "hooks" / "pre-bash-merged-deploy-guard.py"
+        )
+    guard_script = next((p for p in candidates if p.is_file()), None)
+    if guard_script is None:
+        return None
+    guard_payload = dict(claude_payload)
+    ti = guard_payload.get("tool_input")
+    if isinstance(ti, dict) and isinstance(ti.get("command"), str):
+        ti_copy = dict(ti)
+        ti_copy["command"] = _normalize_deploy_cmd_for_guard(ti["command"])
+        guard_payload["tool_input"] = ti_copy
+    rc, out, err = _run_cmd(  # console-ok: PreToolUse hook child inherits CLI stdio
+        [sys.executable, "-S", str(guard_script)],
+        json.dumps(guard_payload),
+        timeout=8.0,
+    )
+    if rc == 2:
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": (
+                    err or out or "Blocked by D6 merged-only monotonic deploy guard"
+                ).strip(),
+            }
+        }
+    return None
+
+
 def _find_repo_hooks_dir(cwd: str) -> Optional[Path]:
     if not cwd:
         return None
@@ -2563,6 +2628,15 @@ def handle_event(event: str, ag_payload: dict[str, Any], *, repo_mode: bool = Fa
                 if hso.get("permissionDecision") in ("deny", "ask", "force_ask"):
                     return _finish_pretooluse(from_claude_response(event, pf))
 
+        # 2b. D6 Merged-Only + OA-004 Monotonic Production Deploy Guard (ALWAYS ON for Bash,
+        #     even outside --repo mode or from non-git scratch directories).
+        if claude_tool == "Bash" and not settings_disabled:
+            dg = _run_merged_deploy_guard(claude_payload, cwd)
+            if dg:
+                hso = dg.get("hookSpecificOutput") or {}
+                if hso.get("permissionDecision") in ("deny", "ask", "force_ask"):
+                    return _finish_pretooluse(from_claude_response(event, dg))
+
         # 3. Repo-level PreToolUse gates when inside a repo with .claude/hooks.
         if repo_mode:
             if claude_tool == "Bash":
@@ -2572,6 +2646,7 @@ def handle_event(event: str, ag_payload: dict[str, Any], *, repo_mode: bool = Fa
                     [
                         ("pre-bash-git.py", []),
                         ("pre-bash-platform-first.py", []),
+                        ("pre-bash-merged-deploy-guard.py", []),
                         ("pre-bash-qa-gate.py", []),
                         ("pre-bash-awdecide.py", []),
                     ],
