@@ -558,6 +558,8 @@ def send_fleet_heartbeat(
     token: str,
     host_name: str = "",
     harness: str = "awdk",
+    deployed_agents: Optional[Sequence[str]] = None,
+    execution_mode: str = "",
     readiness: Optional[Mapping[str, Any]] = None,
     daemon_url: Optional[str] = None,
     harness_url: Optional[str] = None,
@@ -605,6 +607,8 @@ def send_fleet_heartbeat(
             "awsh_sessions": int(snap.get("awsh_sessions") or 0),
             "harnesses_installed": list(snap.get("harnesses_installed") or []),
             "gpus": list(snap.get("gpus") or []),
+            "deployed_agents": list(deployed_agents or []),
+            "execution_mode": str(execution_mode or ""),
             "checked_at": str(snap.get("checked_at") or _now_iso()),
         },
     }
@@ -1530,7 +1534,10 @@ def enroll_workspace_fleet_bridge(
     *,
     host_name: str = "",
     harness: str = "awdk",
-    mail_bridge: bool = False,
+    deployed_agents: Optional[Sequence[str]] = None,
+    execution_mode: Optional[str] = None,
+    connection_id: Optional[str] = None,
+    mail_bridge: Optional[bool] = None,
     mail_allowlist: Optional[Sequence[str]] = None,
     heartbeat_enabled: bool = True,
     decisions_bridge: bool = True,
@@ -1546,9 +1553,44 @@ def enroll_workspace_fleet_bridge(
         max_len=80,
     )
     clean_harness = _clean_single_line(harness or "awdk", max_len=48).lower() or "awdk"
-    clean_allowlist = normalize_mail_allowlist(mail_allowlist or (), env={})
 
     target_path = bridges_path or bridge_store_path(aither_home=aither_home, env=env)
+    existing_entry: Dict[str, Any] = {}
+    for cur in load_mesh_bridges(path=target_path):
+        if (
+            cur.get("origin", "").rstrip("/") == norm_origin
+            and cur.get("workspace_slug") == slug
+            and not cur.get("trust_id")
+        ):
+            existing_entry = cur
+            break
+
+    eff_mail_bridge = (
+        bool(mail_bridge)
+        if mail_bridge is not None
+        else bool(existing_entry.get("mail_bridge", False))
+    )
+    eff_allowlist = (
+        normalize_mail_allowlist(mail_allowlist, env={})
+        if mail_allowlist is not None
+        else list(existing_entry.get("mail_allowlist") or [])
+    )
+    eff_agents = (
+        list(deployed_agents)
+        if deployed_agents is not None
+        else list(existing_entry.get("deployed_agents") or [])
+    )
+    eff_mode = (
+        str(execution_mode).strip().lower()
+        if execution_mode is not None
+        else str(existing_entry.get("execution_mode") or "")
+    )
+    eff_conn = (
+        str(connection_id).strip()
+        if connection_id is not None
+        else str(existing_entry.get("connection_id") or "")
+    )
+
     return upsert_mesh_bridge(
         {
             "id": f"{norm_origin}::ws:{slug}",
@@ -1556,11 +1598,14 @@ def enroll_workspace_fleet_bridge(
             "workspace_slug": slug,
             "host_name": clean_host,
             "harness": clean_harness,
+            "deployed_agents": eff_agents,
+            "execution_mode": eff_mode,
+            "connection_id": eff_conn,
             "invite_kind": "fleet_workspace",
             "heartbeat_enabled": bool(heartbeat_enabled),
             "decisions_bridge": bool(decisions_bridge),
-            "mail_bridge": bool(mail_bridge),
-            "mail_allowlist": clean_allowlist,
+            "mail_bridge": eff_mail_bridge,
+            "mail_allowlist": eff_allowlist,
             "enabled": True,
             "killswitched": False,
             "killswitch_reason": "",
@@ -1693,6 +1738,8 @@ class OpenAWFleetBridge:
                             token=token,
                             host_name=str(entry.get("host_name") or ""),
                             harness=str(entry.get("harness") or "awdk"),
+                            deployed_agents=list(entry.get("deployed_agents") or []),
+                            execution_mode=str(entry.get("execution_mode") or ""),
                             readiness=readiness_cache,
                             transport=self._transport,
                             timeout=self.timeout,

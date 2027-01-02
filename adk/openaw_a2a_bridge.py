@@ -133,6 +133,9 @@ _ALLOWED_BRIDGE_FIELDS = frozenset(
         "workspace_slug",
         "host_name",
         "harness",
+        "deployed_agents",
+        "execution_mode",
+        "connection_id",
         "heartbeat_enabled",
         "decisions_bridge",
         "mail_bridge",
@@ -645,6 +648,24 @@ def _sanitize_bridge_entry(raw: Mapping[str, Any]) -> Dict[str, Any]:
     out["harness"] = _CONTROL_OR_SPACE_RE.sub("", str(out.get("harness") or "")).strip().lower()[
         :48
     ]
+    raw_agents = out.get("deployed_agents")
+    if isinstance(raw_agents, list):
+        clean_agents: List[str] = []
+        for item in raw_agents[:32]:
+            aid = str(item or "").strip().lower()
+            if re.match(r"^[a-z0-9][a-z0-9_-]{0,31}$", aid) and aid not in clean_agents:
+                clean_agents.append(aid)
+        out["deployed_agents"] = clean_agents
+    else:
+        out["deployed_agents"] = []
+    exec_mode = str(out.get("execution_mode") or "").strip().lower()
+    out["execution_mode"] = (
+        exec_mode
+        if exec_mode in ("local_twin", "managed_cloud_twin", "hybrid_burst")
+        else ""
+    )
+    conn_id = _CONTROL_OR_SPACE_RE.sub("", str(out.get("connection_id") or "")).strip()[:80]
+    out["connection_id"] = conn_id if re.match(r"^[A-Za-z0-9_-]{2,80}$", conn_id) else ""
     out["heartbeat_enabled"] = bool(out.get("heartbeat_enabled", bool(out["workspace_slug"])))
     out["decisions_bridge"] = bool(out.get("decisions_bridge", bool(out["workspace_slug"])))
     out["mail_bridge"] = bool(out.get("mail_bridge", False))

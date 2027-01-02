@@ -40,5 +40,5 @@ skills/feature-development.md
 
 ---
 
-sha256 `62d7440ac4bc30c6f72b2475b64e19d0ca2bc7a2d963742ad280d7213892e8c7`  
+sha256 `091fc467e0f184034a97c63a65a1008b945ea1a57f7090aecfccb16e28a70fc5`  
 Built from `v4.2.25` (adk 4.2.25). [All packs](../packs.md)

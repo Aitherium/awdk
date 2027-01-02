@@ -18603,6 +18603,10 @@ def _register_commands(sub):
                           help="Inference mode for this endpoint")
     d_agent.add_argument("--from", dest="from_url", help="Direct download URL for the agent package")
 
+    # adk deploy --workspace <slug> & adk deploy status --workspace <slug>
+    from adk.commands.deploy import add_deploy_workspace_arguments
+    add_deploy_workspace_arguments(deploy_p, deploy_sub)
+
     # adk workspace — manage dev workspaces on AitherOS tunnel
     ssh_p = sub.add_parser(
         "ssh", help="Open a remote terminal into a prod/dev environment via the tunnel")
@@ -23529,6 +23533,12 @@ def main():
     elif args.command == "create-app":
         sys.exit(cmd_create_app(args))
     elif args.command == "deploy":
+        from adk.commands.deploy import (
+            cmd_deploy_workspace,
+            is_workspace_deploy_invocation,
+        )
+        if is_workspace_deploy_invocation(args):
+            sys.exit(cmd_deploy_workspace(args))
         component = getattr(args, "component", None)
         if component == "agent":
             # --tenant or --from triggers download+run mode (deploy TO this machine)
