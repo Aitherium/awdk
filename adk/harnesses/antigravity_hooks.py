@@ -748,15 +748,22 @@ def append_trace(ag_payload: dict[str, Any], event: str) -> None:
         pass
 
 
-def _read_session_status(conversation_id: str) -> str:
+def _read_session_state(conversation_id: str) -> tuple[str, str]:
+    """Return ``(status, lastPrompt)`` from the persisted session record, or ``('', '')``."""
     cid = str(conversation_id or "").strip()
     if not cid or not _SAFE_ID_RE.match(cid):
-        return ""
+        return "", ""
     try:
         data = json.loads((sessions_dir() / f"{cid}.json").read_text(encoding="utf-8"))
-        return str(data.get("status") or "") if isinstance(data, dict) else ""
+        if isinstance(data, dict):
+            return str(data.get("status") or ""), str(data.get("lastPrompt") or "")
     except (OSError, ValueError):
-        return ""
+        pass
+    return "", ""
+
+
+def _read_session_status(conversation_id: str) -> str:
+    return _read_session_state(conversation_id)[0]
 
 
 # ---------------------------------------------------------------- focus records
@@ -2032,6 +2039,84 @@ def _hookgate_path() -> Optional[Path]:
     return None
 
 
+_AWM_EMPTY_SENTINELS = frozenset(
+    {
+        "no memories visible from this scope",
+        "no memories found",
+    }
+)
+
+
+def _format_awm_rows(rows: list[Any]) -> str:
+    """Format ``awm recall --json`` rows into concise, readable memory lines."""
+    lines: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        scope = str(row.get("scope") or "").strip()
+        key = str(row.get("key") or "").strip()
+        val = " ".join(str(row.get("value") or "").split())
+        if not (key or val):
+            continue
+        try:
+            weight = float(row.get("weight", 1.0))
+        except (TypeError, ValueError):
+            weight = 1.0
+        val_clip = val if len(val) <= 240 else val[:239] + "…"
+        prefix = f"[{weight:.2f}] {scope} " if scope else f"[{weight:.2f}] "
+        body = f"{key}: {val_clip}" if (key and val_clip) else (key or val_clip)
+        line = prefix + body
+        stale = row.get("stale")
+        if isinstance(stale, list) and stale:
+            line += f"  STALE: {', '.join(str(s) for s in stale[:4])} not in the code graph"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _awm_recall_context(
+    scope: str,
+    *,
+    query: str = "",
+    limit: int = 5,
+    timeout: float = 5.0,
+) -> str:
+    """Run ``awm recall`` and return formatted memory lines, or ``""`` when empty/refused.
+
+    Uses ``--json`` so empty results return ``[]`` instead of ``awm``'s human-mode
+    ``"no memories visible from this scope"`` banner (which otherwise gets injected as
+    a noisy ``<SYSTEM_MESSAGE>`` on every turn). Falls back safely if plain text is
+    returned, filtering empty sentinels and ``REFUSED:`` lines.
+    """
+    sc = (scope or "").strip()
+    if not sc or not shutil.which("awm"):
+        return ""
+    cmd = ["awm", "recall", "--scope", sc]
+    if query:
+        cmd.extend(["--query", query])
+    cmd.extend(["--limit", str(limit), "--json"])
+    rc, out, _ = _run_cmd(cmd, timeout=timeout)
+    if rc != 0:
+        return ""
+    text = out.strip()
+    if not text:
+        return ""
+    if text.startswith("[") or text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            return ""
+        if isinstance(parsed, list):
+            return _format_awm_rows(parsed)
+        if isinstance(parsed, dict):
+            rows = parsed.get("memories") or parsed.get("rows")
+            return _format_awm_rows(rows) if isinstance(rows, list) else ""
+        return ""
+    low = text.lower()
+    if low in _AWM_EMPTY_SENTINELS or low.startswith("refused:"):
+        return ""
+    return text
+
+
 _INFRA_SCRIPT_ALLOW_MARKERS = (
     "/aitherzero/",
     "/automation-scripts/",
@@ -2469,12 +2554,11 @@ def handle_event(event: str, ag_payload: dict[str, Any], *, repo_mode: bool = Fa
             _, out, _ = _run_cmd(["awrelay", "inbox", "--claude-hook"], json.dumps(claude_payload), timeout=6.0)
             if out.strip():
                 extra.append(out.strip())
-        if shutil.which("awm"):
-            scope = os.environ.get("AWM_SCOPE", "").strip()
-            if scope:
-                _, out, _ = _run_cmd(["awm", "recall", "--scope", scope, "--limit", "5"], timeout=6.0)
-                if out.strip():
-                    extra.append(out.strip())
+        scope = os.environ.get("AWM_SCOPE", "").strip()
+        if scope:
+            recalled = _awm_recall_context(scope, limit=5, timeout=6.0)
+            if recalled:
+                extra.append(recalled)
         repo_resp: dict[str, Any] = {}
         if repo_mode:
             repo_resp = _run_repo_scripts(
@@ -2491,8 +2575,11 @@ def handle_event(event: str, ag_payload: dict[str, Any], *, repo_mode: bool = Fa
         return from_claude_response(event, repo_resp, extra_context=extra)
 
     if event == "PreInvocation":
+        raw_prompt = str(ag_payload.get("lastUserInput") or "")
+        prompt = raw_prompt.strip()
+        prior_status, prior_prompt = _read_session_state(cid)
+        is_new_prompt = (not cid) or (prior_status != "busy") or (raw_prompt[:400] != prior_prompt)
         record_session(ag_payload, "busy")
-        prompt = str(ag_payload.get("lastUserInput") or "").strip()
         _run_auto_triage_hook(ag_payload, event="PreInvocation", prompt=prompt)
         update_focus_record(ag_payload, ask=prompt)
         notify_awdesk_lifecycle(event, ag_payload, status="busy")
@@ -2526,14 +2613,11 @@ def handle_event(event: str, ag_payload: dict[str, Any], *, repo_mode: bool = Fa
                 if out.strip():
                     extra.append(out.strip())
         scope = os.environ.get("AWM_SCOPE", "").strip()
-        if scope and prompt and shutil.which("awm"):
+        if scope and prompt and is_new_prompt:
             q = " ".join(prompt.split())[:200]
-            _, out, _ = _run_cmd(
-                ["awm", "recall", "--scope", scope, "--query", q, "--limit", "5"],
-                timeout=5.0,
-            )
-            if out.strip():
-                extra.append(out.strip())
+            recalled = _awm_recall_context(scope, query=q, limit=5, timeout=5.0)
+            if recalled:
+                extra.append(recalled)
         repo_resp = {}
         if repo_mode:
             repo_resp = _run_repo_scripts(

@@ -716,6 +716,109 @@ def test_antigravity_conversations_classifier_and_auto_archive_safety(tmp_path: 
     assert hook_rec["title"] == "Check alerts"
 
 
+def test_awm_recall_suppresses_empty_sentinel_and_dedups_preinvocation(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("AITHER_HOME", str(tmp_path))
+    monkeypatch.setenv("AWSETTINGS_HOOKS_DISABLED", "1")
+    monkeypatch.setenv("AWRELAY_HOOKS_DISABLED", "1")
+    monkeypatch.setenv("AITHER_AWDESK_EVENTS_OFF", "1")
+    monkeypatch.setenv("AITHER_HARNESS_URL", "off")
+    monkeypatch.setenv("AITHER_HOOKD_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("AWM_SCOPE", "aitherium:david:awnix")
+    monkeypatch.setattr(agh.shutil, "which", lambda name: "/usr/bin/awm" if name == "awm" else None)
+
+    calls: list[list[str]] = []
+
+    def _run_empty_json(cmd, stdin_text="", timeout=6.0, cwd=None):
+        calls.append(list(cmd))
+        return 0, "[]\n", ""
+
+    monkeypatch.setattr(agh, "_run_cmd", _run_empty_json)
+
+    # 1. Empty JSON array on PreInvocation injects NOTHING (no empty-scope banner)
+    cid = "ag-awm-empty"
+    out = agh.handle_event(
+        "PreInvocation",
+        {
+            "conversationId": cid,
+            "hookEventName": "PreInvocation",
+            "cwd": str(tmp_path),
+            "lastUserInput": "what is this",
+        },
+    )
+    assert out == {}
+    assert len(calls) == 1
+    assert "--json" in calls[0]
+
+    # 2. Plain-text fallback still drops awm's empty sentinel & REFUSED errors
+    def _run_empty_banner(cmd, stdin_text="", timeout=6.0, cwd=None):
+        return 0, "no memories visible from this scope\n", ""
+
+    monkeypatch.setattr(agh, "_run_cmd", _run_empty_banner)
+    assert agh._awm_recall_context("aitherium:david:awnix", query="anything") == ""
+
+    def _run_refused(cmd, stdin_text="", timeout=6.0, cwd=None):
+        return 1, "REFUSED: not a git repo\n", ""
+
+    monkeypatch.setattr(agh, "_run_cmd", _run_refused)
+    assert agh._awm_recall_context("aitherium:david:awnix", query="anything") == ""
+
+    # 3. Non-empty JSON recall injects formatted memory ONCE per turn (deduped across tool loops)
+    recall_calls: list[list[str]] = []
+
+    def _run_hit(cmd, stdin_text="", timeout=6.0, cwd=None):
+        recall_calls.append(list(cmd))
+        rows = [
+            {
+                "scope": "aitherium:david:awnix",
+                "key": "darkglass-ipc-contract",
+                "value": "Exposes DarkGlass Theme IPC on http://127.0.0.1:47936/theme",
+                "weight": 1.0,
+            }
+        ]
+        return 0, json.dumps(rows), ""
+
+    monkeypatch.setattr(agh, "_run_cmd", _run_hit)
+    cid2 = "ag-awm-hit"
+    payload = {
+        "conversationId": cid2,
+        "hookEventName": "PreInvocation",
+        "cwd": str(tmp_path),
+        "lastUserInput": "check darkglass theme",
+    }
+
+    first = agh.handle_event("PreInvocation", payload)
+    assert "injectSteps" in first
+    msg = first["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "darkglass-ipc-contract" in msg
+    assert "http://127.0.0.1:47936/theme" in msg
+    assert len(recall_calls) == 1
+
+    # Second PreInvocation in the same busy turn with identical prompt skips redundant awm recall
+    second = agh.handle_event("PreInvocation", payload)
+    assert second == {}
+    assert len(recall_calls) == 1
+
+    # After Stop marks session idle, the next turn runs awm recall again
+    agh.handle_event("Stop", {"conversationId": cid2, "cwd": str(tmp_path)})
+    third = agh.handle_event("PreInvocation", payload)
+    assert "injectSteps" in third
+    assert len(recall_calls) == 2
+
+    # 4. SessionStart with empty awm scope does not inject empty-scope sentinel
+    monkeypatch.setattr(
+        agh,
+        "_run_cmd",
+        lambda cmd, stdin_text="", timeout=6.0, cwd=None: (0, "[]\n", ""),
+    )
+    ss = agh.handle_event("SessionStart", {"conversationId": "ag-awm-ss", "cwd": str(tmp_path)})
+    ss_text = "\n".join(
+        step.get("systemMessage", {}).get("systemMessage", "")
+        for step in ss.get("injectSteps", [])
+    )
+    assert "no memories visible" not in ss_text.lower()
+
+
+
 
 
 
