@@ -298,7 +298,7 @@ a:focus-visible, .jump a:focus-visible {
 <span class="o">installed hermes -&gt; ~\.aither\packs\hermes</span>
 <span class="o">verified: adk discovers &#x27;hermes&#x27;</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>
-  <dl class="spec"><div><dt>Version</dt><dd>4.2.25</dd></div><div><dt>Size</dt><dd>6 KB</dd></div><div><dt>Licence</dt><dd>—</dd></div><div><dt>sha256</dt><dd>0ba2bec782e7d2fb…</dd></div></dl>
+  <dl class="spec"><div><dt>Version</dt><dd>4.2.25</dd></div><div><dt>Size</dt><dd>6 KB</dd></div><div><dt>Licence</dt><dd>—</dd></div><div><dt>sha256</dt><dd>42b3c08ec27b8055…</dd></div></dl>
 
   <section>
     <h2>What the pack adds</h2>
@@ -314,12 +314,12 @@ and strategic code modernization.</p></div></section>
 
   <section>
     <h2>Verify</h2>
-    <p class="sub">sha256 <code>0ba2bec782e7d2fb0cf6eb3b51b334d82a09100a3f886f09216c8e6d3dc947c8</code></p>
+    <p class="sub">sha256 <code>42b3c08ec27b8055a13b0f17b34fa9fccf51f1c200e40b5a576d8f61a9ee81bd</code></p>
     <div class="lanes"><div class="lane"><span class="lane-tag">macOS / Linux</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># every artifact ships a checksum; check it before you trust it</span>
 <span class="p">$</span> sha256sum -c hermes-4.2.25.sha256
 <span class="o">hermes-4.2.25.tar.gz: OK</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div><div class="lane"><span class="lane-tag">Windows</span><div class="term"><div class="term-bar"><span class="dot live"></span><span class="dot"></span><span class="dot"></span><span class="term-name">verify</span></div><pre class="term-body"><span class="c"># there is no sha256sum on Windows; Get-FileHash is the equivalent</span>
-<span class="p">$</span> $want = &#x27;0BA2BEC782E7D2FB0CF6EB3B51B334D82A09100A3F886F09216C8E6D3DC947C8&#x27;
+<span class="p">$</span> $want = &#x27;42B3C08EC27B8055A13B0F17B34FA9FCCF51F1C200E40B5A576D8F61A9EE81BD&#x27;
 <span class="p">$</span> (Get-FileHash hermes-4.2.25.tar.gz -Algorithm SHA256).Hash -eq $want
 <span class="o">True</span>
 <span class="p">$</span> <span class="caret"></span></pre></div></div></div>

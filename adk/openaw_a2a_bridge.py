@@ -130,6 +130,13 @@ _ALLOWED_BRIDGE_FIELDS = frozenset(
         "plane_id",
         "direction",
         "invite_kind",
+        "workspace_slug",
+        "host_name",
+        "harness",
+        "heartbeat_enabled",
+        "decisions_bridge",
+        "mail_bridge",
+        "mail_allowlist",
         "enabled",
         "killswitched",
         "killswitch_reason",
@@ -630,12 +637,34 @@ def _sanitize_bridge_entry(raw: Mapping[str, Any]) -> Dict[str, Any]:
     out["plane_id"] = str(out.get("plane_id") or "").strip()
     out["direction"] = str(out.get("direction") or "").strip()
     out["invite_kind"] = str(out.get("invite_kind") or "").strip()
+    ws_slug = str(out.get("workspace_slug") or "").strip().lower()
+    if ws_slug.startswith("w/"):
+        ws_slug = ws_slug[2:].strip()
+    out["workspace_slug"] = ws_slug if re.match(r"^[a-z0-9][a-z0-9_-]{0,63}$", ws_slug) else ""
+    out["host_name"] = _CONTROL_OR_SPACE_RE.sub(" ", str(out.get("host_name") or "")).strip()[:80]
+    out["harness"] = _CONTROL_OR_SPACE_RE.sub("", str(out.get("harness") or "")).strip().lower()[
+        :48
+    ]
+    out["heartbeat_enabled"] = bool(out.get("heartbeat_enabled", bool(out["workspace_slug"])))
+    out["decisions_bridge"] = bool(out.get("decisions_bridge", bool(out["workspace_slug"])))
+    out["mail_bridge"] = bool(out.get("mail_bridge", False))
+    raw_allow = out.get("mail_allowlist")
+    if isinstance(raw_allow, list):
+        clean_allow = []
+        for item in raw_allow[:64]:
+            s = str(item or "").strip().lower()
+            if s and not _CONTROL_OR_SPACE_RE.search(s) and s not in clean_allow:
+                clean_allow.append(s)
+        out["mail_allowlist"] = clean_allow
+    else:
+        out["mail_allowlist"] = []
     out["killswitched"] = bool(out.get("killswitched", False))
     out["killswitch_reason"] = str(out.get("killswitch_reason") or "").strip()
     out["enabled"] = False if out["killswitched"] else bool(out.get("enabled", True))
     out["updated_at"] = str(out.get("updated_at") or _now_iso())
     if not out.get("id"):
-        key_part = trust_id or agent_id or "default"
+        ws_key = f"ws:{out['workspace_slug']}" if out["workspace_slug"] else ""
+        key_part = trust_id or agent_id or ws_key or "default"
         out["id"] = f"{origin}::{key_part}"
     return out
 
@@ -698,8 +727,14 @@ def upsert_mesh_bridge(
         same_origin = cur.get("origin") == clean["origin"]
         same_trust = bool(clean["trust_id"]) and cur.get("trust_id") == clean["trust_id"]
         same_agent = bool(clean["agent_id"]) and cur.get("agent_id") == clean["agent_id"]
+        same_workspace = (
+            bool(clean["workspace_slug"])
+            and cur.get("workspace_slug") == clean["workspace_slug"]
+            and not clean["trust_id"]
+            and not cur.get("trust_id")
+        )
         same_id = cur.get("id") == clean["id"]
-        if same_origin and (same_trust or same_agent or same_id):
+        if same_origin and (same_trust or same_agent or same_workspace or same_id):
             existing[idx] = clean
             replaced = True
             break
@@ -1452,6 +1487,9 @@ class OpenAWA2ABridge:
         transport: Optional[HttpTransport] = None,
         executor: Optional[TaskExecutor] = None,
         daemon_url: Optional[str] = None,
+        harness_url: Optional[str] = None,
+        harness_token: Optional[str] = None,
+        local_transport: Optional[HttpTransport] = None,
         env: Optional[Mapping[str, str]] = None,
         timeout: float = DEFAULT_TIMEOUT_S,
     ) -> None:
@@ -1470,22 +1508,44 @@ class OpenAWA2ABridge:
         self._transport = transport
         self._executor = executor
         self._daemon_url = daemon_url
+        self._harness_url = harness_url
+        self._harness_token = harness_token
+        self._local_transport = local_transport
         self.timeout = float(timeout)
 
     async def _run_executor(
-        self, task: Dict[str, Any], framed_prompt: str
+        self, task: Dict[str, Any], framed_prompt: str, *, origin: str = ""
     ) -> Tuple[str, List[Dict[str, Any]]]:
         if self._executor is not None:
             res = self._executor(task, framed_prompt)
             if inspect.isawaitable(res):
                 res = await res
         else:
-            res = await asyncio.to_thread(
-                _dispatch_to_local_daemon,
-                task,
-                framed_prompt,
-                daemon_url=self._daemon_url,
+            from adk.openaw_fleet_bridge import (
+                dispatch_dag_or_harness_task,
+                is_dag_or_harness_task,
             )
+
+            if is_dag_or_harness_task(task):
+                res = await asyncio.to_thread(
+                    dispatch_dag_or_harness_task,
+                    task,
+                    framed_prompt,
+                    origin=origin,
+                    daemon_url=self._daemon_url,
+                    harness_url=self._harness_url,
+                    harness_token=self._harness_token,
+                    aither_home=self.aither_home,
+                    env=self.env,
+                    local_transport=self._local_transport,
+                )
+            else:
+                res = await asyncio.to_thread(
+                    _dispatch_to_local_daemon,
+                    task,
+                    framed_prompt,
+                    daemon_url=self._daemon_url,
+                )
 
         if isinstance(res, str):
             return res, []
@@ -1705,7 +1765,7 @@ class OpenAWA2ABridge:
                 # Step 2: Execute locally with untrusted peer A2A framing
                 framed = frame_untrusted_peer_prompt(task, origin=origin)
                 try:
-                    reply_text, artifacts = await self._run_executor(task, framed)
+                    reply_text, artifacts = await self._run_executor(task, framed, origin=origin)
                     complete_body: Dict[str, Any] = {
                         "state": "completed",
                         "reply": reply_text,
@@ -1807,13 +1867,52 @@ async def run_daemon_bridge_loop(
     interval: float = DEFAULT_POLL_INTERVAL_S,
     bridges_path: Optional[Path] = None,
     daemon_url: Optional[str] = None,
+    harness_url: Optional[str] = None,
+    aither_home: Optional[Path] = None,
+    stop_event: Optional[asyncio.Event] = None,
 ) -> None:
-    """Lightweight background hook for ``adk/server.py`` lifespan (non-fatal if offline)."""
-    if not has_enabled_bridges(path=bridges_path):
+    """Background hook for ``adk/server.py`` lifespan (A2A pull + Fleet Bridge)."""
+    if not has_enabled_bridges(path=bridges_path, aither_home=aither_home):
         return
-    bridge = OpenAWA2ABridge(bridges_path=bridges_path, daemon_url=daemon_url)
-    logger.info("Starting openAW pull A2A bridge background loop (interval=%.1fs)", interval)
-    await bridge.run_forever(interval=interval)
+    from adk.openaw_fleet_bridge import OpenAWFleetBridge
+
+    bridge = OpenAWA2ABridge(
+        bridges_path=bridges_path,
+        aither_home=aither_home,
+        daemon_url=daemon_url,
+        harness_url=harness_url,
+    )
+    fleet_bridge = OpenAWFleetBridge(
+        bridges_path=bridges_path,
+        aither_home=aither_home,
+        daemon_url=daemon_url,
+        harness_url=harness_url,
+    )
+    sleep_s = max(1.0, float(interval or DEFAULT_POLL_INTERVAL_S))
+    logger.info("Starting openAW pull A2A + Fleet bridge loop (interval=%.1fs)", sleep_s)
+    while True:
+        if stop_event is not None and stop_event.is_set():
+            return
+        try:
+            await bridge.poll_once_async()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — bridge loop must stay non-fatal
+            logger.debug("openAW A2A bridge poll cycle error (non-fatal): %s", exc)
+        try:
+            await fleet_bridge.tick_once_async()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — fleet bridge loop must stay non-fatal
+            logger.debug("openAW Fleet bridge tick error (non-fatal): %s", exc)
+        if stop_event is not None:
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=sleep_s)
+                return
+            except asyncio.TimeoutError:
+                continue
+        else:
+            await asyncio.sleep(sleep_s)
 
 
 # ---------------------------------------------------------------------------

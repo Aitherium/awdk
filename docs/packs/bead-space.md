@@ -1,6 +1,6 @@
 # BeadSpace
 
-`bead-space` · version `4.2.25` · 1.5 KB
+`bead-space` · version `4.2.25` · 1.6 KB
 
 **[Download bead-space-4.2.25.tar.gz](https://github.com/Aitherium/awdk/releases/download/v4.2.25/bead-space-4.2.25.tar.gz)** · [checksum](https://github.com/Aitherium/awdk/releases/download/v4.2.25/bead-space-4.2.25.sha256)
 
@@ -35,5 +35,5 @@ brain_pack.yaml
 
 ---
 
-sha256 `4a645f15c1b01560a02ab53cc32b220ef13adea31364ad2620d412ae4bcf5d38`  
+sha256 `f390c0d14df719ea50c415bcbb83df907a8ccdce4d096d92a3db1c7bec186155`  
 Built from `v4.2.25` (adk 4.2.25). [All packs](../packs.md)

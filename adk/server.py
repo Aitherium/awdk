@@ -1787,6 +1787,21 @@ def _flatten_content_to_text(content: Any) -> str:
     return str(content)
 
 
+def _resolve_openaw_bridge_daemon_url(config: Config | None = None) -> str:
+    """Resolve the local awdk daemon URL for the openAW bridge via daemon_endpoint."""
+    from adk.daemon_endpoint import DEFAULT_URL, resolve_daemon_url
+
+    resolved = resolve_daemon_url()
+    if resolved and resolved != DEFAULT_URL:
+        return resolved
+    if os.environ.get("ADK_DAEMON_URL", "").strip():
+        return resolved
+    cfg_port = int(getattr(config, "server_port", 0) or 0)
+    if cfg_port > 0:
+        return f"http://127.0.0.1:{cfg_port}"
+    return resolved
+
+
 def create_app(
     agent: AitherAgent | None = None,
     identity: str = "aither",
@@ -1948,10 +1963,10 @@ def create_app(
                     )
 
                     if _has_openaw_bridges():
-                        _bridge_port = int(getattr(config, "server_port", 9001) or 9001)
+                        _bridge_daemon_url = _resolve_openaw_bridge_daemon_url(config)
                         _state["openaw_a2a_bridge_task"] = asyncio.create_task(
                             _run_openaw_bridge_loop(
-                                daemon_url=f"http://127.0.0.1:{_bridge_port}"
+                                daemon_url=_bridge_daemon_url,
                             )
                         )
                 except Exception as exc:  # noqa: BLE001 — non-fatal if offline/misconfigured
