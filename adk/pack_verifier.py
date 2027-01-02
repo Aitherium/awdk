@@ -30,14 +30,18 @@ _DEFAULT_PUBLIC_KEY_HEX = "77b08e2aac48efe9287138c6d80b6e4c5c4b8f815f68236ccb40b
 def get_pack_public_key() -> Optional[str]:
     """Resolve the pack signature public key (client-side).
 
-    Returns hex-encoded Ed25519 public key, or None if not configured.
+    Returns hex-encoded Ed25519 public key, or None only if explicitly cleared
+    and the pinned root key is unavailable/placeholder.
     Order:
         1. AITHER_PACK_PUBLIC_KEY env var
-        2. None (placeholder disabled)
+        2. Pinned Aitherium root key (_DEFAULT_PUBLIC_KEY_HEX)
     """
     key = os.environ.get("AITHER_PACK_PUBLIC_KEY", "").strip()
     if key:
         return key
+    default_key = (_DEFAULT_PUBLIC_KEY_HEX or "").strip()
+    if default_key and default_key != "0" * 64:
+        return default_key
     return None
 
 
@@ -51,7 +55,7 @@ def verify_bytes(
     Args:
         data: Original bytes that were signed
         signature_hex: Signature as hex string
-        public_key_hex: Public key as hex string. If None, uses env/config.
+        public_key_hex: Public key as hex string. If None, uses env/pinned root.
 
     Returns:
         True if signature is valid, False otherwise
@@ -97,37 +101,33 @@ def verify_pack_tarball(
     tarball_bytes: bytes,
     signature_hex: Optional[str],
     public_key_hex: Optional[str] = None,
+    *,
+    allow_unsigned: bool = False,
 ) -> tuple[bool, str]:
-    """Verify a downloaded pack tarball.
+    """Verify a downloaded pack tarball (fail-closed by default).
 
     Args:
         tarball_bytes: The pack tarball bytes
         signature_hex: Signature from response header (X-Aither-Pack-Signature)
-                       If None, behavior depends on AITHER_PACK_REQUIRE_SIGNING
-        public_key_hex: Public key (optional, uses config if not provided)
+        public_key_hex: Public key (optional, uses env or pinned root key)
+        allow_unsigned: Explicit opt-out (--unsafe-unsigned) permitting missing signatures
 
     Returns:
         Tuple of (verified, message)
-        - verified=True if signature is valid
-        - verified=False if signature is missing (when required) or verification fails
-        - message describes the result or error
+        - verified=True if signature is valid (or missing with explicit opt-out)
+        - verified=False if signature is missing (default fail-closed) or invalid
 
     Never raises.
-
-    Security policy:
-    - AITHER_PACK_REQUIRE_SIGNING explicitly set ("true"/"false") wins outright.
-    - Otherwise enforcement derives from key presence: if a public key is
-      configured the deployment expects signed packs, so an unsigned pack is
-      rejected (defeats signature-strip downgrade attacks). With no key
-      configured nothing is verifiable anyway, so unsigned packs are accepted
-      for backward compat (the 54 pre-signing packs still install).
     """
     pub_hex = public_key_hex or get_pack_public_key()
     require_env = os.environ.get("AITHER_PACK_REQUIRE_SIGNING")
     if require_env is not None:
         require_signing = require_env.lower() in ("true", "1", "yes")
+    elif allow_unsigned:
+        require_signing = False
     else:
-        require_signing = bool(pub_hex)
+        # Fail-closed on stock installs: pinned root key is always present.
+        require_signing = True
 
     if not signature_hex:
         if require_signing:
@@ -135,15 +135,9 @@ def verify_pack_tarball(
                 "Pack verification failed: signature required but not provided"
             )
             return False, "Pack signature required but not provided"
-        # Backward compat: accept unsigned packs if not in strict mode
         logger.debug("Pack verification skipped: no signature provided (unsafe mode)")
         return True, "No signature provided (unsigned pack, unsafe mode)"
 
-    # A PRESENT signature is checked against the platform key that ships in this
-    # module when nothing else is configured. Without this fallback verify_bytes has
-    # no key and returns False, so every correctly signed pack was refused on a
-    # stock install. The require-policy above is unchanged: an unsigned pack is
-    # still accepted unless signing is required.
     if not verify_bytes(tarball_bytes, signature_hex, pub_hex or _DEFAULT_PUBLIC_KEY_HEX):
         logger.warning("Pack signature verification failed: invalid signature")
         return False, "Pack signature verification failed"

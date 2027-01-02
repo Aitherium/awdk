@@ -114,18 +114,27 @@ class TestPackVerifierBasics:
 class TestPackVerifierTarball:
     """Test tarball-specific verification."""
 
-    def test_verify_pack_tarball_no_signature_no_key(
+    def test_verify_pack_tarball_no_signature_stock_install_rejected(
         self, sample_pack_data: bytes, monkeypatch
     ):
-        """Unsigned pack is accepted when no public key is configured (backward compat)."""
+        """Unsigned pack is rejected fail-closed on a stock install with 0 env vars."""
         from adk.pack_verifier import verify_pack_tarball
 
         monkeypatch.delenv("AITHER_PACK_REQUIRE_SIGNING", raising=False)
         monkeypatch.delenv("AITHER_PACK_PUBLIC_KEY", raising=False)
 
         verified, message = verify_pack_tarball(sample_pack_data, None)
-        assert verified is True
-        assert "unsigned" in message.lower() or "no signature" in message.lower()
+        assert verified is False
+        assert "required" in message.lower()
+
+        # Explicit opt-out via allow_unsigned=True or AITHER_PACK_REQUIRE_SIGNING=false succeeds
+        ok_flag, msg_flag = verify_pack_tarball(sample_pack_data, None, allow_unsigned=True)
+        assert ok_flag is True
+        assert "unsigned" in msg_flag.lower() or "no signature" in msg_flag.lower()
+
+        monkeypatch.setenv("AITHER_PACK_REQUIRE_SIGNING", "false")
+        ok_env, _ = verify_pack_tarball(sample_pack_data, None)
+        assert ok_env is True
 
     def test_verify_pack_tarball_no_signature_with_key_rejected(
         self, sample_pack_data: bytes, test_signing_key, monkeypatch
@@ -212,14 +221,14 @@ class TestPackVerifierConfiguration:
             key = get_pack_public_key()
             assert key == pub_hex
 
-    def test_get_pack_public_key_not_configured(self):
-        """Test reading public key when not configured."""
-        from adk.pack_verifier import get_pack_public_key
+    def test_get_pack_public_key_defaults_to_pinned_root(self):
+        """Stock install with no env vars resolves the pinned root public key."""
+        from adk import pack_verifier
 
         with patch.dict(os.environ, {}, clear=True):
+            assert pack_verifier.get_pack_public_key() == pack_verifier._DEFAULT_PUBLIC_KEY_HEX
             with patch("adk.pack_verifier._DEFAULT_PUBLIC_KEY_HEX", "0" * 64):
-                key = get_pack_public_key()
-                assert key is None
+                assert pack_verifier.get_pack_public_key() is None
 
 
 class TestPackVerifierErrorHandling:
@@ -258,8 +267,8 @@ class TestPackVerifierErrorHandling:
 
 def test_signed_pack_verifies_with_the_shipped_key_when_none_is_configured(
         sample_pack_data, monkeypatch):
-    """A stock install sets no AITHER_PACK_PUBLIC_KEY. A pack the platform signed
-    must still verify, and a forged signature must still be refused."""
+    """A stock install sets no AITHER_PACK_PUBLIC_KEY. Forged AND stripped
+    signatures must both fail closed."""
     from adk import pack_verifier
 
     monkeypatch.delenv("AITHER_PACK_PUBLIC_KEY", raising=False)
@@ -275,6 +284,6 @@ def test_signed_pack_verifies_with_the_shipped_key_when_none_is_configured(
     ok, _ = pack_verifier.verify_pack_tarball(sample_pack_data, "ab" * 64)
     assert ok is False
     assert calls == [pack_verifier._DEFAULT_PUBLIC_KEY_HEX]
-    # unsigned packs keep their old policy when no key is configured
-    ok, _ = pack_verifier.verify_pack_tarball(sample_pack_data, None)
-    assert ok is True
+    # Stripped/missing signature MUST fail closed on stock install
+    ok_stripped, _ = pack_verifier.verify_pack_tarball(sample_pack_data, None)
+    assert ok_stripped is False
