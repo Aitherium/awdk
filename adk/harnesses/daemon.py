@@ -1142,9 +1142,13 @@ if BaseModel is not None:
         rows: Optional[int] = None
         cols: Optional[int] = None
         #: Optional initial prompt for direct Antigravity conversation spawn
-        #: (``harness="antigravity"`` via ``agentapi new-conversation``). Excluded
-        #: from ``SessionConfig``.
+        #: (``harness="antigravity"`` via ``agentapi new-conversation``) or
+        #: immediate first-turn submission on daemon-managed harnesses
+        #: (``awdk``, ``aither``, ``aither-tui``, ``claude``). Excluded from
+        #: ``SessionConfig``.
         prompt: str = ""
+        #: Alias for ``prompt`` accepted from desktop/mission-control dispatchers.
+        initial_prompt: str = ""
 
     class AgyAccountAction(BaseModel):  # type: ignore[misc]
         """``POST /antigravity/accounts`` body for ``agy-swap-rs`` account operations."""
@@ -3938,12 +3942,13 @@ def create_app(
                 "rows",
                 "cols",
                 "prompt",
+                "initial_prompt",
             }
         )
         # Direct Antigravity conversation spawn when an initial prompt is provided
         # (e.g. mobile "+ New Thread" -> ``agentapi new-conversation``). Runs after
         # auth, link-owner, Fairy escalation gate, entitlement, and connector checks.
-        initial_prompt = (body.prompt or "").strip()
+        initial_prompt = (body.prompt or body.initial_prompt or "").strip()
         if harness_id == "antigravity" and initial_prompt and not body.account:
             try:
                 cwd = validate_cwd(body.cwd)
@@ -4066,7 +4071,19 @@ def create_app(
                 status_code=503,
                 detail=f"session storage unavailable: {exc}",
             ) from exc
-        return session.info()
+        info = session.info()
+        if initial_prompt:
+            try:
+                submitted = bool(session.submit(initial_prompt))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "POST /sessions initial prompt submit failed for %s: %s",
+                    session.id,
+                    exc,
+                )
+                submitted = False
+            info["prompt_submitted"] = submitted
+        return info
 
     @app.get("/sessions", dependencies=[Depends(auth)])
     def list_sessions(owner: str = Query(default="")) -> dict[str, Any]:

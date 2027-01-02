@@ -269,3 +269,32 @@ def test_relay_session_forwards_the_addition_as_system_additions(tmp_path, monke
     monkeypatch.setattr(sess2, "_observe", lambda *a, **k: None)
     sess2._run_turn("hello", 1)
     assert "system_additions" not in captured["body"]
+
+
+def test_initial_prompt_is_auto_submitted_on_session_create(harness, monkeypatch):
+    """POST /sessions with ``initial_prompt`` or ``prompt`` submits the first turn."""
+    from adk.harnesses import session as session_mod
+
+    submitted: list[str] = []
+
+    def _fake_submit(self, text: str) -> bool:
+        submitted.append(text)
+        return True
+
+    monkeypatch.setattr(session_mod.HarnessSession, "submit", _fake_submit)
+    resp = harness["client"].post(
+        "/sessions",
+        json={
+            "harness": "awdk",
+            "cwd": "",
+            "title": "Fix: darkmatter",
+            "initial_prompt": "Diagnose and repair darkmatter on 100.64.0.2",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data.get("prompt_submitted") is True
+    assert submitted == ["Diagnose and repair darkmatter on 100.64.0.2"]
+    cfg = _config(harness, data["id"])
+    assert not hasattr(cfg, "initial_prompt")
+
